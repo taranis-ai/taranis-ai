@@ -132,6 +132,14 @@ class Asset(BaseModel):
         return {"error": "Asset Vulnerability Not Found"}, 404
 
     @classmethod
+    def accessible_query(cls, organization: Organization) -> Select:
+        return (
+            db.select(cls)
+            .join(AssetGroup)
+            .where(or_(AssetGroup.organization_id == organization.id, AssetGroup.id == AssetGroup.get_default_group().id))
+        )
+
+    @classmethod
     def get_filter_query(cls, filter_args: dict) -> Select:
         query = db.select(cls)
 

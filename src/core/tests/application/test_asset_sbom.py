@@ -1364,6 +1364,25 @@ def test_discovery_links_exact_scopes_and_only_verified_findings(client, auth_he
     other = {**sidecar, "asset_name": "web/docker/compose/site/app/1", "asset_type": "container"}
     second = discovery_files(client, auth_header, raw, json.dumps(other).encode())
     assert second["inventory_asset_id"] != asset_id
+    overview = "/api/assets/tactical"
+    host_page = client.get(overview, headers=auth_header, query_string={"limit": 1}).json
+    assert (host_page["total_count"], host_page["page"], host_page["limit"]) == (2, 1, 1)
+    assert host_page["items"] == [
+        {
+            "id": asset_id,
+            "name": "web",
+            "host": "web",
+            "scope": "web",
+            "source": "testbed",
+            "services": ["Web"],
+            "service_count": 1,
+            "has_sbom": True,
+        }
+    ]
+    workload_page = client.get(overview, headers=auth_header, query_string={"page": 2, "limit": 1}).json
+    assert workload_page["items"][0]["id"] == second["inventory_asset_id"]
+    assert workload_page["items"][0]["host"] == "web" and workload_page["items"][0]["scope"] == other["asset_name"]
+    assert client.get(overview, headers=auth_header, query_string={"limit": 101}).status_code == 400
     container_service = client.get(f"/api/assets/{second['inventory_asset_id']}/services", headers=auth_header).json["services"][0]
     assert not container_service["providers"] and not container_service["findings"]
     unassessed = json.dumps({k: v for k, v in document.items() if k != "vulnerabilities"}).encode()
@@ -1381,6 +1400,11 @@ def test_discovery_links_exact_scopes_and_only_verified_findings(client, auth_he
     Asset.get(asset_id).asset_group = foreign_group
     db.session.commit()
     assert client.get(f"/api/assets/{asset_id}/services", headers=auth_header).status_code == 404
+    remaining = client.get(overview, headers=auth_header, query_string={"page": 2, "limit": 1}).json
+    assert (remaining["page"], remaining["total_count"], remaining["items"]) == (1, 1, workload_page["items"])
+    discovery_files(client, auth_header, json.dumps({**other, "services": [], "observed_at": "2026-11-15T10:00:00Z"}).encode())
+    refreshed = client.get(overview, headers=auth_header).json["items"][0]
+    assert refreshed["service_count"] == 0 and refreshed["services"] == []
     assert client.get(f"/api/assets/discovery-imports/{receipt['id']}", headers=auth_header).status_code == 404
     private = client.get(f"/api/assets/discovery-imports/{receipt['id']}", headers=auth_header_user_permissions)
     assert private.status_code in (401, 403, 404)
@@ -1473,6 +1497,9 @@ def test_sidecar_can_resolve_a_preexisting_inventory_without_creating_a_second_a
         json={"name": "Existing display name", "asset_group_id": AssetGroup.get_default_group().id},
     )
     assert existing.status_code == 201, existing.json
+    inventory_only = client.get("/api/assets/tactical", headers=auth_header).json["items"][0]
+    assert inventory_only["id"] == existing.json["id"] and inventory_only["has_sbom"]
+    assert inventory_only["host"] is None and inventory_only["scope"] is None and not inventory_only["services"]
     sidecar = {
         "schema_version": 1,
         "inventory_hostname": "legacy",

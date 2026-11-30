@@ -4,7 +4,7 @@ from typing import Literal, get_args
 
 from pydantic import BaseModel, Field, field_validator
 
-from models.asset import AssetGroup
+from models.asset import AssetGroup, AssetPagination
 from models.base import TaranisBaseModel
 
 
@@ -12,9 +12,7 @@ CveSeverity = Literal["critical", "high", "medium", "low", "none", "unknown"]
 CVE_SEVERITIES = get_args(CveSeverity)
 
 
-class AssetCveFilters(BaseModel):
-    page: int = Field(default=1, ge=1)
-    limit: int = Field(default=20, ge=1, le=100)
+class AssetCveFilters(AssetPagination):
     search: str = Field(default="", max_length=200)
     group: str = ""
     tag: str = Field(default="", max_length=200)

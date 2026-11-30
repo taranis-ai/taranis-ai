@@ -6,6 +6,7 @@ from math import ceil
 from flask import Response, request
 from flask.views import MethodView
 from flask_jwt_extended import current_user
+from models.asset import AssetPagination
 from models.cti import normalize_ioc_value
 from models.discovery import PreparedDiscovery
 from models.sbom import (
@@ -30,7 +31,7 @@ from core.model.user import User
 from core.service.asset_discovery import apply_discovery, prepare_discovery_import, stage_discovery
 from core.service.asset_intelligence import asset_triggers, start_match_run, trigger_suggestions
 from core.service.asset_sbom import SbomImportError, apply_import, compare_import, current_import, owned_import
-from core.service.asset_services import asset_services
+from core.service.asset_services import asset_services, tactical_overview
 from core.service.cache_invalidation import invalidate_frontend_cache_on_success
 from core.service.sbom_upload import (
     accessible_upload,
@@ -339,6 +340,16 @@ class DiscoveryProgress(MethodView):
             return {"error": exc.public_message}, exc.status
 
 
+class TacticalOverview(MethodView):
+    @auth_required("ASSETS_ACCESS")
+    def get(self):
+        try:
+            paging = AssetPagination.model_validate(request.args.to_dict())
+        except ValidationError:
+            return {"error": "Choose a positive page and a page size between 1 and 100."}, 400
+        return tactical_overview(current_user, paging).model_dump(), 200
+
+
 class AssetServices(MethodView):
     @auth_required("ASSETS_ACCESS")
     def get(self, asset_id):
@@ -349,6 +360,7 @@ class AssetServices(MethodView):
 
 
 def initialize(app, base_route: str):
+    app.add_url_rule(f"{base_route}/assets/tactical", view_func=TacticalOverview.as_view("assets_tactical"))
     app.add_url_rule(f"{base_route}/assets/discovery-imports", view_func=DiscoveryUpload.as_view("discovery_upload"))
     app.add_url_rule(f"{base_route}/assets/discovery-imports/<string:upload_id>", view_func=DiscoveryProgress.as_view("discovery_progress"))
     app.add_url_rule(f"{base_route}/assets/<string:asset_id>/services", view_func=AssetServices.as_view("asset_services"))

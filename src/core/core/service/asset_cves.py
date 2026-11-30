@@ -6,7 +6,7 @@ from itertools import groupby
 
 from models.asset_cve import CVE_SEVERITIES, AssetCve, AssetCveFilters, AssetCveSummary, CveSeverity
 from models.cti import normalize_ioc_value
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import joinedload, selectinload
 
 from core.managers.db_manager import db
@@ -14,14 +14,6 @@ from core.model.asset import Asset, AssetGroup, AssetObservable, AssetTag
 from core.model.asset_sbom import AssetSbomFinding, AssetSbomImport
 from core.model.user import User
 from core.service.asset_findings import valid_cvss_rating
-
-
-def accessible_assets_query(user: User):
-    return (
-        select(Asset)
-        .join(AssetGroup)
-        .where(or_(AssetGroup.organization_id == user.organization.id, AssetGroup.id == AssetGroup.get_default_group().id))
-    )
 
 
 def cve_severity(score: float | None, reported: set[str]) -> CveSeverity:
@@ -82,7 +74,7 @@ def asset_cves(asset_ids: list[str]):
 
 
 def cve_overview(user: User, filters: AssetCveFilters) -> dict:
-    accessible = accessible_assets_query(user)
+    accessible = Asset.accessible_query(user.organization)
     query = accessible
     if filters.search:
         query = query.where(Asset.name.icontains(filters.search, autoescape=True))
@@ -90,8 +82,8 @@ def cve_overview(user: User, filters: AssetCveFilters) -> dict:
         query = query.where(Asset.asset_group_id == filters.group)
     if filters.tag:
         query = query.where(Asset.asset_tags.any(AssetTag.name == filters.tag.lower()))
-    total = db.session.scalar(select(func.count()).select_from(query.subquery())) or 0
-    page = min(filters.page, max(1, (total + filters.limit - 1) // filters.limit))
+    total = Asset.get_filtered_count(query)
+    page = filters.current_page(total)
     assets = db.session.scalars(
         query.options(joinedload(Asset.asset_group), selectinload(Asset.asset_tags))
         .order_by(func.lower(Asset.name), Asset.id)
@@ -126,7 +118,7 @@ def cve_overview(user: User, filters: AssetCveFilters) -> dict:
 
 
 def cve_list(user: User, asset_id: str, filters: AssetCveFilters) -> tuple[dict, int]:
-    asset = db.session.scalar(accessible_assets_query(user).where(Asset.id == asset_id))
+    asset = db.session.scalar(Asset.accessible_query(user.organization).where(Asset.id == asset_id))
     if not asset:
         return {"error": "Asset not found."}, 404
     entries = sorted(
@@ -138,7 +130,7 @@ def cve_list(user: User, asset_id: str, filters: AssetCveFilters) -> tuple[dict,
         key=lambda entry: (CVE_SEVERITIES.index(entry.severity), -(entry.score or 0), entry.cve_id),
     )
     total = len(entries)
-    page = min(filters.page, max(1, (total + filters.limit - 1) // filters.limit))
+    page = filters.current_page(total)
     return {
         "asset_id": asset.id,
         "asset_name": asset.name,

@@ -7272,6 +7272,44 @@ paths:
                 expected_sha256: {type: string}
       responses:
         '200': {description: Updated import receipt}
+  /assets/tactical:
+    get:
+      security: [{UserAuth: []}]
+      tags: [assets]
+      operationId: assets_tactical.get
+      description: Page accessible assets with imported discovery or an applied SBOM. Requires ASSETS_ACCESS.
+      parameters:
+      - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+      - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: Imported assets ordered by host and scope, including their current service count and up to five service names and versions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total_count, page, limit]
+                properties:
+                  total_count: {type: integer}
+                  page: {type: integer}
+                  limit: {type: integer}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, host, scope, source, has_sbom, services, service_count]
+                      properties:
+                        id: {type: string}
+                        name: {type: string}
+                        host: {type: [string, 'null']}
+                        scope: {type: [string, 'null']}
+                        source: {type: [string, 'null']}
+                        has_sbom: {type: boolean}
+                        services: {type: array, items: {type: string}, maxItems: 5}
+                        service_count: {type: integer}
+        '400': {description: Invalid pagination.}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '403': {description: ASSETS_ACCESS is required.}
   /assets/{asset_id}/services:
     parameters:
     - {name: asset_id, in: path, required: true, schema: {type: string}}

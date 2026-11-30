@@ -1,13 +1,17 @@
 """Project observed services against the current inventory and its source-specific findings."""
 
 from collections import defaultdict
+from collections.abc import Iterable
+from itertools import groupby
 
+from models.asset import AssetPagination, TacticalAsset, TacticalOverview
 from models.sbom import SBOM_PAGE_SIZE
 from packageurl import PackageURL
+from sqlalchemy import and_, func, or_, select, tuple_
 
 from core.managers.db_manager import db
 from core.model.asset import Asset
-from core.model.asset_sbom import DiscoveryAsset, DiscoveryObservation
+from core.model.asset_sbom import AssetSbomImport, DiscoveryAsset, DiscoveryObservation
 from core.model.user import User
 from core.service.asset_discovery import contradicts_image
 from core.service.asset_sbom import SbomImportError, current_import
@@ -62,6 +66,81 @@ def image_provider(process, image, by_purl):
     return matches[0] if len(matches) == 1 else None
 
 
+def service_history(captures: Iterable[DiscoveryObservation]):
+    """Pair newest-first captures with the services they contribute to the current view."""
+    seen = set()
+    active = True
+    for capture in captures:
+        services = []
+        if active:
+            for service in capture.evidence["services"]:
+                if service["key"] not in seen:
+                    services.append(service)
+                    seen.add(service["key"])
+            active = not capture.evidence["complete"]
+        yield capture, services
+
+
+def tactical_overview(user: User, paging: AssetPagination) -> TacticalOverview:
+    query = (
+        Asset.accessible_query(user.organization)
+        .outerjoin(DiscoveryAsset, and_(DiscoveryAsset.asset_id == Asset.id, DiscoveryAsset.organization_id == user.organization.id))
+        .outerjoin(AssetSbomImport, AssetSbomImport.asset_id == Asset.id)
+        .where(or_(DiscoveryAsset.key.is_not(None), AssetSbomImport.id.is_not(None)))
+        .with_only_columns(Asset.id, Asset.name, DiscoveryAsset.source, DiscoveryAsset.key, DiscoveryAsset.host, AssetSbomImport.id)
+    )
+    total = Asset.get_filtered_count(query)
+    page = paging.current_page(total)
+    rows = db.session.execute(
+        query.order_by(func.lower(func.coalesce(DiscoveryAsset.host, Asset.name)), DiscoveryAsset.key, Asset.id, DiscoveryAsset.source)
+        .offset((page - 1) * paging.limit)
+        .limit(paging.limit)
+    )
+    items = []
+    by_binding = {}
+    for asset_id, name, source, scope, host, inventory_id in rows:
+        item = TacticalAsset(id=asset_id, name=name, scope=scope, host=host, source=source, has_sbom=inventory_id is not None)
+        items.append(item)
+        if source is not None:
+            by_binding[asset_id, source] = item
+
+    if by_binding:
+        # Keep historical process payloads in the database once a complete capture supersedes them.
+        bindings = tuple_(DiscoveryObservation.asset_id, DiscoveryObservation.source)
+        latest_complete = (
+            select(
+                DiscoveryObservation.asset_id, DiscoveryObservation.source, func.max(DiscoveryObservation.observed_at).label("observed_at")
+            )
+            .where(bindings.in_(list(by_binding)), DiscoveryObservation.evidence["complete"].as_boolean())
+            .group_by(DiscoveryObservation.asset_id, DiscoveryObservation.source)
+            .subquery()
+        )
+        captures = db.session.scalars(
+            select(DiscoveryObservation)
+            .outerjoin(latest_complete, bindings == tuple_(latest_complete.c.asset_id, latest_complete.c.source))
+            .where(
+                bindings.in_(list(by_binding)),
+                or_(latest_complete.c.observed_at.is_(None), DiscoveryObservation.observed_at >= latest_complete.c.observed_at),
+            )
+            .order_by(
+                DiscoveryObservation.asset_id,
+                DiscoveryObservation.source,
+                DiscoveryObservation.observed_at.desc(),
+                DiscoveryObservation.digest,
+            )
+            .execution_options(yield_per=10)
+        )
+        for key, history in groupby(captures, key=lambda c: (c.asset_id, c.source)):
+            item = by_binding[key]
+            for capture, services in service_history(history):
+                item.service_count += len(services)
+                for service in services[: 5 - len(item.services)]:
+                    item.services.append(f"{service['name']} {service['version']}".rstrip())
+                if capture.evidence["complete"]:
+                    break
+    return TacticalOverview(items=items, total_count=total, page=page, limit=paging.limit)
+
+
 def asset_services(asset_id: str, user: User):
     if Asset.get_for_api(asset_id, user.organization)[1] != 200:
         raise SbomImportError("Asset not found.", 404)
@@ -85,8 +164,7 @@ def asset_services(asset_id: str, user: User):
             db.session.get(DiscoveryAsset, (binding.organization_id, binding.source, binding.host)) if binding.host != binding.key else None
         )
         parent_id = parent.asset_id if parent and Asset.get_for_api(parent.asset_id, user.organization)[1] == 200 else None
-        active, seen = True, set()
-        for capture in captures:
+        for capture, current_services in service_history(captures):
             evidence = capture.evidence
             exact = (
                 snapshot
@@ -117,12 +195,7 @@ def asset_services(asset_id: str, user: User):
             )
             for process in evidence["processes"]:
                 running.append({"name": process["name"], "executable": process.get("executable"), "observed_at": capture.observed_at})
-            if not active:
-                continue
-            for service in evidence["services"]:
-                if service["key"] in seen:
-                    continue
-                seen.add(service["key"])
+            for service in current_services:
                 candidates, providers, findings = {}, {}, []
                 for process in service["processes"]:
                     if not basis:
@@ -152,7 +225,6 @@ def asset_services(asset_id: str, user: User):
                         "findings": findings,
                     }
                 )
-            active = not evidence["complete"]
     return {
         "asset_id": asset_id,
         "services": services,

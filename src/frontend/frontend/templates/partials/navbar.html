@@ -70,7 +70,7 @@
     </li>
     {% if current_user and "ASSETS_ACCESS" in current_user.permissions %}
       <li>
-        <a href="{{ url_for('assets.tactical') }}" class="whitespace-nowrap" title="Tactical view · sample preview">
+        <a href="{{ url_for('assets.tactical') }}" class="whitespace-nowrap" title="Tactical overview">
           {{ heroicon_outline("share") }}
           <span class="sr-only 2xl:not-sr-only">{{ _("Tactical") }}</span>
         </a>
