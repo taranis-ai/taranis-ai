@@ -151,8 +151,8 @@ class ImageContent(MethodView):
         if not image or not item or not item.story or not item.allowed_to_read(current_user):
             return {"error": "Image not found"}, 404
         return Response(
-            image.data,
-            mimetype=image.mime_type,
+            image.blob.data,
+            mimetype=image.blob.mime_type,
             headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline"},
         )
 

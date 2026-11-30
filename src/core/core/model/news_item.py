@@ -302,7 +302,7 @@ class NewsItem(BaseModel):
     def to_dict(self, *, include_images: bool = True) -> dict[str, Any]:
         data = super().to_dict()
         data.pop("fuzzy_hash", None)
-        if include_images and self.images:
+        if include_images:
             data["images"] = [image.to_image_metadata() for image in self.images]
         data["tags"] = [tag.to_dict() for tag in self.tags]
         data["attributes"] = [attribute.to_small_dict() for attribute in self.attributes]

@@ -1914,21 +1914,20 @@ def test_visual_image_duplicates_keep_the_original_and_remember_alternate_urls(c
         linked_item = Story.get(result["story_ids"][0]).news_items[0]
         (attachment,) = linked_item.images
         assert attachment.description == caption
-        assert attachment.inline_data == b""
         return linked_item, attachment
 
     sibling, similar = attach(source, thumbnail, "Other article")
     brighter = capture(picture.point(lambda value: min(255, value + 2)), "brighter.jpg", "JPEG", quality=98)
     assert ingest(brighter)["counts"]["unchanged"] == 1
     _, separate = attach(source, brighter, "Different exposure")
-    assert separate.fingerprint.blob_digest != image.fingerprint.blob_digest
+    assert separate.blob_digest != image.blob_digest
     other_source = create_osint_source(rank=1)
     _, foreign = attach(other_source, thumbnail, "Other publisher")
     exact_item, exact = attach(other_source, original, "Syndicated figure")
     assert len({image.id, similar.id, foreign.id, exact.id}) == 4
-    shared_digest = image.fingerprint.blob_digest
-    assert similar.fingerprint.blob_digest == exact.fingerprint.blob_digest == shared_digest
-    assert foreign.fingerprint.blob_digest != shared_digest
+    shared_digest = image.blob_digest
+    assert similar.blob_digest == exact.blob_digest == shared_digest
+    assert foreign.blob_digest != shared_digest
     for attachment, expected in ((similar, original), (exact, original), (foreign, thumbnail)):
         response = client.get(f"/api/worker/images/{attachment.id}", headers=api_header)
         assert b64encode(response.data).decode() == expected["data"]
@@ -1939,7 +1938,7 @@ def test_visual_image_duplicates_keep_the_original_and_remember_alternate_urls(c
     exact_item.delete_item()
     session.commit()
     assert session.get(NewsImageBlob, shared_digest) is None
-    assert b64encode(foreign.data).decode() == thumbnail["data"]
+    assert b64encode(foreign.blob.data).decode() == thumbnail["data"]
 
     logo = Image.new("RGBA", (733, 211))
     draw = ImageDraw.Draw(logo)

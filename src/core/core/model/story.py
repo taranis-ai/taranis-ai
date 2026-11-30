@@ -1589,7 +1589,7 @@ class Story(BaseModel):
         if not include_images:
             data["image_count"] = self.image_count or 0
         elif user:
-            data["image_count"] = sum(len(item.get("images", ())) for item in data["news_items"])
+            data["image_count"] = sum(len(item["images"]) for item in data["news_items"])
         data["tags"] = [tag.to_dict() for tag in self.tags]
         data["links"] = self.links
         if self.misp_auto_update:

@@ -96,7 +96,7 @@ def same_picture(first: bytes, second: bytes, colors: bytes, *, same_article: bo
         ):
             return _compare_pixels(left, right, colors, same_article)
     except (ValueError, OSError, EOFError, SyntaxError, IndexError, Image.DecompressionBombError):
-        # An older stored file may no longer be decodable. Keep the incoming file in that case.
+        # A decoding failure cannot establish a visual match.
         return False
 
 

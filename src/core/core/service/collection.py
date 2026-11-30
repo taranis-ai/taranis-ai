@@ -10,7 +10,6 @@ from models.assess import NewsItem as AssessNewsItem
 from models.news_image import MAX_IMAGE_COUNT, CapturedImage
 from PIL import Image
 from pydantic import ValidationError
-from sqlalchemy.orm import joinedload
 
 from core.log import logger
 from core.managers.db_manager import db
@@ -138,22 +137,10 @@ class CollectionService:
         if item is None or item.osint_source_id != source.id:
             return {}
         known = {}
-        for image in cls._stored_images(item):
-            if image.fingerprint:
-                known.update(dict.fromkeys(image.fingerprint.aliases, image.id))
+        for image in item.images:
+            known.update(dict.fromkeys(image.aliases, image.id))
             known[image.source_url] = image.id
         return known
-
-    @staticmethod
-    def _stored_images(item: NewsItem) -> list[NewsItemImage]:
-        return list(
-            db.session.scalars(
-                db.select(NewsItemImage)
-                .where(NewsItemImage.news_item_id == item.id)
-                .options(joinedload(NewsItemImage.fingerprint))
-                .order_by(NewsItemImage.captured, NewsItemImage.id)
-            )
-        )
 
     @staticmethod
     def _find_existing_item(payload: AssessNewsItem, collection_hash: str) -> NewsItem | None:
@@ -192,7 +179,7 @@ class CollectionService:
         descriptions = {}
         evict_count = 0
         if has_image_input:
-            existing = cls._stored_images(item)
+            existing = item.images
             new_images, descriptions = cls._distinct_images(images, existing)
             for image in existing:
                 if image.description is None and (alt := payload.known_image_descriptions.get(image.id)):

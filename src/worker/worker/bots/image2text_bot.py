@@ -147,12 +147,12 @@ class Image2TextBot(BaseBot):
         images = {
             image["id"]: image["mime_type"]
             for story in self.get_stories(parameters)
-            for item in story.get("news_items", [])
-            for image in item.get("images", [])
+            for item in story["news_items"]
+            for image in item["images"]
             if regenerate or not image.get("description")
         }
         pending = {image_id: mime for image_id, mime in images.items() if image_id not in descriptions}
-        if pending and parameters.get("CAPTIONING_API") == "llm_bot":
+        if pending and parameters["CAPTIONING_API"] == "llm_bot":
             if retry := describe_with_llm(parameters, images, self._read_image, descriptions):
                 return retry
         elif pending:

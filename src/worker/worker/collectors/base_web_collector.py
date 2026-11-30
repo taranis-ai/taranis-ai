@@ -303,7 +303,7 @@ class BaseWebCollector(BaseCollector):
             published=web_content["published_date"] or published_fallback,
             language=web_content["language"],
             review=web_content["review"],
-            image_candidates=web_content.get("image_candidates", {}),
+            image_candidates=web_content["image_candidates"],
         )
 
     def extract_web_content(self, web_url: str, xpath: str = "") -> dict[str, Any]:
@@ -327,7 +327,7 @@ class BaseWebCollector(BaseCollector):
             elif not xpath:
                 candidates = resolve_candidates(base_url, markup_images(web_content, article_only=True))
         if not web_content or (not content and not candidates):
-            return {"author": "", "title": "", "content": "", "published_date": None, "language": "", "review": ""}
+            return {"author": "", "title": "", "content": "", "published_date": None, "language": "", "review": "", "image_candidates": {}}
 
         author, title = self.extract_meta(web_content, web_url)
         return {

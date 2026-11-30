@@ -10156,6 +10156,11 @@ paths:
                       required: [source_url, data]
                       properties:
                         source_url: {type: string, format: uri}
+                        aliases:
+                          type: array
+                          maxItems: 8
+                          items: {type: string, format: uri}
+                          description: Alternate URLs for the same image observed during collection.
                         alt_text: {type: [string, "null"], description: Source alt text used as the initial image description.}
                         data: {type: string, contentEncoding: base64}
                   known_image_descriptions:

@@ -73,7 +73,7 @@ class StoredImage(MethodView):
     @api_key_required
     def get(self, image_id: str):
         if image := NewsItemImage.get(image_id):
-            return Response(image.data, mimetype=image.mime_type, headers={"Cache-Control": "no-store"})
+            return Response(image.blob.data, mimetype=image.blob.mime_type, headers={"Cache-Control": "no-store"})
         return {"error": "Image not found"}, 404
 
 

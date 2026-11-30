@@ -360,6 +360,7 @@ def test_image2text_processes_only_missing_captions_and_preserves_partial_succes
     state = {}
     checkpoints = []
     parameters = {
+        "CAPTIONING_API": "media_miner",
         "USERNAME": "test-user",
         "PASSWORD": "test-password",
         "_llm_batch_state": state,
@@ -392,6 +393,7 @@ def test_image2text_regenerates_captions_for_the_selected_story(requests_mock):
 
     bot = Image2TextBot()
     parameters = {
+        "CAPTIONING_API": "media_miner",
         "USERNAME": "test-user",
         "PASSWORD": "test-password",
         "ITEM_FILTER": "missing_image_description=true&limit=0",
@@ -419,7 +421,7 @@ def test_image2text_rejected_login_stops_before_upload(requests_mock):
     bot.pipeline_stories = [{"news_items": [{"images": [{"id": "pending", "mime_type": "image/png"}]}]}]
     requests_mock.post(f"{BASE_URL}/login", json={"authenticated": False})
     with pytest.raises(Image2TextAuthenticationError):
-        bot.execute({"USERNAME": "test-user", "PASSWORD": "test-password"})
+        bot.execute({"CAPTIONING_API": "media_miner", "USERNAME": "test-user", "PASSWORD": "test-password"})
 
 
 @pytest.mark.parametrize(("api_format", "batch"), [("chat_completions", False), ("responses", True)])
