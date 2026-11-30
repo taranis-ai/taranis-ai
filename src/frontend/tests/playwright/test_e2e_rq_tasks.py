@@ -500,7 +500,7 @@ def test_rq_cleanup_token_blacklist(
 
 
 @pytest.mark.e2e_ci
-@pytest.mark.skipif(external_core_api_url() or external_frontend_base_url(), reason="Collector stop requires an isolated instance")
+@pytest.mark.skipif(bool(external_core_api_url() or external_frontend_base_url()), reason="Collector stop requires an isolated instance")
 def test_emergency_collector_stop(logged_in_page, worker_process, rq_harness: RqE2EHarness, rss_server: str):
     page = logged_in_page
     dashboard = page.context.new_page()
