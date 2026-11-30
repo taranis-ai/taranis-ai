@@ -41,7 +41,9 @@ def _is_message_too_long(error: BaseException | None) -> bool:
     return False
 
 
-def http_request(method: str, url: str, *, external: bool = False, timeout: int = 60, **kwargs: Any) -> niquests.Response:
+def http_request(
+    method: str, url: str, *, external: bool = False, follow_redirects: bool = True, timeout: float = 60, **kwargs: Any
+) -> niquests.Response:
     """Fetch a buffered response; calls outside tasks own a temporary session.
 
     Credentials and proxies remain request-local. External requests keep cookies
@@ -57,7 +59,11 @@ def http_request(method: str, url: str, *, external: bool = False, timeout: int 
             session = sessions[pool]
             try:
                 return session.request(
-                    method, url, timeout=(min(10 if external else 5, timeout), timeout), allow_redirects=external, **kwargs
+                    method,
+                    url,
+                    timeout=(min(10 if external else 5, timeout), timeout),
+                    allow_redirects=external and follow_redirects,
+                    **kwargs,
                 )
             finally:
                 session.cookies.clear()
