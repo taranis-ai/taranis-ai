@@ -825,9 +825,9 @@ def test_article_capture_follows_selected_content_and_checks_redirects(rss_colle
     ImageDraw.Draw(picture).ellipse((50, 75, 310, 210), fill="navy")
     thumbnail = picture.resize((154, 87), Image.Resampling.LANCZOS, box=(0, 0, 500, 282))
     files = []
-    for image in (picture, thumbnail):
+    for image, quality in ((picture, 88), (thumbnail, 50)):
         buffer = BytesIO()
-        image.save(buffer, format="JPEG", quality=88)
+        image.save(buffer, format="JPEG", quality=quality)
         files.append(buffer.getvalue())
     bodies = iter(files)
 

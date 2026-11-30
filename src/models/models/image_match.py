@@ -2,7 +2,7 @@
 
 from io import BytesIO
 
-from PIL import Image, ImageChops, ImageOps, ImageStat
+from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
 
 from models.news_image import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
 
@@ -49,6 +49,16 @@ def possible_article_colors(first: bytes, second: bytes) -> bool:
     return all(abs(sum(first[c::3]) - sum(second[c::3])) <= 68 * 64 for c in range(3))
 
 
+def _thumbnail_pixels(image: Image.Image) -> Image.Image:
+    # CDN sharpening, JPEG ringing and subpixel sampling differ most at edges.
+    return image.convert("RGBA").convert("RGBa").filter(ImageFilter.GaussianBlur(1))
+
+
+def _close_thumbnail_pixels(first: Image.Image, second: Image.Image) -> bool:
+    stats = ImageStat.Stat(ImageChops.difference(first, second))
+    return max(high for _, high in stats.extrema) <= 48 and stats.extrema[3][1] <= 32 and sum(stats.mean) <= 9
+
+
 def _matches_thumbnail_crop(small: Image.Image, large: Image.Image) -> bool:
     # A publisher's cover thumbnail fills one axis and trims the other. Compare every
     # possible offset on a small preview, including off-centre editorial crops.
@@ -64,18 +74,16 @@ def _matches_thumbnail_crop(small: Image.Image, large: Image.Image) -> bool:
     small.thumbnail((192, 192), Image.Resampling.LANCZOS, reducing_gap=None)
     if min(small.size) < 16:
         return False
-    thumb = small.convert("RGBA").convert("RGBa")
+    thumb = _thumbnail_pixels(small)
     if max(ImageStat.Stat(thumb).stddev[:3]) < 12:
         return False
     w, h = thumb.size
     scale = max(w / large.width, h / large.height)
     size = (round(large.width * scale), round(large.height * scale))
-    field = large.resize(size, Image.Resampling.LANCZOS).convert("RGBA").convert("RGBa")
+    field = _thumbnail_pixels(large.resize(size, Image.Resampling.LANCZOS))
     for y in range(field.height - h + 1):
         for x in range(field.width - w + 1):
-            difference = ImageChops.difference(thumb, field.crop((x, y, x + w, y + h)))
-            stats = ImageStat.Stat(difference)
-            if max(high for _, high in stats.extrema) <= 48 and stats.extrema[3][1] <= 32 and sum(stats.mean) <= 9:
+            if _close_thumbnail_pixels(thumb, field.crop((x, y, x + w, y + h))):
                 return True
     return False
 
@@ -130,6 +138,8 @@ def _compare_pixels(left: Image.Image, right: Image.Image, colors: bytes, same_a
         if large.mode not in {"RGB", "RGBA"} or "transparency" in large.info:
             large = large.convert("RGBA")
         large = large.resize(small.size, Image.Resampling.LANCZOS, reducing_gap=None if same_article else 3)
+    if same_article and resized and allow_noise:
+        return _close_thumbnail_pixels(_thumbnail_pixels(small), _thumbnail_pixels(large))
     total_error = 0.0
     for y in range(0, small.height, 128):
         box = (0, y, small.width, min(y + 128, small.height))
@@ -140,8 +150,7 @@ def _compare_pixels(left: Image.Image, right: Image.Image, colors: bytes, same_a
         if not allow_noise:
             return False
         stats = ImageStat.Stat(difference)
-        alpha_tolerance = 32 if same_article and resized else 0
-        if stats.extrema[3][1] > alpha_tolerance or max(high for _, high in stats.extrema) > (48 if same_article else 24):
+        if stats.extrema[3][1] > 0 or max(high for _, high in stats.extrema) > (48 if same_article else 24):
             return False
         total_error += sum(stats.sum)
     return total_error <= (3 if same_article else 1) * 3 * small.width * small.height
