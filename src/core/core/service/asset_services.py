@@ -11,7 +11,7 @@ from sqlalchemy import and_, func, or_, select, tuple_
 
 from core.managers.db_manager import db
 from core.model.asset import Asset
-from core.model.asset_sbom import AssetSbomImport, DiscoveryAsset, DiscoveryObservation
+from core.model.asset_sbom import AssetSbomFinding, AssetSbomFindingComponent, AssetSbomImport, DiscoveryAsset, DiscoveryObservation
 from core.model.user import User
 from core.service.asset_discovery import contradicts_image
 from core.service.asset_sbom import SbomImportError, current_import
@@ -141,6 +141,34 @@ def tactical_overview(user: User, paging: AssetPagination) -> TacticalOverview:
     return TacticalOverview(items=items, total_count=total, page=page, limit=paging.limit)
 
 
+def provider_findings(import_id: str, provider_refs: dict[str, str]) -> list[dict]:
+    provider_ids = set(provider_refs.values())
+    query = (
+        select(AssetSbomFinding.cve_id, AssetSbomFinding.details)
+        .where(
+            AssetSbomFinding.import_id == import_id,
+            AssetSbomFinding.cve_id != "",
+            AssetSbomFinding.id.in_(
+                select(AssetSbomFindingComponent.finding_id).where(AssetSbomFindingComponent.component_id.in_(provider_ids))
+            ),
+        )
+        .order_by(AssetSbomFinding.cve_id)
+    )
+    findings = []
+    for cve, details in db.session.execute(query):
+        # A second source can report the same CVE against a different package.
+        unresolved = set(details.get("unresolved_references", []))
+        records, component_references = [], {}
+        for record in details["records"]:
+            affected = {a["ref"] for a in record.get("affects", []) if a["ref"] in provider_refs} - unresolved
+            if affected:
+                records.append(record)
+                component_references.update({ref: provider_refs[ref] for ref in affected})
+        if records:
+            findings.append({"cve": cve, "records": records, "component_references": component_references})
+    return findings
+
+
 def asset_services(asset_id: str, user: User):
     if Asset.get_for_api(asset_id, user.organization)[1] != 200:
         raise SbomImportError("Asset not found.", 404)
@@ -196,7 +224,7 @@ def asset_services(asset_id: str, user: User):
             for process in evidence["processes"]:
                 running.append({"name": process["name"], "executable": process.get("executable"), "observed_at": capture.observed_at})
             for service in current_services:
-                candidates, providers, findings = {}, {}, []
+                candidates, providers = {}, {}
                 for process in service["processes"]:
                     if not basis:
                         continue
@@ -208,12 +236,12 @@ def asset_services(asset_id: str, user: User):
                     else:
                         verified = [image_provider(process, evidence["image_id"] if image else None, by_purl)]
                     providers.update({c.id: c for c in verified if c})
-                references = {o["reference"] for c in providers.values() for o in c.inventory["occurrences"] if o["reference"]}
-                if snapshot and references:
-                    for finding in snapshot.findings:
-                        records = [r for r in finding.details["records"] if any(a["ref"] in references for a in r.get("affects", []))]
-                        if finding.cve_id and records:
-                            findings.append({"cve": finding.cve_id, "records": records})
+                provider_refs = {o["reference"]: c.id for c in providers.values() for o in c.inventory["occurrences"] if o["reference"]}
+                findings = (
+                    provider_findings(snapshot.id, provider_refs)
+                    if snapshot and snapshot.summary.get("vulnerabilities_supplied") and provider_refs
+                    else None
+                )
                 services.append(
                     {
                         **service,
@@ -222,7 +250,8 @@ def asset_services(asset_id: str, user: User):
                         "basis": basis,
                         "providers": {k: component_link(v) for k, v in providers.items()},
                         "candidates": {k: v for k, v in candidates.items() if k not in providers},
-                        "findings": findings,
+                        "findings": findings or [],
+                        "provider_cve_count": len(findings) if findings is not None else None,
                     }
                 )
     return {

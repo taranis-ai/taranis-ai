@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "macros/links.html" import external_link %}
 {% from "assets/navigation.html" import asset_navigation with context %}
 
 {% macro status_badge(status) %}
@@ -14,14 +15,6 @@
       <div class="text-xs uppercase text-base-content/60">{{ label }}</div>
       <div class="mt-1 font-semibold break-words {{ extra_class }}">{{ value }}</div>
     </div>
-  {% endif %}
-{% endmacro %}
-
-{% macro external_link(url, label='Open source result') %}
-  {% set external_url = url | string | trim %}
-  {% set normalized_url = external_url | lower %}
-  {% if normalized_url.startswith("http://") or normalized_url.startswith("https://") %}
-    <a href="{{ external_url }}" target="_blank" rel="noopener" class="link link-primary break-all">{{ label }}</a>
   {% endif %}
 {% endmacro %}
 

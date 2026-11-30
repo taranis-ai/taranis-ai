@@ -7317,7 +7317,13 @@ paths:
       security: [{UserAuth: []}]
       tags: [assets]
       operationId: asset_services.get
-      description: Read scoped endpoints, processes, source evidence and verified provider findings.
+      description: >-
+        Read scoped endpoints, processes and current provider findings. Each service's
+        provider_cve_count counts distinct reported CVEs on verified software. It is
+        null when the assessment, provider or provider component reference is unavailable.
+        A finding contains the CVE, its matching source records (including supplied
+        source URLs and analysis), and component_references mapping their exact provider
+        references to inventory component IDs.
       responses:
         '200': {description: Observations and current inventory association}
   /assets/sbom-imports:

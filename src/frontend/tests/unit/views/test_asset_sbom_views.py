@@ -73,3 +73,30 @@ def test_confirmation_preserves_matching_choices_after_error(
     retried = authenticated_client.post(route, query_string={"asset_id": target_id} if target_id else {}, data=form)
     assert retried.status_code == 303
     assert retried.location.endswith(f"/assess?asset_id={target_id or 'created-1'}")
+
+
+def test_service_finding_displays_the_source_assessment_and_affected_provider(authenticated_client, responses_mock):
+    endpoint = "/assets/host-1/services"
+    source_url = "https://scanner.example/findings/47"
+    record = {
+        "source": {"name": "Scanner", "url": source_url},
+        "analysis": {"state": "in_triage", "detail": "Awaiting review"},
+        "affects": [{"ref": "package-1"}],
+    }
+    service = {
+        "name": "Web",
+        "providers": {"component-1": {"name": "web-server", "version": "2", "page": 3}},
+        "candidates": {},
+        "provider_cve_count": 1,
+        "findings": [{"cve": "CVE-2026-12345", "records": [record], "component_references": {"package-1": "component-1"}}],
+    }
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}{endpoint}", json={"services": [service], "snapshot": {"assessed": True}})
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}/assets/host-1", json={"id": "host-1", "name": "Host"})
+    response = authenticated_client.get(endpoint)
+    assert response.status_code == 200
+    article = html.fromstring(response.text).xpath("//article")[0]
+    assert "1 distinct CVE linked" in article.text_content()
+    finding = article.xpath(".//details[summary='CVE-2026-12345']")[0]
+    assert finding.xpath(".//a[@href=$href]", href=source_url)
+    assert finding.xpath(".//a[contains(@href,'page=3#component-component-1')]")
+    assert "Source triage · in triage" in finding.text_content() and "Awaiting review" in finding.text_content()

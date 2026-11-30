@@ -1312,7 +1312,14 @@ def test_discovery_links_exact_scopes_and_only_verified_findings(client, auth_he
     document = json.loads(FIXTURE.read_bytes())
     document["components"][0]["purl"] = "pkg:deb/debian/openssl@3.0.2?arch=amd64&distro=debian-12"
     document["vulnerabilities"] = [
-        {"id": "CVE-2026-12345", "source": {"name": "scanner"}, "affects": [{"ref": "openssl-a"}]},
+        {
+            "id": "CVE-2026-12345",
+            "source": {"name": "scanner", "url": "https://scanner.example/findings/47"},
+            "analysis": {"state": "in_triage"},
+            "affects": [{"ref": "openssl-a"}],
+        },
+        {"id": "CVE-2026-12345", "source": {"name": "vendor"}, "analysis": {"state": "false_positive"}, "affects": [{"ref": "openssl-a"}]},
+        {"id": "CVE-2026-12345", "source": {"name": "other scanner"}, "affects": [{"ref": "ruby-openssl"}]},
         {"id": "CVE-2026-56789", "affects": [{"ref": "ruby-openssl"}]},
     ]
     raw = json.dumps(document).encode()
@@ -1360,7 +1367,10 @@ def test_discovery_links_exact_scopes_and_only_verified_findings(client, auth_he
     observed = data["services"][0]
     assert list(observed["providers"].values()) == [{"name": "openssl", "version": "3.0.2", "page": 1}]
     assert [f["cve"] for f in observed["findings"]] == ["CVE-2026-12345"]
-    assert observed["findings"][0]["records"][0]["source"]["name"] == "scanner"
+    assert observed["provider_cve_count"] == 1
+    finding = observed["findings"][0]
+    assert finding["component_references"] == {"openssl-a": next(iter(observed["providers"]))}
+    assert finding["records"] == document["vulnerabilities"][:2]
     other = {**sidecar, "asset_name": "web/docker/compose/site/app/1", "asset_type": "container"}
     second = discovery_files(client, auth_header, raw, json.dumps(other).encode())
     assert second["inventory_asset_id"] != asset_id
@@ -1385,6 +1395,7 @@ def test_discovery_links_exact_scopes_and_only_verified_findings(client, auth_he
     assert client.get(overview, headers=auth_header, query_string={"limit": 101}).status_code == 400
     container_service = client.get(f"/api/assets/{second['inventory_asset_id']}/services", headers=auth_header).json["services"][0]
     assert not container_service["providers"] and not container_service["findings"]
+    assert container_service["provider_cve_count"] is None
     unassessed = json.dumps({k: v for k, v in document.items() if k != "vulnerabilities"}).encode()
     replace = discovery_files(
         client, auth_header, unassessed, json.dumps({**sidecar, "source_sha256": sha256(unassessed).hexdigest()}).encode()
@@ -1394,6 +1405,7 @@ def test_discovery_links_exact_scopes_and_only_verified_findings(client, auth_he
         f"/api/assets/discovery-imports/{replace['id']}", headers=auth_header, json={"expected_sha256": replace["expected_sha256"]}
     )
     assert result.json["state"] == "applied"
+    assert client.get(f"/api/assets/{asset_id}/services", headers=auth_header).json["services"][0]["provider_cve_count"] is None
     foreign_org = Organization(name="Other discovery tenant")
     foreign_group = AssetGroup(name="Private", description="", organization=foreign_org)
     db.session.add(foreign_group)
