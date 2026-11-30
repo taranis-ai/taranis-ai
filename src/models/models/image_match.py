@@ -4,6 +4,19 @@ from io import BytesIO
 
 from PIL import Image, ImageChops, ImageOps, ImageStat
 
+from models.news_image import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
+
+
+def inspect_capture(data: bytes) -> tuple[str, bytes]:
+    if len(data) > MAX_IMAGE_BYTES:
+        raise ValueError("Image too large")
+    with Image.open(BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as image:
+        if image.width * image.height > MAX_IMAGE_PIXELS or getattr(image, "is_animated", False):
+            raise ValueError("Unsupported image dimensions or animation")
+        assert image.format is not None
+        image.load()
+        return Image.MIME[image.format], color_signature(image)
+
 
 def color_signature(image: Image.Image) -> bytes:
     # A 192-byte shortlist key. Only candidates with similar colors in the same places need their bytes opened.
@@ -29,6 +42,42 @@ def source_key(colors: bytes) -> int:
 
 def close_colors(first: bytes, second: bytes) -> bool:
     return all(abs(a - b) <= 8 for a, b in zip(first, second, strict=True))
+
+
+def possible_article_colors(first: bytes, second: bytes) -> bool:
+    # Removing a quarter of a picture can shift a channel mean by 64 levels, plus codec noise.
+    return all(abs(sum(first[c::3]) - sum(second[c::3])) <= 68 * 64 for c in range(3))
+
+
+def _matches_thumbnail_crop(small: Image.Image, large: Image.Image) -> bool:
+    # A publisher's cover thumbnail fills one axis and trims the other. Compare every
+    # possible offset on a small preview, including off-centre editorial crops.
+    if min(small.size) < 32 or small.width > large.width or small.height > large.height:
+        return False
+    spans = (small.width * large.height, small.height * large.width)
+    if min(spans) < 0.75 * max(spans):
+        return False
+    if small.mode not in {"RGB", "RGBA"} or "transparency" in small.info:
+        small = small.convert("RGBA")
+    if large.mode not in {"RGB", "RGBA"} or "transparency" in large.info:
+        large = large.convert("RGBA")
+    small.thumbnail((192, 192), Image.Resampling.LANCZOS, reducing_gap=None)
+    if min(small.size) < 16:
+        return False
+    thumb = small.convert("RGBA").convert("RGBa")
+    if max(ImageStat.Stat(thumb).stddev[:3]) < 12:
+        return False
+    w, h = thumb.size
+    scale = max(w / large.width, h / large.height)
+    size = (round(large.width * scale), round(large.height * scale))
+    field = large.resize(size, Image.Resampling.LANCZOS).convert("RGBA").convert("RGBa")
+    for y in range(field.height - h + 1):
+        for x in range(field.width - w + 1):
+            difference = ImageChops.difference(thumb, field.crop((x, y, x + w, y + h)))
+            stats = ImageStat.Stat(difference)
+            if max(high for _, high in stats.extrema) <= 48 and stats.extrema[3][1] <= 32 and sum(stats.mean) <= 9:
+                return True
+    return False
 
 
 def same_picture(first: bytes, second: bytes, colors: bytes, *, same_article: bool) -> bool:
@@ -65,7 +114,7 @@ def _compare_pixels(left: Image.Image, right: Image.Image, colors: bytes, same_a
         # A proportional thumbnail can round one dimension by half a pixel.
         aspect_slack = max(aspect_slack, 0.5 * max(large.size))
     if abs(small.width * large.height - large.width * small.height) > aspect_slack:
-        return False
+        return same_article and _matches_thumbnail_crop(small, large)
     resized = large.size != small.size
     lossy = left.format in {"JPEG", "WEBP"} or right.format in {"JPEG", "WEBP"}
     # Keep subtly different solid swatches distinct, even when one is a JPEG.

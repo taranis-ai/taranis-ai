@@ -1908,7 +1908,7 @@ dependencies = [
     { name = "sentry-sdk", extra = ["flask", "sqlalchemy"] },
     { name = "setuptools" },
     { name = "sqlalchemy" },
-    { name = "taranis-models" },
+    { name = "taranis-models", extra = ["images"] },
     { name = "yoyo-migrations" },
 ]
 
@@ -1965,7 +1965,7 @@ requires-dist = [
     { name = "setuptools" },
     { name = "setuptools-scm", marker = "extra == 'dev'" },
     { name = "sqlalchemy" },
-    { name = "taranis-models", editable = "../models" },
+    { name = "taranis-models", extras = ["images"], editable = "../models" },
     { name = "wheel", marker = "extra == 'dev'" },
     { name = "yoyo-migrations" },
 ]
@@ -1983,11 +1983,17 @@ dependencies = [
     { name = "python-dotenv" },
 ]
 
+[package.optional-dependencies]
+images = [
+    { name = "pillow" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "beautifulsoup4" },
     { name = "language-tags" },
     { name = "lxml" },
+    { name = "pillow", marker = "extra == 'images'" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pyrefly", marker = "extra == 'dev'", specifier = ">=1.1.1" },
@@ -1996,7 +2002,7 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "wheel", marker = "extra == 'dev'" },
 ]
-provides-extras = ["dev"]
+provides-extras = ["images", "dev"]
 
 [[package]]
 name = "text-unidecode"

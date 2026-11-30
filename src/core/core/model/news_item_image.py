@@ -3,7 +3,8 @@ import hashlib
 from datetime import datetime
 from io import BytesIO
 
-from models.news_image import MAX_IMAGE_BYTES, MAX_IMAGE_COUNT, MAX_IMAGE_PIXELS, CapturedImage
+from models.image_match import color_signature, inspect_capture, possible_article_colors, same_picture, source_key
+from models.news_image import MAX_IMAGE_COUNT, CapturedImage
 from PIL import Image
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -11,7 +12,6 @@ from sqlalchemy.orm import Mapped, deferred, relationship
 
 from core.managers.db_manager import db
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
-from core.model.image_match import close_colors, color_signature, same_picture, source_key
 from core.model.news_image_blob import NewsImageBlob, NewsItemImageFingerprint
 
 
@@ -32,18 +32,10 @@ class NewsItemImage(BaseModel):
     @classmethod
     def from_capture(cls, capture: CapturedImage):
         data = base64.b64decode(capture.data, validate=True)
-        if len(data) > MAX_IMAGE_BYTES:
-            raise ValueError("Image too large")
         digest = hashlib.sha256(data).hexdigest()
         blob = db.session.get(NewsImageBlob, digest)
         if blob is None:
-            with Image.open(BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as image:
-                if image.width * image.height > MAX_IMAGE_PIXELS or getattr(image, "is_animated", False):
-                    raise ValueError("Unsupported image dimensions or animation")
-                assert image.format is not None
-                mime = Image.MIME[image.format]
-                image.load()
-                colors = color_signature(image)
+            mime, colors = inspect_capture(data)
         else:
             mime, colors = blob.mime_type, blob.colors
         record = cls()
@@ -53,6 +45,7 @@ class NewsItemImage(BaseModel):
         record.digest = digest
         record.inline_data = data
         fingerprint = NewsItemImageFingerprint(colors)
+        fingerprint.aliases = list(dict.fromkeys(str(url) for url in capture.aliases if url != capture.source_url))
         if blob is not None:
             fingerprint.blob_digest = digest
         record.fingerprint = fingerprint
@@ -70,7 +63,7 @@ class NewsItemImage(BaseModel):
             except (ValueError, OSError, EOFError, SyntaxError, IndexError, Image.DecompressionBombError):
                 return False
         assert candidate.fingerprint is not None
-        if not close_colors(fingerprint.colors, candidate.fingerprint.colors):
+        if not possible_article_colors(fingerprint.colors, candidate.fingerprint.colors):
             return False
         return same_picture(candidate.inline_data, self.data, fingerprint.colors, same_article=True)
 
@@ -115,9 +108,8 @@ class NewsItemImage(BaseModel):
         fingerprint = self.fingerprint
         if fingerprint is None:
             fingerprint = self.fingerprint = NewsItemImageFingerprint(duplicate.fingerprint.colors)
-        url = duplicate.source_url
-        if url != self.source_url and url not in fingerprint.aliases:
-            fingerprint.aliases = [*fingerprint.aliases, url][-MAX_IMAGE_COUNT:]
+        urls = [*fingerprint.aliases, duplicate.source_url, *duplicate.fingerprint.aliases]
+        fingerprint.aliases = list(dict.fromkeys(url for url in urls if url != self.source_url))[-MAX_IMAGE_COUNT:]
 
     def to_image_metadata(self):
         return {"id": self.id, "mime_type": self.mime_type, "description": self.description}

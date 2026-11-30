@@ -1878,17 +1878,21 @@ def test_visual_image_duplicates_keep_the_original_and_remember_alternate_urls(c
     original = capture(picture, "full.png", "PNG")
     small = picture.resize((128, 128), Image.Resampling.LANCZOS)
     thumbnail = capture(small, "thumb.jpg", "JPEG", quality=90)
-    initial = ingest(original, thumbnail | {"alt_text": "Source figure"})
+    first_alias = "https://example.org/cdn/figure"
+    initial = ingest(original | {"aliases": [first_alias]}, thumbnail | {"alt_text": "Source figure"})
     item = Story.get(initial["story_ids"][0]).news_items[0]
     (image,) = item.images
     assert image.source_url == original["source_url"]
     assert image.description == "Source figure"
     reencoded = capture(picture, "full.webp", "WEBP", lossless=True)
-    result = ingest(reencoded | {"alt_text": "Another caption"})
+    # On a later collection only new URLs reach Core. A crop can bring its own worker-discovered alias.
+    crop = capture(picture.resize((160, 128), Image.Resampling.LANCZOS, box=(0, 30, 256, 235)), "crop.jpg", "JPEG", quality=90)
+    alias = "https://example.org/cdn/crop"
+    result = ingest(reencoded | {"alt_text": "Another caption"}, crop | {"aliases": [alias]})
     assert result["counts"]["unchanged"] == 1
     assert result["story_ids"] == []
     known = client.post("/api/worker/news-items/known-images", json=article, headers=api_header).json
-    assert known == dict.fromkeys([c["source_url"] for c in (original, thumbnail, reencoded)], image.id)
+    assert known == dict.fromkeys([first_alias, alias, *(c["source_url"] for c in (original, thumbnail, reencoded, crop))], image.id)
     assert image.description == "Source figure"
 
     # A one-pixel edit survives even though the two color signatures look alike.
@@ -1896,8 +1900,14 @@ def test_visual_image_duplicates_keep_the_original_and_remember_alternate_urls(c
     changed.putpixel((128, 128), (255, 255, 255))
     translucent = picture.convert("RGBA")
     translucent.putpixel((128, 128), (128, 128, 128, 0))
-    assert ingest(capture(changed, "edit.png", "PNG"), capture(translucent, "alpha.png", "PNG"))["counts"]["updated"] == 1
-    assert len(item.images) == 3
+    different_crop = picture.transpose(Image.Transpose.FLIP_LEFT_RIGHT).resize((160, 128))
+    assert (
+        ingest(capture(changed, "edit.png", "PNG"), capture(translucent, "alpha.png", "PNG"), capture(different_crop, "other.jpg", "JPEG"))[
+            "counts"
+        ]["updated"]
+        == 1
+    )
+    assert len(item.images) == 4
 
     def attach(target_source, image_input, caption):
         result = ingest(image_input | {"alt_text": caption}, target=build_news_item_payload(target_source.id))

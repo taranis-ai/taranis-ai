@@ -1923,11 +1923,17 @@ dependencies = [
     { name = "python-dotenv" },
 ]
 
+[package.optional-dependencies]
+images = [
+    { name = "pillow" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "beautifulsoup4" },
     { name = "language-tags" },
     { name = "lxml" },
+    { name = "pillow", marker = "extra == 'images'" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pyrefly", marker = "extra == 'dev'", specifier = ">=1.1.1" },
@@ -1936,7 +1942,7 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "wheel", marker = "extra == 'dev'" },
 ]
-provides-extras = ["dev"]
+provides-extras = ["images", "dev"]
 
 [[package]]
 name = "taranis-worker"
@@ -1969,7 +1975,7 @@ dependencies = [
     { name = "redis" },
     { name = "rq" },
     { name = "taranis-llm-bot" },
-    { name = "taranis-models" },
+    { name = "taranis-models", extra = ["images"] },
     { name = "taxii2-client" },
     { name = "trafilatura" },
     { name = "weasyprint" },
@@ -2032,7 +2038,7 @@ requires-dist = [
     { name = "setuptools", marker = "extra == 'dev'" },
     { name = "setuptools-scm", marker = "extra == 'dev'" },
     { name = "taranis-llm-bot", specifier = "==0.1.6" },
-    { name = "taranis-models", editable = "../models" },
+    { name = "taranis-models", extras = ["images"], editable = "../models" },
     { name = "taxii2-client" },
     { name = "trafilatura" },
     { name = "watchdog", marker = "extra == 'dev'" },

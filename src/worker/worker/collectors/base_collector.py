@@ -5,7 +5,9 @@ import re
 from typing import Any
 
 from models.assess import NewsItem
+from models.image_match import inspect_capture, possible_article_colors, same_picture
 from niquests.exceptions import RequestException
+from PIL import Image
 
 from worker.collectors.news_images import download_image
 from worker.core_api import CoreApi
@@ -100,23 +102,43 @@ class BaseCollector:
     async def _capture_images(self, candidates: dict[str, str | None], proxy_server: str | None, remaining: int) -> list[dict]:
         slots = asyncio.Semaphore(3)
 
-        async def capture(url: str, alt_text: str | None) -> dict | None:
+        async def download(url: str) -> bytes | None:
             async with slots:
                 try:
-                    blob = await download_image(url, proxy_server=proxy_server)
-                    return {"source_url": url, "alt_text": alt_text, "data": base64.b64encode(blob).decode("ascii")}
+                    return await download_image(url, proxy_server=proxy_server)
                 except (OSError, ValueError, RequestException):
                     return None
 
+        downloads = await asyncio.gather(*(download(url) for url in candidates))
+        distinct: list[tuple[bytes, bytes, dict]] = []
+        for (url, alt), data in zip(candidates.items(), downloads, strict=True):
+            if data is None:
+                self.skipped_images += 1
+                continue
+            try:
+                _, colors = inspect_capture(data)
+            except (ValueError, OSError, EOFError, SyntaxError, IndexError, Image.DecompressionBombError):
+                self.skipped_images += 1
+                continue
+            for stored, stored_colors, image in distinct:
+                if data == stored or (
+                    possible_article_colors(colors, stored_colors) and same_picture(data, stored, stored_colors, same_article=True)
+                ):
+                    image["aliases"].append(url)
+                    image["alt_text"] = image["alt_text"] or alt
+                    break
+            else:
+                distinct.append((data, colors, {"source_url": url, "alt_text": alt, "aliases": []}))
+
         captures = []
-        for image in await asyncio.gather(*(capture(url, alt) for url, alt in candidates.items())):
-            if image is not None:
-                size = len(image["data"]) + len(json.dumps(image["source_url"])) + len(json.dumps(image["alt_text"])) + 64
-                if size <= remaining:
-                    remaining -= size
-                    captures.append(image)
-                    continue
-            self.skipped_images += 1
+        for data, _, image in distinct:
+            size = 4 * ((len(data) + 2) // 3) + len(json.dumps(image)) + 64
+            if size > remaining:
+                self.skipped_images += 1
+                continue
+            remaining -= size
+            image["data"] = base64.b64encode(data).decode("ascii")
+            captures.append(image)
         return captures
 
     def publish_with_images(self, items: list[NewsItem], source: dict) -> dict:

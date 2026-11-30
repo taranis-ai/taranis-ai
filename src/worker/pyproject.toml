@@ -20,7 +20,7 @@ dependencies = [
     "click",
     "python-dotenv",
     "pydantic-settings",
-    "taranis-models",
+    "taranis-models[images]",
     "opentelemetry-exporter-otlp-proto-http",
     # Collector
     "beautifulsoup4",

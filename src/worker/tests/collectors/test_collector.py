@@ -785,9 +785,11 @@ def test_parse_parameters_error_cases(parameters, missing_field, expected_messag
 def test_article_capture_follows_selected_content_and_checks_redirects(rss_collector, monkeypatch, requests_mock):
     import base64
     import socket
+    from io import BytesIO
     from unittest.mock import AsyncMock, MagicMock
 
     import feedparser
+    from PIL import Image, ImageDraw
 
     from worker.collectors.news_images import download_image
 
@@ -819,8 +821,18 @@ def test_article_capture_follows_selected_content_and_checks_redirects(rss_colle
         lambda host, port, *args: original_resolve("1.1.1.1" if host == "feed.example" else "127.0.0.1", port, *args),
     )
 
+    picture = Image.linear_gradient("L").resize((500, 334)).convert("RGB")
+    ImageDraw.Draw(picture).ellipse((50, 75, 310, 210), fill="navy")
+    thumbnail = picture.resize((154, 87), Image.Resampling.LANCZOS, box=(0, 0, 500, 282))
+    files = []
+    for image in (picture, thumbnail):
+        buffer = BytesIO()
+        image.save(buffer, format="JPEG", quality=88)
+        files.append(buffer.getvalue())
+    bodies = iter(files)
+
     async def chunks(_size):
-        yield b"stored bytes"
+        yield next(bodies)
 
     response = MagicMock(spec=requests.AsyncResponse)
     response.status_code = 200
@@ -829,9 +841,13 @@ def test_article_capture_follows_selected_content_and_checks_redirects(rss_colle
     response.iter_content.side_effect = chunks
     send = AsyncMock(return_value=response)
     monkeypatch.setattr(requests.adapters.AsyncHTTPAdapter, "send", send)
-    captured = asyncio.run(rss_collector._capture_images(item.image_candidates, None, 1024))
-    assert [(image["source_url"], image["alt_text"]) for image in captured] == list(item.image_candidates.items())
-    assert base64.b64decode(captured[0]["data"]) == b"stored bytes"
+    lookup = f"{Config.TARANIS_CORE_URL}/worker/news-items/known-images"
+    requests_mock.post(lookup, json={})
+    published = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"story_ids": ["story"]})
+    assert rss_collector.publish([item], source) == "Collected 1 stories"
+    (captured,) = published.last_request.json()[0]["captured_images"]
+    assert (captured["source_url"], captured["aliases"], captured["alt_text"]) == (cover_url, [chart_url], "Cover & key")
+    assert base64.b64decode(captured["data"]) == files[0]
     response.is_redirect = True
     response.headers = {"Location": "http://localhost/private"}
     with pytest.raises(ValueError, match="not public"):
@@ -850,8 +866,7 @@ def test_article_capture_follows_selected_content_and_checks_redirects(rss_colle
     assert rss_collector.skipped_images == 1
     response.__aexit__.assert_awaited_once()
 
-    stored = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items/known-images", json={cover_url: "stored-id"})
-    published = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"story_ids": ["story"]})
+    stored = requests_mock.post(lookup, json={cover_url: "stored-id"})
     rss_collector.skipped_images = 0
     send.reset_mock()
     assert rss_collector.publish([item], source) == "Collected 1 stories. Skipped 1 images"

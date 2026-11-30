@@ -20,6 +20,7 @@ ImageAltText = Annotated[str | None, AfterValidator(normalize_alt_text)]
 
 class CapturedImage(BaseModel):
     source_url: HttpUrl
+    aliases: list[HttpUrl] = Field(default_factory=list, max_length=MAX_IMAGE_COUNT)
     alt_text: ImageAltText = None
     data: str = Field(min_length=4, max_length=4 * ((MAX_IMAGE_BYTES + 2) // 3), repr=False)
 

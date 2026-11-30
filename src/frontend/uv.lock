@@ -1519,6 +1519,7 @@ requires-dist = [
     { name = "beautifulsoup4" },
     { name = "language-tags" },
     { name = "lxml" },
+    { name = "pillow", marker = "extra == 'images'" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pyrefly", marker = "extra == 'dev'", specifier = ">=1.1.1" },
@@ -1527,7 +1528,7 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "wheel", marker = "extra == 'dev'" },
 ]
-provides-extras = ["dev"]
+provides-extras = ["images", "dev"]
 
 [[package]]
 name = "text-unidecode"

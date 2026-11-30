@@ -1,11 +1,11 @@
 """Shared collector image bytes. The private attachment remains the authorization boundary."""
 
+from models.image_match import close_colors, same_picture
 from models.news_image import MAX_IMAGE_COUNT
 from sqlalchemy import DDL, event
 from sqlalchemy.orm import Mapped, deferred
 
 from core.managers.db_manager import db
-from core.model.image_match import close_colors, same_picture
 
 
 class NewsImageBlob(db.Model):

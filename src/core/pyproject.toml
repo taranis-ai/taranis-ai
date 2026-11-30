@@ -32,7 +32,7 @@ dependencies = [
     "niquests",
     "authlib",
     "setuptools",
-    "taranis-models",
+    "taranis-models[images]",
     "opentelemetry-exporter-otlp-proto-http",
     "opentelemetry-instrumentation-flask",
     "sentry-sdk[flask]",
