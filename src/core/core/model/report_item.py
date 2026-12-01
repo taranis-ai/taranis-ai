@@ -232,15 +232,15 @@ class ReportItem(BaseModel):
         data["revision_count"] = self.get_revision_count()
         return data
 
-    def to_supported_products_dict(self):
-        """Serialize the fields the product editor's Report Items table needs, including linked story IDs."""
+    def to_supported_products_dict(self, visible_story_ids: set[str] | None = None):
+        """Serialize the fields the product editor's Report Items table needs, including the linked story IDs in `visible_story_ids` (all without it)."""
         return {
             "id": self.id,
             "title": self.title,
             "type": self.report_item_type.title if self.report_item_type else "",
             "report_item_type_id": self.report_item_type_id,
             "created": self.serialize_datetime(self.created),
-            "stories": [story.id for story in self.stories],
+            "stories": [story.id for story in self.stories if story and (visible_story_ids is None or story.id in visible_story_ids)],
         }
 
     def to_product_dict(self):
