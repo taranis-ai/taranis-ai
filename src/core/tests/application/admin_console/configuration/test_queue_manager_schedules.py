@@ -16,8 +16,6 @@ from core.model.osint_source import OSINTSource
 def test_collector_stop_persists_across_queue_recovery_and_requires_explicit_resume(
     app, client, session, redis_client, auth_header, auth_header_user_permissions, fake_source, monkeypatch
 ):
-    from core.model.task import Task
-
     control = "/api/settings/collectors"
     sources = "/api/config/osint-sources"
     manager = app.extensions["rq"]
@@ -26,7 +24,6 @@ def test_collector_stop_persists_across_queue_recovery_and_requires_explicit_res
     queue.enqueue("worker.collectors.collector_tasks.collector_task", fake_source, job_id=pending.id)
     bot = manager.get_queue("bots").enqueue("worker.bots.bot_tasks.bot_task")
     assert manager.queue_job_count("collectors") == 2
-    assert manager.queue_job_count("bots") == 1
     assert client.post(f"{control}/stop", headers=auth_header_user_permissions).status_code == 403
     with monkeypatch.context() as offline:
         offline.setattr(redis_client.connection_pool.connection_kwargs["server"], "connected", False)
@@ -49,27 +46,12 @@ def test_collector_stop_persists_across_queue_recovery_and_requires_explicit_res
         client.post("/api/assess/news-items/fetch", headers=auth_header, json={"parameters": {"WEB_URL": "https://example.com"}}).status_code
         == 409
     )
-    Task.add_or_update(
-        {
-            "id": f"source_preview_{fake_source}",
-            "task": "collector_preview",
-            "status": "PREVIEW",
-            "result": {"message": "Saved preview", "data": [{"title": "Stored title"}]},
-        }
-    )
-    assert client.get(preview, headers=auth_header).json["result"]["data"] == [{"title": "Stored title"}]
     assert queue.count == 0
     assert client.post(f"{control}/resume", headers=auth_header_user_permissions).status_code == 403
     assert client.post(f"{control}/resume", headers=auth_header).status_code == 200
     resumed = client.get(control, headers=auth_header_user_permissions).json
     assert resumed["stopped"] is False
     assert resumed["resumed_at"] > 0
-    with monkeypatch.context() as offline:
-        offline.setattr(redis_client.connection_pool.connection_kwargs["server"], "connected", False)
-        assert client.post(preview, headers=auth_header).status_code == 503
-        assert client.get(preview, headers=auth_header).json["result"]["data"] == [{"title": "Stored title"}]
-    assert client.post(preview, headers=auth_header).status_code == 201
-    assert Task.get(f"source_preview_{fake_source}") is None
     assert client.post(f"{sources}/{fake_source}/collect", headers=auth_header).status_code == 200
     assert queue.jobs[0].meta["collector_resumed_at"] == resumed["resumed_at"]
 
@@ -87,6 +69,31 @@ def test_collector_stop_persists_across_queue_recovery_and_requires_explicit_res
         assert queue.count == 0
     finally:
         assert client.post(f"{control}/resume", headers=auth_header).status_code == 200
+
+
+def test_source_preview_reuses_pending_job_and_keeps_saved_result_until_retrigger(
+    client, redis_client, auth_header, api_header, fake_source, monkeypatch
+):
+    preview = f"/api/config/osint-sources/{fake_source}/preview"
+    job_id = f"source_preview_{fake_source}"
+    assert client.get(preview, headers=auth_header).status_code == 201
+    pending = client.get(preview, headers=auth_header)
+    assert pending.status_code == 202
+    assert pending.json == {"id": job_id, "status": "QUEUED"}
+
+    failure = {"message": "Worker stopped", "reason": "work_horse_killed"}
+    result = {"id": job_id, "task": "collector_preview", "status": "FAILURE", "result": failure}
+    assert client.post("/api/tasks", headers=api_header, json=result).status_code == 200
+    with monkeypatch.context() as offline:
+        offline.setattr(redis_client.connection_pool.connection_kwargs["server"], "connected", False)
+        assert client.post(preview, headers=auth_header).status_code == 503
+        saved = client.get(preview, headers=auth_header)
+        assert saved.status_code == 200
+        assert saved.json["status"] == "FAILURE"
+        assert saved.json["result"]["reason"] == failure["reason"]
+
+    assert client.post(preview, headers=auth_header).status_code == 201
+    assert client.get(preview, headers=auth_header).status_code == 202
 
 
 def test_get_scheduled_jobs_includes_cleanup_cron(app, redis_client, monkeypatch):

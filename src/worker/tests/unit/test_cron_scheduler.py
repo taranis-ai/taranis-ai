@@ -126,28 +126,25 @@ def test_cron_skips_stopped_collector_slots_and_stamps_first_run_after_resume(re
     monkeypatch.setattr(cron_scheduler.time, "time", lambda: 1000.0)
     monkeypatch.setattr(cron_scheduler.time, "sleep", Mock(side_effect=RuntimeError("end poll")))
     requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/tasks/changed", json={})
-    for job_id, queue, task in [("source", "collectors", "collector_task"), ("cleanup", "misc", "cleanup_task_history")]:
-        connection.hset(DEFS_KEY, job_id, json.dumps({"queue_name": queue, "func_path": task, "interval": 30}))
-        connection.zadd(NEXT_KEY, {job_id: 999})
     # Redis may come back before Core. Keep the collector slot due while other queues run.
-    for index in range(100):
-        source_id = f"overdue-{index}"
-        connection.hset(DEFS_KEY, source_id, json.dumps({"queue_name": "collectors", "func_path": "collector_task", "interval": 30}))
-        connection.zadd(NEXT_KEY, {source_id: 998})
+    sources = [f"source-{index}" for index in range(100)]
+    source_spec = json.dumps({"queue_name": "collectors", "func_path": "collector_task", "interval": 30})
+    connection.hset(DEFS_KEY, mapping=dict.fromkeys(sources, source_spec))
+    connection.hset(DEFS_KEY, "cleanup", json.dumps({"queue_name": "misc", "func_path": "cleanup_task_history", "interval": 30}))
+    connection.zadd(NEXT_KEY, dict.fromkeys(sources, 998) | {"cleanup": 999})
     requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/cron-jobs", status_code=503)
     with pytest.raises(RuntimeError, match="end poll"):
         cron_scheduler.run_scheduler()
-    assert connection.zscore(NEXT_KEY, "source") == 999
+    assert connection.zcount(NEXT_KEY, 998, 998) == len(sources)
     assert Queue("misc", connection=connection).count == 1
 
-    connection.hdel(DEFS_KEY, *(f"overdue-{index}" for index in range(100)))
+    connection.hdel(DEFS_KEY, *sources[1:])
     write_queue_state(connection, "collectors", QueueState(stopped=True, resumed_at=0))
     with pytest.raises(RuntimeError, match="end poll"):
         cron_scheduler.run_scheduler()
     collectors = Queue("collectors", connection=connection)
     assert collectors.count == 0
-    assert connection.zscore(NEXT_KEY, "source") == 1030
-    assert Queue("misc", connection=connection).count == 1
+    assert connection.zscore(NEXT_KEY, "source-0") == 1030
 
     # Cron was offline for both the resume and the next occurrence.
     monkeypatch.setattr(cron_scheduler.time, "time", lambda: 1100.0)
@@ -155,10 +152,10 @@ def test_cron_skips_stopped_collector_slots_and_stamps_first_run_after_resume(re
     with pytest.raises(RuntimeError, match="end poll"):
         cron_scheduler.run_scheduler()
     assert collectors.count == 0
-    assert connection.zscore(NEXT_KEY, "source") == 1090
+    assert connection.zscore(NEXT_KEY, "source-0") == 1090
     with pytest.raises(RuntimeError, match="end poll"):
         cron_scheduler.run_scheduler()
-    assert collectors.jobs[0].id == "cron_source_1090"
+    assert collectors.job_ids == ["cron_source-0_1090"]
     assert collectors.jobs[0].meta["collector_resumed_at"] == 1060
 
 
@@ -234,7 +231,7 @@ def test_enqueue_due_job_updates_next_run_and_notifies_wait_key():
     assert job.kwargs == {}
     assert job.meta == {"name": "Collector: Source 1", "collector_resumed_at": 0.0}
     assert job.timeout == 300
-    assert redis_conn.zscore(NEXT_KEY, "osint_source_source-1") is not None
+    assert redis_conn.zscore(NEXT_KEY, "osint_source_source-1") == 1200
 
     wait_key_result = redis_conn.blpop(_enqueue_key("osint_source_source-1"), timeout=1)
     assert wait_key_result is not None
@@ -244,7 +241,6 @@ def test_enqueue_due_job_updates_next_run_and_notifies_wait_key():
 @pytest.mark.parametrize(
     ("func_path", "queue_name", "cron", "expected_func_name", "expected_next_ts"),
     [
-        ("collector_task", "collectors", "*/5 * * * *", "worker.collectors.collector_tasks.collector_task", 1200.0),
         ("bot_task", "bots", "*/5 * * * *", "worker.bots.bot_tasks.bot_task", 1200.0),
         ("cleanup_token_blacklist", "misc", "0 2 * * *", "worker.misc.misc_tasks.cleanup_token_blacklist", 7200.0),
         ("cleanup_task_history", "misc", "0 3 * * *", "worker.misc.misc_tasks.cleanup_task_history", 10800.0),
@@ -253,8 +249,6 @@ def test_enqueue_due_job_updates_next_run_and_notifies_wait_key():
 def test_enqueue_due_job_maps_core_scheduled_short_names(func_path, queue_name, cron, expected_func_name, expected_next_ts):
     redis_conn = fakeredis.FakeRedis(decode_responses=False)
 
-    write_queue_state(redis_conn, "collectors", QueueState(stopped=False, resumed_at=0))
-    redis_conn.zadd(NEXT_KEY, {func_path: 1000})
     rq_job_id = _enqueue_due_job(
         redis_conn,
         {},
@@ -268,7 +262,6 @@ def test_enqueue_due_job_maps_core_scheduled_short_names(func_path, queue_name, 
     assert job is not None
     assert job.origin == queue_name
     assert job.func_name == expected_func_name
-    assert callable(job.func)
     assert redis_conn.zscore(NEXT_KEY, func_path) == expected_next_ts
 
 

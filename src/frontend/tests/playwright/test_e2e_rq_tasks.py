@@ -4,13 +4,12 @@ import subprocess
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Any, cast
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 import redis
-from croniter import croniter
 from flask import url_for
 from playwright.sync_api import expect
 from rq import Queue
@@ -146,25 +145,6 @@ def _assert_cron_registration(
     return parsed, next_run
 
 
-def _previous_scheduled_timestamp(cron_spec: dict[str, Any], current_next_run: float) -> float:
-    if cron_expression := cron_spec.get("cron"):
-        current_next_run_dt = datetime.fromtimestamp(current_next_run, tz=UTC)
-        return croniter(str(cron_expression), current_next_run_dt).get_prev(datetime).timestamp()
-
-    if interval := cron_spec.get("interval"):
-        return current_next_run - float(interval)
-
-    return current_next_run - 1
-
-
-def _force_cron_job_due(redis_backend: RedisBackend, job_id: str) -> float:
-    redis_conn = _redis_conn(redis_backend)
-    cron_spec, current_next_run = _assert_cron_registration(redis_backend, job_id)
-    due_timestamp = _previous_scheduled_timestamp(cron_spec, current_next_run)
-    redis_conn.zadd(CRON_NEXT_KEY, {job_id: due_timestamp})
-    return due_timestamp
-
-
 def _wait_for_cron_enqueue_event(
     redis_backend: RedisBackend,
     cron_job_id: str,
@@ -257,7 +237,9 @@ class RqE2EHarness:
         return _assert_cron_registration(self.redis_backend, job_id, expected_cron=expected_cron)
 
     def force_cron_job_due(self, job_id: str) -> float:
-        return _force_cron_job_due(self.redis_backend, job_id)
+        due = time.time()
+        _redis_conn(self.redis_backend).zadd(CRON_NEXT_KEY, {job_id: due})
+        return due
 
     def wait_for_cron_task_result(
         self,
@@ -635,9 +617,7 @@ def test_rq_scheduled_collector_cron(
         time.sleep(0.1)
     rq_harness.assert_cron_registration(cron_job_id, expected_cron=cron_expression)
     assert redis_conn.hexists("rq:cron:def", "cleanup_task_history")
-    # Use a current slot. Earlier slots can predate an explicit collector resume.
-    forced_due_timestamp = time.time()
-    redis_conn.zadd(CRON_NEXT_KEY, {cron_job_id: forced_due_timestamp})
+    forced_due_timestamp = rq_harness.force_cron_job_due(cron_job_id)
 
     _, payload = rq_harness.wait_for_cron_task_result(cron_job_id)
     status = payload.get("status")
