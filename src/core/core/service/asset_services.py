@@ -14,6 +14,7 @@ from core.model.asset import Asset
 from core.model.asset_sbom import AssetSbomFinding, AssetSbomFindingComponent, AssetSbomImport, DiscoveryAsset, DiscoveryObservation
 from core.model.user import User
 from core.service.asset_discovery import contradicts_image
+from core.service.asset_findings import finding_revisions
 from core.service.asset_sbom import SbomImportError, current_import
 from core.service.asset_sbom_evidence import supplement_hashes
 
@@ -166,7 +167,8 @@ def provider_findings(import_id: str, provider_refs: dict[str, str]) -> list[dic
                 records.append(record)
                 component_references.update({ref: provider_refs[ref] for ref in affected})
         if records:
-            findings.append({"cve": cve, "records": records, "component_references": component_references})
+            current, previous = finding_revisions(records)
+            findings.append({"cve": cve, "records": current, "previous_records": previous, "component_references": component_references})
     return findings
 
 

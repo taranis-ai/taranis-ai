@@ -80,6 +80,7 @@ class CTIAssetFinding(TaranisBaseModel):
     matching_enabled: bool
     imported_at: str
     records: list[dict[str, Any]]
+    previous_records: list[dict[str, Any]] = Field(default_factory=list)
     components: list[CTIInstalledComponent]
     component_references: dict[str, str] = Field(default_factory=dict)
     unresolved_references: list[str] = Field(default_factory=list)

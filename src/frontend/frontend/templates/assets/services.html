@@ -67,6 +67,7 @@
                 {% if analysis %}<details><summary>Source analysis</summary><pre class="whitespace-pre-wrap">{{ analysis | tojson(indent=2) }}</pre></details>{% endif %}
               </div>
             {% endfor %}
+            {% include "assets/finding_history.html" %}
           </details>
         {% endfor %}
       </article>

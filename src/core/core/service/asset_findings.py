@@ -1,5 +1,7 @@
 """Read current imported findings and their associations with existing CVE tags."""
 
+import json
+from datetime import datetime
 from math import isfinite
 
 from models.cti import IOC_VALUE_PUNCTUATION
@@ -33,7 +35,39 @@ def cve_tag_query(asset_ids: list[str]):
     )
 
 
+def finding_revisions(records: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Split one finding's assessments by source time. Ties and undated records remain current."""
+    if len(records) < 2:
+        return records, []
+    revisions = []
+    latest = {}
+    for record in records:
+        source = record.get("source") or {}
+        reference = record.get("bom-ref") or source.get("url")
+        stamp = (record.get("analysis") or {}).get("lastUpdated") or record.get("updated")
+        key = None
+        when = None
+        if (source.get("name") or source.get("url")) and isinstance(reference, str) and reference and isinstance(stamp, str):
+            try:
+                when = datetime.fromisoformat(stamp)
+            except ValueError:
+                pass
+            if when and when.tzinfo:
+                affects = tuple(sorted(json.dumps(item, sort_keys=True) for item in record.get("affects", [])))
+                key = (source.get("name"), source.get("url"), reference, affects)
+                latest[key] = max(when, latest.get(key, when))
+        revisions.append((record, key, when))
+    current, previous = [], []
+    for record, key, when in revisions:
+        if key is not None and when != latest[key]:
+            previous.append(record)
+        else:
+            current.append(record)
+    return current, previous
+
+
 def finding_response(finding: AssetSbomFinding, record: AssetSbomImport, asset_name: str) -> dict:
+    current, previous = finding_revisions(finding.details["records"])
     return {
         "id": finding.id,
         "asset_id": record.asset_id,
@@ -41,7 +75,8 @@ def finding_response(finding: AssetSbomFinding, record: AssetSbomImport, asset_n
         "identifier": finding.identifier,
         "matching_enabled": finding.matching_enabled,
         "imported_at": record.serialize_datetime(record.confirmed or record.created),
-        "records": finding.details["records"],
+        "records": current,
+        "previous_records": previous,
         "unresolved_references": finding.details.get("unresolved_references", []),
         "component_references": {o["reference"]: c.id for c in finding.components for o in c.inventory["occurrences"]},
         "components": [
@@ -73,7 +108,8 @@ def finding_cvss_ratings(finding: AssetSbomFinding) -> list[dict]:
     """Keep each rating tied to the components named by its source record."""
     references = {o["reference"]: c.id for c in finding.components for o in c.inventory["occurrences"]}
     ratings = []
-    for record in finding.details["records"]:
+    current, _ = finding_revisions(finding.details["records"])
+    for record in current:
         component_ids = sorted({references[a["ref"]] for a in record.get("affects", []) if a["ref"] in references})
         if not component_ids:
             continue

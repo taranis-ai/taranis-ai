@@ -1315,7 +1315,7 @@ def test_discovery_links_exact_scopes_and_only_verified_findings(client, auth_he
         {
             "id": "CVE-2026-12345",
             "source": {"name": "scanner", "url": "https://scanner.example/findings/47"},
-            "analysis": {"state": "in_triage"},
+            "analysis": {"state": "in_triage", "lastUpdated": "2026-11-13T10:00:00Z"},
             "affects": [{"ref": "openssl-a"}],
         },
         {"id": "CVE-2026-12345", "source": {"name": "vendor"}, "analysis": {"state": "false_positive"}, "affects": [{"ref": "openssl-a"}]},
@@ -1451,6 +1451,15 @@ def test_discovery_links_exact_scopes_and_only_verified_findings(client, auth_he
     [updated] = services["services"]
     assert updated["basis"] == "supplement to exact snapshot" and updated["provider_cve_count"] == 1
     assert updated["findings"][0]["records"] == document["vulnerabilities"][:2]
+
+    original, vendor = document["vulnerabilities"][:2]
+    revision = {**original, "analysis": {"state": "not_affected", "lastUpdated": "2026-11-15T10:00:00+01:00"}}
+    discovery_files(client, auth_header, json.dumps({**supplement, "vulnerabilities": [revision]}).encode())
+    discovery_files(client, auth_header, json.dumps(supplement, indent=2).encode())
+    [service] = client.get(f"/api/assets/{asset_id}/services", headers=auth_header).json["services"]
+    [finding] = service["findings"]
+    assert service["provider_cve_count"] == 1
+    assert finding["records"] == [vendor, revision] and finding["previous_records"] == [original]
 
     foreign_org = Organization(name="Other discovery tenant")
     foreign_group = AssetGroup(name="Private", description="", organization=foreign_org)

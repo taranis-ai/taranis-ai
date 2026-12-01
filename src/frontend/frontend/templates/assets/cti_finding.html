@@ -1,6 +1,6 @@
 <section class="border border-base-300 rounded p-3 space-y-2" data-test-id="cti-imported-finding">
   <p>Imported finding · <a class="link" href="{{ url_for('assets.asset_sbom', asset_id=finding.asset_id, assess_url=get_assess_return_url()) }}">{{ finding.asset_name }}</a> · {{ finding.components | length }} installed component{{ 's' if finding.components | length != 1 }}</p>
-  <p class="text-sm">Source-reported assessment from {{ finding.imported_at }}; this does not confirm exposure.</p>
+  <p class="text-sm">Inventory imported {{ finding.imported_at }}</p>
   {% if ioc.ioc_type == "cve" %}
     <p>CVE matching: <span class="badge {{ 'badge-success' if finding.matching_enabled else 'badge-outline' }}">{{ 'Enabled' if finding.matching_enabled else 'Disabled' }}</span></p>
     {% if "ASSETS_CREATE" in current_user.permissions %}
@@ -43,5 +43,6 @@
         {% if record.get("analysis") %}<pre class="text-xs whitespace-pre-wrap">{{ record.analysis | tojson(indent=2) }}</pre>{% endif %}
       </div>
     {% endfor %}
+    {% include "assets/finding_history.html" %}
   </details>
 </section>

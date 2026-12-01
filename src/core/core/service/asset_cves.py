@@ -13,7 +13,7 @@ from core.managers.db_manager import db
 from core.model.asset import Asset, AssetGroup, AssetObservable, AssetTag
 from core.model.asset_sbom import AssetSbomFinding, AssetSbomImport
 from core.model.user import User
-from core.service.asset_findings import valid_cvss_rating
+from core.service.asset_findings import finding_revisions, valid_cvss_rating
 
 
 def cve_severity(score: float | None, reported: set[str]) -> CveSeverity:
@@ -47,7 +47,8 @@ def asset_cves(asset_ids: list[str]):
         assert asset_id is not None  # The asset-ID filter excludes unconfirmed previews.
         score, reported, sources = None, set(), set()
         for _, _, details in findings:
-            for record in details["records"]:
+            current, _ = finding_revisions(details["records"])
+            for record in current:
                 if name := (record.get("source") or {}).get("name"):
                     sources.add(name)
                 for rating in record.get("ratings", []):

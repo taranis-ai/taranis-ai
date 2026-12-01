@@ -11825,6 +11825,12 @@ components:
             type: object
           title: Records
           type: array
+        previous_records:
+          items:
+            additionalProperties: true
+            type: object
+          title: Previous Records
+          type: array
         components:
           items:
             $ref: '#/components/schemas/CTIInstalledComponent'
