@@ -1,3 +1,6 @@
+from datetime import UTC, datetime
+from urllib.parse import urlsplit
+
 from llm_bot.schemas import ClusterRequest
 from llm_bot.tasks.cluster import prepare_cluster
 from rq import Retry
@@ -7,6 +10,35 @@ from worker.llm import get_llm_client, run_llm_tasks
 from worker.log import logger
 
 from .base_bot import BaseBot
+
+
+CLUSTER_LEAD_CHARS = 100
+
+
+def _host(url: str | None) -> str:
+    return urlsplit(url or "").netloc.lower().removeprefix("www.")
+
+
+def _published(value: str | None) -> str:
+    if not value:
+        return ""
+    try:
+        published = datetime.fromisoformat(value)
+    except ValueError:
+        return ""
+    if published.tzinfo is None:
+        published = published.replace(tzinfo=UTC)
+    return published.astimezone(UTC).strftime("%Y-%m-%d %H:%M")
+
+
+def cluster_summary(story: dict) -> str:
+    """Describe a story by its earliest news item: title, publication time, source host, and text lead."""
+    items = [item for item in story.get("news_items") or [] if isinstance(item, dict)]
+    item = min(items, key=lambda news_item: _published(news_item.get("published")) or "9999", default={})
+    title = item.get("title") or story.get("title") or ""
+    host = _host(item.get("link")) or _host(item.get("source"))
+    lead = (item.get("content") or "")[:CLUSTER_LEAD_CHARS]
+    return f"Title: {title}\nPublished: {_published(item.get('published'))}\nSource: {host}\nLead: {lead}"
 
 
 class StoryBot(BaseBot):
@@ -27,7 +59,7 @@ class StoryBot(BaseBot):
         client = get_llm_client(parameters)
         try:
             request = ClusterRequest.model_validate(
-                {"stories": [{"id": story["id"], "tags": story.get("tags", {}), "summary": story.get("summary")} for story in data]}
+                {"stories": [{"id": story["id"], "tags": story.get("tags", {}), "summary": cluster_summary(story)} for story in data]}
             )
         except JobTimeoutException:
             raise
