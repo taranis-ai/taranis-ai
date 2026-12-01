@@ -20,9 +20,11 @@
     "npm:fuse.js@^7.5.0": "7.5.0",
     "npm:highlight-search-term@*": "1.0.3",
     "npm:highlight-search-term@^1.0.3": "1.0.3",
+    "npm:htmx.org@4": "4.0.2",
     "npm:htmx.org@^4.0.2": "4.0.2",
     "npm:sortablejs@*": "1.15.7",
     "npm:sortablejs@^1.15.7": "1.15.7",
+    "npm:sweetalert2@*": "11.26.26",
     "npm:sweetalert2@^11.26.26": "11.26.26",
     "npm:tailwindcss@4.3.0": "4.3.0"
   },
