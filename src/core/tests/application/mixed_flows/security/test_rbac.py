@@ -963,6 +963,8 @@ class TestRBACAclBehavior:
         enqueue.reset_mock()
         assert client.get(f"/api/publish/products/auto-render/{shared_report.id}", headers=auth_header_user_permissions).status_code == 200
         enqueue.assert_not_called()
+        db.session.refresh(hidden_product)
+        assert hidden_product.render_result == "ZXhpc3RpbmcgcmVuZGVy"
 
         # Analysts may deselect and remove stories they can't read, so such a story can't lock them out of a report.
         removed = client.put(
@@ -974,6 +976,10 @@ class TestRBACAclBehavior:
         db.session.refresh(story_attribute)
         assert [story.id for story in shared_report.stories] == [allowed_story.id]
         assert story_attribute.value == ""
+        # The product's stored render still contains the removed story, so it is cleared until the product is rendered again.
+        db.session.refresh(hidden_product)
+        assert hidden_product.render_result is None
+        assert hidden_product.last_rendered is None
         # A linked story the user can't read can still be selected by ID.
         ReportItem.add_stories(shared_report.id, [hidden_story.id], None)
         response = client.put(report_url, headers=auth_header_user_permissions, json={"attributes": {story_attribute.id: hidden_story.id}})

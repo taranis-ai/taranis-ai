@@ -47,6 +47,7 @@ SCOPE_MODEL_NAMES: dict[str, tuple[str, ...]] = {
     SCOPE_STORY_VIEWS: (
         "story",
         "news_item",
+        "report",
         "report_item",
         "report_editor",
         "story_bookmark",
@@ -58,6 +59,7 @@ SCOPE_MODEL_NAMES: dict[str, tuple[str, ...]] = {
     SCOPE_STORY_REPORT_VIEWS: (
         "story",
         "news_item",
+        "report",
         "report_item",
         "report_editor",
         "story_bookmark",

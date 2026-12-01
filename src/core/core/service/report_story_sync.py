@@ -85,6 +85,7 @@ class ReportStorySyncService:
 
         if action == "detach":
             cls._clear_detached_story_attributes(report, stories)
+            cls.clear_product_renders([report])
             for story in stories:
                 StoryService.remove_report_attribute(story, report.id)
             cls.update_affected_stories(stories)
@@ -132,7 +133,26 @@ class ReportStorySyncService:
         return reports
 
     @staticmethod
-    def record_report_revisions(reports: Iterable[ReportItem], user: User | None, note: str) -> None:
-        """Record a revision for each report; call after story status is recomputed so snapshots are current."""
+    def clear_product_renders(reports: Iterable[ReportItem]) -> None:
+        """Clear the stored renders of Products using these Reports after content left them.
+
+        A render keeps content that has since left the Reports, while render access is only checked against their current
+        Stories, so a user who couldn't read that content could otherwise read the old render.
+        """
+        from core.model.product import Product, ProductReportItem
+
+        if report_ids := [report.id for report in reports]:
+            product_ids = db.select(ProductReportItem.product_id).where(ProductReportItem.report_item_id.in_(report_ids))
+            db.session.execute(db.update(Product).where(Product.id.in_(product_ids)).values(render_result=None, last_rendered=None))
+
+    @classmethod
+    def record_report_revisions(cls, reports: Iterable[ReportItem], user: User | None, note: str) -> None:
+        """Record a revision for each report after Assess moved News Items between their Stories.
+
+        Call after story status is recomputed so snapshots are current. News Items may have left the Reports, so their
+        Products' renders are cleared.
+        """
+        reports = list(reports)
+        cls.clear_product_renders(reports)
         for report in reports:
             report.record_revision(user, note=note)

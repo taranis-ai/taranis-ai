@@ -80,26 +80,25 @@ class ReportRevision(BaseModel):
 
     @staticmethod
     def snapshot_report(report: ReportItem) -> dict[str, Any]:
-        return report.to_detail_dict()
+        """Snapshot the report for its history. Like Story attributes, snapshots only keep Story IDs."""
+        data = report.to_detail_dict()
+        data["stories"] = [{"id": story["id"]} for story in data["stories"]]
+        return data
 
     @staticmethod
     def data_for_user(data: dict[str, Any], user: User) -> dict[str, Any]:
-        """Return a report snapshot as the user may see it.
+        """Add the title and links of the snapshot's Stories that the user can read now, as the live report does.
 
-        Snapshots are stored without a user, so `stories` holds the title and links of every linked Story.
-        Stories the user can't read keep only their ID, as in the live report. Snapshots taken before Story
-        attributes stopped carrying titles still list them in `story_choices`; those titles are dropped.
+        Deleted Stories can't be checked, so they show by ID. Older snapshots still hold every Story's title and links,
+        also in `story_choices`; those are replaced here.
         """
         from core.model.story import Story
 
         data = copy.deepcopy(data)
-        if stories := data.get("stories"):
-            story_ids = [story["id"] for story in stories if isinstance(story, dict) and isinstance(story.get("id"), str)]
-            visible_stories, _ = Story.get_visible_bulk(story_ids, user)
-            visible_ids = {story.id for story in visible_stories}
-            data["stories"] = [
-                story if not isinstance(story, dict) or story.get("id") in visible_ids else {"id": story.get("id")} for story in stories
-            ]
+        story_ids = [story["id"] for story in data.get("stories") or []] 
+        visible_stories, _ = Story.get_visible_bulk(story_ids, user)
+        readable = {story.id: story.to_report_dict() for story in visible_stories}
+        data["stories"] = [readable.get(story_id, {"id": story_id}) for story_id in story_ids]
         for group in data.get("grouped_attributes") or []:
             for attribute in group.get("attributes") or []:
                 render_data = attribute.get("render_data")

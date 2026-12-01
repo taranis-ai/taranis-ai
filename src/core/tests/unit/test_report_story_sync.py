@@ -15,6 +15,7 @@ def test_detach_cleans_story_attributes_and_preserves_other_selections(monkeypat
         "core.service.report_story_sync.StoryService.remove_report_attribute",
         lambda story, report_id: removed_from_stories.append((story.id, report_id)),
     )
+    monkeypatch.setattr(ReportStorySyncService, "clear_product_renders", staticmethod(lambda reports: None))
     monkeypatch.setattr(
         ReportStorySyncService,
         "update_affected_stories",
@@ -56,6 +57,7 @@ def test_detach_clears_last_selected_story_id_to_empty_string(monkeypatch):
         "core.service.report_story_sync.StoryService.remove_report_attribute",
         lambda _story, _report_id: None,
     )
+    monkeypatch.setattr(ReportStorySyncService, "clear_product_renders", staticmethod(lambda reports: None))
     monkeypatch.setattr(
         ReportStorySyncService,
         "update_affected_stories",

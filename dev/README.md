@@ -75,7 +75,7 @@ Useful flags:
 
 Each component under `src/` (`core`, `frontend`, `worker`, `models`) has its own environment. Set it up once with `uv sync --all-extras --dev` in that directory.
 
-**Sample command sequence**
+**Sample command sequence**, run from the repository root:
 
 ```bash
 (cd src/core && uv sync --all-extras --dev && uv run pytest)
