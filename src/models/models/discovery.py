@@ -18,6 +18,7 @@ Source = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$")]
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Image = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
 Port = Annotated[int, Field(strict=True, ge=1, le=65535)]
+CollectionStage = Literal["runtime", "docker", "external"]
 INVALID = "Invalid discovery data. Check the scope, timestamps, endpoint fields and source references."
 
 
@@ -105,6 +106,8 @@ class Scope(BaseModel):
     source_sha256: Digest | None = None
     observed_at: AwareDatetime
     complete: StrictBool
+    report_status: Literal["complete", "partial", "failed"] | None = None
+    collection: dict[CollectionStage, Name] = Field(default_factory=dict)
     services: list[Service] = Field(default_factory=list, max_length=10000)
     processes: list[Process] = Field(default_factory=list, max_length=10000)
 
@@ -214,11 +217,25 @@ def report(document):
         raise ValueError
     hosts, workloads, namespaces, processes = {}, {}, {}, {}
     for item in document["hosts"]:
-        complete = document["status"] == "complete" and all(
-            v == "complete" for k, v in item["collection"].items() if k in ("runtime", "docker", "external")
+        collection = item["collection"]
+        if not isinstance(collection, dict):
+            raise ValueError
+        stages: dict[CollectionStage, str] = {k: collection[k] for k in ("runtime", "docker", "external") if k in collection}
+        complete = (
+            document["status"] == "complete"
+            and stages.get("runtime") == "complete"
+            and all(v == "complete" or (k == "docker" and v == "not_detected") for k, v in stages.items())
         )
         host_key = item.get("host_key", item["alias"])
-        hosts[item["id"]] = Scope(key=host_key, host=host_key, scanmate_id=item["id"], observed_at=when, complete=complete)
+        hosts[item["id"]] = Scope(
+            key=host_key,
+            host=host_key,
+            scanmate_id=item["id"],
+            observed_at=when,
+            complete=complete,
+            report_status=document["status"],
+            collection=stages,
+        )
     for item in document["containers"]:
         host = hosts[item["host_id"]]
         identity = item["identity"]
@@ -240,6 +257,8 @@ def report(document):
             container_id=item.get("runtime_id"),
             observed_at=when,
             complete=host.complete,
+            report_status=host.report_status,
+            collection=host.collection,
         )
     for item in document["network_namespaces"]:
         host = hosts[item["host_id"]]

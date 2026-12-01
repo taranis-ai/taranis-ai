@@ -1465,13 +1465,18 @@ def test_discovery_links_exact_scopes_and_only_verified_findings(client, auth_he
     revision = {**original, "analysis": {"state": "not_affected", "lastUpdated": "2026-11-15T10:00:00+01:00"}}
     discovery_files(client, auth_header, json.dumps({**supplement, "vulnerabilities": [revision]}).encode())
     discovery_files(client, auth_header, json.dumps(supplement, indent=2).encode())
-    [service] = client.get(f"/api/assets/{asset_id}/services", headers=auth_header).json["services"]
-    [finding] = service["findings"]
-    assert service["provider_cve_count"] == 1
+    [latest_service] = client.get(f"/api/assets/{asset_id}/services", headers=auth_header).json["services"]
+    [finding] = latest_service["findings"]
+    assert latest_service["provider_cve_count"] == 1
     assert finding["records"] == [vendor, revision] and finding["previous_records"] == [original]
 
     changed_process = {**listener["processes"][0], "executable_evidence": {"status": "changed"}}
-    changed_listener = {**listener, "processes": [changed_process]}
+    disputed_process = {
+        "name": "web-worker",
+        "packages": ["openssl", "another-owner"],
+        "package_details": [owner, {**owner, "name": "another-owner"}],
+    }
+    changed_listener = {**listener, "processes": [changed_process, disputed_process]}
     changed_service = {**service, "properties": [{"name": "sbomprober:services:evidence", "value": json.dumps([changed_listener])}]}
     changed_capture = {**sidecar, "source_sha256": parent, "services": [changed_service], "observed_at": "2026-11-17T10:00:00Z"}
     discovery_files(client, auth_header, json.dumps(changed_capture).encode())
@@ -1617,6 +1622,31 @@ def test_discovery_resolves_late_inventory_and_ambiguous_runtime_images(client, 
         f"/api/assets/discovery-imports/{ambiguous['id']}", headers=auth_header, json={"scope": "runtime/docker/compose/demo/app/2"}
     )
     assert resolved.json["inventory_asset_id"] != paired["inventory_asset_id"]
+
+    url = f"/api/assets/{paired['inventory_asset_id']}/services"
+    failed = {
+        **report,
+        "status": "failed",
+        "hosts": [{**host, "collection": {"runtime": "failed"}}],
+        "collected_at": "2026-11-11T09:00:00Z",
+        "endpoints": [],
+        "processes": [],
+    }
+    discovery_files(client, auth_header, json.dumps(failed).encode())
+    retained = client.get(url, headers=auth_header).json
+    assert retained["captures"][0]["report_status"] == "failed" and retained["captures"][0]["collection"]["runtime"] == "failed"
+    assert retained["services"][0]["providers"] == status["services"][0]["providers"]
+    replaced = {
+        **failed,
+        "status": "partial",
+        "hosts": [{**host, "collection": {"runtime": "partial"}}],
+        "collected_at": "2026-11-12T09:00:00Z",
+        "containers": [{**one, "image_id": "sha256:" + "f" * 64}],
+    }
+    discovery_files(client, auth_header, json.dumps(replaced).encode())
+    refreshed = client.get(url, headers=auth_header).json
+    assert refreshed["captures"][0]["image_id"] == replaced["containers"][0]["image_id"] and not refreshed["services"]
+    assert refreshed["snapshot"]["sha256"] == sha256(raw).hexdigest()
 
 
 def test_sidecar_can_resolve_a_preexisting_inventory_without_creating_a_second_asset(client, auth_header, session):

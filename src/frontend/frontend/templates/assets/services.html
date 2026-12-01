@@ -42,7 +42,7 @@
     {% for s in data.services %}
       <article class="card border p-3">
         <h2 class="font-bold">{{ s.name }} {{ s.version }}</h2>
-        <p>{{ s.scope }} · {{ s.observed_at }} · {{ s.basis or 'No linked inventory' }}</p>
+        <p>{{ s.source }} · {{ s.scope }} · {{ s.observed_at }} · {{ s.basis or 'No linked inventory' }}</p>
         {% if s.description %}<details><summary>Collector identification</summary><p>{{ s.description }}</p></details>{% endif %}
         <ul>{% for e in s.endpoints %}<li>{{ e.kind }} · {{ e.protocol }} {{ e.address or '' }} {{ e.port }} {% if e.kind == "published" %}→ {{ e.container_port }}{% endif %}{% if e.process_ids %} · {{ e.process_ids | join(", ") }}{% endif %}</li>{% endfor %}</ul>
         {% for p in s.processes %}
@@ -96,8 +96,25 @@
           </details>
         {% endfor %}
       </article>
-{% else %}<p>No service observations have been imported.</p>{% endfor %}
+{% else %}<p>No current service observations for this asset.</p>{% endfor %}
 {% if data.processes %}<details><summary>Observed processes</summary><ul>{% for p in data.processes %}<li>{{ p.name }} · {{ p.executable or '' }} · {{ p.observed_at }}</li>{% endfor %}</ul></details>{% endif %}
-{% if data.captures %}<details><summary>Collection history</summary><ul>{% for capture in data.captures %}<li>{{ capture.scope }} · Host {% if capture.parent_asset_id %}<a class="link" href="{{ url_for('assets.asset_services', asset_id=capture.parent_asset_id) }}">{{ capture.host }}</a>{% else %}{{ capture.host }}{% endif %} · {{ capture.observed_at }} · {{ 'Complete' if capture.complete else 'Partial' }} · {{ capture.basis or 'No linked inventory' }} · Observation file SHA-256 <code>{{ capture.digest }}</code>{% if capture.source_sha256 %} · Referenced file SHA-256 <code>{{ capture.source_sha256 }}</code>{% endif %}</li>{% endfor %}</ul></details>{% endif %}
+{% if data.captures %}
+  <details>
+    <summary>Collection history</summary>
+    <ul>
+      {% for capture in data.captures %}
+        <li>
+          {{ capture.source }} · {{ capture.scope }} · Host {% if capture.parent_asset_id %}<a class="link" href="{{ url_for('assets.asset_services', asset_id=capture.parent_asset_id) }}">{{ capture.host }}</a>{% else %}{{ capture.host }}{% endif %}
+          · {{ capture.observed_at }} · {{ 'Failed' if capture.report_status == 'failed' else 'Complete' if capture.complete else 'Partial' }}
+          {% for stage, status in capture.collection.items() %}· {{ stage }} {{ status }}{% endfor %}
+          · {{ capture.basis or 'No linked inventory' }} · Observation file SHA-256 <code>{{ capture.digest }}</code>
+          {% if capture.source_sha256 %}· Referenced file SHA-256 <code>{{ capture.source_sha256 }}</code>{% endif %}
+          {% if capture.container_id %}· Container <code>{{ capture.container_id }}</code>{% endif %}
+          {% if capture.image_id %}· Image <code>{{ capture.image_id }}</code>{% endif %}
+        </li>
+      {% endfor %}
+    </ul>
+  </details>
+{% endif %}
   </section>
 {% endblock content %}

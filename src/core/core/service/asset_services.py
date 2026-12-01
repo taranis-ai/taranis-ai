@@ -30,11 +30,19 @@ def component_link(component):
     return {"name": component.inventory["name"], "version": component.inventory["version"], "page": 1 + component.position // SBOM_PAGE_SIZE}
 
 
-def host_provider(owner, packages):
+def host_provider(process, packages):
+    owners = process["package_details"]
+    if len(owners) != 1:
+        return None
+    if (process.get("executable_evidence") or {}).get("status") == "changed" or (process.get("executable") or "").endswith(" (deleted)"):
+        return None
+    owner = owners[0]
+    name = owner["name"].split(":")[0]
+    if set(process["packages"]) - {name, f"{name}:{owner['architecture']}"}:
+        return None
     distro = owner["distribution"]
     if not (distro.get("id") and distro.get("version_id")):
         return None
-    name = owner["name"].split(":")[0]
     matches = []
     for component in packages[name]:
         inventory = component.inventory
@@ -78,9 +86,15 @@ def image_provider(process, image, by_purl):
 def service_history(captures: Iterable[DiscoveryObservation]):
     """Pair newest-first captures with the services they contribute to the current view."""
     seen = set()
+    runtime = {}
     active = True
     for capture in captures:
         services = []
+        # A partial refresh can still establish that the previously observed container was replaced.
+        for key in ("image_id", "container_id"):
+            identity = capture.evidence.get(key)
+            if identity and runtime.setdefault(key, identity) != identity:
+                active = False
         if active:
             for service in capture.evidence["services"]:
                 if service["key"] not in seen:
@@ -274,6 +288,10 @@ def asset_services(asset_id: str, user: User):
                     "source_sha256": digest,
                     "basis": basis,
                     "complete": evidence["complete"],
+                    "report_status": evidence.get("report_status"),
+                    "collection": evidence.get("collection", {}),
+                    "container_id": evidence.get("container_id"),
+                    "image_id": evidence.get("image_id"),
                 }
             )
             for process in evidence["processes"]:
@@ -287,14 +305,11 @@ def asset_services(asset_id: str, user: User):
                         for component in packages[name]:
                             candidates[component.id] = component_link(component)
                     if binding.host == binding.key:
-                        if (process.get("executable_evidence") or {}).get("status") == "changed" or (
-                            process.get("executable") or ""
-                        ).endswith(" (deleted)"):
-                            continue
-                        verified = [host_provider(owner, packages) for owner in process["package_details"]]
+                        provider = host_provider(process, packages)
                     else:
-                        verified = [image_provider(process, evidence["image_id"] if image else None, by_purl)]
-                    providers.update({c.id: c for c in verified if c})
+                        provider = image_provider(process, evidence["image_id"] if image else None, by_purl)
+                    if provider:
+                        providers[provider.id] = provider
                 provider_refs = {o["reference"]: c.id for c in providers.values() for o in c.inventory["occurrences"] if o["reference"]}
                 assessed = snapshot and snapshot.summary.get("vulnerabilities_supplied")
                 findings = (
@@ -305,6 +320,7 @@ def asset_services(asset_id: str, user: User):
                 services.append(
                     {
                         **service,
+                        "source": binding.source,
                         "scope": binding.key,
                         "observed_at": capture.observed_at,
                         "basis": basis,

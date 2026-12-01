@@ -116,7 +116,7 @@ def record_observation(binding, scope, digest):
         observation.observed_at = scope.observed_at.isoformat(timespec="microseconds")
         observation.evidence = scope.model_dump(mode="json")
         db.session.add(observation)
-    elif scope.scanmate_id and not observation.evidence.get("scanmate_id"):
+    elif scope.report_status and not observation.evidence.get("report_status"):
         # Replay the same bytes to recover fields omitted by the earlier parser.
         observation.evidence = scope.model_dump(mode="json")
 
