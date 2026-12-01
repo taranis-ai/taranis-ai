@@ -412,7 +412,7 @@ def test_digest_fails_without_publishing_when_every_link_fails(current_job, requ
 
 
 @pytest.mark.parametrize("has_usable_article", [True, False], ids=["mixed", "all-unusable"])
-def test_rss_digest_skips_unusable_articles(current_job, requests_mock, has_usable_article):
+def test_rss_digest_skips_incomplete_entries_and_articles(current_job, requests_mock, has_usable_article):
     feed_url = "https://example.com/digest"
     good_url = "https://example.com/good"
     links = '<a href="/empty">Empty article</a><a href="/blank">Blank article</a><a href="/broken">Broken link</a>'
@@ -428,7 +428,13 @@ def test_rss_digest_skips_unusable_articles(current_job, requests_mock, has_usab
     requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/osint-sources/source-1", json=source)
     requests_mock.get(
         feed_url,
-        text=(f"<rss version='2.0'><channel><item><description><![CDATA[{links}]]></description></item></channel></rss>"),
+        text=(
+            "<rss version='2.0'><channel>"
+            "<item><title>Missing summary</title></item>"
+            "<item><title>Blank summary</title><description>  </description></item>"
+            f"<item><description><![CDATA[{links}]]></description></item>"
+            "</channel></rss>"
+        ),
     )
     empty_article = requests_mock.get("https://example.com/empty", text="<html><body></body></html>")
     requests_mock.get("https://example.com/blank", text="<html><body><p>&lt;span&gt; &lt;/span&gt;</p></body></html>")
@@ -441,7 +447,7 @@ def test_rss_digest_skips_unusable_articles(current_job, requests_mock, has_usab
         assert publish.call_count == 1
         assert [item["link"] for item in publish.last_request.json()] == [good_url]
     else:
-        with pytest.raises(RuntimeError, match=r"No usable articles remained in the digest \(3 failed\)"):
+        with pytest.raises(RuntimeError, match=r"No usable articles remained in the digest \(5 failed\)"):
             collector_tasks.collector_task(source["id"])
         assert publish.call_count == 0
 
@@ -450,7 +456,7 @@ def test_rss_digest_skips_unusable_articles(current_job, requests_mock, has_usab
     assert task["status"] == ("WARNING" if has_usable_article else "FAILURE")
     assert task["result"]["reason"] == "digest_article_fetch_failed"
     if has_usable_article:
-        assert "Some RSS digest entries or linked articles could not be collected (3 skipped)." in task["result"]["message"]
+        assert "Some RSS digest entries or linked articles could not be collected (5 skipped)." in task["result"]["message"]
 
 
 def test_rss_parse_failure_cleans_up_persists_failure_and_skips_bots(
