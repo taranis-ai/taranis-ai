@@ -1414,7 +1414,9 @@ def test_discovery_links_exact_scopes_and_only_verified_findings(client, auth_he
         f"/api/assets/discovery-imports/{replace['id']}", headers=auth_header, json={"expected_sha256": replace["expected_sha256"]}
     )
     assert result.json["state"] == "applied"
-    assert client.get(f"/api/assets/{asset_id}/services", headers=auth_header).json["services"][0]["provider_cve_count"] is None
+    [replaced_service] = client.get(f"/api/assets/{asset_id}/services", headers=auth_header).json["services"]
+    assert replaced_service["basis"] == "exact snapshot" and replaced_service["providers"]
+    assert replaced_service["provider_cve_count"] is None
 
     parent = sha256(unassessed).hexdigest()
     supplement = {

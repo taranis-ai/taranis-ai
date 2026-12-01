@@ -209,6 +209,23 @@ def provider_findings(import_id: str, provider_refs: dict[str, str]) -> list[dic
     return findings
 
 
+def capture_basis(snapshot, binding, evidence, supplements):
+    if not snapshot:
+        return None
+    image = snapshot.summary.get("image_id")
+    if digest := evidence.get("source_sha256"):
+        if not contradicts_image(image, evidence):
+            if digest == snapshot.sha256:
+                return "exact snapshot"
+            if digest in supplements:
+                return "supplement to exact snapshot"
+    elif image and image == evidence.get("image_id"):
+        return "image inventory"
+    elif binding.host == binding.key and binding.link.get("sha256") == snapshot.sha256:
+        return "asset binding"
+    return None
+
+
 def asset_services(asset_id: str, user: User):
     if Asset.get_for_api(asset_id, user.organization)[1] != 200:
         raise SbomImportError("Asset not found.", 404)
@@ -244,10 +261,15 @@ def asset_services(asset_id: str, user: User):
             else set()
         )
         captures = db.session.scalars(
-            db.select(DiscoveryObservation)
-            .filter_by(asset_id=asset_id, source=binding.source)
-            .order_by(DiscoveryObservation.observed_at.desc(), DiscoveryObservation.digest)
+            db.select(DiscoveryObservation).filter_by(asset_id=asset_id, source=binding.source).order_by(DiscoveryObservation.digest)
         ).all()
+        bases = {c.digest: capture_basis(snapshot, binding, c.evidence, supplements) for c in captures}
+        # Raw and enriched exports of one observation share a timestamp but reference different inventory bytes.
+        captures = sorted(
+            captures,
+            key=lambda c: (c.observed_at, bases[c.digest] is not None, bool(c.evidence.get("source_sha256"))),
+            reverse=True,
+        )
         parent = (
             db.session.get(DiscoveryAsset, (binding.organization_id, binding.source, binding.host)) if binding.host != binding.key else None
         )
@@ -261,22 +283,7 @@ def asset_services(asset_id: str, user: User):
             evidence = capture.evidence
             digest = evidence.get("source_sha256")
             image = snapshot and snapshot.summary.get("image_id") and snapshot.summary["image_id"] == evidence.get("image_id")
-            basis = None
-            if digest and snapshot and not contradicts_image(snapshot.summary.get("image_id"), evidence):
-                if digest == snapshot.sha256:
-                    basis = "exact snapshot"
-                elif digest in supplements:
-                    basis = "supplement to exact snapshot"
-            elif not digest and image:
-                basis = "image inventory"
-            if (
-                not basis
-                and snapshot
-                and binding.host == binding.key
-                and not evidence.get("source_sha256")
-                and binding.link.get("sha256") == snapshot.sha256
-            ):
-                basis = "asset binding"
+            basis = bases[capture.digest]
             history.append(
                 {
                     "source": binding.source,
