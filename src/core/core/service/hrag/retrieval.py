@@ -22,13 +22,15 @@ from models.hrag import (
 )
 from models.llm import EmbeddingDimensionMismatch
 from sqlalchemy import select
-from sqlalchemy.orm import defer
+from sqlalchemy.orm import defer, joinedload, load_only, selectinload
 
 from core.config import Config
 from core.log import logger
 from core.managers.db_manager import db
 from core.model.hrag import HragGeneration, HragIndex
 from core.model.news_item import NewsItem
+from core.model.osint_source import OSINTSource
+from core.model.role import TLPLevel
 from core.model.settings import Settings
 from core.model.story import Story
 from core.model.user import User
@@ -99,11 +101,29 @@ def iter_authorized_indexes(user: User, pipeline: str | None = None, filters: di
     if ids is not None:
         query = query.where(HragIndex.id.in_(ids))
     accessible_tlps = user.get_highest_tlp().get_accessible_levels()
-    query = query.options(defer(HragIndex.result)).execution_options(yield_per=200)
+    query = query.options(
+        load_only(HragIndex.id, HragIndex.revision, HragIndex.fingerprint),
+        # Every item in a generation uses the same config. Fetch it once per identity map.
+        defer(HragGeneration.config),
+        load_only(NewsItem.id, NewsItem.story_id, NewsItem.osint_source_id, NewsItem.title, NewsItem.content),
+        joinedload(NewsItem.osint_source).load_only(OSINTSource.parameters),
+        selectinload(NewsItem.attributes),
+        joinedload(NewsItem.story).load_only(Story.id).selectinload(Story.attributes),
+    ).execution_options(yield_per=500)
+    # A source decision is shared only within this pass; final reauthorization starts a fresh transaction and cache.
+    sources = {}
     for index_record, generation, item in db.session.execute(query):
+        if item.osint_source_id not in sources:
+            sources[item.osint_source_id] = (
+                item.osint_source.tlp_level
+                if item.osint_source
+                else TLPLevel(Settings.get_settings().get("default_tlp_level", TLPLevel.CLEAR.value)),
+                item.allowed_with_acl(user, require_write_access=False),
+            )
+        source_tlp, readable = sources[item.osint_source_id]
         if (
-            item.tlp_level.value in accessible_tlps
-            and item.allowed_with_acl(user, require_write_access=False)
+            readable
+            and item.tlp_with_source(source_tlp).value in accessible_tlps
             and item.story
             and item.story.tlp_level.value in accessible_tlps
             and bool(bounded_content(item.content, generation.config["limit"]).strip())

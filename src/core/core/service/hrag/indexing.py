@@ -417,7 +417,7 @@ def submit(index_id: str, submission: IndexSubmission) -> tuple[dict, int]:
             return {"error": "Unexpected embedding dimensions"}, 400
         save_chunks(index_record.id, chunks)
         index_record.result, index_record.revision = None, None
-    # Content can change while Neo4j is updated. Never reactivate a stale submission.
+    # Content can change during graph projection. Never reactivate a stale submission.
     accepted_revision = index_record.revision
     db.session.flush()
     db.session.expire_all()

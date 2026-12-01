@@ -519,6 +519,9 @@ class NewsItem(BaseModel):
             if self.osint_source
             else TLPLevel(Settings.get_settings().get("default_tlp_level", TLPLevel.CLEAR.value))
         )
+        return self.tlp_with_source(source_tlp)
+
+    def tlp_with_source(self, source_tlp: TLPLevel) -> TLPLevel:
         overrides = [attr.tlp_level for attr in self.attributes if attr.key == "TLP" and attr.value]
         return TLPLevel.get_most_restrictive_tlp(overrides) if overrides else source_tlp
 

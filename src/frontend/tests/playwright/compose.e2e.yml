@@ -13,8 +13,9 @@ services:
       DEBUG: "true"
       SQLALCHEMY_DATABASE_URI: "${TARANIS_E2E_DATABASE_URI:-sqlite:////tmp/taranis_ai_test.db}"
       HRAG_ENABLED: "${TARANIS_E2E_HRAG_ENABLED:-false}"
-      HRAG_NEO4J_URI: bolt://neo4j:7687
-      HRAG_NEO4J_PASSWORD: hrag-test-password
+      HRAG_GRAPH_BACKEND: falkordb
+      HRAG_FALKORDB_URL: redis://falkordb:6379
+      HRAG_FALKORDB_PASSWORD: hrag-test-password
       REDIS_URL: redis://redis:6379/0
       REDIS_PASSWORD: ""
       PRE_SEED_PASSWORD_ADMIN: admin
@@ -46,7 +47,7 @@ services:
       database:
         condition: service_healthy
         required: false
-      neo4j:
+      falkordb:
         condition: service_healthy
         required: false
     healthcheck:
@@ -76,21 +77,20 @@ services:
       timeout: 3s
       retries: 30
 
-  neo4j:
+  falkordb:
     profiles: ["rq"]
-    image: neo4j:2026.10.2-community
+    image: docker.io/falkordb/falkordb:6.2.1
     environment:
-      NEO4J_AUTH: neo4j/hrag-test-password
-      NEO4J_server_memory_heap_initial__size: 128m
-      NEO4J_server_memory_heap_max__size: 256m
-      NEO4J_server_memory_pagecache_size: 128m
+      BROWSER: "0"
+      VALKEY_ARGS: "--requirepass hrag-test-password"
+      VALKEYCLI_AUTH: hrag-test-password
     tmpfs:
-      - /data
+      - /var/lib/falkordb/data
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:7474 || exit 1"]
+      test: ["CMD-SHELL", 'test "$$(valkey-cli --raw PING)" = PONG']
       interval: 2s
       timeout: 3s
-      retries: 60
+      retries: 30
 
   demo-llm:
     image: ghcr.io/astral-sh/uv:python3.14-trixie-slim

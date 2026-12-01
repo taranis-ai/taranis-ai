@@ -53,6 +53,9 @@ class DemoChatProvider(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.handle_responses(payload)
+
+    def handle_responses(self, payload):
         if payload["input"] == "Reply with OK.":
             if not payload.get("model"):
                 self.send_json({"error": {"message": "Private provider detail: model is required"}}, status=400)

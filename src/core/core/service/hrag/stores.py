@@ -1,16 +1,20 @@
 """Database-specific HRAG operations. All retrieval receives authorized keys."""
 
 import json
+import os
+import time
 from contextlib import contextmanager
-from typing import LiteralString
+from functools import lru_cache
+from typing import LiteralString, cast
 
 from models.hrag import RELATION_ENDPOINTS, ChunkEmbedding, ExtractionResult, GraphPlan, entity_identity
-from neo4j import GraphDatabase, Query
+from neo4j import GraphDatabase, NotificationDisabledClassification, Query
 from sqlalchemy import String, bindparam, text
 from sqlalchemy.dialects.postgresql import ARRAY
 
 from core.config import Config
 from core.managers.db_manager import db
+from core.service.hrag import falkor
 
 
 def initialize_vectors(engine):
@@ -67,16 +71,22 @@ def search_chunk_vectors(vector: list[float], allowed_ids: list[str], limit: int
     ]
 
 
-@contextmanager
-def graph_driver():
-    with GraphDatabase.driver(
-        Config.HRAG_NEO4J_URI,
-        auth=(Config.HRAG_NEO4J_USER, Config.HRAG_NEO4J_PASSWORD),
+@lru_cache(maxsize=1)
+def _neo_driver(pid: int, uri: str, user: str, password: str):
+    return GraphDatabase.driver(
+        uri,
+        auth=(user, password),
         connection_timeout=5,
         connection_acquisition_timeout=10,
         max_transaction_retry_time=0,
-    ) as driver:
-        yield driver
+        # A new graph normally contains only a few of the application-owned relationship types.
+        notifications_disabled_classifications=[NotificationDisabledClassification.UNRECOGNIZED],
+    )
+
+
+@contextmanager
+def graph_driver():
+    yield _neo_driver(os.getpid(), Config.HRAG_NEO4J_URI, Config.HRAG_NEO4J_USER, Config.HRAG_NEO4J_PASSWORD)
 
 
 def project_graph(index_id: str, revision: str, news_item_id: str, generation: str, result: ExtractionResult):
@@ -96,6 +106,8 @@ def project_graph(index_id: str, revision: str, news_item_id: str, generation: s
         }
         for index, r in enumerate(result.relations)
     ]
+    if Config.HRAG_GRAPH_BACKEND == "falkordb":
+        return falkor.project(key, index_id, mentions, relations)
     with graph_driver() as driver, driver.session(database=Config.HRAG_NEO4J_DATABASE) as session:
         session.run("CREATE CONSTRAINT hrag_entity_id IF NOT EXISTS FOR (n:Entity) REQUIRE n.id IS UNIQUE").consume()
         session.run("CREATE CONSTRAINT hrag_document_key IF NOT EXISTS FOR (n:Document) REQUIRE n.key IS UNIQUE").consume()
@@ -135,45 +147,82 @@ def project_graph(index_id: str, revision: str, news_item_id: str, generation: s
         session.execute_write(write)
 
 
-def compile_graph(plan: GraphPlan) -> LiteralString:
-    """Select a fixed query; every plan value is a bound parameter."""
-    if plan.hops == 0:
-        return """MATCH (d:Document)-[:MENTIONS]->(n:Entity)
-            WHERE d.key IN $allowed
-              AND (size($names) = 0 OR any(name IN $names WHERE n.name CONTAINS name))
-              AND (size($types) = 0 OR n.entity_type IN $types)
-            RETURN DISTINCT [{key: d.key, index_id: d.index_id, idx: null}] AS evidence
-            ORDER BY evidence[0].key LIMIT $limit"""
-    return """MATCH p=(n:Entity)-[*1..3]-(m:Entity)
-        WHERE length(p) <= $hops AND all(r IN relationships(p) WHERE r.key IN $allowed
-            AND type(r) IN $relations
-            AND (length(p) = 1 OR (r.assertion = 'affirmed' AND type(r) <> 'ALIAS_OF')))
-          AND (size($names) = 0 OR any(name IN $names WHERE n.name CONTAINS name))
-          AND (size($types) = 0 OR n.entity_type IN $types)
-        RETURN DISTINCT [r IN relationships(p) | {key: r.key, index_id: r.index_id, idx: r.idx}] AS evidence
-        ORDER BY size(evidence), evidence[0].key LIMIT $limit"""
+def _path_query(plan: GraphPlan, depth: int, bucketed: bool) -> LiteralString:
+    # Only application-owned identifiers enter the statement. Names, types and full keys are parameters.
+    kinds = "|".join(kind for kind in RELATION_ENDPOINTS if not plan.relationships or kind in plan.relationships)
+    predicates = []
+    if plan.names:
+        predicates.append("any(name IN $names WHERE n.name CONTAINS name)")
+    if plan.entity_types:
+        predicates.append("n.entity_type IN $types")
+    pattern = "(n:Entity)"
+    if depth == 0:
+        pattern += "<-[:MENTIONS]-(d:Document)"
+    evidence_vars = [f"r{i}" for i in range(depth)] or ["d"]
+    columns = []
+    order = []
+    for i, var in enumerate(evidence_vars):
+        allowed = f"$buckets['b'+substring({var}.key,37,2)]" if bucketed else "$allowed"
+        predicates.append(f"{var}.key IN {allowed}")
+        columns.append(f"{var}.key AS k{i}")
+        order.append(f"k{i}")
+        if depth:
+            pattern += f"-[{var}:{kinds}]-(:Entity)"
+            columns.append(f"{var}.idx AS i{i}")
+            order.append(f"i{i}")
+            if depth > 1:
+                predicates.extend([f"{var}.assertion='affirmed'", f"type({var}) <> 'ALIAS_OF'"])
+                predicates.extend(f"{var} <> r{j}" for j in range(i))
+    return cast(
+        LiteralString,
+        f"MATCH {pattern} WHERE {' AND '.join(predicates)} RETURN DISTINCT {','.join(columns)} ORDER BY {','.join(order)} LIMIT $limit",
+    )
 
 
 def graph_search(plan: GraphPlan, allowed_keys: list[str], limit: int, timeout: float = 30) -> list[list[dict]]:
-    if not allowed_keys:
+    if not allowed_keys or limit <= 0:
         return []
-    with graph_driver() as driver, driver.session(database=Config.HRAG_NEO4J_DATABASE) as session:
-        result = session.run(
-            Query(compile_graph(plan), timeout=timeout),
-            allowed=allowed_keys,
-            hops=plan.hops,
-            names=plan.names,
-            types=plan.entity_types,
-            relations=plan.relationships or list(RELATION_ENDPOINTS),
-            limit=limit,
-        )
-        return [record["evidence"] for record in result]
+    deadline = time.monotonic() + timeout
+    use_falkor = Config.HRAG_GRAPH_BACKEND == "falkordb"
+    buckets = falkor.visibility_buckets(allowed_keys) if use_falkor else None
+    params: dict = {} if buckets else {"allowed": allowed_keys}
+    if plan.names:
+        params["names"] = plan.names
+    if plan.entity_types:
+        params["types"] = plan.entity_types
+    paths = []
+    # The retrieval contract ranks shorter paths first. Stop expanding when the result budget is full.
+    for depth in range(1, plan.hops + 1) if plan.hops else (0,):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Graph search deadline elapsed")
+        statement = _path_query(plan, depth, bool(buckets))
+        arguments = {**params, "limit": limit - len(paths)}
+        if use_falkor:
+            rows = falkor.query(statement, arguments, remaining, read=True, buckets=buckets)
+        else:
+            with graph_driver() as driver, driver.session(database=Config.HRAG_NEO4J_DATABASE) as session:
+                rows = session.run(Query(statement, timeout=remaining), arguments).values()
+        for row in rows:
+            paths.append(
+                [
+                    {"key": key, "index_id": key.rsplit(":", 1)[0], "idx": int(row[i + 1]) if depth else None}
+                    for i, key in enumerate(row)
+                    if i % 2 == 0
+                ]
+            )
+        if len(paths) == limit:
+            break
+    return paths
 
 
 def prune_graph(obsolete_keys: list[str], cutoff: int):
     """Delete only HRAG projections that were obsolete in a snapshot and not rewritten after its cutoff."""
     if not obsolete_keys:
         return
+
+    if Config.HRAG_GRAPH_BACKEND == "falkordb":
+        return falkor.prune(obsolete_keys, cutoff)
 
     def prune(tx):
         # SET takes write locks, so a concurrent projection of the same key commits before or after this cleanup.
@@ -201,7 +250,9 @@ def prune_graph(obsolete_keys: list[str], cutoff: int):
 
 
 def graph_snapshot() -> tuple[set[str], int]:
-    """Return HRAG document keys and the Neo4j clock value at which they were read."""
+    """Return projected keys and a store-specific pruning watermark."""
+    if Config.HRAG_GRAPH_BACKEND == "falkordb":
+        return falkor.snapshot()
     with graph_driver() as driver, driver.session(database=Config.HRAG_NEO4J_DATABASE) as session:
         rows = list(session.run(Query("MATCH (d:Document) WHERE d.taranis_hrag RETURN d.key AS key, timestamp() AS now", timeout=30)))
         if rows:

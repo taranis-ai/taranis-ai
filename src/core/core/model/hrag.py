@@ -1,4 +1,4 @@
-"""Durable indexing state. Redis jobs and Neo4j are rebuildable projections."""
+"""Durable indexing state. Redis jobs and graph data are rebuildable projections."""
 
 from datetime import datetime
 

@@ -45,6 +45,13 @@ class Settings(BaseSettings):
     HRAG_NEO4J_USER: str = "neo4j"
     HRAG_NEO4J_PASSWORD: str = Field(default="", repr=False)
     HRAG_NEO4J_DATABASE: str = "neo4j"
+    # Honor environments from the original HRAG overlay on upgrade.
+    HRAG_GRAPH_BACKEND: Literal["falkordb", "neo4j"] = Field(
+        default_factory=lambda values: "neo4j" if values["HRAG_NEO4J_PASSWORD"] else "falkordb"
+    )
+    HRAG_FALKORDB_URL: str = Field(default="redis://falkordb:6379", repr=False)
+    HRAG_FALKORDB_PASSWORD: str = Field(default="", repr=False)
+    HRAG_FALKORDB_GRAPH: str = "taranis_hrag"
     HRAG_EXTRACTION_LIMIT: int = Field(default=20_000, ge=1, le=200_000)
     HRAG_EMBEDDING_LIMIT: int = Field(default=EMBEDDING_CONTENT_LIMIT, ge=1, le=200_000)
     HRAG_GRAPH_LIMIT: int = Field(default=50, ge=1, le=50)

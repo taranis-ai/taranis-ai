@@ -1,0 +1,128 @@
+{
+  "stories": 110000,
+  "news_items": 111358,
+  "fixture_sha256": "25875ca246ff99b18e9ad46fccb35cd3d4959a88b861ff14ba883be79982c376",
+  "provider": "scripted HTTP",
+  "repeats": 5,
+  "images": {
+    "redis": "docker.io/library/redis:8-alpine",
+    "postgres": "docker.io/pgvector/pgvector:0.8.7-pg18-trixie",
+    "neo4j": "docker.io/library/neo4j:2026.10.2-community",
+    "falkordb": "docker.io/falkordb/falkordb:6.2.1"
+  },
+  "order": [
+    "falkordb",
+    "neo4j"
+  ],
+  "relations": 82439,
+  "falkordb": {
+    "narrow": {
+      "ms": [
+        2351.8,
+        2220.5,
+        2048.3,
+        2040.1,
+        2450.4
+      ],
+      "median_ms": 2220.5,
+      "graph_ms": [
+        107.4,
+        94.6,
+        73.3,
+        74.2,
+        73.1
+      ],
+      "evidence_sha256": [
+        "ec3565a7a7641d5e03ccf63ece0bb0f9f4b20b079ddda6a71d314a1bb9c83a08",
+        "ec3565a7a7641d5e03ccf63ece0bb0f9f4b20b079ddda6a71d314a1bb9c83a08",
+        "ec3565a7a7641d5e03ccf63ece0bb0f9f4b20b079ddda6a71d314a1bb9c83a08",
+        "ec3565a7a7641d5e03ccf63ece0bb0f9f4b20b079ddda6a71d314a1bb9c83a08",
+        "ec3565a7a7641d5e03ccf63ece0bb0f9f4b20b079ddda6a71d314a1bb9c83a08"
+      ]
+    },
+    "broad": {
+      "ms": [
+        22617.0,
+        23811.0,
+        23950.8,
+        24195.4,
+        24441.1
+      ],
+      "median_ms": 23950.8,
+      "graph_ms": [
+        294.8,
+        267.3,
+        283.0,
+        265.1,
+        327.8
+      ],
+      "evidence_sha256": [
+        "aa4d266db9223faa58d4abb9731488d8a54e348a0243f0757ba619b06cd6f8b2",
+        "aa4d266db9223faa58d4abb9731488d8a54e348a0243f0757ba619b06cd6f8b2",
+        "aa4d266db9223faa58d4abb9731488d8a54e348a0243f0757ba619b06cd6f8b2",
+        "aa4d266db9223faa58d4abb9731488d8a54e348a0243f0757ba619b06cd6f8b2",
+        "aa4d266db9223faa58d4abb9731488d8a54e348a0243f0757ba619b06cd6f8b2"
+      ]
+    }
+  },
+  "graph_resources": {
+    "falkordb": {
+      "ready_seconds": 0.48,
+      "memory_after_turns": "277MB / 2.147GB"
+    },
+    "neo4j": {
+      "ready_seconds": 5.45,
+      "memory_after_turns": "787.3MB / 2.147GB"
+    }
+  },
+  "neo4j": {
+    "narrow": {
+      "ms": [
+        2004.3,
+        2504.2,
+        2258.8,
+        2018.1,
+        2164.1
+      ],
+      "median_ms": 2164.1,
+      "graph_ms": [
+        48.0,
+        76.7,
+        68.6,
+        59.2,
+        44.6
+      ],
+      "evidence_sha256": [
+        "ec3565a7a7641d5e03ccf63ece0bb0f9f4b20b079ddda6a71d314a1bb9c83a08",
+        "ec3565a7a7641d5e03ccf63ece0bb0f9f4b20b079ddda6a71d314a1bb9c83a08",
+        "ec3565a7a7641d5e03ccf63ece0bb0f9f4b20b079ddda6a71d314a1bb9c83a08",
+        "ec3565a7a7641d5e03ccf63ece0bb0f9f4b20b079ddda6a71d314a1bb9c83a08",
+        "ec3565a7a7641d5e03ccf63ece0bb0f9f4b20b079ddda6a71d314a1bb9c83a08"
+      ]
+    },
+    "broad": {
+      "ms": [
+        25416.0,
+        23157.7,
+        21574.2,
+        24466.9,
+        21479.5
+      ],
+      "median_ms": 23157.7,
+      "graph_ms": [
+        528.9,
+        511.0,
+        291.0,
+        323.2,
+        283.9
+      ],
+      "evidence_sha256": [
+        "aa4d266db9223faa58d4abb9731488d8a54e348a0243f0757ba619b06cd6f8b2",
+        "aa4d266db9223faa58d4abb9731488d8a54e348a0243f0757ba619b06cd6f8b2",
+        "aa4d266db9223faa58d4abb9731488d8a54e348a0243f0757ba619b06cd6f8b2",
+        "aa4d266db9223faa58d4abb9731488d8a54e348a0243f0757ba619b06cd6f8b2",
+        "aa4d266db9223faa58d4abb9731488d8a54e348a0243f0757ba619b06cd6f8b2"
+      ]
+    }
+  }
+}

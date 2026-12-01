@@ -67,7 +67,12 @@ def synthesize(question: str, history: list[dict], result: "HragResult", client:
     )
     task = prepare_hrag(request)
     # ChatClient adds the analyst's profile language; drop the library's question-language directive.
-    task = replace(task, system_input=task.system_input.replace(" and in the question's language", ""))
+    prompt = task.system_input.replace(" and in the question's language", "")
+    task = replace(
+        task,
+        system_input=prompt + "\nReturn an object with answer, citations and insufficient_evidence. "
+        'In citations, list the distinct IDs used inline in answer as bare strings, for example ["G1", "V1"].',
+    )
     parse_response = task.parse_response
     supplied_ids = {evidence.citation for evidence in result.evidence}
 

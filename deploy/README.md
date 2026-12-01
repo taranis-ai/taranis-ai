@@ -242,3 +242,9 @@ The updated llm-bot integration runs sentiment through Decisions. In **LLM Endpo
 The classifier now uses `topic_classifier_bot` (`TOPIC_CLASSIFIER_BOT`) in API requests and completion markers. PostgreSQL migrates existing bots and markers automatically, preserving IDs, names, configuration and schedules. SQLite databases are never migrated: recreate them, since stored classifier bots of the old type no longer load. Update external integrations/import files that send the old type, and finish or drain queued bot runs before upgrading Core and Workers together.
 
 HRAG graph extraction now selects a general or cybersecurity vocabulary from each NewsItem’s topic classification. Run indexing to build the replacement extraction generation and activate it when ready; embeddings do not need rebuilding. Unclassified and disinformation items retain the extended vocabulary.
+
+### HRAG graph backend
+
+The HRAG overlay now starts FalkorDB. For an existing Neo4j deployment, retain the previous Compose configuration and its volume. Set `HRAG_FALKORDB_PASSWORD` to a random hex secret, pull the updated images and start the new overlay. Run **Admin Settings → Chat → Start indexing** to rebuild missing graph projections from accepted extractions. Keep the HRAG workers and configured endpoints available during the rebuild. Verify ready generations and a chat answer with both graph and vector citations before retiring the old container.
+
+To keep or restore Neo4j, use the previous Neo4j service and volume, set Core's `HRAG_GRAPH_BACKEND=neo4j` and its original `HRAG_NEO4J_URI`, user, password and database, then restart Core and run a full indexing pass. Both backends use the same PostgreSQL records and pgvector embeddings.
