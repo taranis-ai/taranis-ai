@@ -79,6 +79,7 @@ LLM_API_FORMATS: dict[LLMAPIFormat, str] = {
     "openai_decisions": "Decisions (OpenAI)",
 }
 DECISIONS_FORMATS = {"systemone", "openai_decisions"}
+DECISIONS_FEATURES = ("classification", "sentiment")
 
 
 def resolve_format_base_url(base_url: str, api_format: str, override: str) -> str:
@@ -136,11 +137,11 @@ class LLMProvider(BaseModel):
         return self
 
     def supports(self, feature: str) -> bool:
-        return any((api_format in DECISIONS_FORMATS) == (feature == "classification") for api_format in self.api_formats)
+        return any((api_format in DECISIONS_FORMATS) == (feature in DECISIONS_FEATURES) for api_format in self.api_formats)
 
     def for_feature(self, feature: str) -> dict | None:
         for api_format in LLM_API_FORMATS:
-            if api_format in self.api_formats and (api_format in DECISIONS_FORMATS) == (feature == "classification"):
+            if api_format in self.api_formats and (api_format in DECISIONS_FORMATS) == (feature in DECISIONS_FEATURES):
                 return self.for_format(api_format)
         return None
 

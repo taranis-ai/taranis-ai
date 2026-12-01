@@ -45,18 +45,7 @@ See [Background Jobs](07_background-jobs.md) for Redis/RQ architecture, health c
 
 ### LLM bot settings
 
-The Compose deployment includes the optional `llm-bot` service for LLM-backed summaries, title generation, NER, clustering, and sentiment.
-
-| Variable | Purpose |
-| --- | --- |
-| `BOT_API_KEY` | Shared secret used by workers when calling bot services. |
-| `LLM_BASE_URL` | Base URL of the upstream OpenAI-compatible API. |
-| `LLM_API_KEY` | Upstream API key. |
-| `LLM_MODEL` | Model name, unless the upstream provides a default. |
-| `LLM_TIMEOUT` | Upstream request timeout in seconds. |
-| `LLM_BOT_PORT` | Internal `llm-bot` port, default `8000`. |
-
-See [LLM Bot Service](08_llm-bot.md) for endpoint mapping and bot configuration.
+Workers bundle llm-bot and call providers configured in **Admin Settings > LLM Endpoints**. The Compose deployment includes private inference at `http://llm-inference:8000/v1`. Image descriptions require a vision-capable provider. Sentiment analysis requires a realtime Decisions provider. See [LLM-backed bots](08_llm-bot.md) for setup and upgrade steps.
 
 ### Analyst Chat
 

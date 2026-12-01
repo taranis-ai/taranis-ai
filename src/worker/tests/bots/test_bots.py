@@ -264,50 +264,45 @@ def test_classification_bot(stories, requests_mock):
     ]
 
 
-@pytest.mark.parametrize("batch", [False, True])
-def test_sentiment_analysis_bot(stories, requests_mock, mock_job, monkeypatch, batch):
-    endpoint = {"name": "Sentiment", "base_url": "https://llm.test/v1", "model": "test-model"}
+def test_sentiment_analysis_bot(stories, requests_mock, mock_job, monkeypatch):
+    endpoint = {"name": "Sentiment", "base_url": "https://llm.test/v1/systemone", "model": "sentiment-model", "api_format": "systemone"}
     mock_job.meta = {}
     monkeypatch.setattr("worker.bots.bot_tasks.get_current_job", lambda: mock_job)
     stories = [{**story, "revision": index} for index, story in enumerate(stories)]
     story_get_mock = requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/stories", json=stories)
-    if batch:
-        endpoint["processing_mode"] = "openrouter_batch"
     config = requests_mock.get(
         f"{Config.TARANIS_CORE_URL}/worker/bots/sentiment",
-        json={"id": "sentiment", "type": "sentiment_analysis_bot", "parameters": {}, "llm_endpoint": endpoint},
+        json={
+            "id": "sentiment",
+            "type": "sentiment_analysis_bot",
+            "parameters": {},
+            "llm_endpoint": endpoint,
+        },
     )
     submission = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"status": "SUCCESS"})
     items = [item for story in stories for item in story["news_items"] if item["content"].strip()]
-    outputs = [{"output_text": json.dumps({"sentiment": {"label": "neutral", "score": index / 100}})} for index in range(len(items))]
-    expected_scores = {item["id"]: str(index / 100) for index, item in enumerate(items)}
-    if batch:
-        submitted = requests_mock.post(f"{endpoint['base_url']}/batches", json={"id": "batch_items"}, status_code=202)
-        assert isinstance(bot_task("sentiment"), Retry)
-        assert submission.call_count == 0
-        requests = submitted.last_request.json()["requests"]
-        assert len(requests) == len(items)
-        assert len({request["custom_id"] for request in requests}) == len(items)
-        assert [request["body"]["input"][1]["content"] for request in requests] == [item["content"] for item in items]
-        requests_mock.get(
-            f"{endpoint['base_url']}/batches/batch_items",
-            json={
-                "status": "completed",
-                "results": [
-                    {"custom_id": request["custom_id"], "response": {"status_code": 200, "body": outputs[int(request["custom_id"])]}}
-                    for request in reversed(requests)
-                ],
-            },
-        )
-        mock_job.meta = json.loads(json.dumps(mock_job.meta))
-        result = bot_task("sentiment")
-        assert submitted.call_count == 1
-    else:
-        with patch.object(LLMClient, "create_response", autospec=True) as provider:
-            provider.side_effect = outputs
-            result = bot_task("sentiment")
-            assert provider.await_count == len(items)
-            assert [call.args[2] for call in provider.call_args_list] == [item["content"] for item in items]
+    scores = [0.6 + index / 100 for index in range(len(items))]
+    provider = requests_mock.post(
+        endpoint["base_url"],
+        [
+            {
+                "json": {
+                    "answers": {
+                        "sentiment": {
+                            "type": "choice",
+                            "choice": "neutral",
+                            "probabilities": {"positive": 0.2, "neutral": score, "negative": 0.8 - score},
+                        }
+                    }
+                }
+            }
+            for score in scores
+        ],
+    )
+    result = bot_task("sentiment")
+    assert provider.call_count == len(items)
+    assert [request.json()["state"] for request in provider.request_history] == [item["content"] for item in items]
+    assert all(request.json()["model"] == "sentiment-model" for request in provider.request_history)
     assert story_get_mock.call_count == config.call_count == submission.call_count == 1
     assert result["message"] == "Sentiment analysis complete"
     data = submission.last_request.json()["result"]["data"]
@@ -315,11 +310,11 @@ def test_sentiment_analysis_bot(stories, requests_mock, mock_job, monkeypatch, b
     assert data["bot_stages"] == [
         {"bot_id": "sentiment", "bot_type": "SENTIMENT_ANALYSIS_BOT", "story_ids": list(data["story_revisions"]), "result": data["result"]}
     ]
-    assert "llm_batch" not in mock_job.meta
-    assert len(result["changes"]["item_attributes"]) == len(expected_scores)
-    for item_id, changes in result["changes"]["item_attributes"].items():
-        attributes = {attr["key"]: attr["value"] for attr in changes}
-        assert attributes == {"sentiment_category": "neutral", "sentiment_score": expected_scores[item_id]}
+    expected = {item["id"]: str(score) for item, score in zip(items, scores, strict=True)}
+    assert len(result["changes"]["item_attributes"]) == len(expected)
+    for item_id, score in expected.items():
+        attributes = {attr["key"]: attr["value"] for attr in result["changes"]["item_attributes"][item_id]}
+        assert attributes == {"sentiment_category": "neutral", "sentiment_score": score}
 
 
 def test_image2text_processes_only_missing_captions_and_preserves_partial_success(requests_mock, caplog):
@@ -426,6 +421,8 @@ def test_image2text_rejected_login_stops_before_upload(requests_mock):
 
 @pytest.mark.parametrize(("api_format", "batch"), [("chat_completions", False), ("responses", True)])
 def test_image2text_uses_the_selected_llm_endpoint(requests_mock, mock_job, monkeypatch, api_format, batch):
+    from base64 import b64encode
+
     mock_job.meta = {}
     monkeypatch.setattr("worker.bots.bot_tasks.get_current_job", lambda: mock_job)
     endpoint = {
@@ -440,33 +437,58 @@ def test_image2text_uses_the_selected_llm_endpoint(requests_mock, mock_job, monk
     requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/bots/captions", json=config)
     images = [
         {"id": "kept", "description": "Existing caption"},
+        {"id": "invalid-caption", "mime_type": "image/png"},
         {"id": "diagram", "mime_type": "image/png"},
         {"id": "gone", "mime_type": "image/png"},
     ]
     requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/stories", json=[{"id": "story", "revision": 2, "news_items": [{"images": images}]}])
-    image = requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/images/diagram", content=b"png")
+    png = BytesIO()
+    Image.new("RGB", (1, 1)).save(png, "PNG")
+    image_url = f"data:image/png;base64,{b64encode(png.getvalue()).decode('ascii')}"
+    image = requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/images/diagram", content=png.getvalue())
+    requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/images/invalid-caption", content=png.getvalue())
     requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/images/gone", status_code=404)
     requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"status": "SUCCESS"})
+    caption = '{"description":" Caption "}'
+    invalid = '{"description":""}'
     if batch:
         upload = requests_mock.post(f"{endpoint['base_url']}/batches", json={"id": "image-batch"})
         assert isinstance(bot_task("captions"), Retry)
         payload = upload.last_request.json()["requests"][0]["body"]
-        assert payload["input"][1]["content"] == [{"type": "input_image", "image_url": "data:image/png;base64,cG5n"}]
+        assert payload["input"][1]["content"] == [
+            {"type": "input_text", "text": "Describe this image."},
+            {"type": "input_image", "image_url": image_url},
+        ]
+        schema = payload["text"]["format"]
+        assert image_url not in json.dumps(mock_job.meta)
         requests_mock.get(
             f"{endpoint['base_url']}/batches/image-batch",
             json={
                 "status": "completed",
-                "results": [{"custom_id": "0", "response": {"status_code": 200, "body": {"output_text": " Caption "}}}],
+                "results": [
+                    {"custom_id": key, "response": {"status_code": 200, "body": {"output_text": output}}}
+                    for key, output in [("1", caption), ("0", invalid)]
+                ],
             },
         )
         result = bot_task("captions")
+        assert upload.call_count == 1
     else:
-        upload = requests_mock.post(f"{endpoint['base_url']}/chat/completions", json={"choices": [{"message": {"content": " Caption "}}]})
+        upload = requests_mock.post(
+            f"{endpoint['base_url']}/chat/completions",
+            [{"json": {"choices": [{"message": {"content": output}}]}} for output in (invalid, invalid, caption)],
+        )
         result = bot_task("captions")
         payload = upload.last_request.json()
-        assert payload["messages"][1]["content"] == [{"type": "image_url", "image_url": {"url": "data:image/png;base64,cG5n"}}]
+        assert payload["messages"][1]["content"] == [
+            {"type": "text", "text": "Describe this image."},
+            {"type": "image_url", "image_url": {"url": image_url}},
+        ]
+        schema = payload["response_format"]["json_schema"]
+        assert upload.call_count == 3
+    assert schema["strict"] and schema["schema"]["required"] == ["description"]
     assert payload["model"] == "vision-model"
     assert upload.last_request.headers["Authorization"] == "Bearer vision-key"
-    assert upload.call_count == image.call_count == 1
+    assert image.call_count == 1
     assert result["changes"] == {"image_descriptions": {"diagram": "Caption"}}
-    assert result["errors"] == ["gone"]
+    assert result["errors"] == ["invalid-caption", "gone"]

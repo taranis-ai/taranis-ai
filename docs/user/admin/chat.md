@@ -25,7 +25,7 @@ Existing settings retain **Responses** unless an administrator changes the API f
 
 The API key field never displays a saved key. **Leave it blank to keep the existing key**. To remove it, select **Remove saved API key** and save. Updating other fields does not require re-entering the key.
 
-Chat has its own provider configuration. The deployment variables used by [LLM Bot Service](../getting-started/08_llm-bot.md) do not configure Chat.
+For worker feature assignments and supported formats, see [LLM-backed bots](../getting-started/08_llm-bot.md).
 
 ## Verify setup
 
