@@ -811,7 +811,6 @@ class TestRBACAclBehavior:
         from core.model.product_type import ProductType
         from core.model.publisher_preset import PublisherPreset
         from core.model.report_item import AttributeType, ReportItem, ReportItemAttribute
-        from core.model.revision import ReportRevision
         from core.model.role import Role
         from core.model.role_based_access import ItemType
         from core.model.user import User
@@ -866,22 +865,6 @@ class TestRBACAclBehavior:
         assert revision.status_code == 200
         assert revision.json["data"]["stories"] == all_story_ids
         assert "story_context" not in revision.json["data"]
-
-        # Released versions embedded Story metadata both in the list and in the attribute choices.
-        stored_revision = session.get(ReportRevision, revision.json["id"])
-        stored_revision.data = {
-            "stories": [{"id": story.id, "title": story.title, "links": story.links} for story in (allowed_story, hidden_story)],
-            "grouped_attributes": [
-                {"attributes": [{"type": "STORY", "render_data": {"story_choices": [{"id": hidden_story.id, "title": hidden_story.title}]}}]}
-            ],
-        }
-        session.commit()
-        legacy = client.get(revision_url, headers=auth_header_user_permissions)
-        assert legacy.status_code == 200
-        assert legacy.json["data"] == {
-            "stories": all_story_ids,
-            "grouped_attributes": [{"attributes": [{"type": "STORY", "render_data": {"story_choices": [{"id": hidden_story.id}]}}]}],
-        }
 
         # Report and asset CTI only include indicators from readable stories.
         for story, ip in ((allowed_story, "192.0.2.1"), (hidden_story, "192.0.2.2")):

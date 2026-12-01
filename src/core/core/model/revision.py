@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import copy
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -81,17 +80,6 @@ class ReportRevision(BaseModel):
     @staticmethod
     def snapshot_report(report: ReportItem) -> dict[str, Any]:
         return report.to_detail_dict()
-
-    def data_with_story_ids(self) -> dict[str, Any]:
-        """Strip Story metadata embedded in older snapshots, including titles in attribute choices."""
-        data = copy.deepcopy(self.data)
-        data["stories"] = [story["id"] if isinstance(story, dict) else story for story in data.get("stories") or []]
-        for group in data.get("grouped_attributes") or []:
-            for attribute in group.get("attributes") or []:
-                render_data = attribute.get("render_data")
-                if isinstance(render_data, dict) and isinstance(choices := render_data.get("story_choices"), list):
-                    render_data["story_choices"] = [{"id": choice.get("id")} if isinstance(choice, dict) else choice for choice in choices]
-        return data
 
     @classmethod
     def create_from_report(cls, report: ReportItem, created_by_id: str | None = None, note: str | None = None) -> ReportRevision:
