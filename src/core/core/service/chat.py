@@ -241,11 +241,11 @@ class ChatClient(ProviderTransport):
         require_search: bool = False,
         prompt: str = CHAT_PROMPT,
         response_format: dict | None = None,
+        use_answer_language: bool = True,
     ) -> dict[str, Any]:
-        language_name = "German" if self.language == "de" else "English"
-        prompt += (
-            f"\nAlways write your answer in {language_name}, the user's configured language, regardless of the question or evidence language."
-        )
+        if use_answer_language:
+            language_name = "German" if self.language == "de" else "English"
+            prompt += f"\nAlways write your answer in {language_name}, the user's configured language, regardless of the question or evidence language."
         payload: dict[str, Any] = {
             "input": input_items,
             "instructions": prompt,
@@ -550,55 +550,55 @@ class ChatService:
             raise ChatProviderError("Chat provider did not resolve HRAG search filters")
         hrag_result = None
         search_result = None
-        if mode == "hrag":
-            try:
+        try:
+            if mode == "hrag":
                 answer, hrag_result, history_dependencies = cls._hrag_answer(
                     content, history, history_dependencies, conversation_id, user_id, settings, deadline, stream, client, query_params
                 )
-            except Exception:
-                stream.retract()
-                raise
-        else:
-            answer, search_result = cls._chat_answer(
-                calls, response, input_items, query_params, settings, user_id, client, stream, no_results_answer
-            )
-        if history_dependencies:
-            from core.service.hrag.retrieval import reauthorize
-
-            if len(reauthorize(history_dependencies, user_id)) != len(history_dependencies):
-                stream.retract()
-                raise ChatProviderError("Conversation evidence changed during this turn")
-
-        client.remaining_time()
-        conversation = ChatConversation.get_for_user(conversation_id, user_id) if conversation_id else None
-        if conversation_id and not conversation:
-            raise ChatConversationNotFoundError
-        if conversation is None:
-            conversation = ChatConversation.from_dict({"user_id": user_id, "title": " ".join(content.split())[:80]})
-            db.session.add(conversation)
-
-        conversation.messages.extend(
-            [
-                ChatMessage.from_dict({"role": "user", "content": content}),
-                ChatMessage.from_dict({"role": "assistant", "content": answer, "search_result": search_result}),
-            ]
-        )
-        client.remaining_time()
-        conversation.updated = ChatConversation.utcnow()
-        if hrag_result is not None or history_dependencies:
-            from core.model.hrag import HragMessage
-            from core.service.hrag.retrieval import reference_metadata
-
-            db.session.flush()
-            metadata = reference_metadata(hrag_result) if hrag_result is not None else {"references": []}
-            metadata["dependencies"] = [reference.model_dump() for reference in history_dependencies]
-            metadata["mode"] = mode
-            db.session.add(HragMessage.from_dict({"message_id": conversation.messages[-1].id, "metadata_json": metadata}))
-            if mode == "hrag":
-                db.session.add(
-                    HragMessage.from_dict({"message_id": conversation.messages[-2].id, "metadata_json": {"references": [], "mode": mode}})
+            else:
+                answer, search_result = cls._chat_answer(
+                    calls, response, input_items, query_params, settings, user_id, client, stream, no_results_answer
                 )
-        db.session.commit()
+            if history_dependencies:
+                from core.service.hrag.retrieval import reauthorize
+
+                if len(reauthorize(history_dependencies, user_id)) != len(history_dependencies):
+                    raise ChatProviderError("Conversation evidence changed during this turn")
+
+            client.remaining_time()
+            conversation = ChatConversation.get_for_user(conversation_id, user_id) if conversation_id else None
+            if conversation_id and not conversation:
+                raise ChatConversationNotFoundError
+            if conversation is None:
+                conversation = ChatConversation.from_dict({"user_id": user_id, "title": " ".join(content.split())[:80]})
+                db.session.add(conversation)
+
+            conversation.messages.extend(
+                [
+                    ChatMessage.from_dict({"role": "user", "content": content}),
+                    ChatMessage.from_dict({"role": "assistant", "content": answer, "search_result": search_result}),
+                ]
+            )
+            client.remaining_time()
+            conversation.updated = ChatConversation.utcnow()
+            if hrag_result is not None or history_dependencies:
+                from core.model.hrag import HragMessage
+                from core.service.hrag.retrieval import reference_metadata
+
+                db.session.flush()
+                metadata = reference_metadata(hrag_result) if hrag_result is not None else {"references": []}
+                metadata["dependencies"] = [reference.model_dump() for reference in history_dependencies]
+                metadata["mode"] = mode
+                db.session.add(HragMessage.from_dict({"message_id": conversation.messages[-1].id, "metadata_json": metadata}))
+                if mode == "hrag":
+                    db.session.add(
+                        HragMessage.from_dict({"message_id": conversation.messages[-2].id, "metadata_json": {"references": [], "mode": mode}})
+                    )
+            db.session.commit()
+        except Exception:
+            if mode == "hrag" or history_dependencies:
+                stream.retract()
+            raise
         stream.complete()
         return cls._conversation_detail(conversation, user_id)
 
@@ -757,12 +757,15 @@ class ChatService:
         from core.model.hrag import HragMessage
         from core.service.hrag.retrieval import display_result, reauthorize
 
+        if not messages:
+            return []
+        ids = [message["id"] for message in messages]
+        query = db.select(HragMessage.message_id, HragMessage.metadata_json).where(HragMessage.message_id.in_(ids))
+        saved_metadata = dict(db.session.execute(query).all())
         visible_references = {}
         for message in messages:
-            saved = db.session.get(HragMessage, message["id"])
-            if saved is None:
+            if (metadata := saved_metadata.get(message["id"])) is None:
                 continue
-            metadata = saved.metadata_json
             references = [EvidenceReference.model_validate(value) for value in metadata.get("references", [])]
             dependencies = [EvidenceReference.model_validate(value) for value in metadata.get("dependencies", [])]
             result = display_result(metadata, user_id)

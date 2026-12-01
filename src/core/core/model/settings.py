@@ -17,6 +17,7 @@ from core.model.role import TLPLevel
 
 
 _SETTINGS_CACHE_KEY = "core.settings"
+HRAG_FEATURES = ("embedding", "extraction", "extraction_verification", "graph_planning")
 
 
 @event.listens_for(Session, "after_flush")
@@ -151,7 +152,7 @@ class Settings(BaseModel):
                 not isinstance(update_data[key], str) or (update_data[key] and update_data[key] not in current_settings["llm_endpoints"])
             ):
                 return {"error": "Select an existing LLM endpoint"}, 400
-        for feature in ("embedding", "extraction", "extraction_verification", "graph_planning"):
+        for feature in HRAG_FEATURES:
             if endpoint_id := update_data.get(f"llm_{feature}_endpoint"):
                 provider = LLMProvider.model_validate(current_settings["llm_endpoints"][endpoint_id])
                 if feature == "extraction_verification" and (not provider.enabled or not provider.supports(feature)):
@@ -169,17 +170,16 @@ class Settings(BaseModel):
                 current_settings["llm_endpoints"][endpoint_id]
             ).supports(feature):
                 return {"error": f"{label} requires a realtime Decisions endpoint."}, 400
-        # Inherited assignments must not lose a capability they currently have, e.g. a new default without Decisions.
-        for feature, label in (("classification", "topic classification"), ("sentiment", "sentiment analysis")):
-            # Clearing assignments stays allowed; only a replacement default must not break inheritance.
+        # Clearing the default is allowed. Replacing it must preserve capabilities that features inherit.
+        if update_data.get("llm_default_endpoint"):
             merged = {**current_settings, **update_data}
-            if (
-                update_data.get("llm_default_endpoint")
-                and not merged.get(f"llm_{feature}_endpoint")
-                and cls._effective_supports(feature, current_settings)
-                and not cls._effective_supports(feature, merged)
-            ):
-                return {"error": f"Assign {label} explicitly before changing the endpoint it inherits."}, 400
+            for feature in ("classification", "sentiment", *HRAG_FEATURES):
+                if (
+                    not merged[f"llm_{feature}_endpoint"]
+                    and cls._effective_supports(feature, current_settings)
+                    and not cls._effective_supports(feature, merged)
+                ):
+                    return {"error": f"Assign {LLM_FEATURES[feature].lower()} explicitly before changing the endpoint it inherits."}, 400
         if "chat_max_stories" in update_data:
             try:
                 value = cls._validate_non_negative_int(update_data["chat_max_stories"])
@@ -399,7 +399,7 @@ class Settings(BaseModel):
         lost_features = {
             feature for feature in LLM_FEATURES if provider and previous and previous.supports(feature) and not provider.supports(feature)
         }
-        for feature in ("embedding", "extraction", "extraction_verification", "graph_planning"):
+        for feature in HRAG_FEATURES:
             if (
                 endpoint_id == values.get(f"llm_{feature}_endpoint")
                 and provider
@@ -410,7 +410,7 @@ class Settings(BaseModel):
             effective_id = values.get(f"llm_{feature}_endpoint") or values.get("llm_default_endpoint")
             if endpoint_id == effective_id and feature in lost_features:
                 return {"error": f"Reassign {label} before changing this endpoint's API format."}, 400
-        for feature in ("embedding", "extraction", "extraction_verification", "graph_planning"):
+        for feature in HRAG_FEATURES:
             if (
                 not values.get(f"llm_{feature}_endpoint")
                 and endpoint_id == values.get("llm_default_endpoint")

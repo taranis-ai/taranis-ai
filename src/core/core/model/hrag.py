@@ -2,7 +2,9 @@
 
 from datetime import datetime
 
+from sqlalchemy import DDL, Column, ForeignKey, Integer, String, Table, event
 from sqlalchemy.orm import Mapped
+from sqlalchemy.types import UserDefinedType
 
 from core.managers.db_manager import db
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
@@ -47,6 +49,26 @@ class HragIndex(BaseModel):
     @property
     def graph_key(self) -> str:
         return f"{self.id}:{self.revision}"
+
+
+class Vector(UserDefinedType):
+    cache_ok = True
+
+    def get_col_spec(self, **kw):
+        return "vector"
+
+
+# The optional PostgreSQL table participates in foreign-key ordering for create_all and drop_all.
+chunk_embeddings = Table(
+    "news_item_chunk_embedding",
+    db.metadata,
+    Column("index_id", String(UUID_STR_LENGTH), ForeignKey("hrag_index.id", ondelete="CASCADE"), primary_key=True),
+    Column("chunk_index", Integer, primary_key=True),
+    Column("start_offset", Integer, nullable=False),
+    Column("end_offset", Integer, nullable=False),
+    Column("embedding", Vector(), nullable=False),
+)
+event.listen(chunk_embeddings, "before_create", DDL("CREATE EXTENSION IF NOT EXISTS vector").execute_if(dialect="postgresql"))
 
 
 class HragMessage(BaseModel):

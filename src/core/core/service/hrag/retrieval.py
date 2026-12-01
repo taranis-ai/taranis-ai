@@ -35,9 +35,10 @@ from core.model.settings import Settings
 from core.model.story import Story
 from core.model.user import User
 from core.service.hrag.indexing import fingerprint, generation_endpoint
-from core.service.hrag.stores import graph_search, search_chunk_vectors
+from core.service.hrag.stores import graph_search, ranked_chunk_query
 
 
+GRAPH_ALLOWLIST_LIMIT = 1024
 LIMIT_NOTICE = (
     "Evidence covers currently accessible indexed content only. Retrieval limits and unresolved names prevent complete corpus counts."
 )
@@ -53,7 +54,11 @@ class PlanningClient:
     async def create_response(self, system_input: str, user_input: str, response_format: dict | None = None) -> dict:
         client = endpoint_client(self.endpoint, self.deadline)
         return client.create_response(
-            [{"role": "user", "content": user_input}], lambda _delta: None, prompt=system_input, response_format=response_format
+            [{"role": "user", "content": user_input}],
+            lambda _delta: None,
+            prompt=system_input,
+            response_format=response_format,
+            use_answer_language=False,
         )
 
 
@@ -84,8 +89,7 @@ def run_inference(coroutine, deadline: float):
     return asyncio.run(bounded())
 
 
-def iter_authorized_indexes(user: User, pipeline: str | None = None, filters: dict | None = None, ids: list[str] | None = None):
-    """Apply ACL, story/item TLP and live content checks before ranking or limits."""
+def _candidate_indexes(user: User, pipeline: str | None = None, filters: dict | None = None, ids: list[str] | None = None):
     story_query = Story.visible_query(user, Story.get_filter_query({**(filters or {}), "_user": user})).with_only_columns(Story.id)
     query = (
         select(HragIndex, HragGeneration, NewsItem)
@@ -94,12 +98,18 @@ def iter_authorized_indexes(user: User, pipeline: str | None = None, filters: di
         .where(HragIndex.status == "ready", NewsItem.story_id.in_(story_query))
     )
     # Saved references may point at a replaced generation; they stay valid while their records remain current.
-    if ids is None:
+    if ids is None or pipeline:
         query = query.where(HragGeneration.active)
     if pipeline:
         query = query.where(HragGeneration.pipeline == pipeline)
     if ids is not None:
         query = query.where(HragIndex.id.in_(ids))
+    return query
+
+
+def iter_authorized_indexes(user: User, pipeline: str | None = None, filters: dict | None = None, ids: list[str] | None = None):
+    """Check current content, ACL and both item and story TLP before admitting evidence."""
+    query = _candidate_indexes(user, pipeline, filters, ids)
     accessible_tlps = user.get_highest_tlp().get_accessible_levels()
     query = query.options(
         load_only(HragIndex.id, HragIndex.revision, HragIndex.fingerprint),
@@ -204,6 +214,8 @@ def evidence_from_reference(reference: EvidenceReference, authorized: dict[str, 
 
 
 def reauthorize(references: list[EvidenceReference], user_id: str, filters: dict | None = None) -> list[RetrievalEvidence]:
+    if not references:
+        return []
     db.session.rollback()
     user = db.session.get(User, user_id)
     if not user or "ASSESS_ACCESS" not in user.get_permissions():
@@ -216,6 +228,84 @@ def reauthorize(references: list[EvidenceReference], user_id: str, filters: dict
     result = [evidence for reference in references if (evidence := evidence_from_reference(reference, authorized))]
     db.session.rollback()
     return result
+
+
+def _graph_references(user: User, plan: GraphPlan, filters: dict, deadline: float) -> list[EvidenceReference]:
+    if not db.session.scalar(db.select(HragGeneration.id).where(HragGeneration.active, HragGeneration.pipeline == "extraction")):
+        raise ValueError("Graph generation unavailable")
+    # Small Assess scopes fit in one allowlist. Broad scopes authorize only the graph keys actually matched.
+    candidate_ids = list(
+        db.session.scalars(_candidate_indexes(user, "extraction", filters).with_only_columns(HragIndex.id).limit(GRAPH_ALLOWLIST_LIMIT + 1))
+    )
+
+    def authorized_graph_keys(keys: set[str]) -> set[str]:
+        ids = list({key.partition(":")[0] for key in keys})
+        return {record.graph_key for record, _, _ in iter_authorized_indexes(user, "extraction", filters, ids) if record.revision}
+
+    allowed = (
+        authorized_graph_keys
+        if len(candidate_ids) > GRAPH_ALLOWLIST_LIMIT
+        else [record.graph_key for record, _, _ in iter_authorized_indexes(user, "extraction", filters, candidate_ids) if record.revision]
+    )
+    limit = min(50, max(1, Config.HRAG_GRAPH_LIMIT))
+    paths = graph_search(plan, allowed, limit, max(0.001, min(30, deadline - time.monotonic())))
+    matched_ids = list({row["index_id"] for path in paths for row in path})
+    fingerprints = {
+        record.graph_key: record.fingerprint for record, _, _ in iter_authorized_indexes(user, "extraction", filters, matched_ids)
+    }
+    references = []
+    seen = set()
+    for path_number, path in enumerate(paths, start=1):
+        supports = list(dict.fromkeys(row["key"] for row in path))
+        additions = []
+        for row in path:
+            identity = (row["key"], row["idx"], tuple(supports))
+            if identity in seen or row["key"] not in fingerprints:
+                continue
+            seen.add(identity)
+            additions.append(
+                EvidenceReference(
+                    citation=f"G{len(references) + len(additions) + 1}",
+                    index_id=row["index_id"],
+                    fingerprint=fingerprints[row["key"]],
+                    revision=row["key"].partition(":")[2],
+                    support_ids=supports,
+                    relation_index=row["idx"],
+                    path_id=path_number,
+                )
+            )
+        if len(references) + len(additions) > limit:
+            break
+        references.extend(additions)
+    return references
+
+
+def _vector_references(user: User, vector: list[float], generation_id: str, filters: dict, settings: dict) -> list[EvidenceReference]:
+    candidates = (
+        _candidate_indexes(user, "embedding", filters)
+        .with_only_columns(HragIndex.id, HragIndex.fingerprint)
+        .where(HragIndex.generation_id == generation_id)
+    )
+    query = ranked_chunk_query(vector, candidates, settings["hrag_chunks_per_item"])
+    limit = settings["hrag_vector_limit"]
+    references = []
+    # All chunks of one item share an access decision. A denied or changed item cannot consume a result slot.
+    with db.session.execute(query.execution_options(yield_per=128)) as ranked:
+        for batch in ranked.partitions():
+            ids = list({row.index_id for row in batch})
+            authorized = {(record.id, record.fingerprint) for record, _, _ in iter_authorized_indexes(user, "embedding", filters, ids)}
+            for index_id, chunk, fingerprint in batch:
+                if (index_id, fingerprint) in authorized:
+                    references.append(
+                        EvidenceReference(citation=f"V{len(references) + 1}", index_id=index_id, fingerprint=fingerprint, chunk_index=chunk)
+                    )
+                    if len(references) == limit:
+                        break
+            if len(references) == limit:
+                break
+    if not db.session.scalar(select(HragGeneration.active).where(HragGeneration.id == generation_id)):
+        raise ValueError("Embedding generation changed during retrieval")
+    return references
 
 
 def retrieve(context: dict, user_id: str, settings: dict, deadline: float, stream, *, filters: dict) -> HragResult:
@@ -238,7 +328,12 @@ def retrieve(context: dict, user_id: str, settings: dict, deadline: float, strea
             {"question": context["latest_message"], "schema": extraction_vocabulary(), "context": context}
         )
         task = prepare_graph_query_generation(request)
-        task = replace(task, system_input=task.system_input + "\n\n" + relationship_instructions())
+        task = replace(
+            task,
+            system_input=task.system_input
+            + "\nPreserve entity names as written in the question or conversation, including their language and spelling.\n"
+            + relationship_instructions(),
+        )
         proposed = run_inference(task.run(client), deadline)
         plan = GraphPlan.model_validate(proposed.model_dump())
         plan_ok = True
@@ -246,40 +341,7 @@ def retrieve(context: dict, user_id: str, settings: dict, deadline: float, strea
         user = db.session.get(User, user_id)
         if user is None:
             raise ValueError("User unavailable")
-        if not db.session.scalar(db.select(HragGeneration.id).where(HragGeneration.active, HragGeneration.pipeline == "extraction")):
-            raise ValueError("Graph generation unavailable")
-        fingerprints = {
-            index_record.graph_key: index_record.fingerprint
-            for index_record, _, _ in iter_authorized_indexes(user, "extraction", result.filters)
-            if index_record.revision
-        }
-        keys = list(fingerprints)
-        db.session.rollback()
-        paths = graph_search(plan, keys, min(50, max(1, Config.HRAG_GRAPH_LIMIT)), max(0.001, min(30, deadline - time.monotonic())))
-        references = []
-        seen = set()
-        for path_number, path in enumerate(paths, start=1):
-            supports = list(dict.fromkeys(row["key"] for row in path))
-            additions = []
-            for row in path:
-                identity = (row["key"], row["idx"], tuple(supports))
-                if identity in seen or row["key"] not in fingerprints:
-                    continue
-                seen.add(identity)
-                additions.append(
-                    EvidenceReference(
-                        citation=f"G{len(references) + len(additions) + 1}",
-                        index_id=row["index_id"],
-                        fingerprint=fingerprints[row["key"]],
-                        revision=row["key"].partition(":")[2],
-                        support_ids=supports,
-                        relation_index=row["idx"],
-                        path_id=path_number,
-                    )
-                )
-            if len(references) + len(additions) > min(50, max(1, Config.HRAG_GRAPH_LIMIT)):
-                break
-            references.extend(additions)
+        references = _graph_references(user, plan, result.filters, deadline)
         result.evidence.extend(reauthorize(references, user_id, result.filters))
         graph_ok = True
     except Exception:
@@ -303,18 +365,7 @@ def retrieve(context: dict, user_id: str, settings: dict, deadline: float, strea
         user = db.session.get(User, user_id)
         if user is None:
             raise ValueError("User unavailable")
-        authorized = {
-            index_record.id: (index_record.fingerprint, generation.id)
-            for index_record, generation, _ in iter_authorized_indexes(user, "embedding", result.filters)
-        }
-        if any(generation_id != embedding_generation_id for _, generation_id in authorized.values()):
-            raise ValueError("Embedding generation changed during retrieval")
-        limit = settings["hrag_vector_limit"]
-        matches = search_chunk_vectors(vector.embedding, list(authorized), limit, settings["hrag_chunks_per_item"])
-        references = [
-            EvidenceReference(citation=f"V{index + 1}", index_id=index_id, fingerprint=authorized[index_id][0], chunk_index=chunk_index)
-            for index, (index_id, chunk_index) in enumerate(matches)
-        ]
+        references = _vector_references(user, vector.embedding, embedding_generation_id, result.filters, settings)
         result.evidence.extend(reauthorize(references, user_id, result.filters))
         vector_ok = True
     except EmbeddingDimensionMismatch:

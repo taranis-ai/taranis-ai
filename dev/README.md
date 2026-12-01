@@ -25,6 +25,7 @@ The optional `dev/compose.hrag.yml` overlay adds FalkorDB and selects the Postgr
 
 ```bash
 # Example using a fresh project. Set DB_URL=127.0.0.1:55432 in Core for this port.
+HRAG_ENV_FILE="$HOME/.config/taranis/hrag.env"  # Path to the private Compose environment file created above.
 TARANIS_DATABASE_PORT=127.0.0.1:55432 podman-compose --env-file "$HRAG_ENV_FILE" \
   -p taranis-hrag -f dev/compose.yml -f dev/compose.hrag.yml up -d --no-deps database falkordb
 ```

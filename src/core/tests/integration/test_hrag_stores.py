@@ -6,10 +6,11 @@ import uuid
 import pytest
 from flask import Flask
 from models.hrag import ChunkEmbedding, ExtractionResult, GraphPlan
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from core.config import Config
 from core.managers.db_manager import db
+from core.model.hrag import HragIndex, chunk_embeddings
 from core.service.hrag import falkor, stores
 
 
@@ -37,20 +38,20 @@ def hrag_stores(monkeypatch, request):
     with app.app_context():
         with db.engine.begin() as conn:
             conn.execute(text(f'CREATE SCHEMA "{schema}"'))
-            conn.execute(text("CREATE TABLE hrag_index (id varchar(36) PRIMARY KEY)"))
+            conn.execute(text("CREATE TABLE hrag_index (id varchar(36) PRIMARY KEY, fingerprint varchar(64))"))
         # Register PostgreSQL cleanup before pgvector setup, which can fail independently.
         try:
-            stores.initialize_vectors(db.engine)
+            chunk_embeddings.create(db.engine)
             try:
                 yield schema
             finally:
                 if backend == "falkordb":
                     falkor.client().delete(Config.HRAG_FALKORDB_GRAPH)
                 else:
-                    with stores.graph_driver() as driver:
-                        driver.execute_query("MATCH (d:Document) WHERE d.index_id STARTS WITH $prefix DETACH DELETE d", prefix=schema)
-                        driver.execute_query("MATCH (:Entity)-[r]->(:Entity) WHERE r.index_id STARTS WITH $prefix DELETE r", prefix=schema)
-                        driver.execute_query("MATCH (n:Entity) WHERE n.taranis_hrag AND NOT (n)--() DELETE n")
+                    with stores.graph_driver() as driver, driver.session(database=Config.HRAG_NEO4J_DATABASE) as session:
+                        session.run("MATCH (d:Document) WHERE d.index_id STARTS WITH $prefix DETACH DELETE d", prefix=schema).consume()
+                        session.run("MATCH (:Entity)-[r]->(:Entity) WHERE r.index_id STARTS WITH $prefix DELETE r", prefix=schema).consume()
+                        session.run("MATCH (n:Entity) WHERE n.taranis_hrag AND NOT (n)--() DELETE n").consume()
         finally:
             db.session.remove()
             with db.engine.begin() as conn:
@@ -68,14 +69,20 @@ def test_authorized_paths_vector_ranking_projection_retry_and_deletion(hrag_stor
             index_id, [ChunkEmbedding(start=0, end=10, embedding=[1, 0, 0]), ChunkEmbedding(start=8, end=20, embedding=[0.9, 0.1, 0])]
         )
     db.session.commit()
-    assert stores.search_chunk_vectors([1, 0, 0], [ids[2]], 3, 1) == [(ids[2], 0)]
-    assert stores.search_chunk_vectors([1, 0, 0], [ids[2]], 3, 2) == [(ids[2], 0), (ids[2], 1)]
+    candidates = select(HragIndex.id, HragIndex.fingerprint).where(HragIndex.id == ids[2])
+
+    def ranked_chunks(per_item):
+        query = stores.ranked_chunk_query([1, 0, 0], candidates, per_item)
+        return [(index_id, chunk) for index_id, chunk, _ in db.session.execute(query)]
+
+    assert ranked_chunks(1) == [(ids[2], 0)]
+    assert ranked_chunks(2) == [(ids[2], 0), (ids[2], 1)]
     stores.save_chunks(ids[2], [ChunkEmbedding(start=0, end=20, embedding=[0, 1, 0])])
     db.session.commit()
-    assert stores.search_chunk_vectors([1, 0, 0], [ids[2]], 3, 2) == [(ids[2], 0)]
+    assert ranked_chunks(2) == [(ids[2], 0)]
     db.session.execute(text("DELETE FROM hrag_index WHERE id = :id"), {"id": ids[2]})
     db.session.commit()
-    assert stores.search_chunk_vectors([1, 0, 0], [ids[2]], 3, 2) == []
+    assert ranked_chunks(2) == []
 
     keys = []
     for index, (actor, assertion) in enumerate((("Alpha", "affirmed"), ("Beta", "affirmed"), ("Gamma", "negated"))):
@@ -115,6 +122,7 @@ def test_authorized_paths_vector_ranking_projection_retry_and_deletion(hrag_stor
             rows, _, _ = driver.execute_query(
                 "MATCH (:Entity)-[r]->(:Entity) WHERE r.key IN $keys RETURN type(r) AS type, properties(r) AS properties",
                 keys=keys,
+                database_=Config.HRAG_NEO4J_DATABASE,
             )
             assert len(rows) == 3
             assert all(row["type"] == "EXPLOITS" and "kind" not in row["properties"] for row in rows)
@@ -123,6 +131,7 @@ def test_authorized_paths_vector_ranking_projection_retry_and_deletion(hrag_stor
     assert any(len(path) == 2 for path in full)
     assert not any(row["key"] == keys[2] for path in full for row in path)
     filtered = stores.graph_search(plan, [keys[0]], 50)
+    assert stores.graph_search(plan, lambda batch: batch & {keys[0]}, 50) == filtered
     assert len(filtered) == 1 and len(filtered[0]) == 1
     assert stores.graph_search(GraphPlan(names=["Alpha"], relationships=["EXPLOITS"]), [keys[0]], 50) == filtered
     assert stores.graph_search(GraphPlan(names=["Alpha"], relationships=["USES"]), keys, 50) == []
@@ -142,6 +151,8 @@ def test_authorized_paths_vector_ranking_projection_retry_and_deletion(hrag_stor
     assert {key for key in stores.graph_snapshot()[0] if key.startswith(prefix)} == {keys[0], keys[1]}
     assert stores.graph_search(plan, keys, 50) == filtered
     assert stores.graph_search(GraphPlan(names=["Beta"], hops=0), [keys[2]], 50) == []
+    db.metadata.drop_all(bind=db.session.connection(), tables=[HragIndex.__table__, chunk_embeddings])
+    db.session.commit()
 
 
 @pytest.mark.parametrize("hrag_stores", ["falkordb"], indirect=True)
@@ -160,5 +171,12 @@ def test_falkor_snapshot_and_visibility_at_scale(hrag_stores):
     )
     paths = stores.graph_search(GraphPlan(names=[name], hops=0), keys, 50)
     assert [row["key"] for path in paths for row in path] == [keys[0]]
+    # An entire denied page must leave room for a later accessible match.
+    falkor.query(
+        "UNWIND $keys AS key MERGE (d:Document {key:key}) CREATE (d)-[:MENTIONS]->(:Entity {name:'paged'})",
+        {"keys": keys[:130]},
+    )
+    paths = stores.graph_search(GraphPlan(names=["paged"], hops=0), lambda page: page & {keys[129]}, 1)
+    assert [row["key"] for path in paths for row in path] == [keys[129]]
     falkor.client().delete(Config.HRAG_FALKORDB_GRAPH)
     assert stores.graph_snapshot() == (set(), 0)

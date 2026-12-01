@@ -310,7 +310,10 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
         context = json.loads(messages[-1]["content"])
         contexts.append(context)
         response_format = payload.get("text", {}).get("format") or payload.get("response_format", {}).get("json_schema", {})
-        if response_format.get("name") != "graph_query_generation_response":
+        if response_format.get("name") == "graph_query_generation_response":
+            assert "Always write your answer in" not in system_prompt
+            assert "Preserve entity names as written" in system_prompt
+        else:
             assert "Always write your answer in German" in system_prompt
         if isinstance(payload.get("tool_choice"), dict):
             assert "available_filters" in context
@@ -390,6 +393,17 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
         assert "private-provider-detail" not in caplog.text
         assert len(ChatService.get_conversation(conversation["id"], admin_user)["messages"]) == 4
         invalid_citations = False
+        queue_manager.redis.flushall()
+        with monkeypatch.context() as patch:
+
+            def fail_commit():
+                raise RuntimeError("persistence failure")
+
+            patch.setattr(db.session, "commit", fail_commit)
+            with pytest.raises(RuntimeError, match="persistence failure"):
+                ChatService.create_turn(admin_user, "What is known about Acme?", "commit-failure", conversation["id"], mode="hrag")
+        assert snapshots[-1] == ""
+        assert len(ChatService.get_conversation(conversation["id"], admin_user)["messages"]) == 4
         item.content = "Changed evidence."
         db.session.commit()
         saved = ChatService.get_conversation(conversation["id"], admin_user)

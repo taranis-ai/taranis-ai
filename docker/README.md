@@ -36,11 +36,17 @@ Set `CHAT_ENABLED=true` and a random hexadecimal `HRAG_FALKORDB_PASSWORD` (gener
 docker compose -f compose.yml -f compose.hrag.yml up -d
 ```
 
-The overlay enables HRAG on Core/frontend, uses PostgreSQL with pgvector, and adds persistent FalkorDB storage and dedicated extraction/embedding workers. Core must be able to install the `vector` extension. The overlay uses PostgreSQL 18; a data directory from an older major version (for example `POSTGRES_TAG=17-alpine`) does not start with it. Back up first, then upgrade with `pg_upgrade` or restore a logical dump into a new PostgreSQL 18 volume before starting the overlay. Core uses a dedicated graph named `taranis_hrag`. The graph service is private to the Compose network. See the [graph-backend upgrade](../deploy/README.md#hrag-graph-backend) when switching an existing installation.
+The overlay enables HRAG on Core/frontend, uses PostgreSQL with pgvector, and adds persistent FalkorDB storage and dedicated extraction/embedding workers. Core must be able to install the `vector` extension. The overlay uses PostgreSQL 18; a data directory from an older major version (for example `POSTGRES_TAG=17-alpine`) does not start with it. Back up first, then upgrade with `pg_upgrade` or restore a logical dump into a new PostgreSQL 18 volume before starting the overlay. Core uses a dedicated graph named `taranis_hrag`. The graph service is private to the Compose network.
 
-In **Admin Settings > LLM Endpoints**, assign Chat, HRAG embeddings, graph planning and extraction. Relationship verification is optional and requires Decisions. **Admin Settings > Chat** controls character chunking, retrieval limits and the indexing interval (default 60 minutes; 0 means manual only). Run topic classification before indexing to select the general/cybersecurity extraction profile; unclassified and disinformation items retain the extended vocabulary.
+In **Admin Settings > LLM Endpoints**, assign Chat, HRAG embeddings, graph planning and extraction. Relationship verification is optional and requires Decisions. **Admin Settings > Chat** controls character chunking, retrieval limits and the indexing interval (default 60 minutes; 0 means manual only). Extraction defaults to Low reasoning. Run topic classification before indexing to select the general/cybersecurity extraction profile; unclassified and disinformation items retain the extended vocabulary.
 
 Click **Start indexing** to start a pass. Each pass drains pending batches and continues corpus scans without waiting for the next interval. Changed models or indexing settings create replacement generations; activate a ready replacement to switch retrieval to it. Core owns durable results in PostgreSQL; the graph is a rebuildable projection. Back up both database volumes when preserving a complete running deployment.
+
+### Switching the HRAG graph backend
+
+For a fresh Neo4j volume, set a password of at least eight characters. For an existing Neo4j deployment, retain the previous Compose configuration and its volume. Set `HRAG_FALKORDB_PASSWORD` to a random hex secret, pull the updated images and start the new overlay. Run **Admin Settings → Chat → Start indexing** to rebuild missing graph projections from accepted extractions. Keep the HRAG workers and configured endpoints available during the rebuild. Verify ready generations and a chat answer with both graph and vector citations before retiring the old container.
+
+To keep or restore Neo4j, use the previous Neo4j service and volume, set Core's `HRAG_GRAPH_BACKEND=neo4j` and its original `HRAG_NEO4J_URI`, user, password and database, then restart Core and run a full indexing pass. Both backends use the same PostgreSQL records and pgvector embeddings.
 
 ### Settings preseeding
 

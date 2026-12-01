@@ -200,8 +200,8 @@ def reconcile(generation_id: str | None = None, reset: bool = False, cursor: str
             continuations.append((generation.id, generation.cursor))
     if snapshot is not None:
         # Rows accepted after the snapshot may have projections the snapshot cannot contain.
-        for index_record in db.session.scalars(
-            db.select(HragIndex)
+        ready = db.session.execute(
+            db.select(HragIndex.id, HragIndex.revision)
             .join(HragGeneration)
             .where(
                 HragGeneration.pipeline == "extraction",
@@ -209,9 +209,19 @@ def reconcile(generation_id: str | None = None, reset: bool = False, cursor: str
                 HragIndex.revision.is_not(None),
                 HragIndex.updated < snapshot_started,
             )
-        ):
-            if index_record.graph_key not in snapshot[0]:
-                index_record.status, index_record.token, index_record.lease_until = "pending", None, None
+        )
+        for index_id, revision in ready:
+            if f"{index_id}:{revision}" not in snapshot[0]:
+                db.session.execute(
+                    db.update(HragIndex)
+                    .where(
+                        HragIndex.id == index_id,
+                        HragIndex.status == "ready",
+                        HragIndex.revision == revision,
+                        HragIndex.updated < snapshot_started,
+                    )
+                    .values(status="pending", token=None, lease_until=None)
+                )
     generation_ids = {pipeline: [generation.id for generation in generations if generation.pipeline == pipeline] for pipeline in PIPELINES}
     db.session.commit()
     queued = sum(_dispatch_pending(ids) for ids in generation_ids.values())
