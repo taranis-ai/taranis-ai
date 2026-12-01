@@ -902,11 +902,16 @@ class Story(BaseModel):
         unique_ids = list(dict.fromkeys(story_ids))
         if not unique_ids:
             return [], []
+        candidate_ids = unique_ids
         if lock:
             # Check visibility in a separate statement: after a lock wait, PostgreSQL rechecks only
             # the locked row, while the TLP/ACL subqueries would still see the old snapshot.
-            cls.lock_many(unique_ids)
-        query = db.select(cls).where(cls.id.in_(unique_ids))
+            # Only locked stories count; one created after the lock was never locked and is missing.
+            locked_ids = cls.lock_many(unique_ids).keys()
+            candidate_ids = [story_id for story_id in unique_ids if story_id in locked_ids]
+            if not candidate_ids:
+                return [], unique_ids
+        query = db.select(cls).where(cls.id.in_(candidate_ids))
         if user is not None:
             query = cls.visible_query(user, query)
         stories_by_id = {story.id: story for story in db.session.execute(query).scalars().all()}
@@ -1278,13 +1283,14 @@ class Story(BaseModel):
 
             ordered_story_ids = list(story_ids)
             # Absorbed stories are deleted; the lock keeps their report lookup valid until commit.
-            cls.lock_many(ordered_story_ids)
-            first_story = cls.get(ordered_story_ids[0])
+            # Use only locked stories: one created after the lock is treated as missing.
+            locked_stories = cls.lock_many(ordered_story_ids)
+            first_story = locked_stories.get(ordered_story_ids[0])
             if not first_story:
                 return {"error": "Story not found"}, 404
             source_stories_by_id: dict[str, Story] = {}
             for source_story_id in ordered_story_ids[1:]:
-                source_story = Story.get(source_story_id)
+                source_story = locked_stories.get(source_story_id)
                 if not source_story:
                     continue
 

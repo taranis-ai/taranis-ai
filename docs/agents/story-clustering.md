@@ -16,7 +16,7 @@ Grouping and moving news items (`Story.group_stories`, `Story.move_items_to_stor
 
 In the same transaction, grouping and moving news items reassign comments from fully absorbed stories to the surviving story before deleting the empty stories. Comments on stories that retain news items stay on their original story.
 
-Paths that delete, merge, or attach stories lock rows first (#1258): stories via `Story.lock_many`/`lock_select`, then reports via `ReportItem.lock_for_stories`/`lock_select`, each in one id-ordered statement. Keep this order to avoid deadlocks, and keep DISTINCT out of locking queries because PostgreSQL rejects it with FOR UPDATE. SQLite ignores row locks; `test_row_locks_compile_for_postgres` checks the PostgreSQL SQL.
+Paths that delete, merge, or attach stories lock rows first (#1258): stories via `Story.lock_many`/`lock_select`, then reports via `ReportItem.lock_for_stories`/`lock_select`, each in one id-ordered statement. Keep this order to avoid deadlocks, and keep DISTINCT out of locking queries because PostgreSQL rejects it with FOR UPDATE. Continue with the stories `lock_many` returned: `get_visible_bulk(lock=True)` reports a story created after the lock as missing. SQLite ignores row locks; `test_row_locks_compile_for_postgres` checks the PostgreSQL SQL.
 
 ## Coverage
 

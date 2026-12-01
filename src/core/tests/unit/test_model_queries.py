@@ -1,10 +1,12 @@
 import os
+import threading
+import time
 from datetime import datetime
 from uuid import uuid7
 
 import pytest
 from flask import Flask
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects import postgresql
 
 from core.managers.db_manager import db
@@ -16,6 +18,7 @@ from core.model.story import ReportItemStory, Story
 from core.model.task import Task
 from core.model.user import User
 from core.model.word_list import WordList, WordListEntry
+from core.service.news_item import NewsItemService
 
 
 def test_filtered_count_preserves_group_filters_and_ignores_paging(session):
@@ -130,3 +133,100 @@ def test_postgres_single_source_pages_follow_publication_dates():
             stories, counts = Story.get_by_filter({"source": [source.id], "sort": "date_desc", "limit": 2, "offset": offset}, user)
             assert [story["id"] for story in stories] == expected
             assert counts is not None and counts["total_count"] == 3
+
+
+@pytest.fixture
+def postgres_story_and_report(monkeypatch):
+    """Commit a story with one news item and an empty report on PostgreSQL; delete both afterwards."""
+    if not (uri := os.getenv("TARANIS_MIGRATION_TEST_DB_URI")):
+        pytest.skip("Requires the migration harness's disposable PostgreSQL database")
+
+    app = Flask(__name__)
+    app.config["SQLALCHEMY_DATABASE_URI"] = uri
+    db.init_app(app)
+    # The harness has no queue manager for the post-commit MISP refresh.
+    monkeypatch.setattr("core.service.news_item.refresh_misp_auto_update_jobs", lambda story_ids: None)
+    with app.app_context():
+        assert db.engine.dialect.name == "postgresql"
+        user = User.find_by_name("admin")
+        assert user is not None
+        item = NewsItem(title="T1258-pg-lock", osint_source_id=OSINTSource.get_manual().id)
+        story = Story(title="T1258-pg-lock", news_items=[item])
+        report = ReportItem("T1258-pg-lock", None)
+        db.session.add_all([story, report])
+        db.session.commit()
+        story_id, report_id = story.id, report.id
+        try:
+            yield app, user, story_id, item.id, report_id
+        finally:
+            db.session.rollback()
+            ReportItem.delete(report_id)
+            Story.delete_by_id(story_id, user)
+
+
+def _run_against_open_transaction(app, monkeypatch, hold, wait):
+    """Run `hold` with its commit deferred, then `wait` on a second connection; commit once `wait` blocks on a lock."""
+    with monkeypatch.context() as patch:
+        patch.setattr(db.session, "commit", db.session.flush)
+        hold()
+    waiter: dict = {}
+    started = threading.Event()
+
+    def run_waiter():
+        with app.app_context():
+            waiter["pid"] = db.session.execute(text("SELECT pg_backend_pid()")).scalar()
+            started.set()
+            try:
+                waiter["result"] = wait()
+            except Exception as exc:  # surfaced through the caller's assertion
+                waiter["result"] = exc
+
+    thread = threading.Thread(target=run_waiter)
+    thread.start()
+    try:
+        assert started.wait(10)
+        waiting = "SELECT count(*) FROM pg_locks WHERE pid = :pid AND NOT granted"
+        deadline = time.monotonic() + 10
+        with db.engine.connect() as monitor:
+            while not monitor.execute(text(waiting), {"pid": waiter["pid"]}).scalar() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert monitor.execute(text(waiting), {"pid": waiter["pid"]}).scalar(), "second connection did not wait for the lock"
+    finally:
+        db.session.commit()
+        thread.join(10)
+    assert not thread.is_alive()
+    return waiter["result"]
+
+
+def _report_link_exists(report_id: str, story_id: str) -> bool:
+    link = select(ReportItemStory).where(ReportItemStory.report_item_id == report_id, ReportItemStory.story_id == story_id)
+    return db.session.execute(link).scalar() is not None
+
+
+# #1258: attaching and deleting both lock the story, so whichever runs second waits and sees the first one's result.
+def test_postgres_report_attachment_blocks_deleting_the_last_news_item(postgres_story_and_report, monkeypatch):
+    app, user, story_id, item_id, report_id = postgres_story_and_report
+
+    result = _run_against_open_transaction(
+        app,
+        monkeypatch,
+        hold=lambda: ReportItem.add_stories(report_id, [story_id], user),
+        wait=lambda: NewsItemService.delete(item_id, user),
+    )
+
+    assert result == ({"error": "Story is assigned to a report"}, 400)
+    assert _report_link_exists(report_id, story_id)
+
+
+def test_postgres_deleting_the_last_news_item_rejects_report_attachment(postgres_story_and_report, monkeypatch):
+    app, user, story_id, item_id, report_id = postgres_story_and_report
+
+    result = _run_against_open_transaction(
+        app,
+        monkeypatch,
+        hold=lambda: NewsItemService.delete(item_id, user),
+        wait=lambda: ReportItem.add_stories(report_id, [story_id], user),
+    )
+
+    assert result == ({"error": "One or more stories were not found", "story_ids": [story_id]}, 404)
+    assert not _report_link_exists(report_id, story_id)

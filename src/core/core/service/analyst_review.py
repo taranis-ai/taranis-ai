@@ -15,7 +15,9 @@ class AnalystReviewService:
     def triage(cls, payload: AnalystReviewActionPayload, user: User) -> tuple[dict[str, Any], int]:
         # Lock the story so a concurrent deletion cannot drop the new report link (#1258),
         # then check visibility in a separate statement that sees changes made during the lock wait.
-        Story.lock_many([payload.story_id])
+        # A story created after the lock was never locked and counts as missing.
+        if payload.story_id not in Story.lock_many([payload.story_id]):
+            return {"error": "Story not found"}, 404
         story_query = Story.visible_query(user).where(Story.id == payload.story_id)
         story = db.session.execute(story_query).scalar()
         if not story:
