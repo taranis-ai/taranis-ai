@@ -533,7 +533,12 @@ class ReportItem(BaseModel):
 
     @classmethod
     def get_filter_query_with_acl(cls, filter_args: dict, user: User) -> Select:
-        query = cls.get_filter_query(filter_args)
+        return cls.visible_query(user, cls.get_filter_query(filter_args))
+
+    @classmethod
+    def visible_query(cls, user: User, query: Select | None = None) -> Select:
+        if query is None:
+            query = db.select(cls).outerjoin(ReportItemType, cls.report_item_type_id == ReportItemType.id)
         rbac = RBACQuery(user=user, resource_type=ItemType.REPORT_ITEM_TYPE)
         query = RoleBasedAccessService.filter_query_with_acl(query, rbac)
         return RoleBasedAccessService.filter_report_query_with_tlp(query, user)
@@ -685,6 +690,9 @@ class ReportItem(BaseModel):
 
         if attributes_data := data.pop("attributes", None):
             report_item.update_attributes(attributes_data)
+            if not report_item._allowed_with_tlp(user):
+                db.session.rollback()
+                return {"error": "TLP is above your clearance"}, 403
 
         if normalized_story_ids is not None:
             report_item.update_stories(normalized_story_ids, stories_to_attach)

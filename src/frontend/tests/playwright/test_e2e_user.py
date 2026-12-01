@@ -110,6 +110,48 @@ class TestEndToEndUser(BaseE2ETest):
         finally:
             context.close()
 
+    def test_story_discussion_without_javascript(self, browser, non_admin_logged_in_page, core_request_client):
+        allow_requests_passthru()
+        story = core_request_client.json_request(
+            "POST", "/assess/news-items", json_data={"title": "Discussion test", "content": uuid.uuid4().hex, "osint_source_id": "manual"}
+        )
+        story_id = story["story_id"]
+        try:
+            with browser.new_context(java_script_enabled=False, storage_state=non_admin_logged_in_page.context.storage_state()) as context:
+                editor = context.new_page()
+                editor.goto(url_for("assess.story_edit", story_id=story_id, _external=True))
+                title = editor.get_by_role("textbox", name="Title", exact=True)
+                title.fill("Unsaved story title")
+                editor.locator("#comments > summary").click()
+                editor.get_by_role("textbox", name="Comment text").fill("First comment")
+                with context.expect_page() as opened:
+                    editor.get_by_role("button", name="Post comment").click()
+                thread = opened.value
+                expect(thread.locator("#comments li")).to_have_text(re.compile("First comment"))
+                expect(title).to_have_value("Unsaved story title")
+
+                for index in range(20):
+                    core_request_client.post(f"/discussions/story/{story_id}", json_data={"body": f"Reply {index}"})
+                thread.reload()
+                thread.get_by_role("link", name="Older comments").click()
+                stale_editor = context.new_page()
+                stale_editor.goto(thread.url)
+                stale_editor.locator("summary").filter(has_text="Edit comment").click()
+                stale_editor.get_by_role("textbox", name="Edit comment").fill("Keep this unsent edit")
+
+                thread.get_by_role("button", name="Delete comment").click()
+                expect(thread.locator("#comments li")).to_have_text(re.compile("First comment"))
+                thread.get_by_label("Confirm deletion").check()
+                thread.get_by_role("button", name="Delete comment").click()
+                expect(thread.locator("#comments li")).to_have_count(20)
+                expect(thread.locator("#comments")).to_contain_text("Reply 19")
+
+                stale_editor.get_by_role("button", name="Save comment").click()
+                expect(stale_editor.get_by_text("That comment or discussion is no longer available.", exact=True)).to_be_visible()
+                expect(stale_editor.get_by_role("textbox", name="Unsent comment")).to_have_value("Keep this unsent edit")
+        finally:
+            core_request_client.delete(f"/assess/stories/{story_id}")
+
     def test_user_dashboard(self, non_admin_logged_in_page: Page, forward_console_and_page_errors_non_admin, stories_function_wrapper):
         page = non_admin_logged_in_page
 
@@ -536,7 +578,38 @@ class TestEndToEndUser(BaseE2ETest):
             expect(back_to_assess).to_have_attribute("href", return_url)
             page.get_by_role("textbox", name="Title").fill(edited_title)
             page.get_by_role("textbox", name="Summary").fill("Test summary")
-            page.get_by_role("textbox", name="Analyst comments").fill("Test analyst comment")
+            page.locator("#comments > summary").click()
+            page.get_by_role("textbox", name="Comment text").fill("Test analyst comment")
+            with_htmx_wait(page, page.get_by_role("button", name="Post comment").click)
+            comment = page.locator("#comments li").filter(has_text="Test analyst comment")
+            edit = comment.get_by_role("button", name="Edit comment")
+            editor = comment.get_by_role("textbox", name="Edit comment")
+            expect(comment.get_by_role("button", name="Delete comment")).to_be_visible()
+            edit.click()
+            expect(editor).to_be_focused()
+            expect(comment.locator("p").filter(has_text="Test analyst comment")).not_to_be_visible()
+            editor.fill("Discarded edit")
+            page.once("dialog", lambda dialog: dialog.dismiss())
+            with page.expect_event("dialog"):
+                page.get_by_role("button", name="Save changes").click()
+            expect(editor).to_have_value("Discarded edit")
+            comment.get_by_role("button", name="Cancel").click()
+            edit.click()
+            expect(editor).to_have_value("Test analyst comment")
+            page.get_by_text("Add a comment", exact=True).click()
+            reply = page.get_by_role("textbox", name="Comment text")
+            reply.fill("Another reply")
+            editor.fill("Updated analyst comment")
+            with_htmx_wait(page, comment.get_by_role("button", name="Save comment").click)
+            expect(page.locator("#comments p").filter(has_text="Updated analyst comment")).to_be_visible()
+            expect(reply).to_have_value("Another reply")
+            with_htmx_wait(page, page.get_by_role("button", name="Post comment").click)
+            posted_reply = page.locator("#comments li").filter(has_text="Another reply")
+            posted_reply.get_by_role("button", name="Delete comment").click()
+            with_htmx_wait(page, page.locator(".swal2-confirm").click)
+            expect(posted_reply).to_have_count(0)
+            expect(page.get_by_role("textbox", name="Title")).to_have_value(edited_title)
+            expect(page.get_by_role("textbox", name="Summary")).to_have_value("Test summary")
             news_item_card = page.locator("article[id^='news-item-card-']").first
             news_item_card.get_by_test_id("edit-newsitem-tags").click()
             expect(news_item_card.get_by_role("heading", name="News item tags")).to_be_in_viewport()
@@ -576,7 +649,8 @@ class TestEndToEndUser(BaseE2ETest):
             expect(page.get_by_role("complementary")).to_contain_text("Generate summary & title")
             expect(page.get_by_role("complementary")).to_contain_text("Run sentiment analysis")
             expect(page.get_by_role("complementary")).to_contain_text("Topic classification")
-            page.get_by_role("textbox", name="Analyst comments").fill("Unsaved analyst comment")
+            page.get_by_text("Add a comment", exact=True).click()
+            page.get_by_role("textbox", name="Comment text").fill("Unsaved analyst comment")
             for action in ("Generate summary & title", "Generate Tags", "Run sentiment analysis", "Topic classification"):
                 with_htmx_wait(page, page.get_by_role("button", name=action, exact=True).click)
                 expect(page.locator("#notification-bar")).to_have_count(1)
@@ -584,7 +658,7 @@ class TestEndToEndUser(BaseE2ETest):
                     "Tag generation scheduled" if action == "Generate Tags" else "Executing Bot scheduled"
                 )
                 expect(page.get_by_role("textbox", name="Title", exact=True)).to_have_value(edited_title)
-                expect(page.get_by_role("textbox", name="Analyst comments")).to_have_value("Unsaved analyst comment")
+                expect(page.get_by_role("textbox", name="Comment text")).to_have_value("Unsaved analyst comment")
             story_id = seeded_story["id"]
             news_item_id = seeded_story["news_items"][0]["id"]
             response = core_request_client.put(
@@ -634,7 +708,7 @@ class TestEndToEndUser(BaseE2ETest):
                 wait_for_htmx_settled(page)
                 assert len(refresh_requests) == 1
                 assert parse_qs(urlparse(refresh_requests[0]).query) == {"layout": ["advanced"], "bot_types": [bot_type]}
-                expect(page.get_by_role("textbox", name="Analyst comments")).to_have_value("Unsaved analyst comment")
+                expect(page.get_by_role("textbox", name="Comment text")).to_have_value("Unsaved analyst comment")
                 expect(page.get_by_test_id("attribute-value-input").nth(1)).to_have_value("Unsaved custom attribute")
                 if bot_type != "SUMMARY_BOT":
                     expect(page.locator("#story-ai-summary")).to_have_value("Private summary draft " * 600)
@@ -654,6 +728,15 @@ class TestEndToEndUser(BaseE2ETest):
             }""")
             page.get_by_role("link", name="Return to story").click()
             expect(page.get_by_test_id("story-title")).to_contain_text(edited_title)
+            comments = page.locator("#comments")
+            expect(comments).to_contain_text("Updated analyst comment")
+            comments.get_by_role("link", name="View discussion").click()
+            expect(page.get_by_role("heading", name=edited_title, exact=True)).to_be_visible()
+            page.get_by_role("link", name="← Discussion").click()
+            expect(page.get_by_role("link", name="Stories", exact=True)).to_have_attribute("aria-current", "page")
+            expect(page.get_by_role("link", name=re.compile(re.escape(edited_title)))).to_contain_text("Updated analyst comment")
+            page.go_back()
+            page.go_back()
             back_to_assess.click()
             expect(page.get_by_placeholder("Search stories")).to_have_value(target_title)
             expect(story_card()).to_be_visible()
@@ -1460,7 +1543,7 @@ class TestEndToEndUser(BaseE2ETest):
             def test_report_item_view():
                 page.get_by_role("link", name="Analyze").click()
                 page.get_by_role("link", name="Test report").click()
-                expect(page.get_by_role("paragraph")).to_contain_text("test summary")
+                expect(page.get_by_test_id("report-stories").get_by_text("test summary", exact=True)).to_be_visible()
 
             def test_remove_story_from_report():
                 page.get_by_role("link", name="Analyze").click()
@@ -1558,7 +1641,7 @@ class TestEndToEndUser(BaseE2ETest):
                 expect(page.get_by_role("textbox", name="Date", exact=True)).to_have_attribute("type", "date")
                 expect(page.get_by_role("textbox", name="Time", exact=True)).to_have_attribute("type", "time")
                 expect(page.get_by_role("textbox", name="Date Time")).to_have_attribute("type", "datetime-local")
-                expect(page.get_by_label("TLP Level Clear Green Amber")).to_be_visible()
+                expect(page.get_by_label("TLP Level")).to_be_visible()
                 expect(page.get_by_role("heading", name="Technical References and")).to_be_visible()
                 expect(page.get_by_text('Unsupported attribute type "')).to_be_visible()
                 expect(page.get_by_text("Attachment editing is not yet")).to_be_visible()
@@ -1605,7 +1688,7 @@ class TestEndToEndUser(BaseE2ETest):
                 page.get_by_role("textbox", name="Date", exact=True).fill("2026-02-05")
                 page.get_by_role("textbox", name="Time", exact=True).fill("11:11")
                 page.get_by_role("textbox", name="Date Time").fill("2026-02-05T11:11")
-                # page.get_by_label("TLP Level Clear Green Amber").select_option("red")
+                # page.get_by_label("TLP Level").select_option("red")
                 page.locator("div").filter(has_text="Stories Remove all Report").nth(4).click()
                 page.get_by_placeholder("CVE field").fill("CVE-2026-24888")
                 page.get_by_placeholder("CVSS field").fill("1")
@@ -1629,7 +1712,7 @@ class TestEndToEndUser(BaseE2ETest):
                 page.get_by_role("textbox", name="Date", exact=True).fill("")
                 page.get_by_role("textbox", name="Time", exact=True).fill("")
                 page.get_by_role("textbox", name="Date Time").fill("")
-                page.get_by_label("TLP Level Clear Green Amber").select_option("clear")
+                page.get_by_label("TLP Level").select_option("clear")
                 page.get_by_placeholder("CVE field").fill("")
                 page.get_by_placeholder("CVSS field").fill("")
                 page.get_by_test_id("save-report").click()
@@ -1655,7 +1738,7 @@ class TestEndToEndUser(BaseE2ETest):
                 expect(page.get_by_role("textbox", name="Date", exact=True)).to_be_empty()
                 expect(page.get_by_role("textbox", name="Time", exact=True)).to_be_empty()
                 expect(page.get_by_role("textbox", name="Date Time")).to_be_empty()
-                expect(page.get_by_label("TLP Level Clear Green Amber")).to_have_value("clear")
+                expect(page.get_by_label("TLP Level")).to_have_value("clear")
                 expect(page.get_by_placeholder("CVE field")).to_be_empty()
                 expect(page.get_by_placeholder("CVSS field")).to_be_empty()
                 expect(page.locator("#report_form")).to_contain_text("Use the NVD CVSS calculator to determine the score.")
@@ -1745,7 +1828,7 @@ class TestEndToEndUser(BaseE2ETest):
                 page.get_by_role("textbox", name="Date *", exact=True).fill("2026-02-05")
                 page.get_by_role("textbox", name="Time *", exact=True).fill("11:11")
                 page.get_by_role("textbox", name="Date Time *").fill("2026-02-05T11:11")
-                page.get_by_label("TLP Level * Clear Green Amber").select_option("clear")
+                page.get_by_label("TLP Level").select_option("clear")
                 page.locator("div").filter(has_text="Stories Remove all Report").nth(4).click()
                 page.get_by_placeholder("CVE field*").fill("CVE-2026-24888")
                 page.get_by_placeholder("CVSS field*").fill("1")
@@ -1801,78 +1884,27 @@ class TestEndToEndUser(BaseE2ETest):
         go_to_analyze()
         check_various_report_type_fields()
 
-    def test_user_report_vanishes_with_higher_tlp(
+    def test_user_report_tlp_choices_match_clearance(
         self,
         non_admin_logged_in_page: Page,
         forward_console_and_page_errors_non_admin,
         pre_seed_report_type_all_attribute_types_optional,
     ):
         page = non_admin_logged_in_page
-        report_title = f"tlp_clear_report_{uuid.uuid4().hex[:8]}"
 
         page.goto(url_for("analyze.analyze", _external=True))
         expect(page.get_by_test_id("analyze")).to_be_visible()
 
         page.get_by_test_id("new-report-button").click()
         expect(page.get_by_role("heading", name="Create Report")).to_be_visible()
-        page.get_by_role("textbox", name="Title").fill(report_title)
+        page.get_by_role("textbox", name="Title").fill(f"tlp_clear_report_{uuid.uuid4().hex[:8]}")
         page.get_by_test_id("report-type-select").select_option(label=self.ALL_ATTRIBUTE_REPORT_TYPE_LABEL)
         page.get_by_test_id("save-report").click()
-        page.get_by_test_id("report-id").inner_text().split("ID: ")[1]
         dismiss_notifications(page)
 
-        page.get_by_label("TLP Level Clear Green Amber").select_option("clear")
-        page.get_by_test_id("save-report").click()
-        expect(page.get_by_label("TLP Level Clear Green Amber")).to_have_value("clear")
-        dismiss_notifications(page)
-
-        page.get_by_role("link", name="Analyze").click()
-        self.assert_item_in_table(page, "report-table", report_title)
-
-        self.open_table_item(page, "report-table", report_title)
-        page.get_by_label("TLP Level Clear Green Amber").select_option("green")
-        page.get_by_test_id("save-report").click()
-        expect(page.get_by_test_id("analyze")).to_be_visible()
-
-        page.get_by_role("link", name="Analyze").click()
-        expect(page.get_by_test_id("analyze")).to_be_visible()
-        self.assert_item_not_in_table(page, "report-table", report_title)
-
-    def test_user_report_detail_is_forbidden_after_higher_tlp(
-        self,
-        non_admin_logged_in_page: Page,
-        forward_console_and_page_errors_non_admin_report_forbidden,
-        pre_seed_report_type_all_attribute_types_optional,
-    ):
-        page = non_admin_logged_in_page
-        report_title = f"tlp_clear_report_detail_{uuid.uuid4().hex[:8]}"
-
-        page.goto(url_for("analyze.analyze", _external=True))
-        expect(page.get_by_test_id("analyze")).to_be_visible()
-
-        page.get_by_test_id("new-report-button").click()
-        expect(page.get_by_role("heading", name="Create Report")).to_be_visible()
-        page.get_by_role("textbox", name="Title").fill(report_title)
-        page.get_by_test_id("report-type-select").select_option(label=self.ALL_ATTRIBUTE_REPORT_TYPE_LABEL)
-        page.get_by_test_id("save-report").click()
-        page.get_by_test_id("report-id").inner_text().split("ID: ")[1]
-        dismiss_notifications(page)
-
-        page.get_by_label("TLP Level Clear Green Amber").select_option("clear")
-        page.get_by_test_id("save-report").click()
-        expect(page.get_by_label("TLP Level Clear Green Amber")).to_have_value("clear")
-        dismiss_notifications(page)
-
-        page.get_by_role("link", name="Analyze").click()
-        self.assert_item_in_table(page, "report-table", report_title)
-        self.open_table_item(page, "report-table", report_title)
-        report_id = page.url.rstrip("/").split("/")[-1]
-
-        page.get_by_label("TLP Level Clear Green Amber").select_option("green")
-        page.get_by_test_id("save-report").click()
-        expect(page.get_by_test_id("analyze")).to_be_visible()
-        page.goto(url_for("analyze.report", report_id=report_id, _external=True))
-        expect(page.get_by_text("403 - Access denied")).to_be_visible()
+        tlp_select = page.get_by_label("TLP Level")
+        expect(tlp_select).to_have_value("clear")
+        expect(tlp_select.locator("option")).to_have_text(["Clear"])
 
     def test_publish(
         self,
@@ -1973,11 +2005,15 @@ class TestEndToEndUser(BaseE2ETest):
 
         render_requests = []
         page.on("request", lambda request: render_requests.append(request.url) if request.method == "POST" else None)
+        page.locator("#comments > summary").click()
+        page.get_by_role("textbox", name="Comment text").fill("Unfinished product comment")
         page.get_by_placeholder("Description").fill("Updated before rendering")
         page.locator("#render_button").click()
         dirty_dialog = page.locator("#dirty_dialog")
         expect(dirty_dialog).to_be_visible()
-        with_htmx_wait(page, lambda: dirty_dialog.get_by_role("button", name="Save and Continue").click())
+        page.once("dialog", lambda dialog: dialog.accept())
+        with page.expect_event("dialog"):
+            with_htmx_wait(page, lambda: dirty_dialog.get_by_role("button", name="Save and Continue").click())
         expect(dirty_dialog).not_to_be_visible()
         expect(page.get_by_placeholder("Description")).to_have_value("Updated before rendering")
         assert not any(url.endswith("/render") for url in render_requests)
