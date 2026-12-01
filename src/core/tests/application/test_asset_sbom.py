@@ -1470,6 +1470,14 @@ def test_discovery_links_exact_scopes_and_only_verified_findings(client, auth_he
     assert service["provider_cve_count"] == 1
     assert finding["records"] == [vendor, revision] and finding["previous_records"] == [original]
 
+    changed_process = {**listener["processes"][0], "executable_evidence": {"status": "changed"}}
+    changed_listener = {**listener, "processes": [changed_process]}
+    changed_service = {**service, "properties": [{"name": "sbomprober:services:evidence", "value": json.dumps([changed_listener])}]}
+    changed_capture = {**sidecar, "source_sha256": parent, "services": [changed_service], "observed_at": "2026-11-17T10:00:00Z"}
+    discovery_files(client, auth_header, json.dumps(changed_capture).encode())
+    [changed] = client.get(f"/api/assets/{asset_id}/services", headers=auth_header).json["services"]
+    assert changed["basis"] == "exact snapshot" and not changed["providers"] and changed["provider_cve_count"] is None
+
     foreign_org = Organization(name="Other discovery tenant")
     foreign_group = AssetGroup(name="Private", description="", organization=foreign_org)
     db.session.add(foreign_group)
@@ -1511,11 +1519,24 @@ def test_map_source_to_existing_asset_and_reimport_under_a_different_ssh_alias(c
     renamed = {**sidecar, "inventory_hostname": "new-ssh", "observed_at": "2026-11-14T10:00:00Z"}
     repeated = discovery_files(client, auth_header, json.dumps(renamed).encode())
     assert repeated["source"] == "lab" and repeated["inventory_asset_id"] == asset.id
+    scanmate = {
+        "schema_version": 2,
+        "collected_at": "2026-11-15T10:00:00Z",
+        "status": "complete",
+        "inventory": {"source": "lab"},
+        "hosts": [{"id": "scanmate-host-57", "host_key": "web", "alias": "new-ssh", "collection": {"runtime": "complete"}}],
+        "containers": [],
+        "network_namespaces": [],
+        "processes": [],
+        "endpoints": [],
+    }
+    discovery_files(client, auth_header, json.dumps(scanmate).encode())
     data = client.get(f"/api/assets/{asset.id}/services", headers=auth_header).json
-    assert len(data["captures"]) == 2
+    assert len(data["captures"]) == 3
     assert data["source_references"] == [
         {"type": "defectdojo", "source": "lab", "key": "14", "url": "https://dojo.example/product/14"},
         {"type": "inventory", "source": "lab", "key": "web"},
+        {"type": "scanmate", "source": "lab", "key": "scanmate-host-57"},
     ]
 
 
@@ -1588,6 +1609,7 @@ def test_discovery_resolves_late_inventory_and_ambiguous_runtime_images(client, 
     )
     status = client.get(f"/api/assets/{paired['inventory_asset_id']}/services", headers=auth_header).json
     assert status["captures"][0]["basis"] == "image inventory"
+    assert {"type": "scanmate", "source": paired["source"], "key": "a"} in status["source_references"]
     assert list(status["services"][0]["providers"].values()) == [{"name": "openssl", "version": "3.0.2", "page": 1}]
     ambiguous = discovery_files(client, auth_header, raw, json.dumps({**report, "containers": [one, two]}).encode())
     assert ambiguous["reason"] == "scope" and len(ambiguous["options"]) == 2

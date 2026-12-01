@@ -98,6 +98,7 @@ class Service(BaseModel):
 class Scope(BaseModel):
     key: Name
     host: Segment
+    scanmate_id: Name | None = None
     image_id: Image | None = None
     container_id: Name | None = None
     defectdojo: DojoProduct | None = None
@@ -217,7 +218,7 @@ def report(document):
             v == "complete" for k, v in item["collection"].items() if k in ("runtime", "docker", "external")
         )
         host_key = item.get("host_key", item["alias"])
-        hosts[item["id"]] = Scope(key=host_key, host=host_key, observed_at=when, complete=complete)
+        hosts[item["id"]] = Scope(key=host_key, host=host_key, scanmate_id=item["id"], observed_at=when, complete=complete)
     for item in document["containers"]:
         host = hosts[item["host_id"]]
         identity = item["identity"]
@@ -234,6 +235,7 @@ def report(document):
         workloads[item["id"]] = Scope(
             key=key,
             host=host.key,
+            scanmate_id=item["id"],
             image_id=item.get("image_id"),
             container_id=item.get("runtime_id"),
             observed_at=when,

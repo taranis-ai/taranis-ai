@@ -16,7 +16,20 @@
     {% if data.source_references %}
       <details>
         <summary>Source references</summary>
-        <ul>{% for ref in data.source_references %}<li>{{ ref.source }} · {% if ref.type == "defectdojo" %}{{ external_link(ref.url, 'DefectDojo product ' ~ ref.key) }}{% else %}Inventory scope {{ ref.key }}{% endif %}</li>{% endfor %}</ul>
+        <ul>
+          {% for ref in data.source_references %}
+            <li>
+              {{ ref.source }} ·
+              {% if ref.type == "defectdojo" %}
+                {{ external_link(ref.url, 'DefectDojo product ' ~ ref.key) }}
+              {% elif ref.type == "scanmate" %}
+                ScanMate ID <code>{{ ref.key }}</code>
+              {% else %}
+                Inventory scope {{ ref.key }}
+              {% endif %}
+            </li>
+          {% endfor %}
+        </ul>
       </details>
     {% endif %}
     {% if data.snapshot %}

@@ -109,12 +109,16 @@ def destination(job, user, choice):
 
 def record_observation(binding, scope, digest):
     bind_dojo_product(binding, scope)
-    if not db.session.get(DiscoveryObservation, (binding.asset_id, binding.source, digest)):
+    observation = db.session.get(DiscoveryObservation, (binding.asset_id, binding.source, digest))
+    if not observation:
         observation = DiscoveryObservation()
         observation.asset_id, observation.source, observation.digest = binding.asset_id, binding.source, digest
         observation.observed_at = scope.observed_at.isoformat(timespec="microseconds")
         observation.evidence = scope.model_dump(mode="json")
         db.session.add(observation)
+    elif scope.scanmate_id and not observation.evidence.get("scanmate_id"):
+        # Replay the same bytes to recover fields omitted by the earlier parser.
+        observation.evidence = scope.model_dump(mode="json")
 
 
 def eligible_discovery_assets(user, source, scope):

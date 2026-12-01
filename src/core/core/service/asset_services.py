@@ -239,6 +239,8 @@ def asset_services(asset_id: str, user: User):
         )
         parent_id = parent.asset_id if parent and Asset.get_for_api(parent.asset_id, user.organization)[1] == 200 else None
         references.append({"type": "inventory", "source": binding.source, "key": binding.key})
+        scanmate_ids = {key for capture in captures if (key := capture.evidence.get("scanmate_id"))}
+        references.extend({"type": "scanmate", "source": binding.source, "key": key} for key in sorted(scanmate_ids))
         if binding.host != binding.key:
             relationships.append({"type": "runs_on", "source": binding.source, "target_key": binding.host, "target_asset_id": parent_id})
         for capture, current_services in service_history(captures):
@@ -285,6 +287,10 @@ def asset_services(asset_id: str, user: User):
                         for component in packages[name]:
                             candidates[component.id] = component_link(component)
                     if binding.host == binding.key:
+                        if (process.get("executable_evidence") or {}).get("status") == "changed" or (
+                            process.get("executable") or ""
+                        ).endswith(" (deleted)"):
+                            continue
                         verified = [host_provider(owner, packages) for owner in process["package_details"]]
                     else:
                         verified = [image_provider(process, evidence["image_id"] if image else None, by_purl)]
