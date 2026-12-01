@@ -305,7 +305,7 @@ def test_primary_news_item_removal_uses_saved_order_and_preserves_custom_title(a
     if action == "delete":
         response, status = NewsItemService.delete(first_item["id"], admin_user)
     else:
-        response, status = Story.ungroup_news_items_from_story([first_item["id"]], admin_user)
+        response, status, _ = Story.ungroup_news_items_from_story([first_item["id"]], admin_user)
         detached = Story.get(response["new_stories_ids"][0])
         assert detached.title == "Primary title"
 

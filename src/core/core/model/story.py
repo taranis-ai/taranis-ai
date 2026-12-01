@@ -1356,7 +1356,8 @@ class Story(BaseModel):
         user: User | None = None,
         actor: str | None = None,
         confirm: bool = False,
-    ):
+    ) -> tuple[dict[str, Any], int, list[str]]:
+        """Return the response, status and the ids of the stories that items were removed from."""
         # Local imports: core.model.report_item imports this module at module level.
         from core.model.report_item import ReportItem
         from core.service.report_story_sync import ReportStorySyncService
@@ -1364,15 +1365,16 @@ class Story(BaseModel):
         actor = cls.resolve_actor(user=user, actor=actor)
         try:
             # Lock the stories, then their reports, before memberships and report STORY fields are read.
-            parent_ids = db.select(NewsItem.story_id).where(NewsItem.id.in_(newsitem_ids))
-            locked_stories = Story.lock_many(db.session.scalars(parent_ids).all())
+            observed_query = db.select(NewsItem.id, NewsItem.story_id).where(NewsItem.id.in_(newsitem_ids))
+            observed_parents = {item_id: story_id for item_id, story_id in db.session.execute(observed_query).tuples()}
+            locked_stories = Story.lock_many(observed_parents.values())
             # Reload after the lock: callers may hold these items with a story_id read before it.
             news_items = db.session.scalars(
                 db.select(NewsItem).where(NewsItem.id.in_(newsitem_ids)).execution_options(populate_existing=True)
             ).all()
-            # An item moved to another story before the lock must not be skipped silently.
-            if any(item.story_id and item.story_id not in locked_stories for item in news_items):
-                return {"error": "News items changed. Reload the story and try again."}, 409
+            # An item deleted or moved before the lock must not be skipped silently; reject before any change.
+            if {item.id: item.story_id for item in news_items} != observed_parents:
+                return {"error": "News items changed. Reload the story and try again."}, 409, []
             ReportItem.lock_for_stories(list(locked_stories))
             removable_items: dict[str, tuple[NewsItem, Story]] = {}
             for news_item in news_items:
@@ -1393,12 +1395,16 @@ class Story(BaseModel):
                 or "ANALYZE_UPDATE" not in user.get_permissions()
                 or any(not report.access_allowed(user, True) for report in emptied_reports)
             ):
-                return {"error": "User is not allowed to update report"}, 403
+                return {"error": "User is not allowed to update report"}, 403, []
             if emptied_reports and not confirm:
-                return {
-                    "error": "Ungrouping removes the story from reports",
-                    "reports": [{"id": report.id, "title": report.title} for report in emptied_reports],
-                }, 409
+                return (
+                    {
+                        "error": "Ungrouping removes the story from reports",
+                        "reports": [{"id": report.id, "title": report.title} for report in emptied_reports],
+                    },
+                    409,
+                    [],
+                )
 
             # Collect before detaching: afterwards the emptied stories are no longer linked to their reports.
             reports_to_revise = ReportItem.get_for_stories([story.id for story in affected_stories])
@@ -1425,11 +1431,20 @@ class Story(BaseModel):
                 story.record_revision(user, note="ungroup_news_items")
             for report in reports_to_revise:
                 report.record_revision(user, note="ungroup_news_items")
+            # Capture before commit: emptied stories are deleted. The service refreshes their MISP jobs.
+            changed_story_ids = [story.id for story in processed_stories]
             db.session.commit()
-            return {"message": f"Successfully ungrouped {len(newsitem_ids)} items from their story", "new_stories_ids": new_stories_ids}, 200
+            return (
+                {
+                    "message": f"Successfully ungrouped {len(newsitem_ids)} items from their story",
+                    "new_stories_ids": new_stories_ids,
+                },
+                200,
+                changed_story_ids,
+            )
         except Exception:
             logger.exception("Ungrouping News Item stories Failed")
-            return {"error": "ungroup failed"}, 500
+            return {"error": "ungroup failed"}, 500, []
 
     @classmethod
     def update_stories(cls, stories: set["Story"], actor: str | None = None):
