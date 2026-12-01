@@ -239,6 +239,6 @@ The updated llm-bot integration runs sentiment through Decisions. In **LLM Endpo
 
 ### Topic classifier type
 
-The classifier now uses `topic_classifier_bot` (`TOPIC_CLASSIFIER_BOT`) in API requests and completion markers. PostgreSQL migrates existing bots and markers automatically, preserving IDs, names, configuration and schedules. Update external integrations/import files that send the old type, and finish or drain queued bot runs before upgrading Core and Workers together.
+The classifier now uses `topic_classifier_bot` (`TOPIC_CLASSIFIER_BOT`) in API requests and completion markers. PostgreSQL migrates existing bots and markers automatically, preserving IDs, names, configuration and schedules. SQLite databases are never migrated: recreate them, since stored classifier bots of the old type no longer load. Update external integrations/import files that send the old type, and finish or drain queued bot runs before upgrading Core and Workers together.
 
 HRAG graph extraction now selects a general or cybersecurity vocabulary from each NewsItem’s topic classification. Run indexing to build the replacement extraction generation and activate it when ready; embeddings do not need rebuilding. Unclassified and disinformation items retain the extended vocabulary.

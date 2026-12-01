@@ -32,6 +32,8 @@
       {% endif %}
       <button type="submit" class="btn btn-primary" data-testid="settings-chat-submit">Save Chat Settings</button>
     </form>
-    {% include "settings/hrag.html" %}
+    {% if config["HRAG_ENABLED"] %}
+      {% include "settings/hrag.html" %}
+    {% endif %}
   </div>
 </details>

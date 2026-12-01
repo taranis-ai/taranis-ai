@@ -4,7 +4,7 @@ from llm_bot.client import UpstreamLLMError
 from llm_bot.decisions_client import ChoiceQuestion
 from llm_bot.tasks.llm_utils import LLMTask
 from models.llm import EmbeddingDimensionMismatch, EmbeddingDimensions, EndpointFormatCheck, LLMProvider
-from niquests.exceptions import ConnectionError, HTTPError, RequestException, SSLError, Timeout
+from niquests.exceptions import ConnectionError, HTTPError, InvalidJSONError, RequestException, SSLError, Timeout
 from pydantic import TypeAdapter
 from rq import Retry, get_current_job
 
@@ -196,6 +196,10 @@ def _probe_format(config: dict, batch_state: dict | None, save_batch_state, extr
         if status in {400, 422}:
             reason = "request_rejected" if config.get("model") else "model_missing"
         details["failure_reason"] = reason
+    except InvalidJSONError:
+        # Subclasses RequestException; a reachable provider returned a non-JSON body.
+        logger.exception("Endpoint output check failed")
+        details["failure_reason"] = "invalid_response"
     except Timeout:
         logger.exception("Endpoint check timed out")
         details["failure_reason"] = "timeout"

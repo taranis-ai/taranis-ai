@@ -22,16 +22,21 @@ from core.managers.db_manager import db
 from core.model.hrag import HragGeneration, HragIndex
 from core.model.news_item import NewsItem
 from core.model.settings import Settings
-from core.service.hrag.stores import graph_document_keys, project_graph, prune_graph, save_chunks
+from core.service.hrag.stores import graph_snapshot, project_graph, prune_graph, save_chunks, vectors_supported
 
 
 PIPELINES = ("embedding", "extraction")
 SCAN_BATCH_SIZE = 500
+# Items that keep failing stop consuming provider calls until their content changes or an admin reprocesses.
+MAX_ATTEMPTS = 8
 
 
 def current_configuration(pipeline: str, settings: dict) -> dict | None:
     endpoint = Settings.get_llm_endpoint(pipeline, settings)
     if not endpoint or endpoint["processing_mode"] != "realtime":
+        return None
+    # Chunk vectors are stored only in PostgreSQL/pgvector; never pay for embeddings that cannot be searched.
+    if pipeline == "embedding" and not vectors_supported():
         return None
     endpoint_id = settings.get(f"llm_{pipeline}_endpoint") or settings.get("llm_default_endpoint") or ""
     embedding_settings = EmbeddingSettings.model_validate(settings)
@@ -101,9 +106,13 @@ def _frozen_endpoint(configuration: dict, feature: str) -> dict | None:
     endpoint = normalized.for_feature(feature)
     if not endpoint or endpoint["processing_mode"] != "realtime":
         return None
+    # Credentials belong to the provider's current destination. A moved endpoint must not
+    # send its key to the frozen URL; build a replacement generation instead.
+    if endpoint["base_url"].rstrip("/") != configuration["base_url"].rstrip("/"):
+        return None
     if feature == "embedding":
         endpoint["dimensions"] = None if configuration.get("automatic_dimensions") else configuration["dimensions"]
-    # Freeze model and destination for this generation; rotate credentials independently.
+    # Freeze the model for this generation; rotate credentials independently.
     return {**endpoint, **{key: configuration[key] for key in ("base_url", "model", "api_format")}}
 
 
@@ -114,17 +123,31 @@ def fingerprint(item: NewsItem, generation: HragGeneration) -> str:
     return input_fingerprint(bounded_content(item.content, generation.config["limit"]), identity)
 
 
-def reconcile(generation_id: str | None = None) -> dict:
+def result_revision(fingerprint: str, result: dict) -> str:
+    return hashlib.sha256(f"{fingerprint}\0{json.dumps(result, sort_keys=True)}".encode()).hexdigest()
+
+
+def reconcile(generation_id: str | None = None, reset: bool = False, cursor: str | None = None) -> dict:
     if not Config.HRAG_ENABLED:
         return {"queued": 0}
-    try:
-        projected_keys = graph_document_keys()
-    except Exception:
-        projected_keys = None
-        logger.exception("HRAG graph reconciliation unavailable")
+    snapshot = None
+    snapshot_started = HragIndex.utcnow()
+    # Graph repair and pruning are corpus-wide; targeted scan continuations skip them.
+    if generation_id is None:
+        try:
+            snapshot = graph_snapshot()
+        except Exception:
+            logger.exception("HRAG graph reconciliation unavailable")
     # Serialize generation creation and bounded scans across indexing passes.
     db.session.execute(db.select(Settings).with_for_update()).scalar_one()
     settings = Settings.get_settings()
+    if reset and generation_id and (generation := db.session.get(HragGeneration, generation_id)) and _can_index(generation):
+        generation.cursor, generation.scanned = "", False
+        db.session.execute(
+            db.update(HragIndex)
+            .where(HragIndex.generation_id == generation_id)
+            .values(status="pending", token=None, result=None, revision=None, lease_until=None, retry_after=None, attempts=0)
+        )
     selected = []
     for pipeline in PIPELINES if generation_id is None else ():
         config = current_configuration(pipeline, settings)
@@ -150,6 +173,9 @@ def reconcile(generation_id: str | None = None) -> dict:
     generations = [generation for generation in generations if _can_index(generation)]
     continuations = []
     for generation in generations:
+        # A continuation whose cursor another pass already advanced must not start a second scan chain.
+        if generation_id and cursor is not None and generation.cursor != cursor:
+            continue
         items = list(
             db.session.scalars(db.select(NewsItem).where(NewsItem.id > generation.cursor).order_by(NewsItem.id).limit(SCAN_BATCH_SIZE))
         )
@@ -165,40 +191,50 @@ def reconcile(generation_id: str | None = None) -> dict:
                 db.session.add(index_record)
             elif index_record.fingerprint != expected:
                 index_record.fingerprint, index_record.status, index_record.result, index_record.token = expected, "pending", None, None
+                index_record.revision = None
                 index_record.attempts, index_record.retry_after, index_record.lease_until = 0, None, None
             index_record.truncated = len(item.content or "") > generation.config["limit"]
         generation.cursor = items[-1].id if len(items) == SCAN_BATCH_SIZE else ""
         generation.scanned = generation.scanned or len(items) < SCAN_BATCH_SIZE
         if generation.cursor:
-            continuations.append(generation.id)
-    if projected_keys is not None:
+            continuations.append((generation.id, generation.cursor))
+    if snapshot is not None:
+        # Rows accepted after the snapshot may have projections the snapshot cannot contain.
         for index_record in db.session.scalars(
             db.select(HragIndex)
             .join(HragGeneration)
-            .where(HragGeneration.pipeline == "extraction", HragIndex.status == "ready", HragIndex.result.is_not(None))
+            .where(
+                HragGeneration.pipeline == "extraction",
+                HragIndex.status == "ready",
+                HragIndex.revision.is_not(None),
+                HragIndex.updated < snapshot_started,
+            )
         ):
-            if index_record.graph_key not in projected_keys:
+            if index_record.graph_key not in snapshot[0]:
                 index_record.status, index_record.token, index_record.lease_until = "pending", None, None
     generation_ids = {pipeline: [generation.id for generation in generations if generation.pipeline == pipeline] for pipeline in PIPELINES}
     db.session.commit()
     queued = sum(_dispatch_pending(ids) for ids in generation_ids.values())
     from core.managers.queue_manager import queue_manager
 
-    for continuation in continuations:
-        if queue_manager.enqueue_task("misc", "hrag_reconcile", generation_id=continuation, job_timeout=720):
+    for continuation, next_cursor in continuations:
+        if queue_manager.enqueue_task("misc", "hrag_reconcile", generation_id=continuation, cursor=next_cursor, job_timeout=720):
             queued += 1
     # Pruning is best effort. Authorization never depends on projection cleanup.
-    try:
-        keys = [
-            index_record.graph_key
-            for index_record in db.session.scalars(
-                db.select(HragIndex).join(HragGeneration).where(HragGeneration.pipeline == "extraction", HragIndex.result.is_not(None))
-            )
-        ]
-        db.session.rollback()
-        prune_graph(keys)
-    except Exception:
-        logger.exception("HRAG graph cleanup failed")
+    if snapshot is not None:
+        try:
+            # Results are committed before projection, so keys read after the snapshot cover every current projection in it.
+            current = {
+                index_record.graph_key
+                for index_record in db.session.scalars(
+                    db.select(HragIndex).join(HragGeneration).where(HragGeneration.pipeline == "extraction", HragIndex.revision.is_not(None))
+                )
+            }
+            db.session.rollback()
+            prune_graph(sorted(snapshot[0] - current), snapshot[1])
+        except Exception:
+            db.session.rollback()
+            logger.exception("HRAG graph cleanup failed")
     return {"queued": queued}
 
 
@@ -220,7 +256,7 @@ def _dispatch_pending(generation_ids: list[str], limit: int = 50) -> int:
         db.select(HragIndex)
         .where(
             HragIndex.generation_id.in_(pipelines),
-            HragIndex.status != "ready",
+            HragIndex.status.not_in(("ready", "failed")),
             db.or_(HragIndex.lease_until.is_(None), HragIndex.lease_until < now),
             db.or_(HragIndex.retry_after.is_(None), HragIndex.retry_after <= now),
         )
@@ -248,6 +284,16 @@ def _dispatch_pending(generation_ids: list[str], limit: int = 50) -> int:
     return queued
 
 
+def _schedule_retry(index_id: str, retry_after, queue: str):
+    """Wake a deferred item even when no recurring indexing pass is configured."""
+    from datetime import UTC
+
+    from core.managers.queue_manager import queue_manager
+
+    if not queue_manager.enqueue_at(queue, "hrag_index", retry_after.replace(tzinfo=UTC), index_id=index_id, job_timeout=720, result_ttl=0):
+        logger.warning("HRAG retry could not be scheduled; the next indexing pass will recover it")
+
+
 def _continue_indexing(generation_id: str):
     try:
         _dispatch_pending([generation_id], limit=1)
@@ -260,9 +306,11 @@ def claim(index_id: str) -> dict | None:
     if not Config.HRAG_ENABLED:
         return None
     index_record = db.session.scalar(db.select(HragIndex).where(HragIndex.id == index_id).with_for_update())
-    if index_record is None or index_record.status == "ready":
+    if index_record is None or index_record.status in {"ready", "failed"}:
         return None
     if index_record.status == "running" and index_record.lease_until and index_record.lease_until > HragIndex.utcnow():
+        return None
+    if index_record.retry_after and index_record.retry_after > HragIndex.utcnow() + timedelta(seconds=5):
         return None
     generation = db.session.get(HragGeneration, index_record.generation_id)
     item = db.session.get(NewsItem, index_record.news_item_id)
@@ -275,11 +323,11 @@ def claim(index_id: str) -> dict | None:
         return None
     expected = fingerprint(item, generation)
     if expected != index_record.fingerprint:
-        index_record.fingerprint, index_record.result, index_record.attempts = expected, None, 0
+        index_record.fingerprint, index_record.result, index_record.revision, index_record.attempts = expected, None, None, 0
     content = bounded_content(item.content, generation.config["limit"])
     index_record.truncated = len(item.content or "") > generation.config["limit"]
     if not content.strip():
-        index_record.status, index_record.result, index_record.lease_until = "ready", None, None
+        index_record.status, index_record.result, index_record.revision, index_record.lease_until = "ready", None, None, None
         db.session.commit()
         _continue_indexing(generation.id)
         return None
@@ -307,25 +355,38 @@ def claim(index_id: str) -> dict | None:
 
 
 def submit(index_id: str, submission: IndexSubmission) -> tuple[dict, int]:
+    news_item_id = db.session.scalar(db.select(HragIndex.news_item_id).where(HragIndex.id == index_id))
+    if not Config.HRAG_ENABLED or news_item_id is None:
+        return {"error": "HRAG index unavailable"}, 404
+    # Lock in the same order as NewsItem deletion (item, then cascaded index rows) to avoid deadlocks.
+    item = db.session.scalar(db.select(NewsItem).where(NewsItem.id == news_item_id).with_for_update())
     index_record = db.session.scalar(db.select(HragIndex).where(HragIndex.id == index_id).with_for_update())
-    if not Config.HRAG_ENABLED or index_record is None:
+    if index_record is None:
         return {"error": "HRAG index unavailable"}, 404
     if index_record.token != submission.token or index_record.fingerprint != submission.fingerprint:
         return {"error": "Stale HRAG result"}, 409
     generation = db.session.get(HragGeneration, index_record.generation_id)
-    item = db.session.scalar(db.select(NewsItem).where(NewsItem.id == index_record.news_item_id).with_for_update())
     if item is None or generation is None or fingerprint(item, generation) != index_record.fingerprint:
         return {"error": "Stale HRAG result"}, 409
     if generation.pipeline == "extraction" and generation.config["schema"] != HRAG_EXTRACTION_SCHEMA_VERSION:
         return {"error": "Stale HRAG extraction schema"}, 409
     if index_record.status == "ready":
         return {"message": "HRAG result already accepted"}, 200
+    if submission.failed and index_record.attempts >= MAX_ATTEMPTS:
+        index_record.status, index_record.lease_until, index_record.retry_after = "failed", None, None
+        index_record.updated = HragIndex.utcnow()
+        db.session.commit()
+        logger.warning("HRAG item failed repeatedly; reprocess the generation or change its content to retry")
+        _continue_indexing(generation.id)
+        return {"message": "HRAG item marked failed"}, 200
     if submission.failed:
         index_record.status = "pending"
         index_record.retry_after = HragIndex.utcnow() + timedelta(seconds=min(3600, 30 * 2 ** min(index_record.attempts, 7)))
         index_record.lease_until = None
         index_record.updated = HragIndex.utcnow()
+        retry = (index_record.id, index_record.retry_after, "embeddings" if generation.pipeline == "embedding" else "hrag")
         db.session.commit()
+        _schedule_retry(*retry)
         _continue_indexing(generation.id)
         return {"message": "HRAG retry scheduled"}, 200
     content = bounded_content(item.content, generation.config["limit"])
@@ -337,9 +398,10 @@ def submit(index_id: str, submission: IndexSubmission) -> tuple[dict, int]:
         except ValueError:
             return {"error": "Invalid extraction evidence or topic profile"}, 400
         index_record.result = result.model_dump()
-        # Freeze identifiers before commit expires ORM state; a concurrent edit
-        # must never label an old result with a newly assigned fingerprint.
-        projection = (index_record.id, index_record.fingerprint, item.id, generation.id)
+        index_record.revision = result_revision(index_record.fingerprint, index_record.result)
+        # Freeze identifiers before commit expires ORM state. The revision key keeps a stale
+        # attempt from replacing the projection of a different accepted result.
+        projection = (index_record.id, index_record.revision, item.id, generation.id)
         db.session.commit()
         project_graph(*projection, result)
     else:
@@ -354,15 +416,21 @@ def submit(index_id: str, submission: IndexSubmission) -> tuple[dict, int]:
         if any(len(chunk.embedding) != generation.config["dimensions"] for chunk in chunks):
             return {"error": "Unexpected embedding dimensions"}, 400
         save_chunks(index_record.id, chunks)
-        index_record.result = None
+        index_record.result, index_record.revision = None, None
     # Content can change while Neo4j is updated. Never reactivate a stale submission.
+    accepted_revision = index_record.revision
     db.session.flush()
     db.session.expire_all()
+    item = db.session.scalar(db.select(NewsItem).where(NewsItem.id == news_item_id).with_for_update())
     index_record = db.session.scalar(db.select(HragIndex).where(HragIndex.id == index_id).with_for_update())
-    if index_record is None or index_record.token != submission.token or index_record.fingerprint != submission.fingerprint:
+    if (
+        index_record is None
+        or index_record.token != submission.token
+        or index_record.fingerprint != submission.fingerprint
+        or index_record.revision != accepted_revision
+    ):
         db.session.rollback()
         return {"error": "Stale HRAG result"}, 409
-    item = db.session.get(NewsItem, index_record.news_item_id)
     if item is None or fingerprint(item, generation) != index_record.fingerprint:
         db.session.rollback()
         return {"error": "Stale HRAG result"}, 409
@@ -403,22 +471,28 @@ def index_status(news_item_ids: list[str] | None = None) -> dict:
             if settings["hrag_relationship_verification_enabled"]
             else "Assign a compatible realtime HRAG extraction endpoint in LLM Endpoints."
         )
-    if Config.HRAG_ENABLED and current_configuration("embedding", settings) is None:
+    if Config.HRAG_ENABLED and not vectors_supported():
+        errors.append("Semantic search requires PostgreSQL with pgvector.")
+    elif Config.HRAG_ENABLED and current_configuration("embedding", settings) is None:
         errors.append("Assign an embedding endpoint and wait for its dimension check to complete. Save the endpoint to run the check again.")
     return IndexStatus(enabled=Config.HRAG_ENABLED, generations=generations, configuration_errors=errors).model_dump()
 
 
 def activate(generation_id: str) -> tuple[dict, int]:
+    """Activate a scanned generation whose recorded items are all settled; later items index on the next pass."""
     db.session.execute(db.select(Settings).with_for_update()).scalar_one()
     generation = db.session.get(HragGeneration, generation_id)
     if not generation or not generation.scanned:
         return {"error": "Generation backfill is incomplete"}, 409
-    for item in db.session.scalars(db.select(NewsItem)):
-        index_record = db.session.scalar(
-            db.select(HragIndex).where(HragIndex.news_item_id == item.id, HragIndex.generation_id == generation.id)
-        )
-        if not index_record or index_record.status != "ready" or index_record.fingerprint != fingerprint(item, generation):
-            return {"error": "Generation backfill is incomplete"}, 409
+    if not _can_index(generation):
+        return {"error": "Generation is unavailable; configure its endpoint or build a current extraction generation"}, 409
+    unsettled = db.session.scalar(
+        db.select(db.func.count())
+        .select_from(HragIndex)
+        .where(HragIndex.generation_id == generation.id, HragIndex.status.not_in(("ready", "failed")))
+    )
+    if unsettled:
+        return {"error": "Generation backfill is incomplete"}, 409
     db.session.execute(db.update(HragGeneration).where(HragGeneration.pipeline == generation.pipeline).values(active=False))
     generation.active = True
     db.session.commit()
@@ -431,15 +505,10 @@ def reprocess(generation_id: str) -> tuple[dict, int]:
         return {"error": "Generation not found"}, 404
     if not _can_index(generation):
         return {"error": "Generation is unavailable; configure its endpoint or build a current extraction generation"}, 409
-    generation.cursor, generation.scanned = "", False
-    db.session.execute(
-        db.update(HragIndex)
-        .where(HragIndex.generation_id == generation_id)
-        .values(status="pending", token=None, result=None, lease_until=None, retry_after=None, attempts=0)
-    )
-    db.session.commit()
+    db.session.rollback()
     from core.managers.queue_manager import queue_manager
 
-    if not queue_manager.enqueue_task("misc", "hrag_reconcile", generation_id=generation_id, job_timeout=720):
+    # The worker-owned pass resets results, so a failed enqueue leaves ready evidence intact.
+    if not queue_manager.enqueue_task("misc", "hrag_reconcile", generation_id=generation_id, reset=True, job_timeout=720):
         return {"error": "HRAG reprocessing could not be queued; retry the action"}, 503
     return {"message": "HRAG reprocessing scheduled"}, 200

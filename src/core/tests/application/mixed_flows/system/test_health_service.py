@@ -130,6 +130,8 @@ def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_pers
 
             from core.service.hrag.indexing import current_configuration
 
+            monkeypatch.setattr("core.service.hrag.indexing.vectors_supported", lambda: True)
+
             indexing_settings = {**Settings.get_settings(), "llm_embedding_endpoint": endpoint_id}
             assert current_configuration("embedding", indexing_settings) is None
             detected = {"check_id": state["check_id"], "healthy": True, "embedding_dimensions": 512}

@@ -30,16 +30,21 @@ def hrag_stores(monkeypatch):
         with db.engine.begin() as conn:
             conn.execute(text(f'CREATE SCHEMA "{schema}"'))
             conn.execute(text("CREATE TABLE hrag_index (id varchar(36) PRIMARY KEY)"))
-        stores.initialize_vectors(db.engine)
-        yield schema
-        db.session.remove()
-        with db.engine.begin() as conn:
-            conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
-        with stores.graph_driver() as driver:
-            driver.execute_query("MATCH (d:Document) WHERE d.index_id STARTS WITH $prefix DETACH DELETE d", prefix=schema)
-            driver.execute_query("MATCH (:Entity)-[r]->(:Entity) WHERE r.index_id STARTS WITH $prefix DELETE r", prefix=schema)
-            driver.execute_query("MATCH (n:Entity) WHERE NOT (n)--() DELETE n")
-        db.engine.dispose()
+        # Register PostgreSQL cleanup before pgvector setup, which can fail independently.
+        try:
+            stores.initialize_vectors(db.engine)
+            try:
+                yield schema
+            finally:
+                with stores.graph_driver() as driver:
+                    driver.execute_query("MATCH (d:Document) WHERE d.index_id STARTS WITH $prefix DETACH DELETE d", prefix=schema)
+                    driver.execute_query("MATCH (:Entity)-[r]->(:Entity) WHERE r.index_id STARTS WITH $prefix DELETE r", prefix=schema)
+                    driver.execute_query("MATCH (n:Entity) WHERE n.taranis_hrag AND NOT (n)--() DELETE n")
+        finally:
+            db.session.remove()
+            with db.engine.begin() as conn:
+                conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+            db.engine.dispose()
 
 
 def test_authorized_paths_vector_ranking_projection_retry_and_deletion(hrag_stores):
@@ -111,10 +116,14 @@ def test_authorized_paths_vector_ranking_projection_retry_and_deletion(hrag_stor
     ]
     assert stores.graph_search(GraphPlan(names=["'; MATCH (n) DETACH DELETE n //"]), keys, 50) == []
     assert stores.graph_search(plan, [], 50) == []
-    # A stale callback creates its own fingerprint projection and cannot replace current evidence.
+    # A stale callback creates its own revision projection and cannot replace current evidence.
     stores.project_graph(f"{prefix}-0", "old", "0", prefix, result)
     assert stores.graph_search(plan, [keys[0]], 50) == filtered
-    stores.prune_graph(keys[:1])
-    assert stores.graph_document_keys() == {keys[0]}
+    projected, cutoff = stores.graph_snapshot()
+    obsolete = sorted(key for key in projected if key.startswith(prefix) and key != keys[0])
+    # A projection rewritten after the snapshot survives pruning.
+    stores.project_graph(f"{prefix}-1", "current", "1", prefix, result)
+    stores.prune_graph(obsolete, cutoff)
+    assert {key for key in stores.graph_snapshot()[0] if key.startswith(prefix)} == {keys[0], keys[1]}
     assert stores.graph_search(plan, keys, 50) == filtered
-    assert stores.graph_search(GraphPlan(names=["Beta"], hops=0), keys, 50) == []
+    assert stores.graph_search(GraphPlan(names=["Beta"], hops=0), [keys[2]], 50) == []

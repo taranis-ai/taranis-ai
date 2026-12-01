@@ -32,6 +32,11 @@ def initialize_vectors(engine):
         )
 
 
+def vectors_supported() -> bool:
+    """Chunk vectors are stored only in PostgreSQL/pgvector."""
+    return db.engine.dialect.name == "postgresql"
+
+
 def save_chunks(index_id: str, chunks: list[ChunkEmbedding]):
     if db.engine.dialect.name != "postgresql":
         return
@@ -74,10 +79,11 @@ def graph_driver():
         yield driver
 
 
-def project_graph(index_id: str, fingerprint: str, news_item_id: str, generation: str, result: ExtractionResult):
-    key = f"{index_id}:{fingerprint}"
+def project_graph(index_id: str, revision: str, news_item_id: str, generation: str, result: ExtractionResult):
+    """Write one accepted result under its revision key; other revisions are never replaced."""
+    key = f"{index_id}:{revision}"
     entities = {entity.id: entity for entity in result.entities}
-    identities = {eid: entity_identity(entity, news_item_id, generation + fingerprint) for eid, entity in entities.items()}
+    identities = {eid: entity_identity(entity, news_item_id, generation + revision) for eid, entity in entities.items()}
     mentions = [{"id": identities[e.id], "name": e.name.casefold(), "type": e.type} for e in result.entities]
     relations = [
         {
@@ -95,8 +101,12 @@ def project_graph(index_id: str, fingerprint: str, news_item_id: str, generation
         session.run("CREATE CONSTRAINT hrag_document_key IF NOT EXISTS FOR (n:Document) REQUIRE n.key IS UNIQUE").consume()
 
         def write(tx):
-            # Lock this projection before replacing assertions; duplicate callbacks serialize.
-            tx.run("MERGE (d:Document {key: $key}) SET d.index_id = $id, d.lock = true", key=key, id=index_id).consume()
+            # Lock this projection before replacing assertions; duplicate callbacks and pruning serialize.
+            tx.run(
+                "MERGE (d:Document {key: $key}) SET d.index_id = $id, d.taranis_hrag = true, d.projected_at = timestamp()",
+                key=key,
+                id=index_id,
+            ).consume()
             tx.run(
                 "MATCH (:Entity)-[r:$any($relations) {key: $key}]->(:Entity) DELETE r",
                 key=key,
@@ -104,12 +114,11 @@ def project_graph(index_id: str, fingerprint: str, news_item_id: str, generation
             ).consume()
             tx.run("MATCH (d:Document {key: $key})-[r:MENTIONS]->() DELETE r", key=key).consume()
             tx.run(
-                """MERGE (d:Document {key: $key}) SET d.index_id = $id
+                """MATCH (d:Document {key: $key})
                 WITH d UNWIND $mentions AS mention
-                MERGE (n:Entity {id: mention.id}) SET n.name = mention.name, n.entity_type = mention.type
+                MERGE (n:Entity {id: mention.id}) SET n.name = mention.name, n.entity_type = mention.type, n.taranis_hrag = true
                 MERGE (d)-[:MENTIONS]->(n)""",
                 key=key,
-                id=index_id,
                 mentions=mentions,
             ).consume()
             tx.run(
@@ -161,17 +170,40 @@ def graph_search(plan: GraphPlan, allowed_keys: list[str], limit: int, timeout: 
         return [record["evidence"] for record in result]
 
 
-def prune_graph(valid_keys: list[str]):
-    with graph_driver() as driver, driver.session(database=Config.HRAG_NEO4J_DATABASE) as session:
-        session.run(
-            "MATCH (:Entity)-[r:$any($relations)]->(:Entity) WHERE NOT r.key IN $keys DELETE r",
-            keys=valid_keys,
+def prune_graph(obsolete_keys: list[str], cutoff: int):
+    """Delete only HRAG projections that were obsolete in a snapshot and not rewritten after its cutoff."""
+    if not obsolete_keys:
+        return
+
+    def prune(tx):
+        # SET takes write locks, so a concurrent projection of the same key commits before or after this cleanup.
+        keys = [
+            row["key"]
+            for row in tx.run(
+                """MATCH (d:Document) WHERE d.taranis_hrag AND d.key IN $keys AND d.projected_at <= $cutoff
+                SET d.pruning = true RETURN d.key AS key""",
+                keys=obsolete_keys,
+                cutoff=cutoff,
+            )
+        ]
+        if not keys:
+            return
+        tx.run(
+            "MATCH (:Entity)-[r:$any($relations)]->(:Entity) WHERE r.key IN $keys DELETE r",
+            keys=keys,
             relations=list(RELATION_ENDPOINTS),
         ).consume()
-        session.run("MATCH (d:Document) WHERE NOT d.key IN $keys DETACH DELETE d", keys=valid_keys).consume()
-        session.run("MATCH (n:Entity) WHERE NOT (n)--() DELETE n").consume()
+        tx.run("MATCH (d:Document) WHERE d.key IN $keys DETACH DELETE d", keys=keys).consume()
+        tx.run("MATCH (n:Entity) WHERE n.taranis_hrag AND NOT (n)--() DELETE n").consume()
 
-
-def graph_document_keys() -> set[str]:
     with graph_driver() as driver, driver.session(database=Config.HRAG_NEO4J_DATABASE) as session:
-        return {row["key"] for row in session.run(Query("MATCH (d:Document) RETURN d.key AS key", timeout=30))}
+        session.execute_write(prune)
+
+
+def graph_snapshot() -> tuple[set[str], int]:
+    """Return HRAG document keys and the Neo4j clock value at which they were read."""
+    with graph_driver() as driver, driver.session(database=Config.HRAG_NEO4J_DATABASE) as session:
+        rows = list(session.run(Query("MATCH (d:Document) WHERE d.taranis_hrag RETURN d.key AS key, timestamp() AS now", timeout=30)))
+        if rows:
+            return {row["key"] for row in rows}, rows[0]["now"]
+        return set(), session.run("RETURN timestamp() AS now").single(strict=True)["now"]

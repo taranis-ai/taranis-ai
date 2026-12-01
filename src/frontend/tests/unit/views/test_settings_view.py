@@ -107,6 +107,7 @@ def test_hrag_indexing_start_refresh_and_failures(authenticated_client, response
         "2",
         "1",
         "7",
+        "0",
     ]
 
     responses_mock.post(upstream, json={"message": "HRAG generation activated"})
@@ -116,10 +117,15 @@ def test_hrag_indexing_start_refresh_and_failures(authenticated_client, response
     assert json.loads(submitted.request.body) == {"action": "activate", "generation_id": "replacement"}
     response = authenticated_client.post(route, headers=headers, data={"action": "activate"})
     assert response.status_code == 400
+    # Native form posts redirect after success, so refreshing cannot queue another action.
+    response = authenticated_client.post(route, data={"action": "activate", "generation_id": "replacement"})
+    assert response.status_code == 303 and "hrag_notice=activate" in response.location
 
     responses_mock.post(upstream, json={"error": "Queue unavailable"}, status=503)
     response = authenticated_client.post(route, headers=headers)
     assert response.status_code == 503 and "Could not start HRAG indexing" in response.text
+    response = authenticated_client.post(route, headers=headers, data={"action": "activate", "generation_id": "replacement"})
+    assert response.status_code == 503 and "Could not activate this generation" in response.text
     responses_mock.get(upstream, json={"enabled": False, "generations": []})
     response = authenticated_client.get(route, headers=headers)
     assert "HRAG is disabled" in response.text and "Start indexing" not in response.text

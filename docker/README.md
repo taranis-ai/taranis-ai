@@ -30,13 +30,13 @@ Open file `.env` and defaults if needed
 
 ### Hybrid retrieval (HRAG)
 
-Set `CHAT_ENABLED=true` and a non-empty `HRAG_NEO4J_PASSWORD` in the Compose `.env`, then start the optional overlay from this directory:
+Set `CHAT_ENABLED=true` and an `HRAG_NEO4J_PASSWORD` of at least eight characters (Neo4j rejects shorter initial passwords) in the Compose `.env`, then start the optional overlay from this directory:
 
 ```bash
 docker compose -f compose.yml -f compose.hrag.yml up -d
 ```
 
-The overlay enables HRAG on Core/frontend, uses PostgreSQL with pgvector, and adds persistent Neo4j storage and dedicated extraction/embedding workers. Core must be able to install the `vector` extension. Back up an existing database before changing its image; the supplied overlay uses PostgreSQL 18.
+The overlay enables HRAG on Core/frontend, uses PostgreSQL with pgvector, and adds persistent Neo4j storage and dedicated extraction/embedding workers. Core must be able to install the `vector` extension. The overlay uses PostgreSQL 18; a data directory from an older major version (for example `POSTGRES_TAG=17-alpine`) does not start with it. Back up first, then upgrade with `pg_upgrade` or restore a logical dump into a new PostgreSQL 18 volume before starting the overlay. Use a Neo4j database dedicated to HRAG: it owns the `Document`/`Entity` labels and their key constraints there.
 
 In **Admin Settings > LLM Endpoints**, assign Chat, HRAG embeddings, graph planning and extraction. Relationship verification is optional and requires Decisions. **Admin Settings > Chat** controls character chunking, retrieval limits and the indexing interval (default 60 minutes; 0 means manual only). Run topic classification before indexing to select the general/cybersecurity extraction profile; unclassified and disinformation items retain the extended vocabulary.
 

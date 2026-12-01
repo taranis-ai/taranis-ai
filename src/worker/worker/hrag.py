@@ -16,6 +16,8 @@ from models.hrag import (
     relationship_instructions,
 )
 from models.llm import EmbeddingDimensionMismatch
+from pydantic import ValidationError
+from rq.timeouts import JobTimeoutException
 
 from worker.core_api import CoreApi
 from worker.embedding import create_embeddings
@@ -28,8 +30,8 @@ from worker.telemetry import instrument_job
 
 @instrument_job
 @http_session_scope()
-def reconcile_index(generation_id: str | None = None):
-    payload = {"action": "reconcile", "generation_id": generation_id} if generation_id else None
+def reconcile_index(generation_id: str | None = None, reset: bool = False, cursor: str | None = None):
+    payload = {"action": "reconcile", "generation_id": generation_id, "reset": reset, "cursor": cursor} if generation_id else None
     if CoreApi().api_post("/worker/hrag/reconcile", payload) is None:
         raise RuntimeError("HRAG reconciliation unavailable")
 
@@ -85,7 +87,13 @@ def index_item(index_id: str):
         raise RuntimeError("HRAG index unavailable")
     if payload.get("skip"):
         return
-    job = IndexJob.model_validate(payload)
+    try:
+        job = IndexJob.model_validate(payload)
+    except ValidationError:
+        logger.error("HRAG claim payload is invalid; check that Core and Workers run the same version")
+        if isinstance(payload.get("token"), str) and isinstance(payload.get("fingerprint"), str):
+            _report_failure(core, route, payload["token"], payload["fingerprint"])
+        raise RuntimeError("HRAG claim payload is invalid") from None
     submission = IndexSubmission(token=job.token, fingerprint=job.fingerprint)
     try:
         result = asyncio.run(infer(job))
@@ -93,13 +101,29 @@ def index_item(index_id: str):
             submission.chunks = [ChunkEmbedding.model_validate(chunk) for chunk in result["chunks"]]
         else:
             submission.extraction = ExtractionResult.model_validate(result)
-        if core.api_put(route, submission.model_dump(mode="json")) is None:
-            raise RuntimeError("HRAG submission unavailable")
+        status = core.api_put_status(route, submission.model_dump(mode="json"))
+    except JobTimeoutException:
+        _report_failure(core, route, job.token, job.fingerprint)
+        raise
     except Exception as exc:
         logger.exception("HRAG indexing failed")
         # A lost callback is recovered by the PostgreSQL lease and periodic reconciliation.
-        core.api_put(route, IndexSubmission(token=job.token, fingerprint=job.fingerprint, failed=True).model_dump())
+        _report_failure(core, route, job.token, job.fingerprint)
         message = "HRAG indexing failed; retry scheduled"
         if isinstance(exc, EmbeddingDimensionMismatch):
             message = EmbeddingDimensionMismatch.public_message
         raise RuntimeError(message) from None
+    if status == 409:
+        # Content or ownership changed while indexing; the next claim handles the current input.
+        logger.info("HRAG result was stale and ignored")
+        return
+    if status is None or not 200 <= status < 300:
+        _report_failure(core, route, job.token, job.fingerprint)
+        raise RuntimeError("HRAG submission unavailable")
+
+
+def _report_failure(core: CoreApi, route: str, token: str, fingerprint: str) -> None:
+    try:
+        core.api_put(route, IndexSubmission(token=token, fingerprint=fingerprint, failed=True).model_dump())
+    except Exception:
+        logger.exception("HRAG failure callback could not reach Core")

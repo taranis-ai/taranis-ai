@@ -1,4 +1,5 @@
 import json
+import os
 import time
 import uuid
 from datetime import UTC, datetime
@@ -2183,7 +2184,8 @@ class TestEndToEndAdmin(BaseE2ETest):
         go_to_admin_settings()
         check_default_values()
         check_llm_endpoints()
-        check_hrag_indexing()
+        if os.environ.get("TARANIS_E2E_HRAG_ENABLED") == "true":
+            check_hrag_indexing()
         change_default_values()
         check_new_values()
         exported_stories_file = test_export_all_stories(pre_seed_stories)

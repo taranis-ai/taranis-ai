@@ -47,9 +47,13 @@ def configured_index(db_persistent_session, monkeypatch):
     )
     monkeypatch.setattr(Settings, "get_settings", classmethod(lambda cls: settings))
     monkeypatch.setattr("core.managers.queue_manager.queue_manager.enqueue_task", Mock(return_value=True))
+    monkeypatch.setattr("core.managers.queue_manager.queue_manager.enqueue_at", Mock(return_value=True))
+    monkeypatch.setattr(indexing, "vectors_supported", lambda: True)
     monkeypatch.setattr(indexing, "prune_graph", Mock())
     monkeypatch.setattr(indexing, "project_graph", Mock())
-    monkeypatch.setattr(indexing, "graph_document_keys", lambda: {w.graph_key for w in db.session.scalars(db.select(HragIndex))})
+    monkeypatch.setattr(
+        indexing, "graph_snapshot", lambda: ({w.graph_key for w in db.session.scalars(db.select(HragIndex)) if w.revision}, 0)
+    )
     yield settings
     db.session.rollback()
     db.session.execute(db.delete(HragGeneration))
@@ -82,9 +86,12 @@ def test_durable_index_lifecycle_cutoffs_retries_and_generations(configured_inde
         result = IndexSubmission(token=job["token"], fingerprint=job["fingerprint"], extraction=initial)
         assert indexing.submit(extraction.id, result)[1] == 200
         assert indexing.submit(extraction.id, result)[1] == 200
-        reference = EvidenceReference(citation="G1", index_id=extraction.id, fingerprint=extraction.fingerprint)
+        reference = EvidenceReference(citation="G1", index_id=extraction.id, fingerprint=extraction.fingerprint, revision=extraction.revision)
         authorized = {extraction.id: (extraction, db.session.get(HragGeneration, extraction.generation_id), item)}
         assert evidence_from_reference(reference, authorized).quote == "a"
+        # Citations never resolve against a different accepted result, including references saved without a revision.
+        assert evidence_from_reference(reference.model_copy(update={"revision": "other"}), authorized) is None
+        assert evidence_from_reference(reference.model_copy(update={"revision": None}), authorized) is None
         extraction.result = {"entities": [{**initial.entities[0].model_dump(), "evidence": {"start": 0, "end": 1, "quote": "x"}}]}
         assert evidence_from_reference(reference, authorized) is None
         extraction.result = initial.model_dump()
@@ -138,6 +145,14 @@ def test_durable_index_lifecycle_cutoffs_retries_and_generations(configured_inde
         failure = IndexSubmission(token=fresh["token"], fingerprint=fresh["fingerprint"], failed=True)
         assert indexing.submit(extraction.id, failure)[1] == 200
         assert extraction.status == "pending" and extraction.retry_after > HragIndex.utcnow()
+        # Deferred retries wake themselves; repeated failures stop consuming provider calls.
+        assert queue_manager.enqueue_at.call_args.args[:2] == ("hrag", "hrag_index")
+        assert indexing.claim(extraction.id) is None
+        extraction.retry_after, extraction.attempts = None, indexing.MAX_ATTEMPTS - 1
+        db.session.commit()
+        fresh = indexing.claim(extraction.id)
+        assert indexing.submit(extraction.id, IndexSubmission(token=fresh["token"], fingerprint=fresh["fingerprint"], failed=True))[1] == 200
+        assert extraction.status == "failed" and indexing.claim(extraction.id) is None
 
         configured_index["llm_endpoints"]["embed"]["api_formats"]["embeddings"]["dimensions"] = 2
         indexing.reconcile()
@@ -295,14 +310,26 @@ def test_backfill_drains_dispatch_batches_and_continues_scans(configured_index, 
                 assert indexing.submit(record.id, submission)[1] == 200
             assert all(record.status == "ready" for record in records)
         generation = next(generation for generation in generations if generation.pipeline == "embedding")
+        queue_manager.enqueue_task.return_value = False
+        assert indexing.reprocess(generation.id)[1] == 503
+        assert generation.scanned and all(record.status == "ready" for record in records)
+        queue_manager.enqueue_task.return_value = True
         assert indexing.reprocess(generation.id)[1] == 200
-        assert queue_manager.enqueue_task.call_args.kwargs["generation_id"] == generation.id
+        assert queue_manager.enqueue_task.call_args.kwargs == {"generation_id": generation.id, "reset": True, "job_timeout": 720}
+        assert generation.scanned
         monkeypatch.setattr(indexing, "SCAN_BATCH_SIZE", 25)
-        for _ in range(2):
-            indexing.reconcile(generation.id)
+        cursor = None
+        for number in range(2):
+            calls = len(queue_manager.enqueue_task.call_args_list)
+            indexing.reconcile(generation.id, reset=number == 0, cursor=cursor)
             assert generation.cursor and not generation.scanned
-            assert queue_manager.enqueue_task.call_args.kwargs["generation_id"] == generation.id
-        indexing.reconcile(generation.id)
+            continuation = next(call for call in queue_manager.enqueue_task.call_args_list[calls:] if call.args[1] == "hrag_reconcile")
+            assert continuation.kwargs["generation_id"] == generation.id
+            cursor = continuation.kwargs["cursor"]
+        # A stale continuation cannot restart or advance the scan.
+        indexing.reconcile(generation.id, cursor="stale")
+        assert generation.cursor == cursor
+        indexing.reconcile(generation.id, cursor=cursor)
         assert generation.cursor == "" and generation.scanned
         assert len(list(db.session.scalars(db.select(HragGeneration)))) == 2
     finally:

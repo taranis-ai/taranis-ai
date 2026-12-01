@@ -37,13 +37,16 @@ class HragIndex(BaseModel):
     lease_until: Mapped[datetime | None] = db.Column(db.DateTime)
     retry_after: Mapped[datetime | None] = db.Column(db.DateTime)
     attempts: Mapped[int] = db.Column(db.Integer, nullable=False, default=0)
-    result: Mapped[dict | None] = db.Column(db.JSON)
+    # SQL NULL marks an absent result; JSON null would match IS NOT NULL predicates.
+    result: Mapped[dict | None] = db.Column(db.JSON(none_as_null=True))
+    # Digest of fingerprint and accepted extraction result; graph keys and citations bind to it.
+    revision: Mapped[str | None] = db.Column(db.String(64))
     truncated: Mapped[bool] = db.Column(db.Boolean, nullable=False, default=False)
     updated: Mapped[datetime] = db.Column(db.DateTime, nullable=False, default=BaseModel.utcnow)
 
     @property
     def graph_key(self) -> str:
-        return f"{self.id}:{self.fingerprint}"
+        return f"{self.id}:{self.revision}"
 
 
 class HragMessage(BaseModel):

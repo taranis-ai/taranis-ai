@@ -514,7 +514,7 @@ class HragReconcile(MethodView):
             payload = IndexAction.model_validate(request.get_json(silent=True) or {"action": "reconcile"})
             if payload.action != "reconcile":
                 return {"error": "Invalid HRAG reconciliation request"}, 400
-            return reconcile(payload.generation_id or None), 200
+            return reconcile(payload.generation_id or None, reset=payload.reset, cursor=payload.cursor), 200
         except ValidationError:
             return {"error": "Invalid HRAG reconciliation request"}, 400
         except Exception:

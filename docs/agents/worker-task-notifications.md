@@ -4,7 +4,7 @@ Load for: Worker-backed actions, queue warnings/priority, task results, `/health
 
 ## Queue and Result Contracts
 
-HRAG indexing uses dedicated `embeddings` and `hrag` queues (worker roles `Embeddings` and `HRAG`). Embeddings precedes background bots; HRAG extraction is last in the default priority order. Container HRAG deployments reserve separate workers; see [Hybrid Retrieval](../features/hrag.md).
+HRAG indexing uses dedicated `embeddings` and `hrag` queues (worker roles `Embeddings` and `HRAG`). Embeddings precedes background bots; HRAG extraction is last in the default priority order. Container HRAG deployments reserve separate workers; see [Hybrid Retrieval](analyst-chat.md#hrag-turns) and [HRAG deployment](../../docker/README.md#hybrid-retrieval-hrag).
 
 Task entry points and RQ failure hooks own their HTTP session scope, including result persistence on error. See [HTTP Client Lifetimes](http-clients.md) for cleanup and no-retry service behavior.
 

@@ -111,6 +111,12 @@ class ChatTurnStream:
     def complete(self) -> None:
         self._publish("completed")
 
+    def retract(self) -> None:
+        """Withdraw streamed text from a turn that failed validation or evidence checks."""
+        if self.content:
+            self.content = ""
+            self._publish("answering")
+
     def _publish(self, stage: str) -> None:
         if not self.enabled:
             return
@@ -507,8 +513,9 @@ class ChatService:
             if not conversation:
                 raise ChatConversationNotFoundError
 
-        history = cls._history_payload(conversation, user_id)
-        history_dependencies = cls._history_dependencies(conversation, user_id)
+        # History text and its evidence dependencies are collected together, so revocation
+        # between the two cannot hide a dependency of text sent to the provider.
+        history, history_dependencies = cls._history_context(conversation, user_id)
         catalog = FilterData.get_assess_filterlists(user=user)
         recent_results = cls._recent_result_references(history, user)
         settings = Settings.get_settings()
@@ -544,84 +551,24 @@ class ChatService:
         hrag_result = None
         search_result = None
         if mode == "hrag":
-            from models.hrag import EvidenceReference
-
-            from core.service.hrag.answering import synthesize
-            from core.service.hrag.retrieval import reauthorize, retrieve
-
-            graph_context = {
-                "latest_message": content,
-                "conversation": [{"role": message["role"], "content": message["content"]} for message in history],
-            }
-            hrag_result = retrieve(graph_context, user_id, settings, deadline, stream, filters=query_params)
-            references = [
-                EvidenceReference.model_validate(e.model_dump(include=set(EvidenceReference.model_fields))) for e in hrag_result.evidence
-            ]
-            hrag_result.evidence = reauthorize(references, user_id, hrag_result.filters)
-            stream.stage("answering")
-            if not hrag_result.evidence:
-                answer = (
-                    "Die indexierten Belege reichen nicht aus, um diese Frage zu beantworten."
-                    if client.language == "de"
-                    else "Insufficient indexed evidence to answer this question."
+            try:
+                answer, hrag_result, history_dependencies = cls._hrag_answer(
+                    content, history, history_dependencies, conversation_id, user_id, settings, deadline, stream, client, query_params
                 )
-                stream.add(answer)
-            else:
-                # Recheck saved evidence after retrieval, immediately before synthesis.
-                current_conversation = ChatConversation.get_for_user(conversation_id, user_id) if conversation_id else None
-                history = cls._history_payload(current_conversation, user_id)
-                db.session.rollback()
-                answer = synthesize(content, history, hrag_result, client, stream)
-            current = reauthorize(references, user_id, hrag_result.filters)
-            if len(current) != len(hrag_result.evidence):
-                raise ChatProviderError("Evidence changed during this turn; retry the question")
+            except Exception:
+                stream.retract()
+                raise
         else:
-            if calls:
-                stream.content = ""
-                stream.stage("searching")
-                search_args: dict[str, Any] = {**query_params, "limit": settings["chat_max_stories"], "offset": 0}
-                search_user = User.get(user_id)
-                if not search_user:
-                    raise ChatConversationNotFoundError
-                stories, counts = Story.get_by_filter(search_args, search_user)
-                story_context = [cls._story_context(story) for story in stories]
-                total_count = counts.get("total_count", len(stories)) if counts else len(stories)
-                search_result = {
-                    "filters": query_params,
-                    "total_count": total_count,
-                    "story_ids": [story["id"] for story in stories],
-                }
-                db.session.rollback()
-                if not stories:
-                    answer = no_results_answer
-                    stream.stage("answering")
-                    stream.add(answer)
-                else:
-                    stream.stage("answering")
-                    input_items.extend(response["output"])
-                    input_items.append(
-                        {
-                            "type": "function_call_output",
-                            "call_id": calls[0]["call_id"],
-                            "output": json.dumps(
-                                {
-                                    "applied_filters": query_params,
-                                    "total_count": total_count,
-                                    "stories": story_context,
-                                },
-                                ensure_ascii=False,
-                            ),
-                        }
-                    )
-                    response = client.create_response(input_items, stream.add)
-                    answer = client.output_text(response)
-            else:
-                answer = client.output_text(response)
+            answer, search_result = cls._chat_answer(
+                calls, response, input_items, query_params, settings, user_id, client, stream, no_results_answer
+            )
         if history_dependencies:
             from core.service.hrag.retrieval import reauthorize
 
             if len(reauthorize(history_dependencies, user_id)) != len(history_dependencies):
+                stream.retract()
                 raise ChatProviderError("Conversation evidence changed during this turn")
+
         client.remaining_time()
         conversation = ChatConversation.get_for_user(conversation_id, user_id) if conversation_id else None
         if conversation_id and not conversation:
@@ -654,6 +601,108 @@ class ChatService:
         db.session.commit()
         stream.complete()
         return cls._conversation_detail(conversation, user_id)
+
+    @classmethod
+    def _hrag_answer(
+        cls,
+        content: str,
+        history: list[dict[str, Any]],
+        history_dependencies: list,
+        conversation_id: str | None,
+        user_id: str,
+        settings: dict,
+        deadline: float,
+        stream: ChatTurnStream,
+        client: ChatClient,
+        query_params: dict,
+    ) -> tuple[str, Any, list]:
+        from models.hrag import EvidenceReference
+
+        from core.service.hrag.answering import synthesize
+        from core.service.hrag.retrieval import reauthorize, retrieve
+
+        graph_context = {
+            "latest_message": content,
+            "conversation": [{"role": message["role"], "content": message["content"]} for message in history],
+        }
+        hrag_result = retrieve(graph_context, user_id, settings, deadline, stream, filters=query_params)
+        retrieved = [
+            EvidenceReference.model_validate(e.model_dump(include=set(EvidenceReference.model_fields))) for e in hrag_result.evidence
+        ]
+        hrag_result.evidence = reauthorize(retrieved, user_id, hrag_result.filters)
+        # Persisted references and the final check cover exactly the evidence supplied to synthesis.
+        used = [EvidenceReference.model_validate(e.model_dump(include=set(EvidenceReference.model_fields))) for e in hrag_result.evidence]
+        stream.stage("answering")
+        if not hrag_result.evidence:
+            answer = (
+                "Die indexierten Belege reichen nicht aus, um diese Frage zu beantworten."
+                if client.language == "de"
+                else "Insufficient indexed evidence to answer this question."
+            )
+            stream.add(answer)
+        else:
+            # Recheck saved evidence after retrieval, immediately before synthesis.
+            current_conversation = ChatConversation.get_for_user(conversation_id, user_id) if conversation_id else None
+            history, current_dependencies = cls._history_context(current_conversation, user_id)
+            db.session.rollback()
+            dependencies = {reference.model_dump_json(): reference for reference in [*history_dependencies, *current_dependencies]}
+            history_dependencies = list(dependencies.values())
+            answer = synthesize(content, history, hrag_result, client, stream)
+        if len(reauthorize(used, user_id)) != len(used):
+            raise ChatProviderError("Evidence changed during this turn; retry the question")
+        return answer, hrag_result, history_dependencies
+
+    @classmethod
+    def _chat_answer(
+        cls,
+        calls: list[dict[str, Any]],
+        response: dict[str, Any],
+        input_items: list[dict[str, Any]],
+        query_params: dict,
+        settings: dict,
+        user_id: str,
+        client: ChatClient,
+        stream: ChatTurnStream,
+        no_results_answer: str,
+    ) -> tuple[str, dict | None]:
+        if not calls:
+            return client.output_text(response), None
+        stream.content = ""
+        stream.stage("searching")
+        search_args: dict[str, Any] = {**query_params, "limit": settings["chat_max_stories"], "offset": 0}
+        search_user = User.get(user_id)
+        if not search_user:
+            raise ChatConversationNotFoundError
+        stories, counts = Story.get_by_filter(search_args, search_user)
+        story_context = [cls._story_context(story) for story in stories]
+        total_count = counts.get("total_count", len(stories)) if counts else len(stories)
+        search_result = {
+            "filters": query_params,
+            "total_count": total_count,
+            "story_ids": [story["id"] for story in stories],
+        }
+        db.session.rollback()
+        stream.stage("answering")
+        if not stories:
+            stream.add(no_results_answer)
+            return no_results_answer, search_result
+        input_items.extend(response["output"])
+        input_items.append(
+            {
+                "type": "function_call_output",
+                "call_id": calls[0]["call_id"],
+                "output": json.dumps(
+                    {
+                        "applied_filters": query_params,
+                        "total_count": total_count,
+                        "stories": story_context,
+                    },
+                    ensure_ascii=False,
+                ),
+            }
+        )
+        response = client.create_response(input_items, stream.add)
+        return client.output_text(response), search_result
 
     @staticmethod
     @contextmanager
@@ -696,55 +745,48 @@ class ChatService:
 
     @classmethod
     def _conversation_detail(cls, conversation: ChatConversation, user_id: str) -> dict:
-        from core.model.hrag import HragMessage
-        from core.service.hrag.retrieval import display_result
-
         detail = conversation.to_detail_dict()
-        for message in detail["messages"]:
+        cls._withhold_stale_messages(detail["messages"], user_id)
+        return detail
+
+    @staticmethod
+    def _withhold_stale_messages(messages: list[dict[str, Any]], user_id: str) -> list:
+        """Redact answers whose evidence changed; return saved references of messages left visible."""
+        from models.hrag import EvidenceReference
+
+        from core.model.hrag import HragMessage
+        from core.service.hrag.retrieval import display_result, reauthorize
+
+        visible_references = {}
+        for message in messages:
             saved = db.session.get(HragMessage, message["id"])
             if saved is None:
                 continue
             metadata = saved.metadata_json
+            references = [EvidenceReference.model_validate(value) for value in metadata.get("references", [])]
+            dependencies = [EvidenceReference.model_validate(value) for value in metadata.get("dependencies", [])]
             result = display_result(metadata, user_id)
             message["mode"] = metadata.get("mode", "hrag")
             if message["mode"] == "hrag":
                 message["hrag_result"] = result.model_dump()
-            from models.hrag import EvidenceReference
-
-            from core.service.hrag.retrieval import reauthorize
-
-            dependencies = [EvidenceReference.model_validate(value) for value in metadata.get("dependencies", [])]
-            if len(result.evidence) < len(metadata.get("references", [])) or len(reauthorize(dependencies, user_id)) < len(dependencies):
+            if len(result.evidence) < len(references) or len(reauthorize(dependencies, user_id)) < len(dependencies):
                 message["content"] = "This answer's evidence has changed or is no longer accessible. Ask again for a current answer."
-        return detail
-
-    @staticmethod
-    def _history_dependencies(conversation: ChatConversation | None, user_id: str) -> list:
-        from models.hrag import EvidenceReference
-
-        from core.model.hrag import HragMessage
-        from core.service.hrag.retrieval import reauthorize
-
-        references = {}
-        if conversation:
-            for message in conversation.messages[-CHAT_HISTORY_CONTEXT_MESSAGES:]:
-                if saved := db.session.get(HragMessage, message.id):
-                    for value in [*saved.metadata_json.get("references", []), *saved.metadata_json.get("dependencies", [])]:
-                        reference = EvidenceReference.model_validate(value)
-                        references[reference.model_dump_json()] = reference
-        return [
-            EvidenceReference.model_validate(e.model_dump(include=set(EvidenceReference.model_fields)))
-            for e in reauthorize(list(references.values()), user_id)
-        ]
+                continue
+            for reference in [*references, *dependencies]:
+                visible_references[reference.model_dump_json()] = reference
+        return list(visible_references.values())
 
     @classmethod
-    def _history_payload(cls, conversation: ChatConversation | None, user_id: str) -> list[dict[str, Any]]:
+    def _history_context(cls, conversation: ChatConversation | None, user_id: str) -> tuple[list[dict[str, Any]], list]:
+        """Provider history and the evidence it depends on, from one authorization pass over the latest messages."""
         if not conversation:
-            return []
-        return [
-            {"role": message["role"], "content": message["content"], "search_result": message["search_result"]}
-            for message in cls._conversation_detail(conversation, user_id)["messages"][-CHAT_HISTORY_CONTEXT_MESSAGES:]
+            return [], []
+        messages = conversation.to_detail_dict()["messages"][-CHAT_HISTORY_CONTEXT_MESSAGES:]
+        dependencies = cls._withhold_stale_messages(messages, user_id)
+        history = [
+            {"role": message["role"], "content": message["content"], "search_result": message["search_result"]} for message in messages
         ]
+        return history, dependencies
 
     @staticmethod
     def _recent_result_references(history: list[dict[str, Any]], user: User) -> list[dict[str, str]]:

@@ -10,7 +10,7 @@ from worker.hrag import index_item, reconcile_index
 def test_worker_claim_extraction_and_cached_retry(requests_mock, monkeypatch):
     reconciliation = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/hrag/reconcile", json={"queued": 1})
     reconcile_index("generation")
-    assert reconciliation.last_request.json() == {"action": "reconcile", "generation_id": "generation"}
+    assert reconciliation.last_request.json() == {"action": "reconcile", "generation_id": "generation", "reset": False, "cursor": None}
     route = f"{Config.TARANIS_CORE_URL}/worker/hrag/index/test-index"
     content = "Acme did not attack Beta."
     job = {
@@ -123,3 +123,7 @@ def test_worker_claim_extraction_and_cached_retry(requests_mock, monkeypatch):
     assert "PARTICIPATES_IN" not in {relation["name"] for relation in schema["relation_types"]}
     assert "CAMPAIGN" not in {entity["name"] for entity in schema["entity_types"]}
     assert "OWNS: Explicit ownership" in inference.call_args.args[0]
+    # A stale result is a normal race: no failure callback and no failed job.
+    stale = requests_mock.put(route, status_code=409, json={"error": "Stale HRAG result"})
+    index_item("test-index")
+    assert stale.call_count == 1 and stale.last_request.json()["failed"] is False

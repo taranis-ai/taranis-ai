@@ -278,6 +278,7 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
             "generation_id": generation.id,
             "fingerprint": fingerprint(item, generation),
             "status": "ready",
+            "revision": "accepted-result",
             "result": {
                 "entities": [{"id": "a", "type": "ORG", "name": "Acme", "evidence": {"start": 0, "end": 4, "quote": "Acme"}}],
                 "relations": [],

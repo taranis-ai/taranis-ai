@@ -169,6 +169,17 @@ class Settings(BaseModel):
                 current_settings["llm_endpoints"][endpoint_id]
             ).supports(feature):
                 return {"error": f"{label} requires a realtime Decisions endpoint."}, 400
+        # Inherited assignments must not lose a capability they currently have, e.g. a new default without Decisions.
+        for feature, label in (("classification", "topic classification"), ("sentiment", "sentiment analysis")):
+            # Clearing assignments stays allowed; only a replacement default must not break inheritance.
+            merged = {**current_settings, **update_data}
+            if (
+                update_data.get("llm_default_endpoint")
+                and not merged.get(f"llm_{feature}_endpoint")
+                and cls._effective_supports(feature, current_settings)
+                and not cls._effective_supports(feature, merged)
+            ):
+                return {"error": f"Assign {label} explicitly before changing the endpoint it inherits."}, 400
         if "chat_max_stories" in update_data:
             try:
                 value = cls._validate_non_negative_int(update_data["chat_max_stories"])
@@ -221,6 +232,7 @@ class Settings(BaseModel):
             except ValueError:
                 return {"error": "Select a supported HRAG extraction reasoning effort"}, 400
 
+        previous_extraction_endpoint = current_settings.get("llm_extraction_endpoint") or current_settings.get("llm_default_endpoint")
         if update_data:
             onboarding_changed = (
                 "onboarding_enabled" in update_data and update_data["onboarding_enabled"] != current_settings["onboarding_enabled"]
@@ -241,9 +253,11 @@ class Settings(BaseModel):
         ):
             from core.service.endpoint_health import schedule_check
 
+            # Recheck the previous endpoint too, so a failure caused by its former extraction role clears.
             endpoint_id = current_settings.get("llm_extraction_endpoint") or current_settings.get("llm_default_endpoint")
-            if endpoint_id:
-                schedule_check("llm", endpoint_id)
+            for checked_id in dict.fromkeys((previous_extraction_endpoint, endpoint_id)):
+                if checked_id and checked_id in current_settings["llm_endpoints"]:
+                    schedule_check("llm", checked_id)
         if interval_changed:
             from core.managers.queue_manager import queue_manager
 
@@ -279,6 +293,15 @@ class Settings(BaseModel):
         endpoint_id = values.get("llm_chat_endpoint") or values.get("llm_default_endpoint")
         endpoint = values.get("llm_endpoints", {}).get(endpoint_id)
         return bool(endpoint and endpoint.get("processing_mode") == "openrouter_batch")
+
+    @staticmethod
+    def _effective_supports(feature: str, values: dict) -> bool:
+        endpoint_id = values.get(f"llm_{feature}_endpoint") or values.get("llm_default_endpoint")
+        endpoint = values.get("llm_endpoints", {}).get(endpoint_id)
+        if not endpoint:
+            return False
+        provider = LLMProvider.model_validate(endpoint)
+        return provider.supports(feature) and (provider.for_feature(feature) or {}).get("processing_mode") == "realtime"
 
     @classmethod
     def _nonclassification_uses_decisions(cls, values: dict) -> bool:
@@ -384,8 +407,20 @@ class Settings(BaseModel):
             ):
                 return {"error": "Reassign HRAG before changing this endpoint's capability or processing mode"}, 400
         for feature, label in (("classification", "topic classification"), ("sentiment", "sentiment analysis")):
-            if endpoint_id == values.get(f"llm_{feature}_endpoint") and feature in lost_features:
+            effective_id = values.get(f"llm_{feature}_endpoint") or values.get("llm_default_endpoint")
+            if endpoint_id == effective_id and feature in lost_features:
                 return {"error": f"Reassign {label} before changing this endpoint's API format."}, 400
+        for feature in ("embedding", "extraction", "extraction_verification", "graph_planning"):
+            if (
+                not values.get(f"llm_{feature}_endpoint")
+                and endpoint_id == values.get("llm_default_endpoint")
+                and previous
+                and cls._effective_supports(
+                    feature, {**values, "llm_endpoints": {**values["llm_endpoints"], endpoint_id: previous.model_dump()}}
+                )
+                and not cls._effective_supports(feature, values)
+            ):
+                return {"error": "Reassign HRAG before changing this endpoint's capability or processing mode"}, 400
         for bot in db.session.execute(db.select(Bot)).scalars():
             if bot.parameters.get("LLM_ENDPOINT") == endpoint_id and LLM_BOT_FEATURES.get(bot.type.value) in lost_features:
                 return {"error": "Reassign incompatible bots before changing this endpoint's API format."}, 400

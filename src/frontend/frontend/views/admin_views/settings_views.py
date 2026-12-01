@@ -4,7 +4,7 @@ from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 import requests
-from flask import current_app, g, render_template, request, url_for
+from flask import current_app, g, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
 from models.admin import Settings
 from models.hrag import EXTRACTION_REASONING_EFFORTS, IndexAction, IndexStatus
@@ -18,6 +18,14 @@ from frontend.log import logger
 from frontend.utils.form_data_parser import parse_formdata
 from frontend.utils.router_helpers import is_htmx_request
 from frontend.views.admin_views.admin_base_view import AdminBaseView
+
+
+HRAG_NOTICES = {
+    "activate": "HRAG generation activated.",
+    "backfill": "HRAG indexing queued. Refresh status to follow progress.",
+    "reconcile": "HRAG indexing queued. Refresh status to follow progress.",
+    "reprocess": "HRAG reprocessing queued. Refresh status to follow progress.",
+}
 
 
 class SettingsView(AdminBaseView):
@@ -55,9 +63,12 @@ class SettingsView(AdminBaseView):
         base_context["timezone_options"] = get_timezone_options()
         base_context["export_timezone"] = select_timezone()
         base_context["export_max_datetime"] = datetime.now(ZoneInfo(base_context["export_timezone"])).strftime("%Y-%m-%dT%H:%M")
-        if current_app.config.get("CHAT_ENABLED"):
+        if current_app.config.get("CHAT_ENABLED") and current_app.config.get("HRAG_ENABLED"):
             base_context["hrag_status"] = cls.load_hrag_status()
-            base_context["hrag_notification"] = getattr(g, "hrag_notification", None)
+            notice = HRAG_NOTICES.get(request.args.get("hrag_notice", ""))
+            base_context["hrag_notification"] = getattr(g, "hrag_notification", None) or (
+                {"message": notice, "error": False} if notice else None
+            )
         base_context["frontend_actions"] = [
             {
                 "label": "Invalidate Cache",
@@ -85,18 +96,25 @@ class SettingsView(AdminBaseView):
                 action = IndexAction.model_validate(
                     {"action": request.form.get("action", "backfill"), "generation_id": request.form.get("generation_id", "")}
                 )
-                response = CoreApi().api_post("/settings/hrag", json_data=action.model_dump())
+                response = CoreApi().api_post("/settings/hrag", json_data=action.model_dump(include={"action", "generation_id"}))
                 status = response.status_code
-                notification = {
-                    "message": (
-                        "HRAG generation activated."
-                        if action.action == "activate"
-                        else "HRAG indexing queued. Refresh status to follow progress."
-                    )
-                    if response.ok
-                    else "Could not start HRAG indexing. Check that HRAG is enabled and the worker queue is available.",
-                    "error": not response.ok,
-                }
+                if response.ok:
+                    if not is_htmx_request():
+                        # Post/Redirect/Get: refreshing must not queue another pass.
+                        return redirect(
+                            url_for("admin_settings.settings", hrag_notice=action.action, _anchor="settings-hrag-index"), code=303
+                        )
+                    notification = {"message": HRAG_NOTICES[action.action], "error": False}
+                elif action.action == "activate":
+                    notification = {
+                        "message": "Could not activate this generation. Wait for its backfill to finish and check its endpoint assignment.",
+                        "error": True,
+                    }
+                else:
+                    notification = {
+                        "message": "Could not start HRAG indexing. Check that HRAG is enabled and the worker queue is available.",
+                        "error": True,
+                    }
             except ValidationError:
                 status = 400
                 notification = {"message": "Select a valid HRAG indexing action and generation.", "error": True}

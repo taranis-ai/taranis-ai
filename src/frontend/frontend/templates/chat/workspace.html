@@ -130,6 +130,11 @@
             <p class="mt-4 border-t border-base-300 pt-4 text-xs text-base-content/60">
               {{ _("Messages and selected story summaries are sent to the configured LLM provider.") }}
             </p>
+            {% if hrag_enabled %}
+              <p class="mt-2 text-xs text-base-content/60">
+                {{ _("HRAG mode also sends your question to the embedding provider, recent conversation to the graph planning provider, and excerpts from matching news items to the answering provider.") }}
+              </p>
+            {% endif %}
           </div>
         </div>
       {% endif %}

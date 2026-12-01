@@ -23,7 +23,7 @@
             hx-swap="outerHTML"
             hx-status:4xx="target:#settings-hrag-index"
             hx-status:5xx="target:#settings-hrag-index"
-            hx-disable="button">
+            hx-disable="find button">
         <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
         <button type="submit" class="btn btn-primary btn-sm" data-testid="settings-hrag-start">Start indexing</button>
       </form>
@@ -57,6 +57,7 @@
             <th scope="col">Queued</th>
             <th scope="col">Running</th>
             <th scope="col">Ready</th>
+            <th scope="col">Failed</th>
           </tr>
         </thead>
         <tbody>
@@ -76,7 +77,7 @@
                         hx-swap="outerHTML"
                         hx-status:4xx="target:#settings-hrag-index"
                         hx-status:5xx="target:#settings-hrag-index"
-                        hx-disable="button">
+                        hx-disable="find button">
                     <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
                     <input type="hidden" name="action" value="activate">
                     <input type="hidden" name="generation_id" value="{{ generation.id }}">
@@ -84,12 +85,12 @@
                   </form>
                 {% endif %}
               </td>
-              {% for state in ['pending', 'queued', 'running', 'ready'] %}<td>{{ generation.counts.get(state, 0) }}</td>{% endfor %}
+              {% for state in ['pending', 'queued', 'running', 'ready', 'failed'] %}<td>{{ generation.counts.get(state, 0) }}</td>{% endfor %}
             </tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
-    <p class="mt-2 text-xs text-base-content/70">Pending items may be waiting for retry. A manual start queues one indexing pass; further manual or scheduled runs continue larger backfills.</p>
+    <p class="mt-2 text-xs text-base-content/70">Pending items may be waiting for retry. Failed items stopped after repeated errors; they retry when their content changes or the generation is reprocessed. A manual start queues one indexing pass; further manual or scheduled runs continue larger backfills.</p>
   {% endif %}
 </section>

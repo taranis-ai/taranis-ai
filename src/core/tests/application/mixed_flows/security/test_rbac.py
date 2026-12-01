@@ -84,6 +84,7 @@ class TestRBAC:
                     "fingerprint": fingerprint(news_item, generation),
                     "status": "ready",
                     "result": None,
+                    "revision": f"revision-{news_item.id}",
                 }
             )
             db.session.add(index_record)

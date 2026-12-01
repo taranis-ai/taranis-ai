@@ -435,6 +435,11 @@ class TestAdminApi(BaseTest):
             client, f"llm-endpoints/{endpoint_id}", {"base_url": "https://provider.example/v1", "api_formats": formats}, auth_header
         )
         self.assert_patch_ok(client, "settings", {"settings": {"llm_default_endpoint": endpoint_id}}, auth_header)
+        # Inheriting Decisions features keep a usable endpoint when the default is replaced.
+        response = client.patch(
+            self.concat_url("settings"), json={"settings": {"llm_default_endpoint": incompatible_id}}, headers=auth_header
+        )
+        assert response.status_code == 400 and "topic classification" in response.json["error"]
         with app.app_context():
             from core.service.chat import ChatClient
 

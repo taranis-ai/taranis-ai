@@ -89,8 +89,11 @@ def iter_authorized_indexes(user: User, pipeline: str | None = None, filters: di
         select(HragIndex, HragGeneration, NewsItem)
         .join(HragGeneration, HragGeneration.id == HragIndex.generation_id)
         .join(NewsItem, NewsItem.id == HragIndex.news_item_id)
-        .where(HragGeneration.active, HragIndex.status == "ready", NewsItem.story_id.in_(story_query))
+        .where(HragIndex.status == "ready", NewsItem.story_id.in_(story_query))
     )
+    # Saved references may point at a replaced generation; they stay valid while their records remain current.
+    if ids is None:
+        query = query.where(HragGeneration.active)
     if pipeline:
         query = query.where(HragGeneration.pipeline == pipeline)
     if ids is not None:
@@ -128,9 +131,12 @@ def evidence_from_reference(reference: EvidenceReference, authorized: dict[str, 
     for key in reference.support_ids:
         support_id, _, expected = key.partition(":")
         support = authorized.get(support_id)
-        if not support or support[0].fingerprint != expected:
+        if not support or not support[0].revision or support[0].revision != expected:
             return None
     branch = "graph" if generation.pipeline == "extraction" else "vector"
+    # A citation must never resolve to a different accepted extraction result.
+    if branch == "graph" and (not reference.revision or reference.revision != index_record.revision):
+        return None
     content = bounded_content(item.content, generation.config["limit"])
     quote, assertion, description = content, None, ""
     if branch == "vector":
@@ -222,7 +228,12 @@ def retrieve(context: dict, user_id: str, settings: dict, deadline: float, strea
             raise ValueError("User unavailable")
         if not db.session.scalar(db.select(HragGeneration.id).where(HragGeneration.active, HragGeneration.pipeline == "extraction")):
             raise ValueError("Graph generation unavailable")
-        keys = [index_record.graph_key for index_record, _, _ in iter_authorized_indexes(user, "extraction", result.filters)]
+        fingerprints = {
+            index_record.graph_key: index_record.fingerprint
+            for index_record, _, _ in iter_authorized_indexes(user, "extraction", result.filters)
+            if index_record.revision
+        }
+        keys = list(fingerprints)
         db.session.rollback()
         paths = graph_search(plan, keys, min(50, max(1, Config.HRAG_GRAPH_LIMIT)), max(0.001, min(30, deadline - time.monotonic())))
         references = []
@@ -232,14 +243,15 @@ def retrieve(context: dict, user_id: str, settings: dict, deadline: float, strea
             additions = []
             for row in path:
                 identity = (row["key"], row["idx"], tuple(supports))
-                if identity in seen:
+                if identity in seen or row["key"] not in fingerprints:
                     continue
                 seen.add(identity)
                 additions.append(
                     EvidenceReference(
                         citation=f"G{len(references) + len(additions) + 1}",
                         index_id=row["index_id"],
-                        fingerprint=row["key"].partition(":")[2],
+                        fingerprint=fingerprints[row["key"]],
+                        revision=row["key"].partition(":")[2],
                         support_ids=supports,
                         relation_index=row["idx"],
                         path_id=path_number,
@@ -314,7 +326,8 @@ def reference_metadata(result: HragResult) -> dict:
 
 def display_result(metadata: dict, user_id: str) -> HragResult:
     references = [EvidenceReference.model_validate(value) for value in metadata.get("references", [])]
-    evidence = reauthorize(references, user_id, metadata.get("filters"))
+    # Reopening rechecks access and freshness only; retrieval-time Assess filters (such as unread) do not withdraw answers.
+    evidence = reauthorize(references, user_id)
     notices = list(metadata.get("notices", []))
     if len(evidence) < len(references):
         notices.append("Some evidence is no longer available or has changed.")

@@ -446,7 +446,10 @@ class EvidenceReference(HragContract):
     citation: str
     index_id: str
     fingerprint: str
+    # Graph citations bind to one accepted extraction result; reprocessing changes it.
+    revision: str | None = None
     # Each graph path is authorized as a whole, including intermediate assertions.
+    # Entries are graph keys (`index_id:revision`).
     support_ids: list[str] = Field(default_factory=list, max_length=4)
     relation_index: int | None = Field(default=None, ge=0)
     path_id: int | None = Field(default=None, ge=1)
@@ -486,11 +489,17 @@ def extraction_vocabulary(profile: ExtractionProfile = "cybersecurity") -> dict:
 class IndexAction(HragContract):
     action: Literal["backfill", "reconcile", "activate", "reprocess"]
     generation_id: str = Field(default="", max_length=64)
+    # Worker-owned reprocessing reset; only valid for one generation's reconciliation pass.
+    reset: bool = False
+    # Continuations carry the cursor they expect, so only one scan chain advances a generation.
+    cursor: str | None = Field(default=None, max_length=64)
 
     @model_validator(mode="after")
     def generation_required(self):
         if self.action in {"activate", "reprocess"} and not self.generation_id:
             raise ValueError("Select an indexing generation")
+        if self.reset and (self.action != "reconcile" or not self.generation_id):
+            raise ValueError("Reset requires a generation reconciliation")
         return self
 
 
