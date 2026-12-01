@@ -332,9 +332,7 @@ def test_completed_runs_includes_background_jobs_and_filters_without_exposing_pa
         assert response.json["total_count"] == 2
         assert response.json["items"][0]["job_id"] == job_ids[1]
         assert response.json["items"][0]["result"]["reason"] == "digest_article_fetch_failed"
-        assert response.json["items"][0]["result"]["message"] == (
-            "The collector could not fetch any articles linked from the digest. Check the worker logs for details."
-        )
+        assert response.json["items"][0]["result"]["message"] == "The digest yielded no usable articles. Check the worker logs for details."
         assert "private traceback" not in response.text
         assert "secret" not in response.text
         assert "data" not in response.json["items"][0]["result"]

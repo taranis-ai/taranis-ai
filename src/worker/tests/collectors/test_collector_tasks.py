@@ -372,9 +372,11 @@ def test_digest_publishes_usable_articles_and_warns(current_job, requests_mock, 
     assert task["status"] == current_job.meta["status"] == "WARNING"
     message = task["result"]["message"]
     assert core_message in message
-    assert "Some linked articles could not be fetched (1 skipped)." in message
     if digest_source["type"] == "rss_collector":
+        assert "Some RSS digest entries or linked articles could not be collected (1 skipped)." in message
         assert "1 additional entries were skipped." in message
+    else:
+        assert "Some linked articles could not be fetched (1 skipped)." in message
 
     validators = task["result"]["data"]["http_validators"]
     digest_source.update(status=task, http_validators=validators)
@@ -396,6 +398,8 @@ def test_digest_fails_without_publishing_when_every_link_fails(current_job, requ
     tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
 
     message = "Could not fetch any linked articles (3 failed)."
+    if digest_source["type"] == "rss_collector":
+        message = "No usable articles remained in the digest (3 failed)."
     with pytest.raises(RuntimeError) as error:
         collector_tasks.collector_task(digest_source["id"])
 
@@ -405,6 +409,48 @@ def test_digest_fails_without_publishing_when_every_link_fails(current_job, requ
     assert task["result"]["message"] == str(error.value)
     assert task["result"]["message"].startswith(message)
     assert "private upstream detail" not in task["result"]["message"]
+
+
+@pytest.mark.parametrize("has_usable_article", [True, False], ids=["mixed", "all-unusable"])
+def test_rss_digest_skips_unusable_articles(current_job, requests_mock, has_usable_article):
+    feed_url = "https://example.com/digest"
+    good_url = "https://example.com/good"
+    links = '<a href="/empty">Empty article</a><a href="/blank">Blank article</a><a href="/broken">Broken link</a>'
+    if has_usable_article:
+        links += '<a href="/good">Usable article</a>'
+        requests_mock.get(good_url, text="<html><title>Usable article</title><p>Usable article body.</p></html>")
+    source = {
+        "id": "source-1",
+        "type": "rss_collector",
+        "http_validators": {"url": feed_url},
+        "parameters": {"FEED_URL": feed_url, "DIGEST_SPLITTING": True},
+    }
+    requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/osint-sources/source-1", json=source)
+    requests_mock.get(
+        feed_url,
+        text=(f"<rss version='2.0'><channel><item><description><![CDATA[{links}]]></description></item></channel></rss>"),
+    )
+    empty_article = requests_mock.get("https://example.com/empty", text="<html><body></body></html>")
+    requests_mock.get("https://example.com/blank", text="<html><body><p>&lt;span&gt; &lt;/span&gt;</p></body></html>")
+    requests_mock.get("https://example.com/broken", status_code=404)
+    publish = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"message": "News items added"})
+    tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
+
+    if has_usable_article:
+        collector_tasks.collector_task(source["id"])
+        assert publish.call_count == 1
+        assert [item["link"] for item in publish.last_request.json()] == [good_url]
+    else:
+        with pytest.raises(RuntimeError, match=r"No usable articles remained in the digest \(3 failed\)"):
+            collector_tasks.collector_task(source["id"])
+        assert publish.call_count == 0
+
+    assert empty_article.call_count == 1
+    task = tasks.last_request.json()
+    assert task["status"] == ("WARNING" if has_usable_article else "FAILURE")
+    assert task["result"]["reason"] == "digest_article_fetch_failed"
+    if has_usable_article:
+        assert "Some RSS digest entries or linked articles could not be collected (3 skipped)." in task["result"]["message"]
 
 
 def test_rss_parse_failure_cleans_up_persists_failure_and_skips_bots(

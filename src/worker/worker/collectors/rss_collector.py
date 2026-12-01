@@ -77,8 +77,10 @@ class RSSCollector(BaseWebCollector):
     @property
     def collection_warning(self) -> tuple[str, str] | None:
         entry_limit = self.entry_limit_warning
-        if article_warning := super().collection_warning:
-            reason, message = article_warning
+        if warning := super().collection_warning:
+            reason, message = warning
+            if self.digest_splitting:
+                message = f"Some RSS digest entries or linked articles could not be collected ({self.failed_articles} skipped)."
             if entry_limit:
                 message = f"{message} {entry_limit}"
             return reason if self.digest_splitting else RSSArticleFetchError.reason, message
@@ -284,7 +286,7 @@ class RSSCollector(BaseWebCollector):
 
         validator_date = self.http_validators.get("last_modified") if self.http_validators else None
         published_fallback = feed_updated or (parse_datetime(validator_date) if validator_date else None)
-        return self.parse_digests(published_fallback, entry_limit_warning=self.entry_limit_warning)
+        return self.parse_digests(published_fallback, entry_limit_warning=self.entry_limit_warning, count_unusable=True)
 
     def get_digest_url_list(self, feed_entries: list[feedparser.FeedParserDict]) -> list:
         return [

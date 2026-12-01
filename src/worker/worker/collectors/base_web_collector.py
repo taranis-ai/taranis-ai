@@ -39,8 +39,8 @@ class HTTPNotModifiedError(NoChangeError):
 class LinkedArticleFetchError(Exception):
     reason = "digest_article_fetch_failed"
 
-    def __init__(self, failed_articles: int, entry_limit_warning: str | None = None):
-        self.public_message = f"Could not fetch any linked articles ({failed_articles} failed)."
+    def __init__(self, failed_articles: int, entry_limit_warning: str | None = None, *, message: str = "Could not fetch any linked articles"):
+        self.public_message = f"{message} ({failed_articles} failed)."
         if entry_limit_warning:
             self.public_message = f"{self.public_message} {entry_limit_warning}"
         super().__init__(self.public_message)
@@ -336,21 +336,34 @@ class BaseWebCollector(BaseCollector):
         urls = [a["href"] for a in soup.find_all("a", href=True) if isinstance(a, Tag) and a.has_attr("href")]
         return [urljoin(collector_url, url) for url in urls if isinstance(url, str)]
 
-    def parse_digests(self, published_fallback: datetime.datetime | None = None, *, entry_limit_warning: str | None = None) -> list[NewsItem]:
+    def parse_digests(
+        self,
+        published_fallback: datetime.datetime | None = None,
+        *,
+        entry_limit_warning: str | None = None,
+        count_unusable: bool = False,
+    ) -> list[NewsItem]:
         news_items = []
         max_elements = min(len(self.split_digest_urls), self.digest_splitting_limit)
         for split_digest_url in self.split_digest_urls[:max_elements]:
             try:
-                news_items.append(self.news_item_from_article(split_digest_url, published_fallback=published_fallback))
+                item = self.news_item_from_article(split_digest_url, published_fallback=published_fallback)
+                if count_unusable and not ((item.title or "").strip() or (item.content or "").strip()):
+                    raise ValueError("No title or usable content could be extracted")
+                news_items.append(item)
             except (requests.exceptions.RequestException, HTTPNotModifiedError) as e:
                 self.failed_articles += 1
                 logger.warning(f"Failed to fetch linked digest article {split_digest_url}: {e}")
             except ValueError as e:
-                logger.warning(f"Failed to parse the digest with error: {e!s}")
+                if count_unusable:
+                    self.failed_articles += 1
+                logger.warning(f"Failed to parse linked digest article {split_digest_url}: {e!s}")
             except Exception as e:
                 logger.error(f"Failed digest splitting with error: {e!s}")
                 raise
 
         if self.failed_articles and not news_items:
+            if count_unusable:
+                raise LinkedArticleFetchError(self.failed_articles, entry_limit_warning, message="No usable articles remained in the digest")
             raise LinkedArticleFetchError(self.failed_articles, entry_limit_warning)
         return news_items
