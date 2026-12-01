@@ -7,6 +7,8 @@
 {% set report_types = report_types | default([]) %}
 {% set grouped_attributes = report.grouped_attributes | default([]) %}
 {% set stories = report.stories | default([]) %}
+{% set restricted_story_ids = report.restricted_story_ids | default([]) %}
+{% set readable_stories = stories | rejectattr("id", "in", restricted_story_ids) | list %}
 {% set layout = layout | default('split') %}
 {% set analyst_review_run = analyst_review_run | default('') %}
 {% set is_edit = report.id is not none and report.id != '0' %}
@@ -129,7 +131,7 @@
                   {% if group.title %}
                     <h3 class="text-lg font-semibold mb-3">{{ group.title }}</h3>
                   {% endif %}
-                  {% for attribute in group.attributes %}{{ attribute_field(attribute, stories=stories) }}{% endfor %}
+                  {% for attribute in group.attributes %}{{ attribute_field(attribute, stories=stories, restricted_story_ids=restricted_story_ids) }}{% endfor %}
                 </div>
               {% endfor %}
             {% else %}
@@ -152,7 +154,8 @@
               </div>
             </header>
 
-            {% set restricted_story_ids = report.restricted_story_ids | default([]) %}
+            {# Every linked story is submitted, including those the user can't read, so a save keeps them. #}
+            {% for story in stories %}<input type="hidden" name="stories[]" value="{{ story.id }}">{% endfor %}
             {% if restricted_story_ids %}
               {% set restricted_count = restricted_story_ids | length %}
               <div class="alert alert-warning flex-col items-start" role="note" data-testid="report-restricted-stories">
@@ -167,17 +170,20 @@
                   {% for story_id in restricted_story_ids %}
                     <li>
                       <code>{{ story_id }}</code>
+                      <button type="submit"
+                              class="btn btn-xs btn-outline ml-2"
+                              data-testid="remove-story-{{ story_id }}"
+                              name="remove_story_id"
+                              value="{{ story_id }}"
+                              formnovalidate>Remove from report</button>
                     </li>
                   {% endfor %}
                 </ul>
               </div>
             {% endif %}
-            {% if stories %}
+            {% if readable_stories %}
               <div class="space-y-3" data-testid="report-stories">
-                {% for story in stories %}
-                  <input type="hidden" name="stories[]" value="{{ story.id }}">
-                  {{ analyze_story_card(story, report.used_story_ids | default([])) }}
-                {% endfor %}
+                {% for story in readable_stories %}{{ analyze_story_card(story, report.used_story_ids | default([])) }}{% endfor %}
               </div>
             {% elif not restricted_story_ids %}
               <div class="alert alert-info">No stories assigned to this report.</div>

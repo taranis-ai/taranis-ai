@@ -104,6 +104,9 @@ class Task(BaseModel):
                 if not isinstance(result, dict):
                     logger.warning("Task %s has a non-object result payload", self.job_id)
                     result = self.DEFAULT_RESULT.copy()
+                else:
+                    # Results stored before renders were dropped on write may still contain them.
+                    result = self._without_render(result)
         return {
             "id": self.id,
             "job_id": self.job_id,
@@ -124,7 +127,19 @@ class Task(BaseModel):
             return json.dumps(cls.DEFAULT_RESULT)
         if not isinstance(result, dict):
             result = {"message": "Task result was recorded", "reason": None, "retryable": False, "data": result}
-        return json.dumps(result)
+        return json.dumps(cls._without_render(result))
+
+    @staticmethod
+    def _without_render(result: dict[str, Any]) -> dict[str, Any]:
+        """Drop presenter render bytes from a task result.
+
+        Core applies the render to its Product when the result arrives, and only Product endpoints may serve it:
+        they hide renders of restricted content, while task reads only check task permissions.
+        """
+        data = result.get("data")
+        if not isinstance(data, dict) or "render_result" not in data:
+            return result
+        return {**result, "data": {key: value for key, value in data.items() if key != "render_result"}}
 
     @classmethod
     def get_failed(cls, task_id: str) -> "Task | None":

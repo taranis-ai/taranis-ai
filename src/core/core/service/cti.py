@@ -40,8 +40,7 @@ class CTIService:
         report = ReportItem.get(report_id)
         if not report:
             return {"error": "Report Item not found"}, 404
-        hidden_story_ids = report.get_hidden_story_ids(user)
-        news_items = [news_item for story in report.stories if story.id not in hidden_story_ids for news_item in story.news_items]
+        news_items = [news_item for story in report.get_visible_stories(user) for news_item in story.news_items]
         return cls._response("report", report_id, news_items), 200
 
     @classmethod
@@ -83,14 +82,8 @@ class CTIService:
                 report = vulnerability.report_item
                 if not report or not report.access_allowed(user, False):
                     continue
-                hidden_story_ids = report.get_hidden_story_ids(user)
                 news_items_by_id.update(
-                    {
-                        news_item.id: news_item
-                        for story in report.stories
-                        if story.id not in hidden_story_ids
-                        for news_item in story.news_items
-                    }
+                    {news_item.id: news_item for story in report.get_visible_stories(user) for news_item in story.news_items}
                 )
         return cls._response("asset", item_id, news_items_by_id.values(), extra_iocs=extra_iocs)
 

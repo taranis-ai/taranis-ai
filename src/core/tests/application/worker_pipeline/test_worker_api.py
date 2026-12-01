@@ -1,5 +1,6 @@
 # pyright: reportAttributeAccessIssue=false
 import importlib.util
+import json
 import sys
 import uuid
 from datetime import datetime, timedelta
@@ -966,7 +967,8 @@ class TestWorkerTaskResults:
         assert response.status_code == 400
         assert "task" in response.get_json()["error"]
 
-    def test_worker_task_results_updates_product_render(self, client, api_header, app, cleanup_product):
+    def test_worker_task_results_updates_product_render(self, client, api_header, auth_header, app, cleanup_product):
+        from core.managers.db_manager import db
         from core.model.product import Product
         from core.model.task import Task
 
@@ -997,6 +999,21 @@ class TestWorkerTaskResults:
                 product = Product.get(product_id)
                 assert product is not None
                 assert product.render_result == render_result
+
+            # The render lives on the Product, whose endpoints hide restricted renders; task history never returns it.
+            expected_data = {"product_id": product_id, "render_revision": render_revision}
+            assert response.get_json()["result"]["data"] == expected_data
+            task_response = client.get(f"{self.base_uri}/{task_id}", headers=auth_header)
+            assert task_response.status_code == 200
+            assert task_response.get_json()["result"]["data"] == expected_data
+            with app.app_context():
+                task = Task.get(task_id)
+                assert task is not None
+                assert render_result not in (task.result or "")
+                # Results stored before renders were dropped on write still hide them on read.
+                task.result = json.dumps({**payload["result"], "data": {**expected_data, "render_result": render_result}})
+                db.session.commit()
+            assert client.get(f"{self.base_uri}/{task_id}", headers=auth_header).get_json()["result"]["data"] == expected_data
         finally:
             with app.app_context():
                 if Task.get(task_id):

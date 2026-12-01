@@ -84,33 +84,27 @@ class ReportRevision(BaseModel):
 
     @staticmethod
     def data_for_user(data: dict[str, Any], user: User) -> dict[str, Any]:
-        """Leave stories the user can't read out of a report snapshot, as the live report does."""
-        from core.model.report_item import ReportItem
+        """Return a report snapshot as the user may see it.
+
+        Snapshots are stored without a user, so `stories` holds the title and links of every linked Story.
+        Stories the user can't read keep only their ID, as in the live report. Snapshots taken before Story
+        attributes stopped carrying titles still list them in `story_choices`; those titles are dropped.
+        """
         from core.model.story import Story
 
-        def story_id(story: Any) -> Any:
-            return story.get("id") if isinstance(story, dict) else story
-
-        stories = data.get("stories") or []
-        attributes = [attribute for group in data.get("grouped_attributes") or [] for attribute in group.get("attributes") or []]
-        story_ids = {story_id(story) for story in stories} | set(data.get("used_story_ids") or [])
-        for attribute in attributes:
-            if attribute.get("type") == "STORY":
-                story_ids.update(story_id(choice) for choice in (attribute.get("render_data") or {}).get("story_choices") or [])
-        if not (hidden_story_ids := Story.get_hidden_ids((sid for sid in story_ids if isinstance(sid, str)), user)):
-            return data
-
         data = copy.deepcopy(data)
-        data["stories"] = [story for story in stories if story_id(story) not in hidden_story_ids]
-        if "used_story_ids" in data:
-            data["used_story_ids"] = [sid for sid in data["used_story_ids"] or [] if sid not in hidden_story_ids]
+        if stories := data.get("stories"):
+            story_ids = [story["id"] for story in stories if isinstance(story, dict) and isinstance(story.get("id"), str)]
+            visible_stories, _ = Story.get_visible_bulk(story_ids, user)
+            visible_ids = {story.id for story in visible_stories}
+            data["stories"] = [
+                story if not isinstance(story, dict) or story.get("id") in visible_ids else {"id": story.get("id")} for story in stories
+            ]
         for group in data.get("grouped_attributes") or []:
             for attribute in group.get("attributes") or []:
-                if attribute.get("type") != "STORY":
-                    continue
-                attribute["value"] = ReportItem.without_story_ids(attribute.get("value"), hidden_story_ids)
-                if choices := (attribute.get("render_data") or {}).get("story_choices"):
-                    attribute["render_data"]["story_choices"] = [choice for choice in choices if story_id(choice) not in hidden_story_ids]
+                render_data = attribute.get("render_data")
+                if isinstance(render_data, dict) and isinstance(choices := render_data.get("story_choices"), list):
+                    render_data["story_choices"] = [{"id": choice.get("id")} if isinstance(choice, dict) else choice for choice in choices]
         return data
 
     @classmethod

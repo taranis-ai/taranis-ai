@@ -474,10 +474,10 @@ paths:
       tags:
       - analyze
       operationId: analyze.report_editor.get
-      description: Read the report form with linked Story summaries. Requires ANALYZE_ACCESS and report ACL/TLP access. Linked Stories the user cannot read appear only by ID in restricted_story_ids; they are omitted from stories and Story attribute values and choices. Full Story content remains available from the report-items detail endpoint.
+      description: Read the report form with linked Story summaries. Requires ANALYZE_ACCESS and report ACL/TLP access. Linked Stories the user cannot read keep only their id in stories and are listed in restricted_story_ids. Story attributes carry Story IDs only; their story_choices have no titles. Full Story content remains available from the report-items detail endpoint.
       responses:
         '200':
-          description: Report form fields, grouped_attributes, used_story_ids, revision_count, and stories containing only id, title, summary, important, and links.
+          description: Report form fields, grouped_attributes, used_story_ids, restricted_story_ids, revision_count, and stories containing only id, title, summary, important, and links (only id for restricted Stories).
           content:
             application/json:
               schema:
@@ -2704,7 +2704,7 @@ paths:
       tags:
       - config
       operationId: tasks.task.get
-      description: get a single task result
+      description: Get a single task result. Presenter results omit render_result; read renders through the Product endpoints.
       security:
       - APIKey: []
       - UserAuth: []
@@ -5952,7 +5952,7 @@ paths:
       - UserAuth: []
       tags:
       - analyze
-      description: get report items stories
+      description: List the IDs of all Stories linked to the report, including Stories the user cannot read. Requires report ACL/TLP access.
       operationId: analyze.report_stories.get
       responses:
         '200':
@@ -10891,8 +10891,15 @@ components:
         properties:
           stories:
             type: array
+            description: Linked Stories; those the user cannot read contain only their id.
             items:
               $ref: '#/components/schemas/story'
+          restricted_story_ids:
+            type: array
+            readOnly: true
+            description: IDs of linked Stories the user cannot read in Assess (source ACL or TLP).
+            items:
+              type: string
           attributes:
             type: array
             items:

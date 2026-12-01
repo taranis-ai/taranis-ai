@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -97,12 +98,8 @@ class ReportItem(BaseModel):
             return {"error": "Report Item not found"}, 404
         if user and not report_item.access_allowed(user, False):
             return {"error": "User is not allowed to read report"}, 403
-        story_ids = [story.id for story in report_item.stories]
-        if user:
-            visible_stories, _ = Story.get_visible_bulk(story_ids, user)
-            visible_ids = {story.id for story in visible_stories}
-            story_ids = [story_id for story_id in story_ids if story_id in visible_ids]
-        return {"report": {"story_ids": story_ids}}, 200
+        # Story IDs are never hidden, including those of stories the user can't read.
+        return {"report": {"story_ids": [story.id for story in report_item.stories]}}, 200
 
     @classmethod
     def get_detail_json(cls, id: str) -> dict[str, Any] | None:
@@ -160,40 +157,37 @@ class ReportItem(BaseModel):
             return {"error": "ReportItem not found"}, 404
         if not item.access_allowed(user, False):
             return {"error": "User is not allowed to read report"}, 403
-        hidden_story_ids = item.get_hidden_story_ids(user)
         data = BaseModel.to_dict(item)
-        data["grouped_attributes"] = item.get_grouped_attributes(item.get_attribute_dict(hidden_story_ids))
-        data["stories"] = [
-            {"id": story.id, "title": story.title, "summary": story.summary, "important": story.important, "links": story.links}
-            for story in item.stories
-            if story.id not in hidden_story_ids
-        ]
-        data["used_story_ids"] = item._get_used_story_ids(item.attributes, hidden_story_ids)
-        data["restricted_story_ids"] = item._restricted_story_ids(hidden_story_ids)
+        data["grouped_attributes"] = item.get_grouped_attributes()
+        data.update(item._stories_for_user(user, cls._editor_story_dict))
+        data["used_story_ids"] = item._get_used_story_ids(item.attributes)
         data["revision_count"] = item.get_revision_count()
         return data, 200
 
-    def get_hidden_story_ids(self, user: User | None) -> set[str]:
-        """Linked stories the user can't read in Assess (source ACL or TLP); reports expose only their IDs."""
-        return Story.get_hidden_ids((story.id for story in self.stories if story), user)
-
-    def _restricted_story_ids(self, hidden_story_ids: set[str]) -> list[str]:
-        return [story.id for story in self.stories if story and story.id in hidden_story_ids]
-
     @staticmethod
-    def without_story_ids(value: Any, story_ids: set[str]) -> Any:
-        """Drop the given IDs from a comma-separated Story attribute value."""
-        if not story_ids or not value:
-            return value
-        return ",".join(story_id for story_id in ReportStorySyncService.parse_story_ids(value) if story_id not in story_ids)
+    def _editor_story_dict(story: Story) -> dict[str, Any]:
+        return {"id": story.id, "title": story.title, "summary": story.summary, "important": story.important, "links": story.links}
 
-    def get_attribute_dict(self, hidden_story_ids: set[str] | None = None) -> list[dict[str, Any]]:
-        hidden_story_ids = hidden_story_ids or set()
-        story_choices = [
-            {"id": story.id, "title": story.title or story.id}
-            for story in self.stories
-            if story and story.id and story.id not in hidden_story_ids
-        ]
+    def get_visible_stories(self, user: User | None) -> list[Story]:
+        """Linked stories the user may read in Assess (source ACL and TLP), in report order; all of them without a user."""
+        stories = [story for story in self.stories if story]
+        if user is None:
+            return stories
+        visible_stories, _ = Story.get_visible_bulk([story.id for story in stories], user)
+        return visible_stories
+
+    def _stories_for_user(self, user: User | None, serialize: Callable[[Story], dict[str, Any]]) -> dict[str, Any]:
+        """Serialize linked stories; those the user can't read keep only their ID and are listed in `restricted_story_ids`."""
+        visible_ids = {story.id for story in self.get_visible_stories(user)}
+        stories = [story for story in self.stories if story]
+        data: dict[str, Any] = {"stories": [serialize(story) if story.id in visible_ids else {"id": story.id} for story in stories]}
+        if user is not None:
+            data["restricted_story_ids"] = [story.id for story in stories if story.id not in visible_ids]
+        return data
+
+    def get_attribute_dict(self) -> list[dict[str, Any]]:
+        # Story attributes only carry IDs; the frontend adds titles for the stories the user can read.
+        story_choices = [{"id": story.id} for story in self.stories if story and story.id]
 
         attributes = []
         for attribute in self.attributes:
@@ -202,21 +196,19 @@ class ReportItem(BaseModel):
             render_data = dict(raw_render_data) if isinstance(raw_render_data, dict) else {}
             if attribute.attribute_type == AttributeType.STORY:
                 render_data["story_choices"] = story_choices
-                attr["value"] = self.without_story_ids(attr.get("value"), hidden_story_ids)
             attr["render_data"] = render_data
             attributes.append(attr)
 
         return attributes
 
     @staticmethod
-    def _get_used_story_ids(attributes: list[ReportItemAttribute], hidden_story_ids: set[str] | None = None) -> list[str]:
+    def _get_used_story_ids(attributes: list[ReportItemAttribute]) -> list[str]:
         used_story_ids: list[str] = []
         for attribute in attributes:
             if attribute.attribute_type != AttributeType.STORY:
                 continue
             used_story_ids.extend(ReportStorySyncService.parse_story_ids(attribute.value))
-        hidden_story_ids = hidden_story_ids or set()
-        return [story_id for story_id in dict.fromkeys(used_story_ids) if story_id not in hidden_story_ids]
+        return list(dict.fromkeys(used_story_ids))
 
     def get_grouped_attributes(self, attributes: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
         attribute_dicts = attributes if attributes is not None else self.get_attribute_dict()
@@ -231,15 +223,12 @@ class ReportItem(BaseModel):
         return [(group["title"] or "") for group in grouped_attributes]
 
     def to_detail_dict(self, user: User | None = None):
-        """Serialize the report; with a user, stories they can't read are listed only in `restricted_story_ids`."""
-        hidden_story_ids = self.get_hidden_story_ids(user)
+        """Serialize the report; with a user, stories they can't read keep only their ID (see `_stories_for_user`)."""
         data = super().to_dict()
-        attributes = self.get_attribute_dict(hidden_story_ids)
+        attributes = self.get_attribute_dict()
         data["grouped_attributes"] = self.get_grouped_attributes(attributes)
-        data["stories"] = [story.to_report_dict() for story in self.stories if story and story.id not in hidden_story_ids]
-        data["used_story_ids"] = self._get_used_story_ids(self.attributes or [], hidden_story_ids)
-        if user is not None:
-            data["restricted_story_ids"] = self._restricted_story_ids(hidden_story_ids)
+        data.update(self._stories_for_user(user, Story.to_report_dict))
+        data["used_story_ids"] = self._get_used_story_ids(self.attributes or [])
         data["revision_count"] = self.get_revision_count()
         return data
 
@@ -658,8 +647,6 @@ class ReportItem(BaseModel):
         if err or not report_item:
             return err, status
         affected_stories = list(report_item.stories)
-        # The user never sees these stories, so a save must not drop them.
-        hidden_story_ids = report_item.get_hidden_story_ids(user)
 
         # Validate stories before mutating anything, so a rejected request leaves the report untouched.
         normalized_story_ids: list[str] | None = None
@@ -672,7 +659,6 @@ class ReportItem(BaseModel):
             stories_to_attach, missing_story_ids = report_item._resolve_stories_to_attach(normalized_story_ids, user)
             if missing_story_ids:
                 return cls._stories_not_found_error(missing_story_ids)
-            normalized_story_ids = [*normalized_story_ids, *sorted(hidden_story_ids.difference(normalized_story_ids))]
 
         if title := data.get("title"):
             retag_stories = True
@@ -683,7 +669,7 @@ class ReportItem(BaseModel):
             report_item.completed = completed
 
         if attributes_data := data.pop("attributes", None):
-            report_item.update_attributes(attributes_data, hidden_story_ids=hidden_story_ids)
+            report_item.update_attributes(attributes_data)
             if not report_item._allowed_with_tlp(user):
                 db.session.rollback()
                 return {"error": "TLP is above your clearance"}, 403
@@ -702,19 +688,11 @@ class ReportItem(BaseModel):
 
         return report_item.to_detail_dict(user), 200
 
-    def update_attributes(self, attributes_data: dict, commit=False, hidden_story_ids: set[str] | None = None):
+    def update_attributes(self, attributes_data: dict, commit=False):
         for attr in self.attributes:
             attr_id_str = str(attr.id)
-            if attr_id_str not in attributes_data:
-                continue
-            value = attributes_data[attr_id_str]
-            if hidden_story_ids and attr.attribute_type == AttributeType.STORY:
-                # Keep selections of hidden stories, which the user's editor never showed.
-                # Users can't select or deselect hidden stories, so submitted hidden IDs are ignored.
-                selected_ids = [story_id for story_id in ReportStorySyncService.parse_story_ids(value) if story_id not in hidden_story_ids]
-                kept_ids = [story_id for story_id in ReportStorySyncService.parse_story_ids(attr.value) if story_id in hidden_story_ids]
-                value = ",".join(dict.fromkeys([*selected_ids, *kept_ids]))
-            attr.value = value
+            if attr_id_str in attributes_data:
+                attr.value = attributes_data[attr_id_str]
         if commit:
             db.session.commit()
 

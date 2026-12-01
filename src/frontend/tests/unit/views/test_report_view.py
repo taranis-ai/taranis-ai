@@ -83,8 +83,27 @@ def test_report_editor_renders_summary_and_product_choices(app, authenticated_cl
             "id": report_id,
             "title": "Summary report",
             "report_item_type_id": "type-1",
-            "grouped_attributes": [{"title": "Meta", "attributes": [{"id": "tlp-1", "title": "TLP", "type": "TLP", "value": "clear"}]}],
-            "stories": [{"id": "story-1", "title": "Linked story", "summary": "Story summary", "links": ["https://example.org/story"]}],
+            "grouped_attributes": [
+                {
+                    "title": "Meta",
+                    "attributes": [
+                        {"id": "tlp-1", "title": "TLP", "type": "TLP", "value": "clear"},
+                        {
+                            "id": "story-attr",
+                            "title": "Referenced stories",
+                            "type": "STORY",
+                            "value": "hidden-1,story-1",
+                            "render_data": {"story_choices": [{"id": "story-1"}, {"id": "hidden-1"}, {"id": "hidden-2"}]},
+                        },
+                    ],
+                }
+            ],
+            "stories": [
+                {"id": "story-1", "title": "Linked story", "summary": "Story summary", "links": ["https://example.org/story"]},
+                {"id": "hidden-1"},
+                {"id": "hidden-2"},
+            ],
+            "used_story_ids": ["hidden-1", "story-1"],
             "restricted_story_ids": ["hidden-1", "hidden-2"],
         },
     )
@@ -107,9 +126,21 @@ def test_report_editor_renders_summary_and_product_choices(app, authenticated_cl
     assert "Story summary" in markup
     assert "Existing product (Product type)" in markup
     assert html.fromstring(markup).xpath(tlp_options_xpath) == ["clear"]
-    restricted_notice = html.fromstring(markup).xpath('//*[@data-testid="report-restricted-stories"]')[0]
+    tree = html.fromstring(markup)
+    restricted_notice = tree.xpath('//*[@data-testid="report-restricted-stories"]')[0]
     assert "not allowed to read 2 stories" in restricted_notice.text_content()
     assert restricted_notice.xpath(".//li/code/text()") == ["hidden-1", "hidden-2"]
+    assert restricted_notice.xpath(".//button[@name='remove_story_id']/@value") == ["hidden-1", "hidden-2"]
+    # Every linked story is submitted, but only readable ones get a story card.
+    assert tree.xpath('//input[@name="stories[]"]/@value') == ["story-1", "hidden-1", "hidden-2"]
+    assert tree.xpath('//*[@data-testid="report-stories"]//a[contains(@href, "/story/")]/text()') == ["Linked story"]
+    # Story attributes only carry IDs; readable stories are labeled with their title, the others with their ID.
+    story_options = tree.xpath('//select[@id="attribute_story_story-attr"]/option')
+    assert [(option.get("value"), option.text_content().strip(), option.get("selected") is not None) for option in story_options] == [
+        ("story-1", "Linked story", True),
+        ("hidden-1", "hidden-1", True),
+        ("hidden-2", "hidden-2", False),
+    ]
     assert len(responses_mock.calls) == 3
 
     reader = auth_user_basic.model_copy(deep=True)
