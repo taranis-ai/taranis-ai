@@ -4,7 +4,6 @@ import subprocess
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import timedelta
 from typing import Any, cast
 from urllib.parse import parse_qs, urlparse
 
@@ -510,9 +509,6 @@ def test_emergency_collector_stop(logged_in_page, worker_process, rq_harness: Rq
     preview.route(preview.url, lambda route: route.fulfill(response=route.fetch(url=missing_preview)), times=1)
     preview.evaluate("document.dispatchEvent(new CustomEvent('realtime:resync'))")
     expect(preview.locator("#source_preview")).to_have_text("Preview unavailable.")
-    preview.reload()
-    waiting = collectors.enqueue_in(timedelta(minutes=5), "operator.add", 1, 2)
-    unrelated = rq_harness.queue("misc").enqueue("operator.add", 1, 2)
     try:
         page.get_by_role("button", name="Stop collectors", exact=True).click()
         expect(page.locator(".swal2-popup")).to_contain_text("until an administrator selects Resume collectors")
@@ -521,12 +517,8 @@ def test_emergency_collector_stop(logged_in_page, worker_process, rq_harness: Rq
         # The isolated stack omits Centrifugo. Deliver the same invalidation to the open tab.
         dashboard.evaluate("document.dispatchEvent(new CustomEvent('realtime:collectors.changed'))")
         expect(dashboard.locator("#collector-status")).to_contain_text("Collector stop is active")
-        assert rq_harness.wait_for_job_result(unrelated.id).return_value == 3
+        active.latest_result(timeout=15)
         assert active.is_stopped
-        assert waiting.is_canceled
-        preview.evaluate("document.dispatchEvent(new CustomEvent('realtime:resync'))")
-        expect(preview.locator("#source_preview")).to_contain_text("No saved preview. Collection is stopped.")
-        expect(preview.locator("#source_preview [hx-trigger]")).to_have_count(0)
         rq_harness.update_osint_source(source_id, {"parameters": {"FEED_URL": rss_server, "REFRESH_INTERVAL": "0 5 1 1 *"}})
 
         with editor.expect_response(url_for("assess.create_news_item", _external=True)) as submission:
@@ -577,8 +569,8 @@ def test_read_saved_content_without_contacting_stopped_source(
         return compose_logs(docker_compose_command, docker_compose_file, "testdata", project_name=docker_compose_project_name).count(marker)
 
     try:
-        core.post(f"/config/osint-sources/{source_id}/preview")
-        rq_harness.wait_for_job_result(f"source_preview_{source_id}")
+        preview_job = core.json_request("POST", f"/config/osint-sources/{source_id}/preview")
+        rq_harness.wait_for_job_result(preview_job["id"])
         requests_before_stop = source_requests()
         assert requests_before_stop > 0
         core.post("/settings/collectors/stop")

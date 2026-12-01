@@ -727,29 +727,8 @@ class QueueManager:
             logger.exception("Could not update suspension for queue %s", queue_name)
             return False
 
-    @batch_task_changes()
-    def _cancel_waiting_collector_jobs(self, queue: Queue) -> None:
-        for job_id in self._pending_job_ids(queue):
-            # A job can start or finish between the registry read and cancellation.
-            with queue.connection.pipeline() as pipe, contextlib.suppress(WatchError, NoSuchJobError, InvalidJobOperation):
-                pipe.watch(Job.key_for(job_id))
-                job = queue.fetch_job(job_id)
-                pipe.multi()
-                if job and job.get_status(refresh=False) in {
-                    JobStatus.QUEUED,
-                    JobStatus.SCHEDULED,
-                    JobStatus.DEFERRED,
-                    JobStatus.READY_TO_ENQUEUE,
-                }:
-                    job.cancel(pipeline=pipe)
-                # Repeated manual requests can put the same ID in the list more than once.
-                pipe.lrem(queue.key, 0, job_id)
-                pipe.execute()
-                user_id = job.meta.get("user_id") if job else None
-                notify_task_change([user_id] if user_id else None)
-
     def interrupt_collector_jobs(self) -> int | None:
-        """Request interruption and report how much work RQ still sees."""
+        """Request interruption of active collector executions."""
         queue = self.get_queue("collectors")
         if queue is None:
             return None
@@ -757,32 +736,24 @@ class QueueManager:
             for job_id, execution_id in queue.started_job_registry.get_job_and_execution_ids(cleanup=False):
                 with contextlib.suppress(InvalidJobOperation):
                     send_stop_execution_command(queue.connection, job_id, execution_id)
-            self._cancel_waiting_collector_jobs(queue)
         except Exception:
             logger.exception("Could not interrupt collector jobs")
             return None
-        return self.queue_job_count(queue.name, require_suspended=True)
+        return self.active_collector_count()
 
-    def queue_job_count(self, queue_name: str, *, require_suspended: bool = False) -> int | None:
-        queue = self.get_queue(queue_name)
+    def active_collector_count(self) -> int | None:
+        """Count active executions only when Redis confirms the collector stop."""
+        queue = self.get_queue("collectors")
         if queue is None:
             return None
         try:
             with queue.connection.pipeline() as pipe:
-                if require_suspended:
-                    pipe.get(suspension_key(queue_name))
-                pipe.llen(queue.key)
-                pipe.llen(queue.intermediate_queue_key)
-                for registry in (*self._pending_registries(queue), queue.started_job_registry):
-                    pipe.zcard(registry.key)
-                counts = pipe.execute()
-            if require_suspended:
-                state = counts.pop(0)
-                if state is None or not QueueState.model_validate_json(state).stopped:
-                    return None
-            return sum(counts)
+                pipe.get(suspension_key(queue.name))
+                pipe.zcard(queue.started_job_registry.key)
+                state, count = pipe.execute()
+            return count if state and QueueState.model_validate_json(state).stopped else None
         except (RedisError, ValueError):
-            logger.exception("Could not verify jobs in queue %s", queue_name)
+            logger.exception("Could not verify active collector executions")
             return None
 
     def _collector_enqueue_error(self):
@@ -821,7 +792,7 @@ class QueueManager:
                 "collector_task",
                 source.id,
                 True,
-                job_id=source.task_id,
+                job_id=state.job_id(source.task_id),
                 meta={"collector_resumed_at": state.resumed_at}
                 | self._build_task_meta(
                     "collector_task",
@@ -860,12 +831,12 @@ class QueueManager:
             return {"error": "Invalid OSINT source configuration"}, 400
 
         task_id = f"source_preview_{source_id}"
-        self.purge_job_artifacts(exact_ids={task_id}, commit=False)
+        self.purge_job_artifacts(exact_ids={task_id}, prefixes=[f"{task_id}--"], commit=False)
         if job := self.enqueue_task(
             "collectors",
             "collector_preview",
             source_id,
-            job_id=task_id,
+            job_id=state.job_id(task_id),
             meta={"collector_resumed_at": state.resumed_at}
             | self._build_task_meta(
                 "collector_preview",
@@ -923,7 +894,7 @@ class QueueManager:
             "collectors",
             "fetch_single_news_item",
             parameters,
-            job_id=self._get_single_fetch_job_id(parameters),
+            job_id=state.job_id(self._get_single_fetch_job_id(parameters)),
             meta={"collector_resumed_at": state.resumed_at}
             | self._build_task_meta(
                 "collector_task",

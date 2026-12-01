@@ -9254,7 +9254,7 @@ paths:
         in: query
         schema:
           type: boolean
-        description: Include the collector job count while stopped.
+        description: Include the number of active collector executions while stopped.
       responses:
         '200':
           description: Current collector state
@@ -9265,7 +9265,7 @@ paths:
                 properties:
                   job_count:
                     type: [integer, 'null']
-                    description: Null when queue status is unavailable.
+                    description: Active collector executions, or null if Redis cannot confirm the stop.
         '401':
           $ref: '#/components/responses/401Unauthorized'
   /settings/collectors/{action}:
@@ -9292,7 +9292,7 @@ paths:
         '403':
           description: Administrator operations permission required
         '409':
-          description: Resume requires confirmation that all collector jobs have stopped
+          description: Resume requires a confirmed suspension and zero active collector executions
   /settings/clear-queues:
     post:
       security:

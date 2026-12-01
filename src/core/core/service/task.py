@@ -185,7 +185,7 @@ class TaskService:
             and submission.status in {"PREVIEW", "FAILURE"}
         ):
             realtime_publisher.osint_source_preview_finished(
-                submission.id.removeprefix("source_preview_"),
+                submission.id.removeprefix("source_preview_").partition("--")[0],
                 submission.user_id,
                 submission.status,
             )

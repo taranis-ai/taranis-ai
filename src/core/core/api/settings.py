@@ -54,7 +54,7 @@ class CollectorControl(MethodView):
         state = Settings.get_collector_state()
         response = state.model_dump()
         if state.stopped and request.args.get("progress") == "true":
-            response["job_count"] = queue_manager.queue_manager.queue_job_count("collectors", require_suspended=True)
+            response["job_count"] = queue_manager.queue_manager.active_collector_count()
         return response, 200
 
     @auth_required("ADMIN_OPERATIONS")
@@ -67,7 +67,7 @@ class CollectorControl(MethodView):
         manager = queue_manager.queue_manager
         changed = state.stopped != stop
         if changed:
-            if not stop and manager.queue_job_count("collectors", require_suspended=True) != 0:
+            if not stop and manager.active_collector_count() != 0:
                 return {"error": "Resume after the collector queue is reachable and interruptions are confirmed."}, 409
             state = QueueState(stopped=stop, resumed_at=state.resumed_at if stop else time())
             # A missing key closes admission until Core restores the committed state, even after a crash.
@@ -97,7 +97,7 @@ class CollectorControl(MethodView):
             return {"message": f"{duration} Queue stop unconfirmed. Retry interruption."}, 202
         if remaining:
             return {"message": f"{duration} Waiting for active jobs to stop."}, 202
-        return {"message": f"{duration} The queue reports no waiting or active collector jobs."}, 200
+        return {"message": f"{duration} No collectors are running."}, 200
 
 
 class ClearQueues(MethodView):

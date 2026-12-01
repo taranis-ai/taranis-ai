@@ -8,6 +8,10 @@ class QueueState(BaseModel):
     stopped: bool
     resumed_at: float
 
+    def job_id(self, base_id: str) -> str:
+        # RQ stores queued references by ID. Reusing an old ID would replace its stop generation.
+        return f"{base_id}--{round(self.resumed_at * 1_000_000):020d}" if self.resumed_at else base_id
+
 
 def suspension_key(queue_name: str) -> str:
     return f"taranis:queue:{queue_name}:suspension"

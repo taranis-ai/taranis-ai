@@ -81,6 +81,10 @@ keep their saved run times and cron can process jobs that became due. Endpoint
 checks and empty word-list downloads are refreshed. Frontend caches
 refill on demand; completed task results and token revocations remain in PostgreSQL.
 
+After a collector stop, Resume checks that Redis confirms the stop and that active
+runs have ended. Waiting jobs may stay queued and will skip collection. See the
+[collector controls](../docs/user/admin/osint-sources.md#stop-or-resume-collection).
+
 Pending one-off jobs, delayed MISP pushes, retries, and unfinished bot chains are
 disposable and lost when Redis restarts. Let important work finish before an
 upgrade and rerun interrupted actions afterward. After an empty Redis restart,

@@ -618,7 +618,8 @@ class OSINTSource(BaseModel):
         db.session.commit()
 
         if "parameters" in update_fields and validated_update.parameters is not None:
-            queue_manager.queue_manager.purge_job_artifacts(exact_ids={f"source_preview_{osint_source_id}"})
+            preview_id = f"source_preview_{osint_source_id}"
+            queue_manager.queue_manager.purge_job_artifacts(exact_ids={preview_id}, prefixes=[f"{preview_id}--"])
 
         osint_source.schedule_osint_source()
         return osint_source
@@ -735,7 +736,7 @@ class OSINTSource(BaseModel):
         try:
             for cron_job_id, task_id, cron_run_prefix in cleanup_jobs:
                 queue_manager.queue_manager.unregister_cron_job(cron_job_id)
-                queue_manager.queue_manager.purge_job_artifacts(exact_ids={task_id}, prefixes=[cron_run_prefix])
+                queue_manager.queue_manager.purge_job_artifacts(exact_ids={task_id}, prefixes=[cron_run_prefix, f"{task_id}--"])
         except Exception:
             db.session.rollback()
             logger.exception("Failed to clean up jobs after deleting OSINT sources")

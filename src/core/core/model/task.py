@@ -226,7 +226,12 @@ class Task(BaseModel):
             .select_from(schedules)
             .join(
                 cls,
-                (cls.task == schedules.c.task_name) & ((cls.job_id == schedules.c.schedule_id) | cls.job_id.like(schedules.c.prefix + "%")),
+                (cls.task == schedules.c.task_name)
+                & (
+                    (cls.job_id == schedules.c.schedule_id)
+                    | cls.job_id.startswith(schedules.c.schedule_id + "--")
+                    | cls.job_id.like(schedules.c.prefix + "%")
+                ),
             )
             .subquery()
         )

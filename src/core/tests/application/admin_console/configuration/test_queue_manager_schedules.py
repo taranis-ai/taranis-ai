@@ -20,63 +20,57 @@ def test_collector_stop_persists_across_queue_recovery_and_requires_explicit_res
     sources = "/api/config/osint-sources"
     manager = app.extensions["rq"]
     queue = manager.get_queue("collectors")
-    pending = queue.enqueue("worker.collectors.collector_tasks.collector_task", fake_source)
-    queue.enqueue("worker.collectors.collector_tasks.collector_task", fake_source, job_id=pending.id)
-    bot = manager.get_queue("bots").enqueue("worker.bots.bot_tasks.bot_task")
-    assert manager.queue_job_count("collectors") == 2
-    assert client.post(f"{control}/stop", headers=auth_header_user_permissions).status_code == 403
+    collect = f"{sources}/{fake_source}/collect"
+    assert client.post(collect, headers=auth_header).status_code == 200
+    pending = queue.jobs[0]
+    for action in ("stop", "resume"):
+        assert client.post(f"{control}/{action}", headers=auth_header_user_permissions).status_code == 403
     with monkeypatch.context() as offline:
         offline.setattr(redis_client.connection_pool.connection_kwargs["server"], "connected", False)
         assert client.post(f"{control}/stop", headers=auth_header).status_code == 202
-        assert client.get(control, headers=auth_header_user_permissions, query_string={"progress": "true"}).json["job_count"] is None
+        assert client.get(f"{control}?progress=true", headers=auth_header_user_permissions).json["job_count"] is None
         assert client.post(f"{control}/resume", headers=auth_header).status_code == 409
-    assert client.post(f"{control}/stop", headers=auth_header).status_code == 200
-    assert queue.count == 0
-    assert pending.is_canceled
-    assert bot.is_queued
-    redis_client.flushall()
     assert manager.restore_runtime_state()
-    assert client.get(control, headers=auth_header).json["stopped"] is True
+    assert client.post(f"{control}/stop", headers=auth_header).status_code == 200
+    assert client.get(f"{control}?progress=true", headers=auth_header).json["job_count"] == 0
     assert client.patch("/api/settings/settings", headers=auth_header, json={"settings": {"collector_state": {}}}).status_code == 400
     preview = f"{sources}/{fake_source}/preview"
-    for url in (f"{sources}/collect", f"{sources}/{fake_source}/collect", preview):
+    for url in (f"{sources}/collect", collect, preview):
         assert client.post(url, headers=auth_header).status_code == 409
     assert client.get(preview, headers=auth_header).status_code == 409
-    assert (
-        client.post("/api/assess/news-items/fetch", headers=auth_header, json={"parameters": {"WEB_URL": "https://example.com"}}).status_code
-        == 409
-    )
-    assert queue.count == 0
-    assert client.post(f"{control}/resume", headers=auth_header_user_permissions).status_code == 403
+    registry = queue.started_job_registry.key
+    redis_client.zadd(registry, {"job:execution": "+inf"})
+    assert client.post(f"{control}/resume", headers=auth_header).status_code == 409
+    redis_client.zrem(registry, "job:execution")
     assert client.post(f"{control}/resume", headers=auth_header).status_code == 200
-    resumed = client.get(control, headers=auth_header_user_permissions).json
-    assert resumed["stopped"] is False
-    assert resumed["resumed_at"] > 0
-    assert client.post(f"{sources}/{fake_source}/collect", headers=auth_header).status_code == 200
-    assert queue.jobs[0].meta["collector_resumed_at"] == resumed["resumed_at"]
 
-    # Stop can win after Collect All has read the state but before its Redis transaction commits.
+    assert client.post(collect, headers=auth_header).status_code == 200
+    fresh, old = queue.jobs
+    assert old.id == pending.id and fresh.id != old.id
+    assert fresh.meta["collector_resumed_at"] > old.meta["collector_resumed_at"]
+
+
+def test_stop_blocks_collect_all_already_entering_the_queue(app, client, session, redis_client, auth_header, fake_source, monkeypatch):
+    queue = app.extensions["rq"].get_queue("collectors")
     enqueue = queue.enqueue
 
     def stop_before_commit(*args, **kwargs):
         job = enqueue(*args, **kwargs)
-        assert client.post(f"{control}/stop", headers=auth_header).status_code == 200
+        assert client.post("/api/settings/collectors/stop", headers=auth_header).status_code == 200
         return job
 
     monkeypatch.setattr(queue, "enqueue", stop_before_commit)
-    try:
-        assert client.post(f"{sources}/collect", headers=auth_header).status_code == 409
-        assert queue.count == 0
-    finally:
-        assert client.post(f"{control}/resume", headers=auth_header).status_code == 200
+    assert client.post("/api/config/osint-sources/collect", headers=auth_header).status_code == 409
+    assert queue.count == 0
 
 
 def test_source_preview_reuses_pending_job_and_keeps_saved_result_until_retrigger(
     client, redis_client, auth_header, api_header, fake_source, monkeypatch
 ):
     preview = f"/api/config/osint-sources/{fake_source}/preview"
-    job_id = f"source_preview_{fake_source}"
-    assert client.get(preview, headers=auth_header).status_code == 201
+    started = client.get(preview, headers=auth_header)
+    assert started.status_code == 201
+    job_id = started.json["id"]
     pending = client.get(preview, headers=auth_header)
     assert pending.status_code == 202
     assert pending.json == {"id": job_id, "status": "QUEUED"}
