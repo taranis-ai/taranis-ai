@@ -11166,7 +11166,12 @@ components:
             $ref: '#/components/schemas/story'
     product_supported_report.workflow:
       type: object
+      description: A compatible Report the caller can read. The editor counts all linked Story IDs, including unreadable Stories.
       properties:
+        stories:
+          type: array
+          items:
+            type: string
         id:
           type: string
         title:

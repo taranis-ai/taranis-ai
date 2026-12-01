@@ -134,11 +134,7 @@ class ReportStorySyncService:
 
     @staticmethod
     def clear_product_renders(reports: Iterable[ReportItem]) -> None:
-        """Clear the stored renders of Products using these Reports after content left them.
-
-        A render keeps content that has since left the Reports, while render access is only checked against their current
-        Stories, so a user who couldn't read that content could otherwise read the old render.
-        """
+        """Discard renders that could expose content from an earlier version of these Reports."""
         from core.model.product import Product, ProductReportItem
 
         if report_ids := [report.id for report in reports]:

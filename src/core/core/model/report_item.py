@@ -647,7 +647,6 @@ class ReportItem(BaseModel):
     @classmethod
     def update_report_item(cls, report_id: str, data: dict, user: User) -> tuple[dict, int]:
         report_item, err, status = cls.get_report_item_and_check_permission(report_id, user)
-        retag_stories = False
         logger.debug(f"Updating Report Item {report_id} with data: {data}")
         if err or not report_item:
             return err, status
@@ -665,24 +664,28 @@ class ReportItem(BaseModel):
             if missing_story_ids:
                 return cls._stories_not_found_error(missing_story_ids)
 
-        if title := data.get("title"):
-            retag_stories = True
-            report_item.title = title
-
+        title = data.get("title")
         completed = data.get("completed")
+        content_changed = bool(title and title != report_item.title) or (completed is not None and completed != report_item.completed)
+        if title:
+            report_item.title = title
         if completed is not None:
             report_item.completed = completed
 
         if attributes_data := data.pop("attributes", None):
-            report_item.update_attributes(attributes_data)
+            if report_item.update_attributes(attributes_data):
+                content_changed = True
             if not report_item._allowed_with_tlp(user):
                 db.session.rollback()
                 return {"error": "TLP is above your clearance"}, 403
 
+        if content_changed:
+            ReportStorySyncService.clear_product_renders([report_item])
+
         if normalized_story_ids is not None:
             report_item.update_stories(normalized_story_ids, stories_to_attach)
 
-        if retag_stories:
+        if title:
             report_item.retag_stories()
 
         report_item.record_revision(user, note="update")
@@ -693,13 +696,16 @@ class ReportItem(BaseModel):
 
         return report_item.to_detail_dict(user), 200
 
-    def update_attributes(self, attributes_data: dict, commit=False):
+    def update_attributes(self, attributes_data: dict, commit=False) -> bool:
+        changed = False
         for attr in self.attributes:
             attr_id_str = str(attr.id)
-            if attr_id_str in attributes_data:
+            if attr_id_str in attributes_data and attr.value != attributes_data[attr_id_str]:
                 attr.value = attributes_data[attr_id_str]
+                changed = True
         if commit:
             db.session.commit()
+        return changed
 
     @classmethod
     def delete(cls, report_id: str) -> tuple[dict[str, Any], int]:

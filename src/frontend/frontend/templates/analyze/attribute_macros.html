@@ -99,7 +99,7 @@
       </p>
 
     {% elif attr.type == 'STORY' %}
-      {% set selected_values = value.split(',') if value else [] %}
+      {% set selected_values = dict.fromkeys(value.split(',')) if value else {} %}
       <div class="w-full">
         <input type="hidden" name="{{ base_name }}[]" value="">
         <select id="attribute_story_{{ attr.id }}"
@@ -110,11 +110,8 @@
                 data-choice-item-text="{{ _('Add Story') }}"
                 data-choices-no-results-text="{{ _('No stories found') }}"
                 data-choices-no-choices-text="{{ _('No stories to choose from') }}">
-          {# Story attributes only carry IDs; label the stories the user can read with their title. #}
-          {% for choice in attr.render_data.story_choices | default([]) %}
-            {% set story = stories | selectattr("id", "equalto", choice.id) | first %}
-            {% set readable = story and story.title and choice.id not in restricted_story_ids %}
-            <option value="{{ choice.id }}" {% if choice.id in selected_values %}selected{% endif %}>{{ story.title if readable else choice.id }}</option>
+          {% for story in stories %}
+            <option value="{{ story.id }}" {% if story.id in selected_values %}selected{% endif %}>{{ story.id if story.id in restricted_story_ids else (story.title or story.id) }}</option>
           {% endfor %}
         </select>
       </div>

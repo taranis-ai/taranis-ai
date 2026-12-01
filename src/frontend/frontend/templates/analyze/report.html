@@ -7,7 +7,7 @@
 {% set report_types = report_types | default([]) %}
 {% set grouped_attributes = report.grouped_attributes | default([]) %}
 {% set stories = report.stories or [] %}
-{% set restricted_story_ids = report.restricted_story_ids or [] %}
+{% set restricted_story_ids = dict.fromkeys(report.restricted_story_ids or []) %}
 {% set readable_stories = stories | rejectattr("id", "in", restricted_story_ids) | list %}
 {% set layout = layout | default('split') %}
 {% set analyst_review_run = analyst_review_run | default('') %}

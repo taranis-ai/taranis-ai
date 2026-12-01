@@ -302,9 +302,10 @@ class TestAnalyzeApi(BaseTest):
         assert response.json["report"]["title"] == "Updated Report Title"
 
     def test_update_report_rejects_tlp_above_user_clearance(
-        self, app, client, auth_header, auth_header_user_permissions, cleanup_report_item
+        self, app, client, auth_header, auth_header_user_permissions, cleanup_report_item, cleanup_product
     ):
         from core.managers.db_manager import db
+        from core.model.product import Product
         from core.model.report_item import AttributeType, ReportItem, ReportItemAttribute
 
         report_id = str(uuid7())
@@ -329,6 +330,19 @@ class TestAnalyzeApi(BaseTest):
 
         response = self.assert_put_ok(client, url, json_data={"attributes": {tlp_attribute_id: "green"}}, auth_header=auth_header)
         assert tlp_value(response.get_json()["report"]) == "green"
+
+        with app.app_context():
+            product = Product(**cleanup_product, report_items=[report_id])
+            db.session.add(product)
+            assert product.update_render("cHJpdmF0ZQ==")
+            product_id = product.id
+
+        self.assert_put_ok(client, url, json_data={"attributes": {tlp_attribute_id: "clear"}, "title": "Redacted"}, auth_header=auth_header)
+        detail = client.get(f"/api/publish/products/{product_id}", headers=auth_header_user_permissions)
+        assert detail.status_code == 200
+        assert detail.json["render_access_warning"] is None
+        assert detail.json["render_result"] is None
+        assert detail.json["last_rendered"] is None
 
     def test_clone_report(self, client, auth_header, cleanup_report_item):
         """
@@ -588,9 +602,22 @@ class TestAnalyzeApi(BaseTest):
                     db.session.delete(Attribute.get(attribute_id))
                 db.session.commit()
 
-    def test_create_report_and_publish_product_workflow(self, app, client, auth_header, stories, workflow_publish_resources, monkeypatch):
+    def test_create_report_and_publish_product_workflow(
+        self, app, client, auth_header_user_permissions, stories, workflow_publish_resources, monkeypatch
+    ):
+        from core.managers.db_manager import db
         from core.model.product import Product
-        from core.model.report_item import ReportItem
+        from core.model.report_item import AttributeType, ReportItem, ReportItemAttribute
+
+        with app.app_context():
+            hidden_report = ReportItem(
+                "Restricted report",
+                workflow_publish_resources["report_type_id"],
+                attributes=[ReportItemAttribute(title="TLP", attribute_type=AttributeType.TLP, value="red")],
+            )
+            db.session.add(hidden_report)
+            db.session.commit()
+            hidden_report_id = hidden_report.id
 
         scheduled_calls = []
 
@@ -601,11 +628,14 @@ class TestAnalyzeApi(BaseTest):
         monkeypatch.setattr("core.service.report_publish_workflow.queue_manager.queue_manager.autopublish_product", fake_autopublish)
 
         payload = build_publish_product_payload(workflow_publish_resources, stories[:2])
-        response = client.post(self.concat_url("report-items/publish-product"), json=payload, headers=auth_header)
+        response = client.post(self.concat_url("report-items/publish-product"), json=payload, headers=auth_header_user_permissions)
 
         assert response.status_code == 201
         response_data = response.get_json()
         report_id = response_data["report"]["id"]
+        supported_ids = {report["id"] for report in response_data["product"]["supported_reports"]}
+        assert report_id in supported_ids
+        assert hidden_report_id not in supported_ids
         product_id = response_data["product"]["id"]
 
         assert response_data["message"] == "Report and product created; publish scheduled"
