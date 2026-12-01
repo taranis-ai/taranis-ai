@@ -193,19 +193,18 @@ class QueueManager:
     @batch_task_changes()
     def reschedule_all(self) -> bool:
         """Reconcile Redis cron definitions with the currently enabled sources and bots."""
-        if self.error:
+        if self.error or self._redis is None:
             return False
         try:
             managed_specs = self._get_managed_cron_specs()
-            desired_ids = set(managed_specs)
-            current_ids = self._get_registered_cron_job_ids()
-            stale_ids = sorted(current_ids - desired_ids)
+            saved_specs = TypeAdapter(dict[str, bytes]).validate_python(self._redis.hgetall(CRON_DEFS_KEY))
+            stale_ids = sorted(saved_specs.keys() - managed_specs.keys())
 
             registered = 0
             source_count = 0
             bot_count = 0
             for job_id, spec in managed_specs.items():
-                if self.register_cron_job(spec):
+                if self.register_cron_job(spec, saved_definition=saved_specs.get(job_id)):
                     registered += 1
 
                 if job_id.startswith("osint_source_"):
@@ -295,17 +294,6 @@ class QueueManager:
             ),
         )
         return {spec.job_id: spec for spec in specs}
-
-    def _get_registered_cron_job_ids(self) -> set[str]:
-        if self.error or not self._redis:
-            return set()
-
-        try:
-            raw_ids = self._redis.hkeys(CRON_DEFS_KEY)
-        except RedisError:
-            return set()
-
-        return set(TypeAdapter(list[str]).validate_python(raw_ids))
 
     def purge_job_artifacts(
         self,
@@ -1584,12 +1572,12 @@ class QueueManager:
             logger.exception(f"Failed to get scheduled jobs: {e}")
             return {"error": "Failed to get scheduled jobs"}, 500
 
-    def register_cron_job(self, spec: CronSpec) -> bool:
+    def register_cron_job(self, spec: CronSpec, *, saved_definition: bytes | None = None) -> bool:
         if self.error or not self._redis:
             logger.error("QueueManager not initialized, cannot register cron job")
             return False
 
-        payload = json.dumps(spec.model_dump(mode="json"))
+        payload = json.dumps(spec.model_dump(mode="json")).encode()
         next_ts: float | None = None
         try:
             next_ts = croniter(spec.cron, datetime.now(UTC)).get_next(float) if spec.cron else time.time() + (spec.interval or 0)
@@ -1600,7 +1588,8 @@ class QueueManager:
             with self._redis.pipeline() as p:
                 p.hset(CRON_DEFS_KEY, spec.job_id, payload)
                 if next_ts is not None:
-                    p.zadd(CRON_NEXT_KEY, {spec.job_id: next_ts})
+                    # During recovery an unchanged job may already be due or advancing in cron.
+                    p.zadd(CRON_NEXT_KEY, {spec.job_id: next_ts}, nx=saved_definition == payload)
                 p.xadd(CRON_EVENTS_KEY, {"op": "upsert", "job_id": spec.job_id})
                 p.execute()
                 notify_task_change()
