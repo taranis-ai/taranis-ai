@@ -505,6 +505,12 @@ def test_emergency_collector_stop(logged_in_page, worker_process, rq_harness: Rq
     assert active.is_started
     preview.goto(url_for("admin.osint_source_preview", osint_source_id=source_id, _external=True))
     expect(preview.locator("#source_preview")).to_contain_text("currently being processed")
+    # A failed refresh must replace the waiting message and stop polling.
+    missing_preview = url_for("admin.osint_source_preview", osint_source_id="missing", _external=True)
+    preview.route(preview.url, lambda route: route.fulfill(response=route.fetch(url=missing_preview)), times=1)
+    preview.evaluate("document.dispatchEvent(new CustomEvent('realtime:resync'))")
+    expect(preview.locator("#source_preview")).to_have_text("Preview unavailable.")
+    preview.reload()
     waiting = collectors.enqueue_in(timedelta(minutes=5), "operator.add", 1, 2)
     unrelated = rq_harness.queue("misc").enqueue("operator.add", 1, 2)
     try:
@@ -520,7 +526,6 @@ def test_emergency_collector_stop(logged_in_page, worker_process, rq_harness: Rq
         assert waiting.is_canceled
         preview.evaluate("document.dispatchEvent(new CustomEvent('realtime:resync'))")
         expect(preview.locator("#source_preview")).to_contain_text("No saved preview. Collection is stopped.")
-        preview.reload()
         expect(preview.locator("#source_preview [hx-trigger]")).to_have_count(0)
         rq_harness.update_osint_source(source_id, {"parameters": {"FEED_URL": rss_server, "REFRESH_INTERVAL": "0 5 1 1 *"}})
 

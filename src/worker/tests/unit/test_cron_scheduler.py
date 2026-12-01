@@ -130,33 +130,34 @@ def test_cron_skips_stopped_collector_slots_and_stamps_first_run_after_resume(re
     sources = [f"source-{index}" for index in range(100)]
     source_spec = json.dumps({"queue_name": "collectors", "func_path": "collector_task", "interval": 30})
     connection.hset(DEFS_KEY, mapping=dict.fromkeys(sources, source_spec))
-    connection.hset(DEFS_KEY, "cleanup", json.dumps({"queue_name": "misc", "func_path": "cleanup_task_history", "interval": 30}))
-    connection.zadd(NEXT_KEY, dict.fromkeys(sources, 998) | {"cleanup": 999})
+    connection.hset(DEFS_KEY, "cleanup", json.dumps({"queue_name": "misc", "func_path": "cleanup_task_history", "interval": 100}))
+    connection.zadd(NEXT_KEY, dict.fromkeys(sources, 998) | {"cleanup": 1000})
     requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/cron-jobs", status_code=503)
     with pytest.raises(RuntimeError, match="end poll"):
         cron_scheduler.run_scheduler()
     assert connection.zcount(NEXT_KEY, 998, 998) == len(sources)
     assert Queue("misc", connection=connection).count == 1
 
-    connection.hdel(DEFS_KEY, *sources[1:])
+    monkeypatch.setattr(cron_scheduler.time, "time", lambda: 1100.0)
     write_queue_state(connection, "collectors", QueueState(stopped=True, resumed_at=0))
     with pytest.raises(RuntimeError, match="end poll"):
         cron_scheduler.run_scheduler()
     collectors = Queue("collectors", connection=connection)
     assert collectors.count == 0
-    assert connection.zscore(NEXT_KEY, "source-0") == 1030
+    assert connection.zscore(NEXT_KEY, "source-0") == 1130
+    assert Queue("misc", connection=connection).count == 2
 
     # Cron was offline for both the resume and the next occurrence.
-    monkeypatch.setattr(cron_scheduler.time, "time", lambda: 1100.0)
-    write_queue_state(connection, "collectors", QueueState(stopped=False, resumed_at=1060))
+    monkeypatch.setattr(cron_scheduler.time, "time", lambda: 1180.0)
+    write_queue_state(connection, "collectors", QueueState(stopped=False, resumed_at=1140))
     with pytest.raises(RuntimeError, match="end poll"):
         cron_scheduler.run_scheduler()
     assert collectors.count == 0
-    assert connection.zscore(NEXT_KEY, "source-0") == 1090
+    assert connection.zscore(NEXT_KEY, "source-0") == 1170
     with pytest.raises(RuntimeError, match="end poll"):
         cron_scheduler.run_scheduler()
-    assert collectors.job_ids == ["cron_source-0_1090"]
-    assert collectors.jobs[0].meta["collector_resumed_at"] == 1060
+    assert set(collectors.job_ids) == {f"cron_{source}_1170" for source in sources}
+    assert collectors.fetch_job("cron_source-0_1170").meta["collector_resumed_at"] == 1140
 
 
 def test_sync_next_index_skips_invalid_specs_without_crashing():
