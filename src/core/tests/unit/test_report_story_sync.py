@@ -10,12 +10,13 @@ from core.service.report_story_sync import ReportStorySyncService
 def test_detach_cleans_story_attributes_and_preserves_other_selections(monkeypatch):
     removed_from_stories: list[tuple[str, str]] = []
     updated_stories: list[str] = []
+    cleared_reports: list[ReportItem] = []
 
     monkeypatch.setattr(
         "core.service.report_story_sync.StoryService.remove_report_attribute",
         lambda story, report_id: removed_from_stories.append((story.id, report_id)),
     )
-    monkeypatch.setattr(ReportStorySyncService, "clear_product_renders", staticmethod(lambda reports: None))
+    monkeypatch.setattr(ReportStorySyncService, "clear_product_renders", staticmethod(cleared_reports.extend))
     monkeypatch.setattr(
         ReportStorySyncService,
         "update_affected_stories",
@@ -50,6 +51,7 @@ def test_detach_cleans_story_attributes_and_preserves_other_selections(monkeypat
     assert non_story.value == "story-1,story-2"
     assert removed_from_stories == [("story-1", "report-1")]
     assert updated_stories == ["story-1"]
+    assert cleared_reports == [report]
 
 
 def test_detach_clears_last_selected_story_id_to_empty_string(monkeypatch):

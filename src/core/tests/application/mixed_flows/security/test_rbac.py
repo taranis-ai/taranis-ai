@@ -920,6 +920,22 @@ class TestRBACAclBehavior:
         hidden_product.render_result = "ZXhpc3RpbmcgcmVuZGVy"
         session.add(hidden_product)
         session.commit()
+        new_product_id = str(uuid.uuid4())
+        create = client.post(
+            "/api/publish/products",
+            headers=auth_header_user_permissions,
+            json={
+                "id": new_product_id,
+                "title": "Restricted report selection",
+                "product_type_id": product_type.id,
+                "report_items": [shared_report.id],
+                "auto_publish": True,
+                "default_publisher": publisher.id,
+            },
+        )
+        assert create.status_code == 403
+        assert create.json == {"error": "Selected reports contain stories you are not allowed to read"}
+        assert Product.get(new_product_id) is None
         product_url = f"/api/publish/products/{hidden_product.id}"
         product_detail = client.get(product_url, headers=auth_header_user_permissions)
         assert product_detail.status_code == 200

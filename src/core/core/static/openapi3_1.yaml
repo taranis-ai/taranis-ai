@@ -5803,7 +5803,7 @@ paths:
       - UserAuth: []
       tags:
       - publish
-      description: handle products
+      description: Create a Product from Reports and Stories the user can read.
       operationId: publish.products.post
       requestBody:
         required: true
@@ -9155,7 +9155,7 @@ paths:
       parameters:
       - name: report_ids
         in: query
-        description: Selected Report IDs, repeated for multiple reports. Omit for all visible types. All selected reports must exist and pass Report Type ACL and TLP checks.
+        description: Selected Report IDs, repeated for multiple reports. Omit for all visible types. All selected reports and their linked stories must be readable by the user.
         schema:
           type: array
           items:
@@ -9183,7 +9183,7 @@ paths:
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
-          description: Publishing access denied
+          description: Publishing access denied or a selected report contains an unreadable story.
         '404':
           description: One or more selected reports do not exist or are not accessible. No partial catalog is returned.
   /publish/product-types:

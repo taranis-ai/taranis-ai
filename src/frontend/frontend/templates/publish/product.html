@@ -51,7 +51,7 @@
              @click="if (dirty && !confirm('Discard unsaved changes and create a copy of the saved product?')) $event.preventDefault()"
              data-testid="copy-product">Create copy</a>
         {% endif %}
-        {% if rendered_product %}
+        {% if rendered_product and not render_access_warning %}
           <a id="download-button"
              class="btn btn-outline"
              href="{{ url_for('publish.product_download', product_id=product.id) }}"

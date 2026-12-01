@@ -82,7 +82,8 @@ def test_product_view_always_shows_last_publication_section(app, last_published_
         assert 'rel="noopener noreferrer"' in markup
 
 
-def test_product_view_replaces_render_with_hidden_story_warning(app):
+@pytest.mark.parametrize("render_result", [None, "cHJpdmF0ZSBjb250ZW50"])
+def test_product_view_replaces_render_with_hidden_story_warning(app, render_result):
     warning = "Some linked reports or stories are restricted, so the render can't be shown or downloaded."
     product = Product.model_construct(
         id="product-1",
@@ -90,7 +91,7 @@ def test_product_view_replaces_render_with_hidden_story_warning(app):
         product_type_id="product-type-1",
         report_items=["report-1"],
         supported_reports=[],
-        render_result=None,
+        render_result=render_result,
         render_access_warning=warning,
         report_access_warning="Some linked reports contain stories you are not allowed to read; only title and description can be edited.",
         mime_type="text/plain",
@@ -112,6 +113,9 @@ def test_product_view_replaces_render_with_hidden_story_warning(app):
     tree = html.fromstring(markup)
     assert warning in tree.xpath('//*[@data-testid="product-render-access-warning"]')[0].text_content()
     assert not tree.xpath('//*[@data-testid="download-product"]')
+    assert not tree.xpath("//iframe")
+    if render_result:
+        assert render_result not in markup
     assert "No rendered Product Found" not in markup
     assert tree.xpath('//button[@id="render_button"][@disabled]')
     assert tree.xpath('//fieldset[@disabled]//button[contains(., "Publish (manually)")]')

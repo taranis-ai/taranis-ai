@@ -57,6 +57,24 @@ msgstr ""
 msgid "No stories to choose from"
 msgstr ""
 
+#: frontend/templates/analyze/report.html:168
+msgid ""
+"You are not allowed to read 1 story in this report due to permissions. "
+"Story ID:"
+msgstr ""
+
+#: frontend/templates/analyze/report.html:170
+#, python-format
+msgid ""
+"You are not allowed to read %(count)s stories in this report due to "
+"permissions. Story IDs:"
+msgstr ""
+
+#: frontend/templates/analyze/report.html:182
+#: frontend/templates/assess/simple_story_card.html:45
+msgid "Remove from report"
+msgstr ""
+
 #: frontend/templates/assess/assess_top_bar.html:68
 msgid "Edit"
 msgstr ""

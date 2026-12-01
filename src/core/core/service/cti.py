@@ -73,6 +73,7 @@ class CTIService:
     @classmethod
     def _asset_response(cls, item_id: str, assets: Iterable[Any], user: User) -> dict:
         news_items_by_id: dict[str, NewsItem] = {}
+        seen_report_ids: set[str] = set()
         extra_iocs: set[tuple[CanonicalIOCType, str]] = set()
         for asset in assets:
             for observable in asset.asset_observables:
@@ -80,7 +81,10 @@ class CTIService:
                     extra_iocs.add((ioc_type, normalize_ioc_value(observable.value, ioc_type)))
             for vulnerability in asset.vulnerabilities:
                 report = vulnerability.report_item
-                if not report or not report.access_allowed(user, False):
+                if not report or report.id in seen_report_ids:
+                    continue
+                seen_report_ids.add(report.id)
+                if not report.access_allowed(user, False):
                     continue
                 news_items_by_id.update(
                     {news_item.id: news_item for story in report.get_visible_stories(user) for news_item in story.news_items}
