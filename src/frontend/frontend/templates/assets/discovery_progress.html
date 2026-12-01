@@ -15,7 +15,7 @@
         {% elif data.reason == "evidence_target" %}
           <label>Asset with this inventory <select name="asset_id" required class="select select-bordered">{% for option in data.options %}<option value="{{ option.id }}">{{ option.name }} · {{ option.id }}</option>{% endfor %}</select></label>
         {% elif data.reason == "identity" %}
-          <label>{{ data.scope }} <select name="asset_id" required class="select select-bordered"><option value="new">Create a separate asset</option>{% for option in data.options %}<option value="{{ option.id }}">{{ option.name }} · {{ option.id }}</option>{% endfor %}</select></label>
+          <label>{{ data.scope }} <select name="asset_id" required class="select select-bordered"><option value="" selected disabled>Choose an asset</option><option value="new">Create a separate asset</option>{% for option in data.options %}<option value="{{ option.id }}">{{ option.name }} · {{ option.id }}</option>{% endfor %}</select></label>
         {% elif data.reason == "scope" %}
           <label>Inventory scope <select name="scope" required class="select select-bordered">{% for option in data.options %}<option value="{{ option.key }}">{{ option.key }}</option>{% endfor %}</select></label>
         {% else %}

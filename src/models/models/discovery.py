@@ -7,13 +7,14 @@ from ipaddress import ip_address
 from typing import Annotated, Literal
 from urllib.parse import quote
 
-from pydantic import AwareDatetime, BaseModel, Field, StrictBool, field_validator, model_validator
+from pydantic import AnyHttpUrl, AwareDatetime, BaseModel, Field, StrictBool, field_validator, model_validator
 
 from models.sbom_parser import SbomValidationError
 
 
 Name = Annotated[str, Field(min_length=1, max_length=255)]
 Segment = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")]
+Source = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$")]
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Image = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
 Port = Annotated[int, Field(strict=True, ge=1, le=65535)]
@@ -45,7 +46,23 @@ class PackageFile(BaseModel):
     version: Name
 
 
+class DojoProduct(BaseModel):
+    instance: AnyHttpUrl
+    product_id: int = Field(strict=True, gt=0, le=2147483647)
+
+    @field_validator("instance")
+    @classmethod
+    def instance_url(cls, value):
+        if value.username or value.password or value.query or value.fragment or len(str(value)) > 512:
+            raise ValueError("Invalid DefectDojo instance")
+        return value
+
+
 class Process(BaseModel):
+    id: Name | None = None
+    runtime_id: Name | None = None
+    pid: int | None = Field(default=None, strict=True, gt=0)
+    started_ticks: int | None = Field(default=None, strict=True, ge=0)
     name: Name
     executable: str | None = Field(default=None, max_length=4096)
     executable_evidence: ExecutableEvidence | None = None
@@ -61,6 +78,7 @@ class Endpoint(BaseModel):
     port: Port
     container_port: Port | None = None
     namespace: str | None = Field(default=None, max_length=255)
+    process_ids: list[Name] = Field(default_factory=list, max_length=1000)
 
     @field_validator("address")
     @classmethod
@@ -81,6 +99,8 @@ class Scope(BaseModel):
     key: Name
     host: Segment
     image_id: Image | None = None
+    container_id: Name | None = None
+    defectdojo: DojoProduct | None = None
     source_sha256: Digest | None = None
     observed_at: AwareDatetime
     complete: StrictBool
@@ -89,6 +109,8 @@ class Scope(BaseModel):
 
     @model_validator(mode="after")
     def scoped_identity(self):
+        if self.key == self.host and (self.container_id or self.image_id):
+            raise ValueError("Host scope cannot declare a container identity")
         if self.key != self.host:
             parts = self.key.split("/")
             if (
@@ -98,6 +120,10 @@ class Scope(BaseModel):
                 or any(part in (".", "..") or not re.fullmatch(r"(?:[A-Za-z0-9_.~-]|%[0-9A-F]{2})+", part) for part in parts[3:])
             ):
                 raise ValueError("Invalid workload identity")
+            if parts[2] == "compose":
+                if not re.fullmatch(r"[0-9]+", parts[5]) or int(parts[5]) <= 0:
+                    raise ValueError("Invalid Compose replica")
+                self.key = "/".join([*parts[:5], str(int(parts[5]))])
         if len({s.key for s in self.services}) != len(self.services):
             raise ValueError("Duplicate service")
         self.observed_at = self.observed_at.astimezone(UTC)
@@ -105,6 +131,7 @@ class Scope(BaseModel):
 
 
 class PreparedDiscovery(BaseModel):
+    inventory_source: Source | None = None
     sbom_file: Literal[1, 2] | None = None
     scopes: list[Scope] = Field(max_length=1000)
 
@@ -124,13 +151,15 @@ def distinct_processes(processes):
 
 
 def sidecar(document):
-    host, key = document["inventory_hostname"], document["asset_name"]
+    host, key = document.get("host_key", document["inventory_hostname"]), document["asset_name"]
     if not document["source_sha256"] or document["asset_type"] != ("host" if key == host else "container"):
         raise ValueError
     scope = Scope(
         host=host,
         key=key,
         image_id=document.get("image_id"),
+        container_id=document.get("container_id"),
+        defectdojo=document.get("defectdojo"),
         source_sha256=document["source_sha256"],
         observed_at=document["observed_at"],
         complete=document["complete"],
@@ -145,6 +174,11 @@ def sidecar(document):
             kind = item["kind"]
             if kind not in {"declared", "published", "listener"}:
                 raise ValueError
+            owners = [
+                p
+                for p in item.get("processes", [])
+                if p.get("container_id") == document.get("container_id") and (key == host or document.get("container_id"))
+            ]
             endpoints.append(
                 Endpoint(
                     kind=kind,
@@ -153,11 +187,10 @@ def sidecar(document):
                     port=item.get("port", item.get("host_port", item.get("container_port"))),
                     container_port=item.get("container_port"),
                     namespace=item.get("network_namespace"),
+                    process_ids=[p["id"] for p in owners if p.get("id")],
                 )
             )
-            for process in item.get("processes", []):
-                if process.get("container_id") == document.get("container_id") and (key == host or document.get("container_id")):
-                    processes.append(process)
+            processes.extend(owners)
         services.append(
             Service(
                 key=raw["bom-ref"],
@@ -183,7 +216,8 @@ def report(document):
         complete = document["status"] == "complete" and all(
             v == "complete" for k, v in item["collection"].items() if k in ("runtime", "docker", "external")
         )
-        hosts[item["id"]] = Scope(key=item["alias"], host=item["alias"], observed_at=when, complete=complete)
+        host_key = item.get("host_key", item["alias"])
+        hosts[item["id"]] = Scope(key=host_key, host=host_key, observed_at=when, complete=complete)
     for item in document["containers"]:
         host = hosts[item["host_id"]]
         identity = item["identity"]
@@ -197,7 +231,14 @@ def report(document):
                 *(quote(str(segment), safe="") for segment in identity[1:]),
             ]
         )
-        workloads[item["id"]] = Scope(key=key, host=host.key, image_id=item.get("image_id"), observed_at=when, complete=host.complete)
+        workloads[item["id"]] = Scope(
+            key=key,
+            host=host.key,
+            image_id=item.get("image_id"),
+            container_id=item.get("runtime_id"),
+            observed_at=when,
+            complete=host.complete,
+        )
     for item in document["network_namespaces"]:
         host = hosts[item["host_id"]]
         owners = [workloads[k] for k in item["container_ids"]]
@@ -250,7 +291,9 @@ def report(document):
                     key=item["id"],
                     name=detected or f"{endpoint.protocol}/{endpoint.port}",
                     version=discovery.get("version", "") if detected else "",
-                    endpoints=[endpoint],
+                    endpoints=[
+                        endpoint.model_copy(update={"process_ids": [p.id for scope, p in endpoint_processes if scope is owner and p.id]})
+                    ],
                     processes=[process for scope, process in endpoint_processes if scope is owner],
                 )
             )
@@ -264,17 +307,28 @@ def report(document):
 
 def prepare_discovery(files: list[bytes]) -> PreparedDiscovery:
     sbom_file = None
+    sources = set()
     scopes = None
     try:
         for index, raw in enumerate(files, 1):
             document = json.loads(raw)
             if document.get("bomFormat") == "CycloneDX" and sbom_file is None:
                 sbom_file = index
+                for prop in document.get("metadata", {}).get("properties", []):
+                    if prop.get("name") == "sbomprober:inventory:source":
+                        sources.add(prop["value"])
             elif scopes is None and type(document.get("schema_version")) is int and document["schema_version"] in (1, 2):
                 scopes = sidecar(document) if document["schema_version"] == 1 else report(document)
+                source = document.get("inventory_source") if document["schema_version"] == 1 else document.get("inventory", {}).get("source")
+                if source is not None:
+                    sources.add(source)
             else:
                 raise ValueError
         # Revalidate the assembled lists after projecting collector-specific fields.
-        return PreparedDiscovery.model_validate({"sbom_file": sbom_file, "scopes": [s.model_dump() for s in scopes or []]})
+        if len(sources) > 1:
+            raise ValueError
+        return PreparedDiscovery.model_validate(
+            {"inventory_source": next(iter(sources), None), "sbom_file": sbom_file, "scopes": [s.model_dump() for s in scopes or []]}
+        )
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError, IndexError):
         raise SbomValidationError(INVALID) from None

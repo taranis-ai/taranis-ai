@@ -161,6 +161,17 @@ class DiscoveryAsset(BaseModel):
     link: Mapped[dict] = db.Column(db.JSON, nullable=False, default=dict)
 
 
+class DiscoveryDojoProduct(BaseModel):
+    """External product identity within an organization's configured inventory source."""
+
+    __tablename__ = "discovery_dojo_product"
+    organization_id: Mapped[str] = db.Column(db.ForeignKey("organization.id", ondelete="CASCADE"), primary_key=True)
+    source: Mapped[str] = db.Column(db.String(100), primary_key=True)
+    instance: Mapped[str] = db.Column(db.String(512), primary_key=True)
+    product_id: Mapped[int] = db.Column(db.Integer, primary_key=True)
+    asset_id: Mapped[str] = db.Column(db.ForeignKey("asset.id", ondelete="CASCADE"), nullable=False, index=True)
+
+
 class DiscoveryObservation(BaseModel):
     __tablename__ = "discovery_observation"
     asset_id: Mapped[str] = db.Column(db.ForeignKey("asset.id", ondelete="CASCADE"), primary_key=True)

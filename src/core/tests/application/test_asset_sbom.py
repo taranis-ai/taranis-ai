@@ -1294,12 +1294,16 @@ def test_software_rules_are_shared_within_organization_but_enablement_stays_loca
     assert any(t["rule_id"] == first_rule["rule_id"] for t in client.get(third_base + "/triggers", headers=auth_header).json["items"])
 
 
-def discovery_files(client, headers, *files, source=""):
+def discovery_files(client, headers, *files, source="", match_existing=False):
     endpoint = "/api/assets/discovery-imports"
     queued = client.post(
         endpoint,
         headers={"Authorization": headers["Authorization"]},
-        data={"source": source, "file": [(io.BytesIO(raw), f"{i}.json") for i, raw in enumerate(files)]},
+        data={
+            "source": source,
+            "match_existing": "on" if match_existing else "",
+            "file": [(io.BytesIO(raw), f"{i}.json") for i, raw in enumerate(files)],
+        },
     )
     assert queued.status_code == 202, queued.json
     prepare_upload(client, queued.json["id"])
@@ -1335,7 +1339,9 @@ def test_discovery_links_exact_scopes_and_only_verified_findings(client, auth_he
         "address": "127.0.0.1",
         "port": 443,
         "protocol": "tcp",
-        "processes": [{"name": "web", "packages": ["openssl"], "package_details": [owner]}],
+        "processes": [
+            {"id": "boot:23:190", "pid": 23, "started_ticks": 190, "name": "web", "packages": ["openssl"], "package_details": [owner]}
+        ],
     }
     service = {
         "name": "Web",
@@ -1365,6 +1371,7 @@ def test_discovery_links_exact_scopes_and_only_verified_findings(client, auth_he
     data = client.get(f"/api/assets/{asset_id}/services", headers=auth_header).json
     assert len(data["captures"]) == 2 and len(data["services"]) == 1
     observed = data["services"][0]
+    assert observed["endpoints"][0]["process_ids"] == [observed["processes"][0]["id"]] == ["boot:23:190"]
     assert list(observed["providers"].values()) == [{"name": "openssl", "version": "3.0.2", "page": 1}]
     assert [f["cve"] for f in observed["findings"]] == ["CVE-2026-12345"]
     assert observed["provider_cve_count"] == 1
@@ -1393,7 +1400,9 @@ def test_discovery_links_exact_scopes_and_only_verified_findings(client, auth_he
     assert workload_page["items"][0]["id"] == second["inventory_asset_id"]
     assert workload_page["items"][0]["host"] == "web" and workload_page["items"][0]["scope"] == other["asset_name"]
     assert client.get(overview, headers=auth_header, query_string={"limit": 101}).status_code == 400
-    container_service = client.get(f"/api/assets/{second['inventory_asset_id']}/services", headers=auth_header).json["services"][0]
+    workload = client.get(f"/api/assets/{second['inventory_asset_id']}/services", headers=auth_header).json
+    assert workload["relationships"] == [{"type": "runs_on", "source": "testbed", "target_key": "web", "target_asset_id": asset_id}]
+    container_service = workload["services"][0]
     assert not container_service["providers"] and not container_service["findings"]
     assert container_service["provider_cve_count"] is None
     unassessed = json.dumps({k: v for k, v in document.items() if k != "vulnerabilities"}).encode()
@@ -1475,6 +1484,39 @@ def test_discovery_links_exact_scopes_and_only_verified_findings(client, auth_he
     assert client.get(f"/api/assets/discovery-imports/{receipt['id']}", headers=auth_header).status_code == 404
     private = client.get(f"/api/assets/discovery-imports/{receipt['id']}", headers=auth_header_user_permissions)
     assert private.status_code in (401, 403, 404)
+
+
+def test_map_source_to_existing_asset_and_reimport_under_a_different_ssh_alias(client, auth_header, session):
+    asset = Asset(name="Analyst's web server", serial="", description="", group=AssetGroup.get_default_group())
+    db.session.add(asset)
+    db.session.commit()
+    raw = FIXTURE.read_bytes()
+    sidecar = {
+        "schema_version": 1,
+        "asset_type": "host",
+        "asset_name": "web",
+        "host_key": "web",
+        "inventory_hostname": "old-ssh",
+        "inventory_source": "lab",
+        "defectdojo": {"instance": "https://dojo.example", "product_id": 14},
+        "source_sha256": sha256(raw).hexdigest(),
+        "observed_at": "2026-11-13T10:00:00Z",
+        "complete": True,
+        "services": [],
+    }
+    receipt = discovery_files(client, auth_header, raw, json.dumps(sidecar).encode(), match_existing=True)
+    assert receipt["reason"] == "identity" and {"id": asset.id, "name": asset.name} in receipt["options"]
+    applied = client.post(f"/api/assets/discovery-imports/{receipt['id']}", headers=auth_header, json={"asset_id": asset.id})
+    assert applied.json["inventory_asset_id"] == asset.id
+    renamed = {**sidecar, "inventory_hostname": "new-ssh", "observed_at": "2026-11-14T10:00:00Z"}
+    repeated = discovery_files(client, auth_header, json.dumps(renamed).encode())
+    assert repeated["source"] == "lab" and repeated["inventory_asset_id"] == asset.id
+    data = client.get(f"/api/assets/{asset.id}/services", headers=auth_header).json
+    assert len(data["captures"]) == 2
+    assert data["source_references"] == [
+        {"type": "defectdojo", "source": "lab", "key": "14", "url": "https://dojo.example/product/14"},
+        {"type": "inventory", "source": "lab", "key": "web"},
+    ]
 
 
 def test_discovery_resolves_late_inventory_and_ambiguous_runtime_images(client, auth_header, session):

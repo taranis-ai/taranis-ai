@@ -280,7 +280,10 @@ class DiscoveryUpload(MethodView):
             return {"error": "Select one or two JSON files and a valid inventory source."}, 400
         try:
             upload = stage_discovery(
-                [(secure_filename(f.filename or "")[:255] or "inventory.json", f.read()) for f in files], source, current_user
+                [(secure_filename(f.filename or "")[:255] or "inventory.json", f.read()) for f in files],
+                source,
+                current_user,
+                match_existing=request.form.get("match_existing") == "on",
             )
             return {"id": upload.id, "state": "queued"}, 202
         except SbomImportError as exc:
@@ -293,15 +296,15 @@ def discovery_receipt(upload_id, *, read_completed=False):
     if not job:
         raise SbomImportError("Discovery import unavailable.", 404)
     refresh_upload(upload)
-    assets = job.result.get("assets", [])
-    if (target := job.result.get("target_asset_id")) and Asset.get_for_api(target, current_user.organization)[1] != 200:
-        raise SbomImportError("Discovery import unavailable.", 404)
-    if any(Asset.get_for_api(a["id"], current_user.organization)[1] != 200 for a in assets):
-        raise SbomImportError("Discovery import unavailable.", 404)
-    if job.result.get("reason") in ("identity", "scope", "evidence_target") and any(
-        not a.get("id") or Asset.get_for_api(a["id"], current_user.organization)[1] != 200 for a in job.result["options"]
-    ):
-        raise SbomImportError("Discovery import unavailable.", 404)
+    asset_ids = {a["id"] for a in job.result.get("assets", [])}
+    if target := job.result.get("target_asset_id"):
+        asset_ids.add(target)
+    if job.result.get("reason") in ("identity", "scope", "evidence_target"):
+        asset_ids.update(option.get("id") for option in job.result["options"])
+    if asset_ids:
+        visible_ids = Asset.accessible_query(current_user.organization).with_only_columns(Asset.id).where(Asset.id.in_(asset_ids))
+        if asset_ids != set(db.session.scalars(visible_ids)):
+            raise SbomImportError("Discovery import unavailable.", 404)
     if job.result.get("reason") == "destination" and any(
         not AssetGroup.access_allowed(current_user.organization, g["id"]) for g in job.result["groups"]
     ):

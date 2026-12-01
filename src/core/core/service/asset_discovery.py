@@ -14,6 +14,7 @@ from core.model.asset_sbom import (
     AssetSbomUpload,
     DiscoveryAsset,
     DiscoveryDestination,
+    DiscoveryDojoProduct,
     DiscoveryImport,
     DiscoveryObservation,
 )
@@ -24,9 +25,10 @@ from core.service.asset_sbom_evidence import attach_findings, supplement_hashes,
 from core.service.sbom_upload import queue_upload
 
 
-def stage_discovery(files: list[tuple[str, bytes]], source: str, user: User):
+def stage_discovery(files: list[tuple[str, bytes]], source: str, user: User, *, match_existing: bool = False):
     if queue_manager.queue_manager.queue_action_error():
         raise SbomImportError("Discovery processing is unavailable. Please try again later.", 503)
+    explicit_source = bool(source)
     if not source:
         source = (
             db.session.scalar(
@@ -55,6 +57,7 @@ def stage_discovery(files: list[tuple[str, bytes]], source: str, user: User):
     db.session.flush()
     discovery = DiscoveryImport()
     discovery.upload_id, discovery.source = upload.id, source
+    discovery.result = {"explicit_source": explicit_source, "match_existing": match_existing}
     if len(files) == 2:
         discovery.second_name, discovery.second_file = files[1]
         discovery.second_hash = sha256(files[1][1]).hexdigest()
@@ -70,7 +73,13 @@ def prepare_discovery_import(upload: AssetSbomUpload, job: DiscoveryImport, data
         if not job.second_hash or not job.second_name:
             raise SbomImportError("Second input unavailable.", 409)
         upload.sha256, upload.filename = job.second_hash, job.second_name
-    job.prepared = {**data.model_dump(mode="json"), "evidence_digest": evidence_digest}
+    if data.inventory_source and not job.result.get("explicit_source", True):
+        job.source = data.inventory_source
+    job.prepared = {
+        **data.model_dump(mode="json"),
+        "evidence_digest": evidence_digest,
+        "match_existing": job.result.get("match_existing", False),
+    }
 
 
 def destination(job, user, choice):
@@ -99,12 +108,39 @@ def destination(job, user, choice):
 
 
 def record_observation(binding, scope, digest):
+    bind_dojo_product(binding, scope)
     if not db.session.get(DiscoveryObservation, (binding.asset_id, binding.source, digest)):
         observation = DiscoveryObservation()
         observation.asset_id, observation.source, observation.digest = binding.asset_id, binding.source, digest
         observation.observed_at = scope.observed_at.isoformat(timespec="microseconds")
         observation.evidence = scope.model_dump(mode="json")
         db.session.add(observation)
+
+
+def eligible_discovery_assets(user, source, scope):
+    bindings = select(DiscoveryAsset.asset_id).where(DiscoveryAsset.asset_id == Asset.id)
+    opposite_kind = (DiscoveryAsset.key == DiscoveryAsset.host) if scope.key != scope.host else (DiscoveryAsset.key != DiscoveryAsset.host)
+    conflicting = bindings.where(or_(DiscoveryAsset.organization_id != user.organization.id, DiscoveryAsset.source == source, opposite_kind))
+    foreign_inventory = select(AssetSbomImport.id).where(
+        AssetSbomImport.asset_id == Asset.id, AssetSbomImport.organization_id != user.organization.id
+    )
+    return Asset.accessible_query(user.organization).where(~conflicting.exists(), ~foreign_inventory.exists())
+
+
+def bind_dojo_product(binding, scope):
+    product = scope.defectdojo
+    if not product:
+        return
+    instance = str(product.instance).rstrip("/")
+    key = binding.organization_id, binding.source, instance, product.product_id
+    reference = db.session.get(DiscoveryDojoProduct, key)
+    if reference and reference.asset_id != binding.asset_id:
+        raise SbomImportError("This DefectDojo product already belongs to another asset in this inventory source.", 409)
+    if not reference:
+        reference = DiscoveryDojoProduct()
+        reference.organization_id, reference.source, reference.instance, reference.product_id = key
+        reference.asset_id = binding.asset_id
+        db.session.add(reference)
 
 
 def discover_scopes(job, user, group, scopes, digest, choice, *, defer_observation=False):
@@ -129,24 +165,29 @@ def discover_scopes(job, user, group, scopes, digest, choice, *, defer_observati
                     )
                     .exists()
                 )
-            matches = db.session.scalars(
-                db.select(Asset)
-                .filter_by(asset_group_id=group.id)
-                .where(identity)
-                .where(~db.select(DiscoveryAsset.asset_id).where(DiscoveryAsset.asset_id == Asset.id).exists())
-            ).all()
+            # A mapping is unique within its source. Other sources can explicitly name the same accessible asset.
+            eligible = eligible_discovery_assets(user, job.source, scope)
+            requested = job.prepared.get("match_existing", False)
+            if not requested:
+                eligible = eligible.where(Asset.asset_group_id == group.id, identity)
+            matches = db.session.scalars(eligible.order_by(Asset.name, Asset.id)).all()
             selection = choice.get("asset_id") if job.result.get("reason") == "identity" and job.result.get("scope") == scope.key else None
-            if matches and selection not in ["new", *(a.id for a in matches)]:
+            if (matches or requested) and selection not in ["new", *(a.id for a in matches)]:
                 job.result = {
                     "state": "review",
                     "reason": "identity",
                     "scope": scope.key,
-                    "message": "An existing asset has this name or inventory. Choose whether it represents this collector scope.",
+                    "message": "Match this collector scope to an existing asset or create an asset in the selected group.",
                     "options": [{"id": a.id, "name": a.name} for a in matches],
                 }
                 return False
             asset = next((a for a in matches if a.id == selection), None)
-            if not asset:
+            if asset:
+                # The default group can be shared by organizations. Serialize claims before rechecking the mapping.
+                db.session.execute(db.update(Asset).where(Asset.id == asset.id).values(name=Asset.name))
+                if db.session.scalar(eligible.where(Asset.id == asset.id)) is None:
+                    raise SbomImportError("The chosen asset is no longer available for this collector scope.", 409)
+            else:
                 asset = Asset(name=scope.key, serial="", description="", group=group, tags=[])
                 db.session.add(asset)
                 db.session.flush()
@@ -217,7 +258,7 @@ def supplement_target(job, user, parent, scopes, choice):
     candidates = db.session.scalars(targets.order_by(Asset.id)).all()
     selected_id = choice.get("asset_id") if job.result.get("reason") == "evidence_target" else job.prepared.get("evidence_asset_id")
     asset = next((a for a in candidates if a.id == selected_id), None)
-    if not selected_id and len(candidates) == 1:
+    if not selected_id and len(candidates) == 1 and (binding or not job.prepared.get("match_existing")):
         asset = candidates[0]
     if not asset:
         job.result = {
@@ -273,6 +314,8 @@ def apply_supplement(upload, job, user, supplement, scopes, choice):
         }
         return
     if not binding and scope:
+        if db.session.scalar(eligible_discovery_assets(user, job.source, scope).where(Asset.id == asset.id)) is None:
+            raise SbomImportError("The collector scope conflicts with a saved asset mapping.", 409)
         binding = DiscoveryAsset()
         binding.organization_id, binding.source, binding.key = user.organization.id, job.source, scope.key
         binding.host, binding.asset_id = scope.host, asset.id
@@ -380,6 +423,8 @@ def apply_discovery(upload: AssetSbomUpload, job: DiscoveryImport, user: User, c
             db.session.execute(db.update(Asset).where(Asset.id == target).values(name=Asset.name))
             current = current_import(target)
             if current and exact != current.sha256 and exact not in supplement_hashes(current, job.source, user.organization.id):
+                if not binding and not discover_scopes(job, user, group, scopes, data.get("evidence_digest"), choice, defer_observation=True):
+                    return None
                 job.result = {
                     "state": "review",
                     "reason": "awaiting_inventory",

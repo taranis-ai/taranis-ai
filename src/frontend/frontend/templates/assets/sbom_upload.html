@@ -32,7 +32,15 @@
           <details>
             <summary>Inventory source</summary>
             <label for="discovery-source">Source name</label>
-            <input id="discovery-source" name="source" placeholder="Last used source or default" maxlength="100" class="input input-bordered">
+            <input id="discovery-source"
+                   name="source"
+                   placeholder="From the file or last used source"
+                   maxlength="100"
+                   class="input input-bordered">
+            <label class="block">
+              <input type="checkbox" class="checkbox" name="match_existing">
+              Choose an existing asset or create one for each new scope
+            </label>
           </details>
           <button class="btn btn-primary" type="submit" formaction="{{ url_for('assets.discovery_upload') }}">Import</button>
         {% endif %}

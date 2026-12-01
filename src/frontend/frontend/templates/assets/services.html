@@ -10,6 +10,15 @@
     {{ asset_navigation(asset_id, 'services', asset_name) }}
     <h1 class="text-2xl font-bold">Services &amp; running software</h1>
     {% if data.error %}<p role="alert">{{ data.error }}</p>{% endif %}
+    {% for relation in data.relationships %}
+      <p>Runs on {% if relation.target_asset_id %}<a class="link" href="{{ url_for('assets.asset_services', asset_id=relation.target_asset_id) }}">{{ relation.target_key }}</a>{% else %}{{ relation.target_key }}{% endif %} · {{ relation.source }}</p>
+    {% endfor %}
+    {% if data.source_references %}
+      <details>
+        <summary>Source references</summary>
+        <ul>{% for ref in data.source_references %}<li>{{ ref.source }} · {% if ref.type == "defectdojo" %}{{ external_link(ref.url, 'DefectDojo product ' ~ ref.key) }}{% else %}Inventory scope {{ ref.key }}{% endif %}</li>{% endfor %}</ul>
+      </details>
+    {% endif %}
     {% if data.snapshot %}
       <p><a class="link" href="{{ url_for('assets.asset_sbom', asset_id=asset_id) }}">Software inventory</a> · {{ data.snapshot.components }} components · {{ data.snapshot.generated_at }} · SHA-256 <code>{{ data.snapshot.sha256 }}</code></p>
       <p>
@@ -22,8 +31,11 @@
         <h2 class="font-bold">{{ s.name }} {{ s.version }}</h2>
         <p>{{ s.scope }} · {{ s.observed_at }} · {{ s.basis or 'No linked inventory' }}</p>
         {% if s.description %}<details><summary>Collector identification</summary><p>{{ s.description }}</p></details>{% endif %}
-        <ul>{% for e in s.endpoints %}<li>{{ e.kind }} · {{ e.protocol }} {{ e.address or '' }} {{ e.port }} {% if e.kind == "published" %}→ {{ e.container_port }}{% endif %}</li>{% endfor %}</ul>
-        {% for p in s.processes %}<p>Process · {{ p.name }} {{ p.executable or '' }}</p>{% endfor %}
+        <ul>{% for e in s.endpoints %}<li>{{ e.kind }} · {{ e.protocol }} {{ e.address or '' }} {{ e.port }} {% if e.kind == "published" %}→ {{ e.container_port }}{% endif %}{% if e.process_ids %} · {{ e.process_ids | join(", ") }}{% endif %}</li>{% endfor %}</ul>
+        {% for p in s.processes %}
+          <p>Process · {{ p.name }} {{ p.executable or '' }}{% if p.id %} · <code>{{ p.id }}</code>{% endif %}{% if p.runtime_id %} · Runtime ID <code>{{ p.runtime_id }}</code>{% endif %}
+          {% if p.executable_evidence and p.executable_evidence.sha256 %} · SHA-256 <code>{{ p.executable_evidence.sha256 }}</code>{% endif %}</p>
+        {% endfor %}
         {% for id, component in s.candidates.items() %}<p>Candidate package · {{ inventory_component(id, component) }}</p>{% endfor %}
         {% for id, component in s.providers.items() %}<p>Verified provider · {{ inventory_component(id, component) }}</p>{% else %}<p>Package ownership unverified</p>{% endfor %}
         <h3 class="mt-3 font-semibold">Provider findings</h3>

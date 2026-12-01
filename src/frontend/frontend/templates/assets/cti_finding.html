@@ -24,6 +24,7 @@
     {% if finding.unresolved_references %}<p class="text-warning">{{ finding.unresolved_references | length }} references could not be linked to imported software.</p>{% endif %}
     {% for record in finding.records %}
       <div class="space-y-2 border-t border-base-300 py-2">
+        {% if not record.get("affects") %}<p>Workload finding · Source record has no verified component link.</p>{% endif %}
         <p>Source: {{ (record.get("source") or {}).get('name', 'Not supplied') }} {{ external_link((record.get('source') or {}).get('url', ''), 'Source website') }}</p>
         <p class="whitespace-pre-line">{{ record.get('description', '') }}</p>
         <ul>

@@ -11,7 +11,14 @@ from sqlalchemy import and_, func, or_, select, tuple_
 
 from core.managers.db_manager import db
 from core.model.asset import Asset
-from core.model.asset_sbom import AssetSbomFinding, AssetSbomFindingComponent, AssetSbomImport, DiscoveryAsset, DiscoveryObservation
+from core.model.asset_sbom import (
+    AssetSbomFinding,
+    AssetSbomFindingComponent,
+    AssetSbomImport,
+    DiscoveryAsset,
+    DiscoveryDojoProduct,
+    DiscoveryObservation,
+)
 from core.model.user import User
 from core.service.asset_discovery import contradicts_image
 from core.service.asset_findings import finding_revisions
@@ -84,36 +91,48 @@ def service_history(captures: Iterable[DiscoveryObservation]):
 
 
 def tactical_overview(user: User, paging: AssetPagination) -> TacticalOverview:
+    # One row per asset, including assets explicitly mapped to several collector sources.
+    sources = (
+        select(
+            DiscoveryAsset.asset_id,
+            DiscoveryAsset.source,
+            DiscoveryAsset.key,
+            DiscoveryAsset.host,
+            func.row_number().over(partition_by=DiscoveryAsset.asset_id, order_by=(DiscoveryAsset.source, DiscoveryAsset.key)).label("rank"),
+        )
+        .where(DiscoveryAsset.organization_id == user.organization.id)
+        .subquery()
+    )
     query = (
         Asset.accessible_query(user.organization)
-        .outerjoin(DiscoveryAsset, and_(DiscoveryAsset.asset_id == Asset.id, DiscoveryAsset.organization_id == user.organization.id))
+        .outerjoin(sources, and_(sources.c.asset_id == Asset.id, sources.c.rank == 1))
         .outerjoin(AssetSbomImport, AssetSbomImport.asset_id == Asset.id)
-        .where(or_(DiscoveryAsset.key.is_not(None), AssetSbomImport.id.is_not(None)))
-        .with_only_columns(Asset.id, Asset.name, DiscoveryAsset.source, DiscoveryAsset.key, DiscoveryAsset.host, AssetSbomImport.id)
+        .where(or_(sources.c.key.is_not(None), AssetSbomImport.id.is_not(None)))
+        .with_only_columns(Asset.id, Asset.name, sources.c.source, sources.c.key, sources.c.host, AssetSbomImport.id)
     )
     total = Asset.get_filtered_count(query)
     page = paging.current_page(total)
     rows = db.session.execute(
-        query.order_by(func.lower(func.coalesce(DiscoveryAsset.host, Asset.name)), DiscoveryAsset.key, Asset.id, DiscoveryAsset.source)
+        query.order_by(func.lower(func.coalesce(sources.c.host, Asset.name)), sources.c.key, Asset.id)
         .offset((page - 1) * paging.limit)
         .limit(paging.limit)
     )
-    items = []
-    by_binding = {}
-    for asset_id, name, source, scope, host, inventory_id in rows:
-        item = TacticalAsset(id=asset_id, name=name, scope=scope, host=host, source=source, has_sbom=inventory_id is not None)
-        items.append(item)
-        if source is not None:
-            by_binding[asset_id, source] = item
-
-    if by_binding:
+    items = [
+        TacticalAsset(id=asset_id, name=name, scope=scope, host=host, source=source, has_sbom=inventory_id is not None)
+        for asset_id, name, source, scope, host, inventory_id in rows
+    ]
+    observed = {item.id: item for item in items if item.source is not None}
+    if observed:
         # Keep historical process payloads in the database once a complete capture supersedes them.
         bindings = tuple_(DiscoveryObservation.asset_id, DiscoveryObservation.source)
+        visible_bindings = select(DiscoveryAsset.asset_id, DiscoveryAsset.source).where(
+            DiscoveryAsset.organization_id == user.organization.id, DiscoveryAsset.asset_id.in_(list(observed))
+        )
         latest_complete = (
             select(
                 DiscoveryObservation.asset_id, DiscoveryObservation.source, func.max(DiscoveryObservation.observed_at).label("observed_at")
             )
-            .where(bindings.in_(list(by_binding)), DiscoveryObservation.evidence["complete"].as_boolean())
+            .where(bindings.in_(visible_bindings), DiscoveryObservation.evidence["complete"].as_boolean())
             .group_by(DiscoveryObservation.asset_id, DiscoveryObservation.source)
             .subquery()
         )
@@ -121,7 +140,7 @@ def tactical_overview(user: User, paging: AssetPagination) -> TacticalOverview:
             select(DiscoveryObservation)
             .outerjoin(latest_complete, bindings == tuple_(latest_complete.c.asset_id, latest_complete.c.source))
             .where(
-                bindings.in_(list(by_binding)),
+                bindings.in_(visible_bindings),
                 or_(latest_complete.c.observed_at.is_(None), DiscoveryObservation.observed_at >= latest_complete.c.observed_at),
             )
             .order_by(
@@ -132,9 +151,13 @@ def tactical_overview(user: User, paging: AssetPagination) -> TacticalOverview:
             )
             .execution_options(yield_per=10)
         )
-        for key, history in groupby(captures, key=lambda c: (c.asset_id, c.source)):
-            item = by_binding[key]
+        seen_by_asset = defaultdict(set)
+        for (asset_id, _), history in groupby(captures, key=lambda c: (c.asset_id, c.source)):
+            item = observed[asset_id]
+            seen = seen_by_asset[asset_id]
             for capture, services in service_history(history):
+                services = [s for s in services if s["key"] not in seen]
+                seen.update(s["key"] for s in services)
                 item.service_count += len(services)
                 for service in services[: 5 - len(item.services)]:
                     item.services.append(f"{service['name']} {service['version']}".rstrip())
@@ -185,6 +208,21 @@ def asset_services(asset_id: str, user: User):
             if component.inventory["purl"]:
                 by_purl[component.inventory["purl"], component.inventory["version"]].append(component)
     services, running, history = [], [], []
+    references, relationships = [], []
+    products = db.session.scalars(
+        select(DiscoveryDojoProduct)
+        .filter_by(asset_id=asset_id, organization_id=user.organization.id)
+        .order_by(DiscoveryDojoProduct.source, DiscoveryDojoProduct.instance, DiscoveryDojoProduct.product_id)
+    )
+    for product in products:
+        references.append(
+            {
+                "type": "defectdojo",
+                "source": product.source,
+                "key": str(product.product_id),
+                "url": f"{product.instance}/product/{product.product_id}",
+            }
+        )
     for binding in bindings:
         supplements = (
             supplement_hashes(snapshot, binding.source, binding.organization_id)
@@ -200,6 +238,9 @@ def asset_services(asset_id: str, user: User):
             db.session.get(DiscoveryAsset, (binding.organization_id, binding.source, binding.host)) if binding.host != binding.key else None
         )
         parent_id = parent.asset_id if parent and Asset.get_for_api(parent.asset_id, user.organization)[1] == 200 else None
+        references.append({"type": "inventory", "source": binding.source, "key": binding.key})
+        if binding.host != binding.key:
+            relationships.append({"type": "runs_on", "source": binding.source, "target_key": binding.host, "target_asset_id": parent_id})
         for capture, current_services in service_history(captures):
             evidence = capture.evidence
             digest = evidence.get("source_sha256")
@@ -234,7 +275,7 @@ def asset_services(asset_id: str, user: User):
                 }
             )
             for process in evidence["processes"]:
-                running.append({"name": process["name"], "executable": process.get("executable"), "observed_at": capture.observed_at})
+                running.append({**process, "observed_at": capture.observed_at})
             for service in current_services:
                 candidates, providers = {}, {}
                 for process in service["processes"]:
@@ -272,6 +313,8 @@ def asset_services(asset_id: str, user: User):
         "services": services,
         "processes": running,
         "captures": history,
+        "source_references": references,
+        "relationships": relationships,
         "snapshot": (
             {
                 "sha256": snapshot.sha256,

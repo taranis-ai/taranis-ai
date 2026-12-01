@@ -2,6 +2,7 @@
 
 import json
 import re
+from hashlib import sha256
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
@@ -82,6 +83,68 @@ class TestAssetSbomWorkflow(BaseE2ETest):
     def import_asset(self, page: Page, asset: dict, created_sbom_assets: dict):
         self.preview_asset(page, asset)
         return self.confirm_asset(page, asset, created_sbom_assets)
+
+    def test_import_listener_ownership_and_findings_together(self, logged_in_page: Page, worker_process, created_sbom_assets):
+        allow_requests_passthru()
+        page = logged_in_page
+        host = f"web-{uuid4().hex[:8]}"
+        document = json.loads((SHOWCASE_DIR / "portal-prod.cdx.json").read_bytes())
+        services = []
+        for pid, (reference, name) in enumerate((("php84-fpm", "php-fpm"), ("nginx", "nginx")), 20):
+            component = next(c for c in document["components"] if c["bom-ref"] == reference)
+            version = component["version"]
+            component.update(name=name, purl=f"pkg:deb/debian/{name}@{version}?arch=amd64&distro=debian-12")
+            package = {
+                "name": name,
+                "version": version,
+                "ecosystem": "deb",
+                "architecture": "amd64",
+                "distribution": {"id": "debian", "version_id": "12"},
+            }
+            process = {"id": f"boot:{pid}:100", "pid": pid, "started_ticks": 100, "name": name, "package_details": [package]}
+            listener = {"kind": "listener", "protocol": "tcp", "port": 8000 + pid, "processes": [process]}
+            services.append(
+                {
+                    "bom-ref": reference,
+                    "name": name,
+                    "properties": [{"name": "sbomprober:services:evidence", "value": json.dumps([listener])}],
+                }
+            )
+        raw = json.dumps(document).encode()
+        sidecar = {
+            "schema_version": 1,
+            "host_key": host,
+            "asset_name": host,
+            "inventory_hostname": "ssh-alias",
+            "inventory_source": host,
+            "asset_type": "host",
+            "observed_at": "2026-11-13T10:00:00Z",
+            "source_sha256": sha256(raw).hexdigest(),
+            "complete": True,
+            "services": services,
+        }
+        page.goto(url_for("assets.sbom_upload", _external=True))
+        page.locator("#sbom-file").set_input_files(
+            [
+                {"name": "services.json", "mimeType": "application/json", "buffer": json.dumps(sidecar).encode()},
+                {"name": "inventory.cdx.json", "mimeType": "application/json", "buffer": raw},
+            ]
+        )
+        page.get_by_role("button", name="Import", exact=True).click()
+        link = page.get_by_role("link", name="Services & running software")
+        group = page.get_by_label("Destination group")
+        expect(link.or_(group)).to_be_visible(timeout=60_000)
+        if group.is_visible():
+            group.select_option(label="Default")
+            page.get_by_role("button", name="Apply decision").click()
+        link.click()
+        created_sbom_assets[host] = urlparse(page.url).path.split("/")[-2]
+        php = page.locator("article").filter(has=page.get_by_role("heading", name="php-fpm", exact=True))
+        expect(php).to_contain_text("2 distinct CVEs linked to verified software")
+        expect(php).to_contain_text("boot:20:100")
+        expect(page.locator("article").filter(has=page.get_by_role("heading", name="nginx", exact=True))).to_contain_text(
+            "0 distinct CVEs linked to verified software"
+        )
 
     def test_import_sbom_review_triggers_and_match_intelligence(
         self,
