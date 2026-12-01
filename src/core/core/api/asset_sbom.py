@@ -294,9 +294,11 @@ def discovery_receipt(upload_id, *, read_completed=False):
         raise SbomImportError("Discovery import unavailable.", 404)
     refresh_upload(upload)
     assets = job.result.get("assets", [])
+    if (target := job.result.get("target_asset_id")) and Asset.get_for_api(target, current_user.organization)[1] != 200:
+        raise SbomImportError("Discovery import unavailable.", 404)
     if any(Asset.get_for_api(a["id"], current_user.organization)[1] != 200 for a in assets):
         raise SbomImportError("Discovery import unavailable.", 404)
-    if job.result.get("reason") in ("identity", "scope") and any(
+    if job.result.get("reason") in ("identity", "scope", "evidence_target") and any(
         not a.get("id") or Asset.get_for_api(a["id"], current_user.organization)[1] != 200 for a in job.result["options"]
     ):
         raise SbomImportError("Discovery import unavailable.", 404)
@@ -324,9 +326,13 @@ class DiscoveryProgress(MethodView):
             if job.result.get("state") != "review":
                 raise SbomImportError("This import has no decision pending.", 409)
             choice = request.get_json(silent=True)
-            field = {"destination": "group_id", "scope": "scope", "identity": "asset_id", "replacement": "expected_sha256"}.get(
-                job.result.get("reason", "")
-            )
+            field = {
+                "destination": "group_id",
+                "scope": "scope",
+                "identity": "asset_id",
+                "evidence_target": "asset_id",
+                "replacement": "expected_sha256",
+            }.get(job.result.get("reason", ""))
             if not field or not isinstance(choice, dict) or set(choice) != {field} or not isinstance(choice[field], str):
                 raise SbomImportError("Invalid import decision.", 400)
             changed = apply_discovery(upload, job, current_user, choice)

@@ -7,11 +7,13 @@
     <h1 class="text-2xl font-bold">Discovery import</h1>
     {% if data.error %}<p role="alert">{{ data.error }}</p>{% endif %}
     <p role="status">{{ data.state | capitalize }} {{ data.message | default("") }}</p>
-    {% if data.reason in ("destination","scope","replacement","identity") and (data.reason != "scope" or data.options) %}
+    {% if data.reason in ("destination","replacement","identity") or data.reason in ("scope","evidence_target") and data.options %}
       <form method="post" class="space-y-2">
         <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
         {% if data.reason == "destination" %}
           <label>Destination group <select name="group_id" required class="select select-bordered">{% for group in data.groups %}<option value="{{ group.id }}">{{ group.name }}</option>{% endfor %}</select></label>
+        {% elif data.reason == "evidence_target" %}
+          <label>Asset with this inventory <select name="asset_id" required class="select select-bordered">{% for option in data.options %}<option value="{{ option.id }}">{{ option.name }} · {{ option.id }}</option>{% endfor %}</select></label>
         {% elif data.reason == "identity" %}
           <label>{{ data.scope }} <select name="asset_id" required class="select select-bordered"><option value="new">Create a separate asset</option>{% for option in data.options %}<option value="{{ option.id }}">{{ option.name }} · {{ option.id }}</option>{% endfor %}</select></label>
         {% elif data.reason == "scope" %}
@@ -24,6 +26,8 @@
       </form>
     {% endif %}
     {% if data.reason == "mismatch" %}<p>{{ data.scope }} · Expected SHA-256 <code>{{ data.expected_sha256 }}</code> · Uploaded <code>{{ data.uploaded_sha256 }}</code></p>{% endif %}
+    {% if data.reason in ("evidence_target","awaiting_inventory") %}<p>Expected SHA-256 <code>{{ data.expected_sha256 }}</code></p>{% endif %}
+    {% if data.supplement_sha256 %}<p>Original inventory SHA-256 <code>{{ data.base_inventory_sha256 }}</code><br>Finding supplement SHA-256 <code>{{ data.supplement_sha256 }}</code></p>{% endif %}
     {% for asset in data.assets %}
       <p>
         <a class="link" href="{{ url_for('assets.asset', asset_id=asset.id) }}">{{ asset.name }}</a> ·

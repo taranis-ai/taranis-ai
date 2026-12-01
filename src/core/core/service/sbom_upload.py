@@ -144,7 +144,13 @@ def queue_upload(upload: AssetSbomUpload) -> AssetSbomUpload:
 def begin_preview(upload: AssetSbomUpload, summary: SbomSummary) -> None:
     if upload.status in TERMINAL_STATUSES or upload.import_id:
         return
-    if summary.component_count < 1 or summary.finding_count < 0 or summary.parser_version != SBOM_PARSER_VERSION:
+    if summary.base_inventory_sha256 and not db.session.get(DiscoveryImport, upload.id):
+        raise SbomImportError("Use the Import action to attach findings to their original inventory.", 400)
+    if (
+        summary.component_count < (0 if summary.base_inventory_sha256 else 1)
+        or summary.finding_count < 0
+        or summary.parser_version != SBOM_PARSER_VERSION
+    ):
         raise SbomImportError("Invalid prepared SBOM summary.", 400)
     assert upload.user_id is not None
     record = AssetSbomImport(upload.filename, upload.sha256, upload.user_id, upload.organization_id, summary.model_dump())

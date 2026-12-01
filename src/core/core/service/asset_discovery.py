@@ -20,6 +20,7 @@ from core.model.asset_sbom import (
 from core.model.organization import Organization
 from core.model.user import User
 from core.service.asset_sbom import SbomImportError, apply_snapshot, current_import
+from core.service.asset_sbom_evidence import attach_findings, supplement_hashes, verified_supplements
 from core.service.sbom_upload import queue_upload
 
 
@@ -97,7 +98,16 @@ def destination(job, user, choice):
     return options[group_id]
 
 
-def discover_scopes(job, user, group, scopes, digest, choice):
+def record_observation(binding, scope, digest):
+    if not db.session.get(DiscoveryObservation, (binding.asset_id, binding.source, digest)):
+        observation = DiscoveryObservation()
+        observation.asset_id, observation.source, observation.digest = binding.asset_id, binding.source, digest
+        observation.observed_at = scope.observed_at.isoformat(timespec="microseconds")
+        observation.evidence = scope.model_dump(mode="json")
+        db.session.add(observation)
+
+
+def discover_scopes(job, user, group, scopes, digest, choice, *, defer_observation=False):
     for scope in scopes:
         binding = db.session.get(DiscoveryAsset, (user.organization.id, job.source, scope.key))
         if binding:
@@ -111,6 +121,12 @@ def discover_scopes(job, user, group, scopes, digest, choice):
                     identity
                     | select(AssetSbomImport.id)
                     .where(AssetSbomImport.asset_id == Asset.id, AssetSbomImport.sha256 == scope.source_sha256)
+                    .exists()
+                    | verified_supplements(job.source, user.organization.id)
+                    .where(
+                        AssetSbomImport.asset_id == Asset.id,
+                        AssetSbomUpload.sha256 == scope.source_sha256,
+                    )
                     .exists()
                 )
             matches = db.session.scalars(
@@ -138,17 +154,153 @@ def discover_scopes(job, user, group, scopes, digest, choice):
             binding.organization_id, binding.source, binding.key = user.organization.id, job.source, scope.key
             binding.asset_id, binding.host = asset.id, scope.host
             db.session.add(binding)
-        if not db.session.get(DiscoveryObservation, (binding.asset_id, job.source, digest)):
-            observation = DiscoveryObservation()
-            observation.asset_id, observation.source, observation.digest = binding.asset_id, job.source, digest
-            observation.observed_at = scope.observed_at.isoformat(timespec="microseconds")
-            observation.evidence = scope.model_dump(mode="json")
-            db.session.add(observation)
+        if not defer_observation:
+            record_observation(binding, scope, digest)
     return True
 
 
 def contradicts_image(image, evidence):
     return bool(image and (evidence["key"] == evidence["host"] or evidence.get("image_id") and evidence["image_id"] != image))
+
+
+def waiting_observations(source, user, digest):
+    pending = db.session.scalars(
+        select(DiscoveryImport)
+        .join(AssetSbomUpload, AssetSbomUpload.id == DiscoveryImport.upload_id)
+        .where(
+            AssetSbomUpload.organization_id == user.organization.id,
+            AssetSbomUpload.user_id == user.id,
+            DiscoveryImport.source == source,
+            DiscoveryImport.result["reason"].as_string() == "awaiting_inventory",
+            DiscoveryImport.result["expected_sha256"].as_string() == digest,
+        )
+    )
+    for sidecar in pending:
+        if sidecar.prepared:
+            yield sidecar, sidecar.prepared["scopes"][0], sidecar.prepared["evidence_digest"]
+
+
+def attach_waiting_observations(binding, user, digest, snapshot):
+    for pending, evidence, file_digest in waiting_observations(binding.source, user, digest):
+        if (
+            pending.result.get("target_asset_id") != binding.asset_id
+            or evidence["key"] != binding.key
+            or contradicts_image(snapshot.summary.get("image_id"), evidence)
+        ):
+            continue
+        record_observation(binding, Scope.model_validate(evidence), file_digest)
+        pending.result = {
+            "state": "applied",
+            "assets": [{"id": binding.asset_id, "name": binding.key}],
+            "inventory_asset_id": binding.asset_id,
+        }
+
+
+def supplement_target(job, user, parent, scopes, choice):
+    scope = scopes[0] if len(scopes) == 1 else None
+    binding_query = select(DiscoveryAsset.asset_id).where(DiscoveryAsset.asset_id == Asset.id)
+    same_source = binding_query.where(DiscoveryAsset.organization_id == user.organization.id, DiscoveryAsset.source == job.source)
+    if scopes:
+        same_source = same_source.where(DiscoveryAsset.key.in_([s.key for s in scopes]))
+    eligible = same_source.exists()
+    # A sidecar can bind a manually imported inventory when it explicitly identifies the file.
+    if not scopes or scope and scope.source_sha256:
+        eligible |= ~binding_query.exists()
+    targets = (
+        Asset.accessible_query(user.organization)
+        .join(AssetSbomImport, AssetSbomImport.asset_id == Asset.id)
+        .where(AssetSbomImport.sha256 == parent, AssetSbomImport.organization_id == user.organization.id, eligible)
+    )
+    binding = db.session.get(DiscoveryAsset, (user.organization.id, job.source, scope.key)) if scope else None
+    if binding:
+        targets = targets.where(Asset.id == binding.asset_id)
+    candidates = db.session.scalars(targets.order_by(Asset.id)).all()
+    selected_id = choice.get("asset_id") if job.result.get("reason") == "evidence_target" else job.prepared.get("evidence_asset_id")
+    asset = next((a for a in candidates if a.id == selected_id), None)
+    if not selected_id and len(candidates) == 1:
+        asset = candidates[0]
+    if not asset:
+        job.result = {
+            "state": "review",
+            "reason": "evidence_target",
+            "expected_sha256": parent,
+            "message": "Choose the asset with this inventory."
+            if candidates
+            else "Import the original SBOM under its inventory source, then retry this supplement.",
+            "options": [{"id": a.id, "name": a.name} for a in candidates],
+        }
+        return
+    job.prepared = {**job.prepared, "evidence_asset_id": asset.id}
+    return asset
+
+
+def apply_supplement(upload, job, user, supplement, scopes, choice):
+    parent = supplement.summary["base_inventory_sha256"]
+    for scope in scopes:
+        if scope.source_sha256 and scope.source_sha256 not in (parent, supplement.sha256):
+            job.result = {
+                "state": "review",
+                "reason": "mismatch",
+                "scope": scope.key,
+                "expected_sha256": scope.source_sha256,
+                "uploaded_sha256": supplement.sha256,
+                "message": "The sidecar identifies neither the supplement nor its original inventory.",
+            }
+            return
+    asset = supplement_target(job, user, parent, scopes, choice)
+    if not asset:
+        return
+    db.session.execute(db.update(Asset).where(Asset.id == asset.id).values(name=Asset.name))
+    if Asset.get_for_api(asset.id, user.organization)[1] != 200:
+        raise SbomImportError("The destination asset is unavailable.", 403)
+    snapshot = current_import(asset.id)
+    if not snapshot or snapshot.sha256 != parent or snapshot.organization_id != user.organization.id:
+        raise SbomImportError("The original inventory has changed. Import findings for its current SHA-256.", 409)
+    scope = scopes[0] if len(scopes) == 1 else None
+    bindings = select(DiscoveryAsset).filter_by(organization_id=user.organization.id, source=job.source, asset_id=asset.id)
+    if scopes:
+        bindings = bindings.where(DiscoveryAsset.key.in_([s.key for s in scopes]))
+    binding = db.session.scalar(bindings)
+    target_scope = next((s for s in scopes if binding and s.key == binding.key), scope)
+    image = snapshot.summary.get("image_id")
+    if (supplement.summary.get("image_id") and supplement.summary["image_id"] != image) or (
+        target_scope and contradicts_image(image, target_scope.model_dump())
+    ):
+        job.result = {
+            "state": "review",
+            "reason": "incompatible",
+            "message": "The collector scope conflicts with the original inventory image.",
+        }
+        return
+    if not binding and scope:
+        binding = DiscoveryAsset()
+        binding.organization_id, binding.source, binding.key = user.organization.id, job.source, scope.key
+        binding.host, binding.asset_id = scope.host, asset.id
+        binding.link = {"sha256": parent, "basis": "exact snapshot", "image_id": snapshot.summary.get("image_id")}
+        db.session.add(binding)
+
+    # A ScanMate report can also contain other hosts and workloads. Use normal source bindings for them.
+    needs_group = any(not db.session.get(DiscoveryAsset, (user.organization.id, job.source, s.key)) for s in scopes)
+    group = destination(job, user, choice.get("group_id")) if needs_group else None
+    if needs_group and not group:
+        return
+    if not discover_scopes(job, user, group, scopes, job.prepared.get("evidence_digest"), choice):
+        return
+    if supplement.sha256 not in supplement_hashes(snapshot, job.source, user.organization.id):
+        attach_findings(snapshot, supplement)
+    upload.import_id = snapshot.id
+    db.session.flush()
+    db.session.delete(supplement)
+    job.result = {
+        "state": "applied",
+        "assets": [{"id": asset.id, "name": asset.name}],
+        "inventory_asset_id": asset.id,
+        "base_inventory_sha256": parent,
+        "supplement_sha256": supplement.sha256,
+        "message": "Findings attached to the current inventory.",
+    }
+    if binding:
+        attach_waiting_observations(binding, user, supplement.sha256, snapshot)
 
 
 def apply_discovery(upload: AssetSbomUpload, job: DiscoveryImport, user: User, choice: dict):
@@ -159,6 +311,15 @@ def apply_discovery(upload: AssetSbomUpload, job: DiscoveryImport, user: User, c
     data = job.prepared or {}
     scopes = [Scope.model_validate(s) for s in data["scopes"]]
     record = db.session.get(AssetSbomImport, upload.import_id) if upload.import_id else None
+    if record and record.summary.get("base_inventory_sha256"):
+        try:
+            with db.session.begin_nested():
+                apply_supplement(upload, job, user, record, scopes, choice)
+        except SbomImportError as exc:
+            if exc.status != 409:
+                raise
+            job.result = {"state": "review", "reason": "incompatible", "message": exc.public_message}
+        return None
     exact = scopes[0].source_sha256 if len(scopes) == 1 else None
     # A separately arriving sidecar may complete an earlier private inventory upload.
     related = data.get("pending_upload_id")
@@ -206,7 +367,37 @@ def apply_discovery(upload: AssetSbomUpload, job: DiscoveryImport, user: User, c
     group = destination(job, user, choice.get("group_id")) if needs_group else None
     if needs_group and not group:
         return None
-    if not discover_scopes(job, user, group, scopes, data.get("evidence_digest"), choice):
+    if exact and not record:
+        scope = scopes[0]
+        binding = db.session.get(DiscoveryAsset, (user.organization.id, job.source, scope.key))
+        selected = choice.get("asset_id")
+        target = binding.asset_id if binding else None
+        if not binding and job.result.get("reason") == "identity" and selected in [o["id"] for o in job.result["options"]]:
+            target = selected
+        if target and target != "new":
+            if Asset.get_for_api(target, user.organization)[1] != 200:
+                raise SbomImportError("The destination asset is unavailable.", 403)
+            db.session.execute(db.update(Asset).where(Asset.id == target).values(name=Asset.name))
+            current = current_import(target)
+            if current and exact != current.sha256 and exact not in supplement_hashes(current, job.source, user.organization.id):
+                job.result = {
+                    "state": "review",
+                    "reason": "awaiting_inventory",
+                    "scope": scope.key,
+                    "target_asset_id": target,
+                    "expected_sha256": exact,
+                    "message": "Ownership evidence is pending the inventory or finding supplement with this SHA-256.",
+                }
+                return None
+            if current and contradicts_image(current.summary.get("image_id"), scope.model_dump()):
+                job.result = {
+                    "state": "review",
+                    "reason": "incompatible",
+                    "message": "The sidecar conflicts with the current inventory image.",
+                }
+                return None
+    defer_observation = bool(record and exact)
+    if not discover_scopes(job, user, group, scopes, data.get("evidence_digest"), choice, defer_observation=defer_observation):
         return None
     db.session.flush()
     bindings = db.session.scalars(db.select(DiscoveryAsset).filter_by(organization_id=user.organization.id, source=job.source)).all()
@@ -216,7 +407,7 @@ def apply_discovery(upload: AssetSbomUpload, job: DiscoveryImport, user: User, c
     if not record:
         if len(observed) == 1 and exact:
             current = current_import(observed[0].asset_id)
-            if current and current.sha256 == exact and not contradicts_image(current.summary.get("image_id"), scopes[0].model_dump()):
+            if current and (current.sha256 == exact or exact in supplement_hashes(current, job.source, user.organization.id)):
                 result["inventory_asset_id"] = observed[0].asset_id
         job.result = result
         return None
@@ -225,6 +416,10 @@ def apply_discovery(upload: AssetSbomUpload, job: DiscoveryImport, user: User, c
     candidates = []
     basis = "exact snapshot"
     incompatible = set()
+    waiting_by_asset = {}
+    if not scopes:
+        for sidecar, evidence, _ in waiting_observations(job.source, user, record.sha256):
+            waiting_by_asset.setdefault(sidecar.result.get("target_asset_id"), []).append(evidence)
     for binding in allowed:
         if Asset.get_for_api(binding.asset_id, user.organization)[1] != 200:
             continue
@@ -233,14 +428,17 @@ def apply_discovery(upload: AssetSbomUpload, job: DiscoveryImport, user: User, c
             .filter_by(asset_id=binding.asset_id, source=job.source)
             .order_by(DiscoveryObservation.observed_at.desc())
         ).all()
-        relevant = [c for c in captures if not scopes or c.digest == data.get("evidence_digest")]
-        exact_captures = [c for c in relevant if c.evidence.get("source_sha256") == record.sha256]
-        if any(contradicts_image(image, c.evidence) for c in exact_captures):
+        relevant = [c.evidence for c in captures if not scopes or c.digest == data.get("evidence_digest")]
+        if defer_observation:
+            relevant = [scopes[0].model_dump(mode="json")]
+        relevant.extend(e for e in waiting_by_asset.get(binding.asset_id, []) if e["key"] == binding.key)
+        exact_captures = [e for e in relevant if e.get("source_sha256") == record.sha256]
+        if any(contradicts_image(image, evidence) for evidence in exact_captures):
             incompatible.add(binding.key)
             continue
         if exact_captures:
             candidates.append((binding, "exact snapshot"))
-        elif image and relevant and relevant[0].evidence.get("image_id") == image and not relevant[0].evidence.get("source_sha256"):
+        elif image and relevant and relevant[0].get("image_id") == image and not relevant[0].get("source_sha256"):
             candidates.append((binding, "image inventory"))
     allowed = [b for b in allowed if b.key not in incompatible]
     if len(candidates) != 1:
@@ -333,4 +531,7 @@ def apply_discovery(upload: AssetSbomUpload, job: DiscoveryImport, user: User, c
     job.result = result
     if pending:
         pending.result = result
+    if defer_observation:
+        record_observation(binding, scopes[0], data["evidence_digest"])
+    attach_waiting_observations(binding, user, record.sha256, previous if previous and previous.sha256 == record.sha256 else record)
     return asset if changed else None

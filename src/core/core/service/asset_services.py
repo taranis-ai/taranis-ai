@@ -15,6 +15,7 @@ from core.model.asset_sbom import AssetSbomFinding, AssetSbomFindingComponent, A
 from core.model.user import User
 from core.service.asset_discovery import contradicts_image
 from core.service.asset_sbom import SbomImportError, current_import
+from core.service.asset_sbom_evidence import supplement_hashes
 
 
 def component_link(component):
@@ -183,6 +184,11 @@ def asset_services(asset_id: str, user: User):
                 by_purl[component.inventory["purl"], component.inventory["version"]].append(component)
     services, running, history = [], [], []
     for binding in bindings:
+        supplements = (
+            supplement_hashes(snapshot, binding.source, binding.organization_id)
+            if snapshot and snapshot.summary.get("has_supplemental_findings")
+            else set()
+        )
         captures = db.session.scalars(
             db.select(DiscoveryObservation)
             .filter_by(asset_id=asset_id, source=binding.source)
@@ -194,13 +200,16 @@ def asset_services(asset_id: str, user: User):
         parent_id = parent.asset_id if parent and Asset.get_for_api(parent.asset_id, user.organization)[1] == 200 else None
         for capture, current_services in service_history(captures):
             evidence = capture.evidence
-            exact = (
-                snapshot
-                and evidence.get("source_sha256") == snapshot.sha256
-                and not contradicts_image(snapshot.summary.get("image_id"), evidence)
-            )
+            digest = evidence.get("source_sha256")
             image = snapshot and snapshot.summary.get("image_id") and snapshot.summary["image_id"] == evidence.get("image_id")
-            basis = "exact snapshot" if exact else "image inventory" if image else None
+            basis = None
+            if digest and snapshot and not contradicts_image(snapshot.summary.get("image_id"), evidence):
+                if digest == snapshot.sha256:
+                    basis = "exact snapshot"
+                elif digest in supplements:
+                    basis = "supplement to exact snapshot"
+            elif not digest and image:
+                basis = "image inventory"
             if (
                 not basis
                 and snapshot
@@ -217,6 +226,7 @@ def asset_services(asset_id: str, user: User):
                     "parent_asset_id": parent_id,
                     "observed_at": capture.observed_at,
                     "digest": capture.digest,
+                    "source_sha256": digest,
                     "basis": basis,
                     "complete": evidence["complete"],
                 }
@@ -237,10 +247,11 @@ def asset_services(asset_id: str, user: User):
                         verified = [image_provider(process, evidence["image_id"] if image else None, by_purl)]
                     providers.update({c.id: c for c in verified if c})
                 provider_refs = {o["reference"]: c.id for c in providers.values() for o in c.inventory["occurrences"] if o["reference"]}
+                assessed = snapshot and snapshot.summary.get("vulnerabilities_supplied")
                 findings = (
                     provider_findings(snapshot.id, provider_refs)
-                    if snapshot and snapshot.summary.get("vulnerabilities_supplied") and provider_refs
-                    else None
+                    if snapshot and (assessed or snapshot.summary.get("has_supplemental_findings")) and provider_refs
+                    else []
                 )
                 services.append(
                     {
@@ -250,8 +261,8 @@ def asset_services(asset_id: str, user: User):
                         "basis": basis,
                         "providers": {k: component_link(v) for k, v in providers.items()},
                         "candidates": {k: v for k, v in candidates.items() if k not in providers},
-                        "findings": findings or [],
-                        "provider_cve_count": len(findings) if findings is not None else None,
+                        "findings": findings,
+                        "provider_cve_count": len(findings) if findings or (assessed and provider_refs) else None,
                     }
                 )
     return {
@@ -265,6 +276,7 @@ def asset_services(asset_id: str, user: User):
                 "generated_at": snapshot.summary["generated_at"],
                 "components": snapshot.summary["component_count"],
                 "assessed": snapshot.summary["vulnerabilities_supplied"],
+                "has_supplemental_findings": snapshot.summary.get("has_supplemental_findings", False),
             }
             if snapshot
             else None

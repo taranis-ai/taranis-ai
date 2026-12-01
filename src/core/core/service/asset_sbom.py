@@ -50,6 +50,8 @@ def current_import(asset_id: str) -> AssetSbomImport | None:
 
 def compare_import(record: AssetSbomImport, asset: Asset) -> SbomComparison:
     previous = current_import(asset.id)
+    if previous and previous.sha256 == record.sha256 and previous.summary.get("has_supplemental_findings"):
+        record = previous
     before = {component_identity(c.inventory) for c in previous.components} if previous else set()
     after = {component_identity(c.inventory) for c in record.components}
     old_cves = {f.cve_id for f in previous.findings if f.cve_id} if previous else set()
@@ -66,7 +68,9 @@ def compare_import(record: AssetSbomImport, asset: Asset) -> SbomComparison:
         findings_removed=len(old_findings - new_findings),
         cves_added=len(new_cves - old_cves),
         cves_removed=len(old_cves - new_cves),
-        clears_findings=bool(previous and previous.findings and not record.summary.get("vulnerabilities_supplied")),
+        clears_findings=bool(
+            previous and previous.id != record.id and previous.findings and not record.summary.get("vulnerabilities_supplied")
+        ),
     )
 
 
@@ -159,6 +163,8 @@ def apply_snapshot(
         db.session.execute(db.update(Asset).where(Asset.id == asset_id).values(name=Asset.name))
         asset = db.session.get(Asset, asset_id)
     record = owned_import(import_id, user, lock=True, discovery=discovery)
+    if record.summary.get("base_inventory_sha256"):
+        raise SbomImportError("A finding supplement cannot replace or create an asset inventory.", 409)
     if record.asset_id:
         if asset_id and record.asset_id != asset_id:
             raise SbomImportError("This import belongs to another asset. Upload a new export.", 409)
@@ -168,6 +174,8 @@ def apply_snapshot(
     previous = current_import(asset_id) if asset_id else None
     if asset_id and (previous.sha256 if previous else None) != expected_sha256:
         raise SbomImportError("The asset inventory changed. Review the update again before applying it.", 409)
+    if asset and previous and previous.sha256 == record.sha256 and previous.summary.get("has_supplemental_findings"):
+        return asset, False
     if asset is None:
         if not create or not create.name.strip():
             raise SbomImportError("Provide an asset name.", 400)

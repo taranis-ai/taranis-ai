@@ -13,7 +13,7 @@
     {% if data.snapshot %}
       <p><a class="link" href="{{ url_for('assets.asset_sbom', asset_id=asset_id) }}">Software inventory</a> · {{ data.snapshot.components }} components · {{ data.snapshot.generated_at }} · SHA-256 <code>{{ data.snapshot.sha256 }}</code></p>
       <p>
-        Finding assessment {{ 'supplied' if data.snapshot.assessed else 'not supplied' }}
+        {{ 'Finding assessment supplied' if data.snapshot.assessed else 'Supplemental findings supplied' if data.snapshot.has_supplemental_findings else 'Finding assessment not supplied' }}
         · <a class="link" href="{{ url_for('assets.asset_cti', asset_id=asset_id) }}">All asset findings &amp; indicators</a>
       </p>
     {% endif %}
@@ -29,12 +29,14 @@
         <h3 class="mt-3 font-semibold">Provider findings</h3>
         {% if s.provider_cve_count is number %}
           <p>{{ s.provider_cve_count }} distinct {{ 'CVE' if s.provider_cve_count == 1 else 'CVEs' }} linked to verified software</p>
-        {% elif not data.snapshot or not data.snapshot.assessed %}
+        {% elif not data.snapshot or not (data.snapshot.assessed or data.snapshot.has_supplemental_findings) %}
           <p>Assessment unavailable. No vulnerability assessment was supplied for this inventory.</p>
         {% elif not s.basis %}
           <p>Attribution unavailable. This observation has no matching inventory.</p>
         {% elif not s.providers %}
           <p>Attribution unavailable until the service’s software provider is verified.</p>
+        {% elif data.snapshot.has_supplemental_findings and not data.snapshot.assessed %}
+          <p>The supplements contain no finding linked to this provider. Its assessment is unknown.</p>
         {% else %}
           <p>Attribution unavailable. The verified software has no component reference in this SBOM.</p>
         {% endif %}
@@ -70,6 +72,6 @@
       </article>
 {% else %}<p>No service observations have been imported.</p>{% endfor %}
 {% if data.processes %}<details><summary>Observed processes</summary><ul>{% for p in data.processes %}<li>{{ p.name }} · {{ p.executable or '' }} · {{ p.observed_at }}</li>{% endfor %}</ul></details>{% endif %}
-{% if data.captures %}<details><summary>Collection history</summary><ul>{% for capture in data.captures %}<li>{{ capture.scope }} · Host {% if capture.parent_asset_id %}<a class="link" href="{{ url_for('assets.asset_services', asset_id=capture.parent_asset_id) }}">{{ capture.host }}</a>{% else %}{{ capture.host }}{% endif %} · {{ capture.observed_at }} · {{ 'Complete' if capture.complete else 'Partial' }} · {{ capture.basis or 'No linked inventory' }} · SHA-256 {{ capture.digest }}</li>{% endfor %}</ul></details>{% endif %}
+{% if data.captures %}<details><summary>Collection history</summary><ul>{% for capture in data.captures %}<li>{{ capture.scope }} · Host {% if capture.parent_asset_id %}<a class="link" href="{{ url_for('assets.asset_services', asset_id=capture.parent_asset_id) }}">{{ capture.host }}</a>{% else %}{{ capture.host }}{% endif %} · {{ capture.observed_at }} · {{ 'Complete' if capture.complete else 'Partial' }} · {{ capture.basis or 'No linked inventory' }} · Observation file SHA-256 <code>{{ capture.digest }}</code>{% if capture.source_sha256 %} · Referenced file SHA-256 <code>{{ capture.source_sha256 }}</code>{% endif %}</li>{% endfor %}</ul></details>{% endif %}
   </section>
 {% endblock content %}

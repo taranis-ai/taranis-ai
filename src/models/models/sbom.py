@@ -1,5 +1,6 @@
 """Asset SBOM preview and inventory contracts shared by Core and the frontend."""
 
+import json
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -7,7 +8,7 @@ from pydantic import BaseModel, Field
 from models.asset_intelligence import TriggerInput
 
 
-SBOM_PARSER_VERSION = 3
+SBOM_PARSER_VERSION = 4
 SBOM_BATCH_SIZE = 100
 SBOM_PAGE_SIZE = 50
 
@@ -62,6 +63,8 @@ class SbomSummary(BaseModel):
     tools: dict | list = Field(default_factory=dict)
     external_references: list[dict[str, Any]] = Field(default_factory=list)
     vulnerabilities_supplied: bool = False
+    base_inventory_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    has_supplemental_findings: bool = False
     finding_count: int = 0
     cve_count: int = 0
     affected_component_count: int = 0
@@ -139,6 +142,10 @@ class SbomReplaceAsset(BaseModel):
 
 class SbomCveMatching(BaseModel):
     enabled: bool
+
+
+def finding_identity(identifier: str, cve_id: str, source: dict) -> tuple:
+    return (cve_id,) if cve_id else (identifier.strip(), json.dumps(source, sort_keys=True))
 
 
 def component_identity(inventory: dict) -> tuple:

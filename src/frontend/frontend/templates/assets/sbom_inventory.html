@@ -47,9 +47,10 @@
       {{ inventory.summary.component_count - inventory.summary.components_with_cpes }} have none.
       {{ inventory.summary.invalid_cpe_count }} invalid CPE values excluded.
     </p>
-    {% if inventory.summary.vulnerabilities_supplied %}
+    {% if inventory.summary.vulnerabilities_supplied or inventory.summary.has_supplemental_findings %}
       <p data-test-id="sbom-findings-summary">{{ inventory.summary.cve_count }} distinct CVEs · {{ inventory.summary.finding_count }} imported findings · {{ inventory.summary.affected_component_count }} affected components reported by the source.</p>
-      <p class="text-sm">Imported findings describe the export’s assessment; they do not confirm exposure.</p>
+      <p class="text-sm">Each finding records the source’s assessment of the installed software.</p>
+      {% if inventory.summary.has_supplemental_findings %}<p class="text-sm">Includes findings imported separately for this inventory’s SHA-256.</p>{% endif %}
     {% else %}
       <p data-test-id="sbom-findings-summary">No vulnerability data supplied.</p>
     {% endif %}

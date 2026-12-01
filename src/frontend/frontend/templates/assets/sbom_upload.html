@@ -10,7 +10,7 @@
     <h1 class="text-2xl font-bold my-4">{{ 'Software inventory' if read_only else ('Update SBOM' if target_asset_id else 'Import SBOM') }}</h1>
     {% if error %}<div role="alert" class="alert alert-error mb-4">{{ error }}</div>{% endif %}
     {% if not read_only | default(false) %}
-      <p class="mb-4">Upload CycloneDX JSON 1.5, 1.6, or 1.7 containing at least one valid software CPE. Maximum request size: {{ config['MAX_CONTENT_LENGTH'] // (1024 * 1024) }} MiB, including the file and form data.</p>
+      <p class="mb-4">Software inventories use CycloneDX JSON 1.5, 1.6, or 1.7 with at least one valid software CPE. The request limit is {{ config['MAX_CONTENT_LENGTH'] // (1024 * 1024) }} MiB including files and form data.</p>
       <p class="mb-4">{{ 'Replace the selected asset’s current inventory and imported findings.' if target_asset_id else 'Select a service sidecar or ScanMate report alongside the SBOM to discover assets automatically. You can also import either file separately.' }} Software packages are grouped with their installation locations; individual files are excluded.</p>
       <form method="post"
             action="{{ url_for('assets.sbom_upload', asset_id=target_asset_id or none, assess_url=get_assess_return_url()) }}"
@@ -28,6 +28,7 @@
                class="file-input file-input-bordered w-full"
                data-test-id="sbom-file">
         {% if not target_asset_id %}
+          <p>Use the same inventory source for follow-up imports. A CycloneDX finding supplement identifies the original SBOM through <code>source:inventory:sha256</code>. Ownership evidence can arrive separately.</p>
           <details>
             <summary>Inventory source</summary>
             <label for="discovery-source">Source name</label>

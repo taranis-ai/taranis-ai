@@ -1406,6 +1406,52 @@ def test_discovery_links_exact_scopes_and_only_verified_findings(client, auth_he
     )
     assert result.json["state"] == "applied"
     assert client.get(f"/api/assets/{asset_id}/services", headers=auth_header).json["services"][0]["provider_cve_count"] is None
+
+    parent = sha256(unassessed).hexdigest()
+    supplement = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "version": 1,
+        "metadata": {"properties": [{"name": "source:inventory:sha256", "value": parent}]},
+        "vulnerabilities": [document["vulnerabilities"][0]],
+    }
+    findings_file = json.dumps(supplement).encode()
+    findings_hash = sha256(findings_file).hexdigest()
+    ownership_file = json.dumps(
+        {**sidecar, "complete": False, "source_sha256": findings_hash, "observed_at": "2026-11-16T10:00:00Z"}
+    ).encode()
+    before = client.get(f"/api/assets/{asset_id}/sbom", headers=auth_header).json
+    before_services = client.get(f"/api/assets/{asset_id}/services", headers=auth_header).json
+    pending = discovery_files(client, auth_header, ownership_file)
+    assert pending["reason"] == "awaiting_inventory" and pending["expected_sha256"] == findings_hash
+    wrong_parent = {**supplement, "metadata": {"properties": [{"name": "source:inventory:sha256", "value": "0" * 64}]}}
+    assert discovery_files(client, auth_header, json.dumps(wrong_parent).encode())["options"] == []
+    assert discovery_files(client, auth_header, findings_file, companion)["reason"] == "mismatch"
+    conflicting = {**supplement, "components": [{**document["components"][0], "purl": "pkg:generic/other@1"}]}
+    new_observation = json.dumps({**sidecar, "source_sha256": parent, "observed_at": "2026-11-17T10:00:00Z"}).encode()
+    assert discovery_files(client, auth_header, json.dumps(conflicting).encode(), new_observation)["reason"] == "incompatible"
+    assert client.get(f"/api/assets/{asset_id}/services", headers=auth_header).json == before_services
+    attached = discovery_files(client, auth_header, findings_file)
+    assert (attached["inventory_asset_id"], attached["base_inventory_sha256"], attached["supplement_sha256"]) == (
+        asset_id,
+        parent,
+        findings_hash,
+    )
+    assert client.get(f"/api/assets/discovery-imports/{pending['id']}", headers=auth_header).json["state"] == "applied"
+    assert discovery_files(client, auth_header, ownership_file, findings_file)["inventory_asset_id"] == asset_id
+    later = {**supplement, "vulnerabilities": document["vulnerabilities"][:3]}
+    discovery_files(client, auth_header, json.dumps(later).encode())
+    discovery_files(client, auth_header, unassessed)
+    after = client.get(f"/api/assets/{asset_id}/sbom", headers=auth_header).json
+    assert (after["id"], after["sha256"], after["components"]) == (before["id"], parent, before["components"])
+    assert after["summary"]["finding_count"] == 1 and after["summary"]["affected_component_count"] == 2
+    assert after["summary"]["has_supplemental_findings"] and not after["summary"]["vulnerabilities_supplied"]
+    services = client.get(f"/api/assets/{asset_id}/services", headers=auth_header).json
+    assert len(services["captures"]) == len(before_services["captures"]) + 1
+    [updated] = services["services"]
+    assert updated["basis"] == "supplement to exact snapshot" and updated["provider_cve_count"] == 1
+    assert updated["findings"][0]["records"] == document["vulnerabilities"][:2]
+
     foreign_org = Organization(name="Other discovery tenant")
     foreign_group = AssetGroup(name="Private", description="", organization=foreign_org)
     db.session.add(foreign_group)

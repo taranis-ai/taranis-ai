@@ -11,7 +11,7 @@ from packageurl import PackageURL
 from pydantic import BaseModel, Field, ValidationError
 
 from models.cti import normalize_ioc_value
-from models.sbom import ParsedSbom, SbomComponent, SbomFinding, SbomOccurrence, SbomSummary, component_identity
+from models.sbom import ParsedSbom, SbomComponent, SbomFinding, SbomOccurrence, SbomSummary, component_identity, finding_identity
 
 
 MAX_COMPONENTS = 100_000
@@ -166,7 +166,7 @@ def parse_findings(records: list[dict], components: list[SbomComponent], declare
             raise SbomValidationError("The SBOM exceeds the limit of 1,000,000 vulnerability component references.")
         normalized = normalize_ioc_value(identifier, "cve")
         cve_id = normalized if re.fullmatch(r"CVE-\d{4}-\d{4,}", normalized) else ""
-        key = (cve_id,) if cve_id else (identifier.strip(), json.dumps(source, sort_keys=True))
+        key = finding_identity(identifier, cve_id, source)
         finding = findings.setdefault(
             key, SbomFinding(identifier=cve_id or identifier.strip(), cve_id=cve_id, records=[], component_references=[])
         )
@@ -184,6 +184,18 @@ def parse_sbom(raw: bytes) -> ParsedSbom:
         document = CycloneDxDocument.model_validate(json.loads(raw))
     except (ValueError, UnicodeDecodeError, RecursionError):
         raise SbomValidationError("Upload valid CycloneDX JSON version 1.5, 1.6, or 1.7 with a positive document version.") from None
+
+    properties = document.metadata.get("properties", [])
+    if not isinstance(properties, list):
+        raise SbomValidationError("CycloneDX metadata properties must be a list.")
+    base_hashes = [p.get("value") for p in properties if isinstance(p, dict) and p.get("name") == "source:inventory:sha256"]
+    base_digest = None
+    if base_hashes:
+        if len(base_hashes) != 1 or not isinstance(base_hashes[0], str) or not re.fullmatch(r"[a-fA-F0-9]{64}", base_hashes[0]):
+            raise SbomValidationError("Supply the SHA-256 of exactly one original inventory for supplemental findings.")
+        if not document.vulnerabilities:
+            raise SbomValidationError("A finding supplement must contain at least one vulnerability record.")
+        base_digest = base_hashes[0].lower()
 
     groups: dict[tuple, SbomComponent] = {}
     references: set[str] = set()
@@ -226,7 +238,7 @@ def parse_sbom(raw: bytes) -> ParsedSbom:
             groups[identity] = item
     components = sorted(groups.values(), key=lambda c: (c.name.casefold(), c.version, c.purl, c.type))
     with_cpes = sum(bool(c.cpes) for c in components)
-    if not with_cpes:
+    if not with_cpes and not base_digest:
         raise SbomValidationError(
             "No valid CPEs were found on software components. Export an SBOM containing CPE 2.3 or CPE URI identifiers."
         )
@@ -267,6 +279,7 @@ def parse_sbom(raw: bytes) -> ParsedSbom:
         tools=tools,
         external_references=external_references,
         vulnerabilities_supplied="vulnerabilities" in document.model_fields_set,
+        base_inventory_sha256=base_digest,
         finding_count=len(findings),
         cve_count=sum(bool(f.cve_id) for f in findings),
         affected_component_count=sum(any(o.reference in affected_refs for o in c.occurrences) for c in components),

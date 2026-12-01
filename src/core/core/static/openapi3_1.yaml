@@ -7231,7 +7231,11 @@ paths:
       security: [{UserAuth: []}]
       tags: [assets]
       operationId: discovery_upload.post
-      description: Queue a private CycloneDX and service discovery import. File order is immaterial.
+      description: >-
+        Import inventory, supplemental findings or service discovery together or separately.
+        A CycloneDX finding supplement uses the source:inventory:sha256 metadata property
+        to identify its original inventory. A service sidecar can reference the SHA-256
+        of that inventory or a verified supplement from the same source.
       requestBody:
         required: true
         content:
@@ -7321,6 +7325,7 @@ paths:
         Read scoped endpoints, processes and current provider findings. Each service's
         provider_cve_count counts distinct reported CVEs on verified software. It is
         null when the assessment, provider or provider component reference is unavailable.
+        Supplemental findings alone supply positive counts for the providers they identify.
         A finding contains the CVE, its matching source records (including supplied
         source URLs and analysis), and component_references mapping their exact provider
         references to inventory component IDs.
@@ -12130,7 +12135,7 @@ components:
           title: Invalid Cpe Count
           type: integer
         parser_version:
-          default: 3
+          default: 4
           title: Parser Version
           type: integer
         description:
@@ -12154,6 +12159,17 @@ components:
           default: false
           title: Vulnerabilities Supplied
           type: boolean
+        base_inventory_sha256:
+          anyOf:
+          - type: string
+            pattern: '^[a-f0-9]{64}$'
+          - type: 'null'
+          default: null
+          title: Base Inventory SHA256
+        has_supplemental_findings:
+          type: boolean
+          default: false
+          title: Has Supplemental Findings
         finding_count:
           default: 0
           title: Finding Count
