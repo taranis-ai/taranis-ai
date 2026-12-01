@@ -430,7 +430,12 @@ def test_simple_web_collector_xpath(simple_web_collector_mock, simple_web_collec
 
 @pytest.mark.parametrize("xpath", ["//article[1]", "//article"], ids=["single-match", "multiple-matches"])
 def test_browser_xpath_collects_first_match(simple_web_collector, xpath):
-    html = '<article style="display: none">First article</article><article>Second article</article>'
+    html = """
+        <article style="display: none">Loading...</article><article>Second article</article>
+        <script>
+          setTimeout(() => { document.querySelector('article').textContent = 'First article'; }, 250);
+        </script>
+    """
     source = {
         "id": "test_source",
         "parameters": {
