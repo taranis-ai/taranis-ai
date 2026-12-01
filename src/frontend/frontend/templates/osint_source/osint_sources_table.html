@@ -31,9 +31,9 @@
   {% if collector_status.stopped %}
     <div class="alert alert-warning mb-4" role="status">
       <span><strong>Collector stop is active.</strong> Collection stays stopped across restarts until an administrator selects Resume collectors.</span>
-      {% if collector_status.remaining_jobs is none %}
-        <span>Queue status unavailable. Active jobs may still fetch articles. Retry interruption.</span>
-      {% elif collector_status.remaining_jobs %}
+      {% if collector_status.job_count is none %}
+        <span>Queue stop unconfirmed. Scheduled or active jobs may still fetch articles. Retry interruption.</span>
+      {% elif collector_status.job_count %}
         <span>Active jobs may still fetch articles. Refresh to check interruption progress.</span>
       {% else %}
         <span>The queue reports no waiting or active collector jobs.</span>
@@ -57,7 +57,7 @@
           Collect All
         </button>
         {% if current_user and "ADMIN_OPERATIONS" in current_user.permissions %}
-          {% if not collector_status.stopped or collector_status.remaining_jobs != 0 %}
+          {% if not collector_status.stopped or collector_status.job_count != 0 %}
             {{ collector_button('stop', 'Retry interruption' if collector_status.stopped else 'Stop collectors', 'Collection stays stopped across restarts until an administrator selects Resume collectors. Taranis will try to cancel waiting jobs and interrupt active runs.') }}
           {% endif %}
           {% if collector_status.stopped %}{{ collector_button('resume', 'Resume collectors', 'Resume collection and allow external fetches again?') }}{% endif %}

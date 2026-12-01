@@ -37,11 +37,13 @@ import time
 from collections.abc import Callable, Iterable, Sequence
 from copy import copy
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 from croniter import croniter
 from flask import Flask
 from models.admin import CronSpec
+from models.queue_suspension import QueueState, suspension_key, watch_queue_state, write_queue_state
 from models.scheduler import JobFilter, ScheduledJob, StoredTaskResult
 from models.task import COLLECTION_STOPPED_MESSAGE, FAILURE_MESSAGES
 from opentelemetry.propagate import inject
@@ -55,7 +57,7 @@ from rq import Queue
 from rq.command import send_stop_execution_command
 from rq.exceptions import InvalidJobOperation, NoSuchJobError
 from rq.job import Dependency, Job, JobStatus
-from rq.registry import DeferredJobRegistry, ReadyJobRegistry, ScheduledJobRegistry, StartedJobRegistry
+from rq.registry import ScheduledJobRegistry, StartedJobRegistry
 from sqlalchemy import select
 
 from core.config import Config
@@ -170,7 +172,12 @@ class QueueManager:
         if not Config.QUEUE_ENABLED or self._redis is None:
             return False
         try:
-            self._redis.ping()
+            from core.managers.db_manager import db
+
+            # Serialize gate restoration with Stop and Resume.
+            if not self.set_queue_state("collectors", Settings.get_collector_state(for_update=True)):
+                return False
+            db.session.commit()
             self.error = ""
             if not self.reschedule_all():
                 return False
@@ -305,6 +312,7 @@ class QueueManager:
         *,
         exact_ids: set[str] | None = None,
         prefixes: list[str] | None = None,
+        commit: bool = True,
     ) -> tuple[int, int]:
         exact_ids = exact_ids or set()
         prefixes = prefixes or []
@@ -316,6 +324,10 @@ class QueueManager:
             exact_ids=exact_ids,
             prefixes=prefixes,
         )
+        if removed_tasks and commit:
+            from core.managers.db_manager import db
+
+            db.session.commit()
         if removed_jobs or removed_tasks:
             notify_task_change(list(job_owners | task_owners))
         return removed_jobs, removed_tasks
@@ -401,7 +413,7 @@ class QueueManager:
         owners = {task.user_id for task in tasks if task.user_id}
         for task in tasks:
             db.session.delete(task)
-        db.session.commit()
+        db.session.flush()
         return len(tasks), owners
 
     def clear_queues(self):
@@ -541,16 +553,21 @@ class QueueManager:
             logger.error(f"Failed to ping workers: {e}")
             return {"error": "Could not reach Redis"}, 503 if not Config.QUEUE_ENABLED else 500
 
-    def enqueue_task(
+    def enqueue_task(self, queue_name: str, task_name: str, *args, **kwargs):
+        return self._enqueue(None, queue_name, task_name, *args, **kwargs)
+
+    def _enqueue(
         self,
+        scheduled_time: datetime | None,
         queue_name: str,
         task_name: str,
+        /,
         *args,
         job_id: str | None = None,
         meta: dict[str, Any] | None = None,
         **kwargs,
     ):
-        """Enqueue a task immediately"""
+        """Enqueue an immediate or delayed task."""
         if self.error:
             return False
 
@@ -569,10 +586,27 @@ class QueueManager:
             inject(kwargs["meta"])
 
             user_triggered = self._prepare_user_priority(meta, kwargs)
-            job = queue.enqueue(task_func, *args, job_id=job_id, at_front=user_triggered, **kwargs)
+            enqueue = queue.enqueue if scheduled_time is None else partial(queue.enqueue_at, scheduled_time)
+            if queue_name == "collectors":
+                with queue.connection.pipeline() as pipe:
+                    state = watch_queue_state(pipe, queue_name)
+                    pipe.multi()
+                    if state is None:
+                        # Only Core may restore the queue from its durable setting.
+                        state = Settings.get_collector_state(for_update=True)
+                        write_queue_state(pipe, queue_name, state)
+                    if state.stopped or kwargs["meta"].setdefault("collector_resumed_at", state.resumed_at) != state.resumed_at:
+                        pipe.execute()
+                        return False
+                    job = enqueue(task_func, *args, job_id=job_id, at_front=user_triggered, pipeline=pipe, **kwargs)
+                    pipe.execute()
+            else:
+                job = enqueue(task_func, *args, job_id=job_id, at_front=user_triggered, **kwargs)
             user_id = (meta or {}).get("user_id")
             notify_task_change([user_id] if user_id else None)
             return job
+        except WatchError:
+            return False
         except Exception as e:
             logger.error(f"Failed to enqueue task {task_name}: {e}")
             return False
@@ -601,37 +635,7 @@ class QueueManager:
         meta: dict[str, Any] | None = None,
         **kwargs,
     ):
-        """Enqueue a task to run at a specific time.
-
-        RQ promotes scheduled jobs at their due time without waiting for unfinished dependencies.
-        """
-        if self.error:
-            return False
-
-        try:
-            queue = self.get_queue(queue_name)
-            if not queue:
-                logger.error(f"Queue {queue_name} not found")
-                return False
-
-            task_func = TASK_MAP.get(task_name)
-            if not task_func:
-                logger.error(f"Unknown task: {task_name}")
-                return False
-
-            kwargs["meta"] = dict(meta or {})
-            inject(kwargs["meta"])
-
-            user_triggered = self._prepare_user_priority(meta, kwargs)
-            logger.info(f"enqueue_at: queue={queue_name}, func={task_func}, scheduled_time={scheduled_time}, job_id={job_id}")
-            job = queue.enqueue_at(scheduled_time, task_func, *args, job_id=job_id, at_front=user_triggered, **kwargs)
-            logger.info(f"enqueue_at: created job {job.id} scheduled for {scheduled_time}")
-            user_id = (meta or {}).get("user_id")
-            notify_task_change([user_id] if user_id else None)
-            return job
-        except Exception as e:
-            logger.exception(f"Failed to schedule task {task_name}: {e}")
-            return False
+        return self._enqueue(scheduled_time, queue_name, task_name, *args, job_id=job_id, meta=meta, **kwargs)
 
     def cancel_job(self, job_id: str) -> bool:
         """Cancel a scheduled or queued job (including cron jobs)
@@ -725,6 +729,16 @@ class QueueManager:
             return {"error": self.error}, 500
         return None
 
+    def set_queue_state(self, queue_name: str, state: QueueState | None) -> bool:
+        if self._redis is None:
+            return False
+        try:
+            write_queue_state(self._redis, queue_name, state)
+            return True
+        except RedisError:
+            logger.exception("Could not update suspension for queue %s", queue_name)
+            return False
+
     @batch_task_changes()
     def _cancel_waiting_collector_jobs(self, queue: Queue) -> None:
         for job_id in self._pending_job_ids(queue):
@@ -732,17 +746,18 @@ class QueueManager:
             with queue.connection.pipeline() as pipe, contextlib.suppress(WatchError, NoSuchJobError, InvalidJobOperation):
                 pipe.watch(Job.key_for(job_id))
                 job = queue.fetch_job(job_id)
-                if job is None or job.get_status(refresh=False) not in {
+                pipe.multi()
+                if job and job.get_status(refresh=False) in {
                     JobStatus.QUEUED,
                     JobStatus.SCHEDULED,
                     JobStatus.DEFERRED,
                     JobStatus.READY_TO_ENQUEUE,
                 }:
-                    continue
-                pipe.multi()
-                job.cancel(pipeline=pipe)
+                    job.cancel(pipeline=pipe)
+                # Repeated manual requests can put the same ID in the list more than once.
+                pipe.lrem(queue.key, 0, job_id)
                 pipe.execute()
-                user_id = job.meta.get("user_id")
+                user_id = job.meta.get("user_id") if job else None
                 notify_task_change([user_id] if user_id else None)
 
     def interrupt_collector_jobs(self) -> int | None:
@@ -758,31 +773,40 @@ class QueueManager:
         except Exception:
             logger.exception("Could not interrupt collector jobs")
             return None
-        return self.remaining_collector_jobs()
+        return self.queue_job_count(queue.name, require_suspended=True)
 
-    def remaining_collector_jobs(self) -> int | None:
-        queue = self.get_queue("collectors")
+    def queue_job_count(self, queue_name: str, *, require_suspended: bool = False) -> int | None:
+        queue = self.get_queue(queue_name)
         if queue is None:
             return None
         try:
-            # An atomic snapshot follows jobs as RQ moves them between queues and registries.
             with queue.connection.pipeline() as pipe:
+                if require_suspended:
+                    pipe.get(suspension_key(queue_name))
                 pipe.llen(queue.key)
                 pipe.llen(queue.intermediate_queue_key)
-                for registry in (
-                    queue.deferred_job_registry,
-                    queue.scheduled_job_registry,
-                    queue.ready_job_registry,
-                    queue.started_job_registry,
-                ):
+                for registry in (*self._pending_registries(queue), queue.started_job_registry):
                     pipe.zcard(registry.key)
-                return sum(pipe.execute())
-        except Exception:
-            logger.exception("Could not verify collector jobs")
+                counts = pipe.execute()
+            if require_suspended:
+                state = counts.pop(0)
+                if state is None or not QueueState.model_validate_json(state).stopped:
+                    return None
+            return sum(counts)
+        except (RedisError, ValueError):
+            logger.exception("Could not verify jobs in queue %s", queue_name)
             return None
 
-    def collect_osint_source(self, source_id: str, user_id: str | None = None):
-        """Trigger OSINT source collection"""
+    def _collector_enqueue_error(self):
+        if error := self.queue_action_error():
+            return error
+        if Settings.get_collector_state().stopped:
+            return {"error": COLLECTION_STOPPED_MESSAGE}, 409
+        return {"error": "Collector queue unavailable. Retry collection."}, 503
+
+    @batch_task_changes()
+    def collect_osint_sources(self, source_id: str | None = None, user_id: str | None = None):
+        """Collect one source, or all enabled sources when no ID is supplied."""
         from core.model.osint_source import OSINTSource
         from core.service.worker_parameters import effective_parameters
 
@@ -791,35 +815,45 @@ class QueueManager:
             return {"error": COLLECTION_STOPPED_MESSAGE}, 409
         if error := self.queue_action_error():
             return error
-        if not (source := OSINTSource.get(source_id)):
+        if source_id is None:
+            sources = OSINTSource.get_all_for_collector()
+        elif source := OSINTSource.get(source_id):
+            sources = [source]
+        else:
             return {"error": "OSINT source not found"}, 404
-        try:
-            effective_parameters(source.type, source.parameters)
-        except ValueError:
-            logger.exception("Invalid OSINT source configuration for %s", source_id)
-            return {"error": "Invalid OSINT source configuration"}, 400
-
-        if self.enqueue_task(
-            "collectors",
-            "collector_task",
-            source_id,
-            True,
-            job_id=source.task_id,
-            meta={"collector_resumed_at": state.resumed_at}
-            | self._build_task_meta(
+        for source in sources:
+            try:
+                effective_parameters(source.type, source.parameters)
+            except ValueError:
+                logger.exception("Invalid OSINT source configuration for %s", source.id)
+                return {"error": "Invalid OSINT source configuration"}, 400
+        for queued, source in enumerate(sources):
+            if not self.enqueue_task(
+                "collectors",
                 "collector_task",
-                user_id=user_id,
-                worker_id=source_id,
-                worker_type=source.type.value,
-            ),
-        ):
-            logger.info(f"Collect for source {source_id} scheduled")
+                source.id,
+                True,
+                job_id=source.task_id,
+                meta={"collector_resumed_at": state.resumed_at}
+                | self._build_task_meta(
+                    "collector_task",
+                    user_id=user_id,
+                    worker_id=source.id,
+                    worker_type=source.type.value,
+                ),
+            ):
+                response, status = self._collector_enqueue_error()
+                if queued:
+                    response["error"] += f" Queued {queued} of {len(sources)} sources."
+                return response, status
+            logger.info(f"Collect for source {source.id} scheduled")
+        if source_id is not None:
             return {"message": "Refresh for source scheduled"}, 200
-        logger.error(f"Could not schedule collection for source {source_id}")
-        return {"error": self.error or "Could not reach Redis"}, 503 if not Config.QUEUE_ENABLED else 500
+        return {"message": f"Refresh for {len(sources)} sources scheduled"}, 200
 
     def preview_osint_source(self, source_id: str, user_id: str | None = None):
         """Preview OSINT source collection"""
+        from core.managers.db_manager import db
         from core.model.osint_source import OSINTSource
         from core.service.worker_parameters import effective_parameters
 
@@ -838,7 +872,7 @@ class QueueManager:
             return {"error": "Invalid OSINT source configuration"}, 400
 
         task_id = f"source_preview_{source_id}"
-        self.purge_job_artifacts(exact_ids={task_id})
+        self.purge_job_artifacts(exact_ids={task_id}, commit=False)
         if job := self.enqueue_task(
             "collectors",
             "collector_preview",
@@ -852,9 +886,11 @@ class QueueManager:
                 worker_type=source.type.value,
             ),
         ):
+            db.session.commit()
             logger.info(f"Preview for source {source_id} scheduled")
             return {"message": "Preview for source scheduled", "id": job.id, "status": "STARTED"}, 201
-        return {"error": self.error or "Could not reach Redis"}, 503 if not Config.QUEUE_ENABLED else 500
+        db.session.rollback()
+        return self._collector_enqueue_error()
 
     @classmethod
     def _get_single_fetch_url(cls, parameters: dict[str, Any]) -> str:
@@ -889,6 +925,8 @@ class QueueManager:
         return f"fetch_single_news_item_{payload_hash}"
 
     def fetch_single_news_item(self, parameters: dict[str, Any], user_id: str | None = None):
+        from core.managers.db_manager import db
+
         state = Settings.get_collector_state()
         if state.stopped:
             return {"error": COLLECTION_STOPPED_MESSAGE}, 409
@@ -908,8 +946,10 @@ class QueueManager:
         )
         if not job:
             logger.error("Could not schedule fetch_single_news_item task")
-            return {"error": self.error or "Could not reach Redis"}, 503 if not Config.QUEUE_ENABLED else 500
+            return self._collector_enqueue_error()
 
+        # Release any settings lock taken to restore an empty broker before waiting for the worker.
+        db.session.commit()
         logger.info(f"Fetch for single news item {url} scheduled")
         try:
             return self._await_job_result(job)
@@ -918,42 +958,6 @@ class QueueManager:
         except Exception:
             logger.exception("Failed to fetch single news item")
         return {"error": "Failed to fetch single news item"}, 500
-
-    @batch_task_changes()
-    def collect_all_osint_sources(self, user_id: str | None = None):
-        """Trigger collection for all enabled sources"""
-        from core.model.osint_source import OSINTSource
-        from core.service.worker_parameters import effective_parameters
-
-        state = Settings.get_collector_state()
-        if state.stopped:
-            return {"error": COLLECTION_STOPPED_MESSAGE}, 409
-        if error := self.queue_action_error():
-            return error
-        sources = OSINTSource.get_all_for_collector()
-        for source in sources:
-            try:
-                effective_parameters(source.type, source.parameters)
-            except ValueError:
-                logger.exception("Invalid OSINT source configuration for %s", source.id)
-                return {"error": "Invalid OSINT source configuration"}, 400
-        for source in sources:
-            self.enqueue_task(
-                "collectors",
-                "collector_task",
-                source.id,
-                True,
-                job_id=source.task_id,
-                meta={"collector_resumed_at": state.resumed_at}
-                | self._build_task_meta(
-                    "collector_task",
-                    user_id=user_id,
-                    worker_id=source.id,
-                    worker_type=source.type.value,
-                ),
-            )
-            logger.info(f"Collect for source {source.id} scheduled")
-        return {"message": f"Refresh for {len(sources)} sources scheduled"}, 200
 
     def push_to_connector(self, connector_id: str, story_ids: list, user_id: str | None = None):
         """Push stories to connector"""
@@ -1301,14 +1305,16 @@ class QueueManager:
         return job.id or "Unknown Task"
 
     @staticmethod
-    def _pending_job_ids(queue: Queue) -> set[str]:
+    def _pending_registries(queue: Queue):
+        return queue.scheduled_job_registry, queue.deferred_job_registry, queue.ready_job_registry
+
+    @classmethod
+    def _pending_job_ids(cls, queue: Queue) -> set[str]:
         # Read jobs in promotion order and leave ready-job recovery to RQ workers.
-        return (
-            set(ScheduledJobRegistry(queue=queue).get_job_ids())
-            | set(DeferredJobRegistry(queue=queue).get_job_ids())
-            | set(ReadyJobRegistry(queue=queue).get_job_ids(cleanup=False))
-            | set(queue.get_job_ids())
-        )
+        job_ids = set()
+        for registry in cls._pending_registries(queue):
+            job_ids.update(registry.get_job_ids(cleanup=False))
+        return job_ids.union(queue.get_job_ids())
 
     def _live_jobs(self, *, running: bool, pending: bool, user_id: str | None = None) -> list[Job]:
         """Read current RQ state; registries can briefly retain jobs after a transition."""

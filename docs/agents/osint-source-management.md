@@ -20,11 +20,11 @@ Load for: Source administration, bulk creation/deletion, curated lists, source g
 
 ## Emergency collector stop
 
-OSINT Sources exposes a persistent, instance-wide stop to `ADMIN_OPERATIONS`. The stop survives service restarts until an administrator resumes collection. Core cancels waiting collector jobs and requests interruption of active RQ executions. Runs admitted before a stop cannot fetch after resume. Source configurations and other queues are independent. The Admin Dashboard displays the stop even while interruptions await confirmation.
+OSINT Sources exposes a persistent, instance-wide stop to `ADMIN_OPERATIONS`. The stop survives service restarts until an administrator resumes collection. Core cancels waiting collector jobs and requests interruption of active RQ executions. Runs admitted before a stop cannot start fetching after resume. Stop confirmation requires a closed Redis gate. Until Core reaches Redis, interruption and scheduled admission are unconfirmed. Source configurations and other queues are independent. The Admin Dashboard displays the stop even while interruptions await confirmation.
 
 Scheduled and manual collection, new previews, and Assess URL fetches all honor the stop. Preview GET serves a stored result during a stop and otherwise returns 409. Manual entry, JSON imports and reading saved articles stay available. An active run can make further requests until interrupted. A response already being processed may have reached a vulnerable decoder. Verify deployed fixes and investigate suspected compromise before resuming. Browser navigation and external assets fetched by PDF presenters are outside this control.
 
-If Core cannot confirm collector state, cron keeps the original due time and checks again on the next poll. Preview refresh and retrigger errors replace the waiting or failed preview with “Preview unavailable” and end polling.
+While the Redis suspension state is unknown, cron keeps the original collector due time and checks again on the next poll. Preview refresh and retrigger errors replace the waiting or failed preview with “Preview unavailable” and end polling.
 
 ## Code and Tests
 

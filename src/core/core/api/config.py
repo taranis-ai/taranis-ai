@@ -863,9 +863,7 @@ class OSINTSources(MethodView):
 class OSINTSourceCollect(MethodView):
     @auth_required("CONFIG_OSINT_SOURCE_UPDATE")
     def post(self, source_id: str | None = None):
-        if source_id:
-            return queue_manager.queue_manager.collect_osint_source(source_id, user_id=current_user.id)
-        return queue_manager.queue_manager.collect_all_osint_sources(user_id=current_user.id)
+        return queue_manager.queue_manager.collect_osint_sources(source_id, user_id=current_user.id)
 
 
 class OSINTSourcePreview(MethodView):

@@ -16,6 +16,7 @@ Load for: Redis configuration, persistence, restart recovery, RQ durability, or 
   preserve jobs already accepted into the new Redis instance. Redis/Core outages
   retry on cron's polling interval; existing schedules retain their next-run times
   during normal polling.
+- Taranis uses one suspension key per controlled RQ queue (`taranis:queue:collectors:suspension` for collectors). Core restores its stop flag and last resume time from the locked settings row. Core and cron watch it when enqueuing, and RQ watches it when promoting delayed collectors. A claimed collector checks the same generation before fetching. Unknown state leaves cron slots due for retry.
 - Transient Redis failures must not permanently set the per-process queue error;
   Granian processes reconnect independently without requiring a Core restart.
 - Recurring schedules resume at the next occurrence; missed runs are not replayed.

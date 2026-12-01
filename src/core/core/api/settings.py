@@ -4,12 +4,10 @@ from flask import Blueprint, Flask, jsonify, request, url_for
 from flask.views import MethodView
 from models.llm import LLM_API_FORMATS
 from models.llm_catalog import LLMModelCatalogQuery
-from models.task import CollectorState
+from models.queue_suspension import QueueState
 from pydantic import ValidationError
-from redis.exceptions import RedisError
 
 from core.config import Config
-from core.log import logger
 from core.managers import queue_manager
 from core.managers.auth_manager import auth_required
 from core.managers.db_manager import db
@@ -56,7 +54,7 @@ class CollectorControl(MethodView):
         state = Settings.get_collector_state()
         response = state.model_dump()
         if state.stopped and request.args.get("progress") == "true":
-            response["remaining_jobs"] = queue_manager.queue_manager.remaining_collector_jobs()
+            response["job_count"] = queue_manager.queue_manager.queue_job_count("collectors", require_suspended=True)
         return response, 200
 
     @auth_required("ADMIN_OPERATIONS")
@@ -69,31 +67,34 @@ class CollectorControl(MethodView):
         manager = queue_manager.queue_manager
         changed = state.stopped != stop
         if changed:
-            if not stop and manager.remaining_collector_jobs() != 0:
+            if not stop and manager.queue_job_count("collectors", require_suspended=True) != 0:
                 return {"error": "Resume after the collector queue is reachable and interruptions are confirmed."}, 409
-            state = CollectorState(stopped=stop, resumed_at=state.resumed_at if stop else time())
+            state = QueueState(stopped=stop, resumed_at=state.resumed_at if stop else time())
+            # A missing key closes admission until Core restores the committed state, even after a crash.
+            if not manager.set_queue_state("collectors", None) and not stop:
+                return {"error": "Collector queue unavailable. Retry Resume collectors."}, 503
             entry.settings = {**entry.settings, "collector_state": state.model_dump()}
             db.session.commit()
-            realtime_publisher.publish("global:events", "collectors.changed", "updated")
+            state = Settings.get_collector_state(for_update=True)
 
-        # Stop is already visible. Hold the lock only while interrupting this collection period.
-        if stop and Settings.get_collector_state(for_update=True).stopped:
-            response = self._stop_response(manager.interrupt_collector_jobs())
-            db.session.commit()
-        else:
+        # Repeated actions also repair a broker write interrupted after the database commit.
+        synced = manager.set_queue_state("collectors", state)
+        if state.stopped:
+            response = self._stop_response(manager.interrupt_collector_jobs() if synced else None)
+        elif synced:
             response = {"message": "Collection is enabled."}, 200
+        else:
+            response = {"error": "Collector queue unavailable. Retry Resume collectors."}, 503
+        db.session.commit()
         if changed:
-            try:
-                invalidate_frontend_cache_on_success(200, models=("dashboard",))
-            except RedisError:
-                logger.warning("Could not invalidate the dashboard cache after changing the collector stop")
+            realtime_publisher.publish("global:events", "collectors.changed", "updated")
         return response
 
     @staticmethod
     def _stop_response(remaining: int | None):
         duration = "Collection stays stopped until an administrator selects Resume collectors."
         if remaining is None:
-            return {"message": f"{duration} Queue status unavailable. Retry interruption."}, 202
+            return {"message": f"{duration} Queue stop unconfirmed. Retry interruption."}, 202
         if remaining:
             return {"message": f"{duration} Waiting for active jobs to stop."}, 202
         return {"message": f"{duration} The queue reports no waiting or active collector jobs."}, 200

@@ -9254,7 +9254,7 @@ paths:
         in: query
         schema:
           type: boolean
-        description: Include the remaining collector job count while stopped.
+        description: Include the collector job count while stopped.
       responses:
         '200':
           description: Current collector state
@@ -9263,7 +9263,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/CollectorState'
                 properties:
-                  remaining_jobs:
+                  job_count:
                     type: [integer, 'null']
                     description: Null when queue status is unavailable.
         '401':
@@ -9930,22 +9930,6 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
-  /worker/collector-state:
-    get:
-      tags: [collectors]
-      security:
-      - APIKey: []
-      operationId: worker.collector_state.get
-      description: Read the stop state and last resume time before starting a collector.
-      responses:
-        '200':
-          description: Current collector state
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/CollectorState'
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
   /worker/cron-jobs:
     post:
       security:

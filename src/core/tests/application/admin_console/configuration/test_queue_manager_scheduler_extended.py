@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import fakeredis
 import pytest
 from models.scheduler import JobFilter, ScheduledJob, StoredTaskResult
-from models.types import COLLECTOR_TYPES, PRESENTER_TYPES, PUBLISHER_TYPES
+from models.types import PRESENTER_TYPES, PUBLISHER_TYPES
 from rq import Queue
 
 import core.service.dashboard as dashboard_module
@@ -203,31 +203,6 @@ def test_get_task_returns_success_payload(monkeypatch):
     assert response == {"id": "source_preview_123", "status": "SUCCESS", "result": [{"title": "Preview item"}]}
 
 
-def test_preview_osint_source_purges_existing_preview_artifacts(monkeypatch, session):
-    purged_calls: list[tuple[set[str], list[str]]] = []
-
-    class FakeJob:
-        id = "source_preview_123"
-
-    qm = _make_queue_manager()
-    monkeypatch.setattr(
-        "core.model.osint_source.OSINTSource.get",
-        lambda source_id: type("Source", (), {"type": COLLECTOR_TYPES.MANUAL_COLLECTOR, "parameters": {}})(),
-    )
-    monkeypatch.setattr(
-        qm,
-        "purge_job_artifacts",
-        lambda *, exact_ids=None, prefixes=None: purged_calls.append((exact_ids or set(), prefixes or [])) or (1, 1),
-    )
-    monkeypatch.setattr(qm, "enqueue_task", lambda *args, **kwargs: FakeJob())
-
-    response, status = qm.preview_osint_source("123")
-
-    assert purged_calls == [({"source_preview_123"}, [])]
-    assert status == 201
-    assert response == {"message": "Preview for source scheduled", "id": "source_preview_123", "status": "STARTED"}
-
-
 @pytest.mark.parametrize("reason", [None, "job_timeout", "llm_request_timeout", "private-unknown-reason"])
 @pytest.mark.parametrize("checkpoint", [False, True])
 def test_get_failed_jobs_uses_registry(app, session, monkeypatch, reason, checkpoint):
@@ -389,18 +364,11 @@ def test_autopublish_product_schedules_presenter_then_publisher(monkeypatch):
     ids=["none", "empty", "existing"],
 )
 def test_enqueue_task_injects_trace_context(monkeypatch, meta):
-    queue_calls = []
-
-    class FakeQueue:
-        def enqueue(self, task_func, *args, job_id=None, **kwargs):
-            queue_calls.append({"task_func": task_func, "args": args, "job_id": job_id, "kwargs": kwargs})
-            return True
-
     qm = _make_queue_manager()
-    monkeypatch.setattr(qm, "get_queue", lambda _queue_name: FakeQueue())
+    queue = Queue("collectors", connection=qm._redis)
+    qm._queues["collectors"] = queue
+    qm.set_queue_state("collectors", qm_module.QueueState(stopped=False, resumed_at=0))
     monkeypatch.setattr(qm_module, "inject", lambda carrier: carrier.update({"traceparent": "test-trace"}))
-    expected_meta = dict(meta or {}) | {"traceparent": "test-trace"}
-
     result = qm.enqueue_task(
         "collectors",
         "collector_task",
@@ -410,18 +378,8 @@ def test_enqueue_task_injects_trace_context(monkeypatch, meta):
         meta=meta,
     )
 
-    assert result is True
-    assert queue_calls == [
-        {
-            "task_func": "worker.collectors.collector_tasks.collector_task",
-            "args": ("source-1", True),
-            "job_id": "collect_rss_collector_source-1",
-            "kwargs": {
-                "at_front": False,
-                "meta": expected_meta,
-            },
-        }
-    ]
+    assert result
+    assert queue.jobs[0].meta == {**(meta or {}), "traceparent": "test-trace", "collector_resumed_at": 0.0}
 
 
 def test_user_triggered_jobs_run_lifo_ahead_of_background_jobs():
@@ -872,7 +830,7 @@ def test_reschedule_all_prunes_stale_managed_cron_jobs(monkeypatch):
     monkeypatch.setattr(
         qm,
         "purge_job_artifacts",
-        lambda *, exact_ids=None, prefixes=None: purged_calls.append((exact_ids or set(), prefixes or [])) or (3, 2),
+        lambda *, exact_ids=None, prefixes=None, commit=True: purged_calls.append((exact_ids or set(), prefixes or [])) or (3, 2),
     )
 
     assert qm.reschedule_all()

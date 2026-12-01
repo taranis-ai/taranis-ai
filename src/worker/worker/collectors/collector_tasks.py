@@ -6,6 +6,7 @@ Functions for collecting news from OSINT sources.
 from contextlib import contextmanager
 from typing import Any
 
+from models.queue_suspension import read_queue_state
 from models.task import COLLECTION_STOPPED_MESSAGE
 from models.worker_parameters import effective_parameter_values
 from rq import get_current_job
@@ -39,12 +40,12 @@ def collector_log_fmt(logger: TaranisLogger, collector_formatter: TaranisLogForm
 
 
 def require_collection_enabled(job: Job | None) -> None:
-    state = CoreApi().get_collector_state()
-    if state is None:
-        raise RuntimeError("Collector status unavailable. Collection was skipped.")
+    state = read_queue_state(job.connection, "collectors") if job else None
+    if state is None or job is None:
+        raise RuntimeError("Collector queue unavailable. Collection was skipped.")
     if state.stopped:
         raise RuntimeError(COLLECTION_STOPPED_MESSAGE)
-    if state.resumed_at != (job.meta.get("collector_resumed_at", 0) if job else 0):
+    if state.resumed_at != job.meta.get("collector_resumed_at", 0):
         raise RuntimeError("Collector job predates the last resume and was skipped.")
 
 

@@ -4,7 +4,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from models.llm import LLM_BOT_FEATURES, LLM_FEATURES, LLMEndpoint, LLMProvider
-from models.task import CollectorState
+from models.queue_suspension import QueueState
 from sqlalchemy import event
 from sqlalchemy.orm import Mapped, Session
 
@@ -327,11 +327,11 @@ class Settings(BaseModel):
         db.session.commit()
 
     @classmethod
-    def get_collector_state(cls, *, for_update: bool = False) -> CollectorState:
+    def get_collector_state(cls, *, for_update: bool = False) -> QueueState:
         # Read just the control state. Workers must fail closed if the singleton is missing.
         query = db.select(cls.settings["collector_state"]).filter_by(singleton_key=cls.SINGLETON_KEY)
         state = db.session.execute(cls._lock_settings_row(query) if for_update else query).scalar_one()
-        return CollectorState.model_validate(state) if state is not None else CollectorState(stopped=False, resumed_at=0)
+        return QueueState.model_validate(state) if state is not None else QueueState(stopped=False, resumed_at=0)
 
     @classmethod
     def get_settings(cls) -> dict:

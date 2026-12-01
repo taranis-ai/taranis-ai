@@ -14,7 +14,7 @@ from core.model.osint_source import OSINTSource
 
 
 def test_collector_stop_persists_across_queue_recovery_and_requires_explicit_resume(
-    app, client, session, redis_client, auth_header, auth_header_user_permissions, api_header, fake_source, monkeypatch
+    app, client, session, redis_client, auth_header, auth_header_user_permissions, fake_source, monkeypatch
 ):
     from core.model.task import Task
 
@@ -23,19 +23,23 @@ def test_collector_stop_persists_across_queue_recovery_and_requires_explicit_res
     manager = app.extensions["rq"]
     queue = manager.get_queue("collectors")
     pending = queue.enqueue("worker.collectors.collector_tasks.collector_task", fake_source)
+    queue.enqueue("worker.collectors.collector_tasks.collector_task", fake_source, job_id=pending.id)
     bot = manager.get_queue("bots").enqueue("worker.bots.bot_tasks.bot_task")
+    assert manager.queue_job_count("collectors") == 2
+    assert manager.queue_job_count("bots") == 1
     assert client.post(f"{control}/stop", headers=auth_header_user_permissions).status_code == 403
     with monkeypatch.context() as offline:
         offline.setattr(redis_client.connection_pool.connection_kwargs["server"], "connected", False)
         assert client.post(f"{control}/stop", headers=auth_header).status_code == 202
-        assert client.get(control, headers=auth_header_user_permissions, query_string={"progress": "true"}).json["remaining_jobs"] is None
+        assert client.get(control, headers=auth_header_user_permissions, query_string={"progress": "true"}).json["job_count"] is None
         assert client.post(f"{control}/resume", headers=auth_header).status_code == 409
     assert client.post(f"{control}/stop", headers=auth_header).status_code == 200
+    assert queue.count == 0
     assert pending.is_canceled
     assert bot.is_queued
     redis_client.flushall()
     assert manager.restore_runtime_state()
-    assert client.get("/api/worker/collector-state", headers=api_header).json["stopped"] is True
+    assert client.get(control, headers=auth_header).json["stopped"] is True
     assert client.patch("/api/settings/settings", headers=auth_header, json={"settings": {"collector_state": {}}}).status_code == 400
     preview = f"{sources}/{fake_source}/preview"
     for url in (f"{sources}/collect", f"{sources}/{fake_source}/collect", preview):
@@ -60,8 +64,29 @@ def test_collector_stop_persists_across_queue_recovery_and_requires_explicit_res
     resumed = client.get(control, headers=auth_header_user_permissions).json
     assert resumed["stopped"] is False
     assert resumed["resumed_at"] > 0
+    with monkeypatch.context() as offline:
+        offline.setattr(redis_client.connection_pool.connection_kwargs["server"], "connected", False)
+        assert client.post(preview, headers=auth_header).status_code == 503
+        assert client.get(preview, headers=auth_header).json["result"]["data"] == [{"title": "Stored title"}]
+    assert client.post(preview, headers=auth_header).status_code == 201
+    assert Task.get(f"source_preview_{fake_source}") is None
     assert client.post(f"{sources}/{fake_source}/collect", headers=auth_header).status_code == 200
     assert queue.jobs[0].meta["collector_resumed_at"] == resumed["resumed_at"]
+
+    # Stop can win after Collect All has read the state but before its Redis transaction commits.
+    enqueue = queue.enqueue
+
+    def stop_before_commit(*args, **kwargs):
+        job = enqueue(*args, **kwargs)
+        assert client.post(f"{control}/stop", headers=auth_header).status_code == 200
+        return job
+
+    monkeypatch.setattr(queue, "enqueue", stop_before_commit)
+    try:
+        assert client.post(f"{sources}/collect", headers=auth_header).status_code == 409
+        assert queue.count == 0
+    finally:
+        assert client.post(f"{control}/resume", headers=auth_header).status_code == 200
 
 
 def test_get_scheduled_jobs_includes_cleanup_cron(app, redis_client, monkeypatch):
@@ -237,10 +262,11 @@ def test_core_startup_waits_for_redis_readiness(redis_client, monkeypatch, caplo
     assert sleep.call_args_list == [call(delay) for delay in range(1, len(startup_errors) + 1)]
     for attempt in range(1, len(startup_errors) + 1):
         assert f"Redis connection attempt {attempt}/5 failed; retrying in {attempt} seconds." in caplog.text
-    for queue_name in manager.queue_names:
-        job = manager.enqueue_task(queue_name, "gather_word_list", "test")
-        assert job
-        assert job.id in manager.get_queue(queue_name).job_ids
+    with ready_app.app_context():
+        for queue_name in manager.queue_names:
+            job = manager.enqueue_task(queue_name, "gather_word_list", "test")
+            assert job
+            assert job.id in manager.get_queue(queue_name).job_ids
 
 
 @pytest.mark.parametrize("error_type", [AuthenticationError, AuthorizationError])
@@ -327,7 +353,7 @@ def test_core_startup_without_redis_requires_explicit_queue_disable(
     assert response.json == {"error": "Queue is disabled"}
     assert manager.get_task("missing") == ({"error": "Queue is disabled"}, 503)
     assert manager.execute_bot_task("invalid.id") == ({"error": "Queue is disabled"}, 503)
-    assert manager.collect_osint_source("missing") == ({"error": "Queue is disabled"}, 503)
+    assert manager.collect_osint_sources("missing") == ({"error": "Queue is disabled"}, 503)
     assert manager.post_collection_bots("missing", story_ids=[]) == ({"error": "Queue is disabled"}, 503)
     assert manager.schedule_bot_dependents("missing") == ({"error": "Queue is disabled"}, 503)
 

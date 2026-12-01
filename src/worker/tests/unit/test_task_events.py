@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 import fakeredis
 import pytest
+from models.queue_suspension import QueueState, write_queue_state
 from rq import Queue, Retry, SimpleWorker, get_current_job
 from rq.job import JobStatus
 
@@ -20,6 +21,25 @@ def task_with_outcome(outcome):
     if outcome == "retry" and not get_current_job().number_of_retries:
         return Retry(max=1, interval=0)
     return "done"
+
+
+def test_delayed_collectors_wait_for_queue_admission(requests_mock):
+    connection = fakeredis.FakeRedis()
+    queue = Queue("collectors", connection=connection)
+    due = datetime.now(UTC) - timedelta(seconds=1)
+    job = queue.enqueue_at(due, task_with_outcome, "success", meta={"collector_resumed_at": 1.0})
+    older = queue.enqueue_at(due, task_with_outcome, "success")
+    scheduler = TaskEventScheduler([queue], connection=connection)
+    scheduler._acquired_locks = {queue.name}
+    write_queue_state(connection, queue.name, QueueState(stopped=True, resumed_at=0))
+    scheduler.enqueue_scheduled_jobs()
+    assert job.get_status() == JobStatus.SCHEDULED
+    assert queue.count == 0
+    write_queue_state(connection, queue.name, QueueState(stopped=False, resumed_at=1))
+    requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/tasks/changed", json={})
+    scheduler.enqueue_scheduled_jobs()
+    assert queue.job_ids == [job.id]
+    assert older.is_canceled
 
 
 @pytest.mark.parametrize("outcome", ["success", "failure", "retry"])

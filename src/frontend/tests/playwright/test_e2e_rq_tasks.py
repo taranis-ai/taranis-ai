@@ -565,7 +565,7 @@ def test_emergency_collector_stop(logged_in_page, worker_process, rq_harness: Rq
 
 
 @pytest.mark.e2e_ci
-@pytest.mark.skipif(external_core_api_url() or external_frontend_base_url(), reason="Collector stop requires an isolated instance")
+@pytest.mark.skipif(bool(external_core_api_url() or external_frontend_base_url()), reason="Collector stop requires an isolated instance")
 def test_read_saved_content_without_contacting_stopped_source(
     logged_in_page,
     worker_process,

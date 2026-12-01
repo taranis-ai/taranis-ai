@@ -1,31 +1,30 @@
 from copy import deepcopy
 from unittest.mock import MagicMock
 
+import fakeredis
 import pytest
+from models.queue_suspension import QueueState, suspension_key, write_queue_state
 
 from worker.collectors import collector_tasks
 from worker.config import Config
 
 
-pytestmark = pytest.mark.usefixtures("collection_enabled")
-
-
-@pytest.fixture
-def collection_enabled(requests_mock):
-    requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/collector-state", json={"stopped": False, "resumed_at": 0})
-
-
 @pytest.fixture
 def current_job(monkeypatch, mock_job):
+    mock_job.connection = fakeredis.FakeRedis()
+    write_queue_state(mock_job.connection, "collectors", QueueState(stopped=False, resumed_at=0))
     mock_job.meta = {}
     mock_job.save_meta = lambda: None
     monkeypatch.setattr(collector_tasks, "get_current_job", lambda: mock_job)
     return mock_job
 
 
-@pytest.mark.parametrize("state", [{"stopped": True, "resumed_at": 0}, {"stopped": False, "resumed_at": 1}, {}])
+@pytest.mark.parametrize("state", [QueueState(stopped=True, resumed_at=0), QueueState(stopped=False, resumed_at=1), None])
 def test_url_fetch_checks_collector_stop_before_contacting_source(current_job, requests_mock, state):
-    requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/collector-state", json=state)
+    if state is None:
+        current_job.connection.delete(suspension_key("collectors"))
+    else:
+        write_queue_state(current_job.connection, "collectors", state)
     url = "https://example.com/article"
     article = requests_mock.get(url, text="Article")
     with pytest.raises(RuntimeError, match="stopped|predates|unavailable"):
