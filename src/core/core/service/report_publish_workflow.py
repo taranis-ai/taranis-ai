@@ -224,13 +224,13 @@ class ReportPublishWorkflowService:
 
         return {
             "message": message,
-            "report": ReportPublishWorkflowService._serialize_report(report_item, user),
+            "report": ReportPublishWorkflowService._serialize_report(report_item),
             "product": product.to_detail_dict(user),
             "publish": publish_payload,
         }
 
     @staticmethod
-    def _serialize_report(report_item: ReportItem, user: User | None) -> dict[str, Any]:
-        data = report_item.to_detail_dict(user)
+    def _serialize_report(report_item: ReportItem) -> dict[str, Any]:
+        data = report_item.to_detail_dict()
         data["attributes"] = [attribute.to_report_dict() for attribute in report_item.attributes]
         return data

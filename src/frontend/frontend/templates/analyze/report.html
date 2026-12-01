@@ -6,9 +6,9 @@
 {% set report = report | default({}) %}
 {% set report_types = report_types | default([]) %}
 {% set grouped_attributes = report.grouped_attributes | default([]) %}
-{% set stories = report.stories or [] %}
-{% set restricted_story_ids = dict.fromkeys(report.restricted_story_ids or []) %}
-{% set readable_stories = stories | rejectattr("id", "in", restricted_story_ids) | list %}
+{% set story_ids = report.stories or [] %}
+{% set story_context = report.story_context or {} %}
+{% set restricted_story_ids = story_ids | reject("in", story_context) | list %}
 {% set layout = layout | default('split') %}
 {% set analyst_review_run = analyst_review_run | default('') %}
 {% set is_edit = report.id is not none and report.id != '0' %}
@@ -135,7 +135,7 @@
                   {% if group.title %}
                     <h3 class="text-lg font-semibold mb-3">{{ group.title }}</h3>
                   {% endif %}
-                  {% for attribute in group.attributes %}{{ attribute_field(attribute, stories=stories, restricted_story_ids=restricted_story_ids) }}{% endfor %}
+                  {% for attribute in group.attributes %}{{ attribute_field(attribute, story_ids=story_ids, story_context=story_context) }}{% endfor %}
                 </div>
               {% endfor %}
             {% else %}
@@ -159,7 +159,7 @@
             </header>
 
             {# Every linked story is submitted, including those the user can't read, so a save keeps them. #}
-            {% for story in stories %}<input type="hidden" name="stories[]" value="{{ story.id }}">{% endfor %}
+            {% for story_id in story_ids %}<input type="hidden" name="stories[]" value="{{ story_id }}">{% endfor %}
             {% if restricted_story_ids %}
               {% set restricted_count = restricted_story_ids | length %}
               <div class="alert alert-warning flex-col items-start" role="note" data-testid="report-restricted-stories">
@@ -185,9 +185,9 @@
                 </ul>
               </div>
             {% endif %}
-            {% if readable_stories %}
+            {% if story_ids | length > restricted_story_ids | length %}
               <div class="space-y-3" data-testid="report-stories">
-                {% for story in readable_stories %}{{ analyze_story_card(story, report.used_story_ids | default([])) }}{% endfor %}
+                {% for story_id in story_ids if story_id in story_context %}{{ analyze_story_card(story_context[story_id], report.used_story_ids | default([])) }}{% endfor %}
               </div>
             {% elif not restricted_story_ids %}
               <div class="alert alert-info">No stories assigned to this report.</div>

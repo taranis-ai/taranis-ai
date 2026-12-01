@@ -28,7 +28,7 @@ Analyze is where analysts create and maintain Reports. Report fields are defined
 
 The report editor supports split and stacked layouts. The Report Type is selected when the Report is created; after creation, its configured attributes are shown in the editor.
 
-Reports can contain multiple Stories. Stories added from Assess appear in the report editor and can be removed before the report is rendered.
+Reports can contain multiple Stories. Stories you can read have cards with their titles and source links. The editor lists restricted Stories by ID. Saving keeps their links unless you explicitly remove them.
 
 ### Product handoff
 
@@ -36,7 +36,7 @@ Use **Publish** in the report editor to open an existing Product or create a new
 
 ### Version history
 
-Reports keep a revision history. Use **Version History** from the report editor to inspect saved revisions and compare adjacent revisions. Revision diffs are for audit and troubleshooting; they do not currently provide rollback.
+Reports keep a revision history. Use **Version History** from the report editor to inspect saved revisions and compare adjacent revisions. Changes to linked Stories are shown by ID, including Stories that have since been deleted. Revision diffs are for audit and troubleshooting; they do not currently provide rollback.
 
 ### Filter
 

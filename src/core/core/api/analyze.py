@@ -92,7 +92,7 @@ class ReportItem(MethodView):
             invalidate_frontend_cache_on_success(status, scopes=(SCOPE_REPORT_VIEWS,))
 
         return make_response(
-            jsonify({"message": "New report item created", "id": new_report_item.id, "report": new_report_item.to_detail_dict(current_user)}),
+            jsonify({"message": "New report item created", "id": new_report_item.id, "report": new_report_item.to_detail_dict()}),
             status,
         )
 
@@ -249,7 +249,7 @@ class ReportItemRevisionData(MethodView):
                 "created_by": revision.created_by.username if revision.created_by else None,
                 "created_by_id": revision.created_by_id,
                 "note": revision.note,
-                "data": ReportRevision.data_for_user(revision.data, current_user),
+                "data": revision.data_with_story_ids(),
             }, 200
 
         return {"error": "Revision not found"}, 404

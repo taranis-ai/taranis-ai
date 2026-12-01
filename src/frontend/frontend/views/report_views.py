@@ -95,6 +95,7 @@ class ReportItemView(BaseView):
     def _normalize_form_data(cls, form_data: dict[str, Any]) -> dict[str, Any]:
         form_data = dict(form_data)
         cls._strip_layout_keys(form_data)
+        form_data.pop("story_context", None)
 
         if story_ids := form_data.pop("story_ids", None):
             form_data.setdefault("stories", story_ids)
@@ -131,6 +132,9 @@ class ReportItemView(BaseView):
         if "report_item_type_id" in form_data:
             report.report_item_type_id = form_data["report_item_type_id"]
 
+        if request.method in {"POST", "PUT"}:
+            report.stories = form_data.get("stories", report.stories)
+            report.completed = form_data.get("completed", report.completed)
         if isinstance(form_data.get("attributes"), dict):
             for group in report.grouped_attributes or []:
                 for attribute in group.attributes:
@@ -146,7 +150,7 @@ class ReportItemView(BaseView):
     @classmethod
     def _apply_story_ids_to_report(cls, report: ReportItem, story_ids: Any) -> None:
         dpl = DataPersistenceLayer()
-        stories: list[Story | str] = []
+        story_context: dict[str, Story] = {}
         # Keep ID queries below proxy URL limits and Core's collection page limit.
         for batch in batched(dict.fromkeys(cls._normalize_story_ids(story_ids)), 50):
             paging_data = PagingData(query_params={"story_ids": list(batch), "limit": str(len(batch)), "no_count": "true"})
@@ -158,8 +162,9 @@ class ReportItemView(BaseView):
             stories_by_id = {story.id: story for story in selected_stories}
             if any(story_id not in stories_by_id for story_id in batch):
                 abort(404, description="Selected story not found.")
-            stories.extend(stories_by_id[story_id] for story_id in batch)
-        report.stories = stories
+            story_context.update((story_id, stories_by_id[story_id]) for story_id in batch)
+        report.stories = list(story_context)
+        report.story_context = story_context
 
     @classmethod
     def get_extra_context(cls, base_context: dict[str, Any]) -> dict[str, Any]:
@@ -329,7 +334,11 @@ class ReportItemView(BaseView):
 
     @classmethod
     def handle_submit_error(cls, object_id: str, error: str | None = None, resp_obj: dict[str, Any] | None = None) -> tuple[str, int]:
-        return cls.render_submitted_form_error(object_id, error=error, resp_obj=resp_obj)
+        if cls.is_create_object_id(object_id):
+            return cls.render_submitted_form_error(object_id, error=error, resp_obj=resp_obj)
+        context = cls.get_item_context(object_id)
+        context["error"] = error
+        return render_template(cls.get_edit_template(), **context), 400
 
     @classmethod
     def handle_submit_success(cls, object_id: str, core_response: dict[str, Any]) -> ResponseReturnValue:

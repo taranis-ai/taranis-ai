@@ -476,14 +476,34 @@ paths:
       tags:
       - analyze
       operationId: analyze.report_editor.get
-      description: Read the report form with linked Story summaries. Requires ANALYZE_ACCESS and report ACL/TLP access. Linked Stories the user cannot read keep only their id in stories and are listed in restricted_story_ids. Story attributes carry Story IDs only; their story_choices have no titles. Full Story content remains available from the report-items detail endpoint.
+      description: Read the report form. Requires ANALYZE_ACCESS and report ACL/TLP access. stories lists all linked IDs. story_context contains card metadata only for Stories readable under Assess source ACL and TLP checks.
       responses:
         '200':
-          description: Report form fields, grouped_attributes, used_story_ids, restricted_story_ids, revision_count, and stories containing only id, title, summary, important, and links (only id for restricted Stories).
+          description: Report details with readable Story cards keyed by Story ID.
           content:
             application/json:
               schema:
-                type: object
+                allOf:
+                - $ref: '#/components/schemas/report_item'
+                - type: object
+                  properties:
+                    story_context:
+                      type: object
+                      additionalProperties:
+                        type: object
+                        properties:
+                          id:
+                            type: string
+                          title:
+                            type: string
+                          summary:
+                            type: [string, 'null']
+                          important:
+                            type: boolean
+                          links:
+                            type: array
+                            items:
+                              type: string
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -6050,7 +6070,7 @@ paths:
       - UserAuth: []
       tags:
       - analyze
-      description: get report items revisions
+      description: Read a report revision. Linked Stories are represented by their historical IDs.
       operationId: analyze.report_item_revision_data.get
       responses:
         '200':
@@ -11025,13 +11045,7 @@ components:
         properties:
           stories:
             type: array
-            description: Linked Stories; those the user cannot read contain only their id.
-            items:
-              $ref: '#/components/schemas/story'
-          restricted_story_ids:
-            type: array
-            readOnly: true
-            description: IDs of linked Stories the user cannot read in Assess (source ACL or TLP).
+            description: IDs of all linked Stories, including those the user cannot read.
             items:
               type: string
           attributes:
@@ -11163,7 +11177,7 @@ components:
         stories:
           type: array
           items:
-            $ref: '#/components/schemas/story'
+            type: string
     product_supported_report.workflow:
       type: object
       description: A compatible Report the caller can read. The editor counts all linked Story IDs, including unreadable Stories.

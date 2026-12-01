@@ -54,7 +54,8 @@ class ReportItem(TaranisBaseModel):
     user_id: str | None = None
     report_item_type_id: str | None = None
     report_item_type: str | None = None
-    stories: list[Story | str] | None = None
+    stories: list[str] | None = None
+    story_context: dict[str, Story] | None = None
     used_story_ids: list[str] = Field(default_factory=list)
     grouped_attributes: list[ReportItemAttributeGroup] | None = None
     attributes: list[ReportItemAttribute] | dict[str, str] = Field(default_factory=list)

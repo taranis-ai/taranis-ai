@@ -846,48 +846,41 @@ class TestRBACAclBehavior:
         shared_report.attributes.append(story_attribute)
         db.session.commit()
 
-        # Story IDs are never hidden, Story content is: hidden stories keep only their ID, and Story attributes only carry IDs.
-        def assert_hidden_story_by_id(report_data, *, with_attributes=True):
-            stories = {story["id"]: story for story in report_data["stories"]}
-            assert list(stories) == [allowed_story.id, hidden_story.id]
-            assert stories[hidden_story.id] == {"id": hidden_story.id}
-            assert stories[allowed_story.id]["title"] == allowed_story.title
-            assert "report-stories-hidden" not in str(report_data), "the hidden story's title and links must not leak"
-            if with_attributes:
-                assert report_data["restricted_story_ids"] == [hidden_story.id]
-                assert report_data["used_story_ids"] == [hidden_story.id, allowed_story.id]
-                attributes = [attribute for group in report_data["grouped_attributes"] for attribute in group["attributes"]]
-                story_attr = next(attribute for attribute in attributes if attribute["type"] == "STORY")
-                assert story_attr["value"] == f"{hidden_story.id},{allowed_story.id}"
-                assert story_attr["render_data"]["story_choices"] == [{"id": allowed_story.id}, {"id": hidden_story.id}]
-
-        detail = client.get(f"/api/analyze/report-items/{shared_report.id}", headers=auth_header_user_permissions)
+        all_story_ids = [allowed_story.id, hidden_story.id]
+        report_url = f"/api/analyze/report-items/{shared_report.id}"
+        detail = client.get(report_url, headers=auth_header_user_permissions)
         assert detail.status_code == 200
-        assert set(detail.json["stories"][0]) == {"id", "title", "links"}
-        assert_hidden_story_by_id(detail.json)
+        assert detail.json["stories"] == all_story_ids
+        assert detail.json["used_story_ids"] == [hidden_story.id, allowed_story.id]
+        attributes = [attribute for group in detail.json["grouped_attributes"] for attribute in group["attributes"]]
+        story_attr = next(attribute for attribute in attributes if attribute["type"] == "STORY")
+        assert story_attr["render_data"]["story_choices"] == [{"id": story_id} for story_id in all_story_ids]
+        assert "report-stories-hidden" not in str(detail.json)
+
         editor = client.get(f"/api/analyze/report-editors/{shared_report.id}", headers=auth_header_user_permissions)
         assert editor.status_code == 200
-        assert_hidden_story_by_id(editor.json)
-        revision = client.get(
-            f"/api/analyze/report-items/{shared_report.id}/revisions/{shared_report.revision}", headers=auth_header_user_permissions
-        )
+        assert editor.json == {**detail.json, "story_context": {allowed_story.id: allowed_story.to_report_dict()}}
+
+        revision_url = f"{report_url}/revisions/{shared_report.revision}"
+        revision = client.get(revision_url, headers=auth_header_user_permissions)
         assert revision.status_code == 200
-        assert_hidden_story_by_id(revision.json["data"], with_attributes=False)
-        # Revisions stored before Story attributes dropped titles still list them in `story_choices`.
-        legacy_story_attribute = {
-            "type": "STORY",
-            "value": hidden_story.id,
-            "render_data": {"story_choices": [hidden_story.to_report_dict()]},
-        }
-        legacy_snapshot = {
-            "stories": [allowed_story.to_report_dict(), hidden_story.to_report_dict()],
-            "grouped_attributes": [{"title": "Summary", "attributes": [legacy_story_attribute]}],
-        }
-        assert ReportRevision.data_for_user(legacy_snapshot, User.find_by_name("user")) == {
-            "stories": [allowed_story.to_report_dict(), {"id": hidden_story.id}],
+        assert revision.json["data"]["stories"] == all_story_ids
+        assert "story_context" not in revision.json["data"]
+
+        # Released versions embedded Story metadata both in the list and in the attribute choices.
+        stored_revision = session.get(ReportRevision, revision.json["id"])
+        stored_revision.data = {
+            "stories": [{"id": story.id, "title": story.title, "links": story.links} for story in (allowed_story, hidden_story)],
             "grouped_attributes": [
-                {"title": "Summary", "attributes": [{**legacy_story_attribute, "render_data": {"story_choices": [{"id": hidden_story.id}]}}]}
+                {"attributes": [{"type": "STORY", "render_data": {"story_choices": [{"id": hidden_story.id, "title": hidden_story.title}]}}]}
             ],
+        }
+        session.commit()
+        legacy = client.get(revision_url, headers=auth_header_user_permissions)
+        assert legacy.status_code == 200
+        assert legacy.json["data"] == {
+            "stories": all_story_ids,
+            "grouped_attributes": [{"attributes": [{"type": "STORY", "render_data": {"story_choices": [{"id": hidden_story.id}]}}]}],
         }
 
         # Report and asset CTI only include indicators from readable stories.
@@ -965,15 +958,15 @@ class TestRBACAclBehavior:
         enqueue.assert_not_called()
 
         # Saving the editor form, which submits every story ID, keeps hidden stories linked and selected.
-        report_url = f"/api/analyze/report-items/{shared_report.id}"
-        all_story_ids = [allowed_story.id, hidden_story.id]
         saved = client.put(
             report_url,
             headers=auth_header_user_permissions,
             json={"stories": all_story_ids, "attributes": {story_attribute.id: story_attribute.value}},
         )
         assert saved.status_code == 200
-        assert_hidden_story_by_id(saved.json["report"])
+        assert saved.json["report"]["stories"] == all_story_ids
+        assert saved.json["report"]["used_story_ids"] == [hidden_story.id, allowed_story.id]
+        assert "report-stories-hidden" not in str(saved.json["report"])
         assert enqueue.called, "autopublish should still render and publish the product"
         # The explicit auto-render endpoint is user-initiated and stays blocked.
         enqueue.reset_mock()
@@ -987,7 +980,7 @@ class TestRBACAclBehavior:
             report_url, headers=auth_header_user_permissions, json={"stories": [allowed_story.id], "attributes": {story_attribute.id: ""}}
         )
         assert removed.status_code == 200
-        assert removed.json["report"]["restricted_story_ids"] == []
+        assert removed.json["report"]["stories"] == [allowed_story.id]
         db.session.refresh(shared_report)
         db.session.refresh(story_attribute)
         assert [story.id for story in shared_report.stories] == [allowed_story.id]

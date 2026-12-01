@@ -1571,8 +1571,8 @@ class Story(BaseModel):
         return data
 
     def to_report_dict(self) -> dict[str, Any]:
-        """Minimal representation embedded in report payloads: no news item content, sources or attributes."""
-        return {"id": self.id, "title": self.title, "links": self.links}
+        """Fields displayed on a linked Story card in Analyze."""
+        return {"id": self.id, "title": self.title, "summary": self.summary, "important": self.important, "links": self.links}
 
     def to_export_dict(self) -> dict[str, Any]:
         data = self.to_dict()

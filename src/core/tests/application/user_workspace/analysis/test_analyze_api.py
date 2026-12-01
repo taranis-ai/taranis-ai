@@ -56,7 +56,11 @@ class TestAnalyzeApi(BaseTest):
         try:
             full = self.assert_get_ok(client, f"report-items/{report_id}", auth_header).get_json()
             editor = self.assert_get_ok(client, f"report-editors/{report_id}", auth_header).get_json()
-            editor["stories"] = [{key: story[key] for key in ("id", "title", "links")} for story in editor["stories"]]
+            context = editor.pop("story_context")
+            assert set(context) == set(full["stories"]) == set(stories[:2])
+            for story_id, card in context.items():
+                assert card["id"] == story_id
+                assert set(card) == {"id", "title", "summary", "important", "links"}
             assert editor == full
             response = client.get(self.concat_url(f"report-editors/{uuid4()}"), headers=auth_header)
             assert response.status_code == 404
@@ -652,7 +656,7 @@ class TestAnalyzeApi(BaseTest):
             if attribute["title"] == workflow_publish_resources["summary_title"]
         )
         assert summary_attribute["value"] == workflow_publish_resources["summary_default"]
-        assert {story["id"] for story in response_data["report"]["stories"]} == set(stories[:2])
+        assert set(response_data["report"]["stories"]) == set(stories[:2])
 
         with app.app_context():
             persisted_report = ReportItem.get(report_id)

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -89,7 +88,7 @@ class ReportItem(BaseModel):
         if user and not item.access_allowed(user, False):
             return {"error": "User is not allowed to read report"}, 403
 
-        return item.to_detail_dict(user), 200
+        return item.to_detail_dict(), 200
 
     @classmethod
     def get_story_ids(cls, item_id: str, user: User | None = None) -> tuple[dict[str, Any], int]:
@@ -157,16 +156,9 @@ class ReportItem(BaseModel):
             return {"error": "ReportItem not found"}, 404
         if not item.access_allowed(user, False):
             return {"error": "User is not allowed to read report"}, 403
-        data = BaseModel.to_dict(item)
-        data["grouped_attributes"] = item.get_grouped_attributes()
-        data.update(item._stories_for_user(user, cls._editor_story_dict))
-        data["used_story_ids"] = item._get_used_story_ids(item.attributes)
-        data["revision_count"] = item.get_revision_count()
+        data = item.to_detail_dict()
+        data["story_context"] = {story.id: story.to_report_dict() for story in item.get_visible_stories(user)}
         return data, 200
-
-    @staticmethod
-    def _editor_story_dict(story: Story) -> dict[str, Any]:
-        return {"id": story.id, "title": story.title, "summary": story.summary, "important": story.important, "links": story.links}
 
     def get_visible_stories(self, user: User | None) -> list[Story]:
         """Linked stories the user may read in Assess (source ACL and TLP), in report order; all of them without a user."""
@@ -175,15 +167,6 @@ class ReportItem(BaseModel):
             return stories
         visible_stories, _ = Story.get_visible_bulk([story.id for story in stories], user)
         return visible_stories
-
-    def _stories_for_user(self, user: User | None, serialize: Callable[[Story], dict[str, Any]]) -> dict[str, Any]:
-        """Serialize linked stories; those the user can't read keep only their ID and are listed in `restricted_story_ids`."""
-        visible_ids = {story.id for story in self.get_visible_stories(user)}
-        stories = [story for story in self.stories if story]
-        data: dict[str, Any] = {"stories": [serialize(story) if story.id in visible_ids else {"id": story.id} for story in stories]}
-        if user is not None:
-            data["restricted_story_ids"] = [story.id for story in stories if story.id not in visible_ids]
-        return data
 
     def get_attribute_dict(self) -> list[dict[str, Any]]:
         # Story attributes only carry IDs; the frontend adds titles for the stories the user can read.
@@ -222,12 +205,10 @@ class ReportItem(BaseModel):
         grouped_attributes = self.get_grouped_attributes(attributes)
         return [(group["title"] or "") for group in grouped_attributes]
 
-    def to_detail_dict(self, user: User | None = None):
-        """Serialize the report; with a user, stories they can't read keep only their ID (see `_stories_for_user`)."""
+    def to_detail_dict(self) -> dict[str, Any]:
         data = super().to_dict()
-        attributes = self.get_attribute_dict()
-        data["grouped_attributes"] = self.get_grouped_attributes(attributes)
-        data.update(self._stories_for_user(user, Story.to_report_dict))
+        data["grouped_attributes"] = self.get_grouped_attributes()
+        data["stories"] = [story.id for story in self.stories if story]
         data["used_story_ids"] = self._get_used_story_ids(self.attributes or [])
         data["revision_count"] = self.get_revision_count()
         return data
@@ -391,7 +372,7 @@ class ReportItem(BaseModel):
         db.session.commit()
         return {
             "message": "Report cloned",
-            "report": new_report.to_detail_dict(user),
+            "report": new_report.to_detail_dict(),
             "id": new_report.id,
         }, 200
 
@@ -694,7 +675,7 @@ class ReportItem(BaseModel):
 
         logger.debug(f"Updated Report Item {report_item.id}")
 
-        return report_item.to_detail_dict(user), 200
+        return report_item.to_detail_dict(), 200
 
     def update_attributes(self, attributes_data: dict, commit=False) -> bool:
         changed = False

@@ -434,19 +434,14 @@ def test_report_revisions_keep_story_ids_and_show_deleted_stories_by_id(sample_r
     ReportItem.add_stories(report_item.id, [kept_story.id, deleted_story_id], admin_user)
     snapshot = _fetch_report_revisions(report_item.id)[-1].data
 
-    # Snapshots keep Story IDs only; readers get titles and links of the Stories they can read now.
-    assert snapshot["stories"] == [{"id": kept_story.id}, {"id": deleted_story_id}]
-    assert ReportRevision.data_for_user(snapshot, admin_user)["stories"] == [kept_story.to_report_dict(), deleted_story.to_report_dict()]
+    assert snapshot["stories"] == [kept_story.id, deleted_story_id]
+    assert "story_context" not in snapshot
+    assert deleted_story_title not in str(snapshot)
 
     report_item.update_stories([kept_story.id])
     db.session.commit()
     assert Story.delete_by_id(deleted_story_id, admin_user)[1] == 200
-    assert Story.get(deleted_story_id) is None
-
-    # A deleted Story can't be checked, so it shows by ID only.
-    data = ReportRevision.data_for_user(snapshot, admin_user)
-    assert data["stories"] == [kept_story.to_report_dict(), {"id": deleted_story_id}]
-    assert deleted_story_title not in str(data)
+    assert _fetch_report_revisions(report_item.id)[-1].data["stories"] == [kept_story.id, deleted_story_id]
 
 
 @pytest.mark.usefixtures("session")

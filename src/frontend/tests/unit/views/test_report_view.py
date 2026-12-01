@@ -98,13 +98,11 @@ def test_report_editor_renders_summary_and_product_choices(app, authenticated_cl
                     ],
                 }
             ],
-            "stories": [
-                {"id": "story-1", "title": "Linked story", "summary": "Story summary", "links": ["https://example.org/story"]},
-                {"id": "hidden-1"},
-                {"id": "hidden-2"},
-            ],
+            "stories": ["story-1", "hidden-1", "hidden-2"],
+            "story_context": {
+                "story-1": {"id": "story-1", "title": "Linked story", "summary": "Story summary", "links": ["https://example.org/story"]},
+            },
             "used_story_ids": ["hidden-1", "story-1"],
-            "restricted_story_ids": ["hidden-1", "hidden-2"],
         },
     )
     responses_mock.get(
@@ -145,6 +143,17 @@ def test_report_editor_renders_summary_and_product_choices(app, authenticated_cl
         ("hidden-2", "hidden-2", False),
     ]
 
+    # A rejected save redisplays the submitted fields with the same access-scoped cards and choices.
+    responses_mock.put(f"{Config.TARANIS_CORE_URL}/analyze/report-items/{report_id}", json={"error": "Title is required"}, status=400)
+    retry = authenticated_client_basic.post(
+        f"/report/{report_id}", data={"title": "", "stories[]": ["story-1", "hidden-1"], "attributes[story-attr][]": ["hidden-1"]}
+    )
+    assert retry.status_code == 400
+    retry_tree = html.fromstring(retry.text)
+    assert retry_tree.xpath('//input[@name="stories[]"]/@value') == ["story-1", "hidden-1"]
+    assert retry_tree.xpath('//*[@data-testid="report-stories"]//a[contains(@href, "/story/")]/text()') == ["Linked story"]
+    assert retry_tree.xpath('//*[@data-testid="report-restricted-stories"]//li/code/text()') == ["hidden-1"]
+
     reader = auth_user_basic.model_copy(deep=True)
     reader.permissions = ["ANALYZE_ACCESS"]
     reader.allowed_tlp_levels = auth_user.allowed_tlp_levels
@@ -179,7 +188,7 @@ def test_report_diff_view_renders_compare_payload(app, authenticated_client_basi
             "data": {
                 "title": "Report Draft",
                 "completed": False,
-                "stories": [{"id": "story-1", "title": "Story One"}],
+                "stories": ["story-1"],
                 "grouped_attributes": [
                     {
                         "title": "Summary",
@@ -203,7 +212,7 @@ def test_report_diff_view_renders_compare_payload(app, authenticated_client_basi
             "data": {
                 "title": "Report Final",
                 "completed": True,
-                "stories": [{"id": "story-2", "title": "Story Two"}],
+                "stories": ["story-2"],
                 "grouped_attributes": [
                     {
                         "title": "Summary",
