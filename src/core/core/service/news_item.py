@@ -40,15 +40,14 @@ class NewsItemService:
             logger.debug("User does not have write access to this news item")
             return {"error": "User does not have write access to this news item"}, 403
         story_id = news_item.story_id
-        # Keep the report check below valid until commit; deleting the last item deletes the story.
-        story = Story.lock_many([story_id]).get(story_id)
+        story = Story.get(story_id)
         if not story:
             logger.debug(f"Story with id: {story_id} not found")
             return {"error": "Story not found"}, 404
 
         if Story.is_assigned_to_report([story_id]):
             logger.debug(f"Story with: {story_id} assigned to a report")
-            return {"error": "Story is assigned to a report"}, 400
+            return Story.in_report_response()
 
         story_actor = Story.last_change_for_user(user) or "internal"
         story.last_change = story_actor
@@ -59,7 +58,9 @@ class NewsItemService:
             story.title = story.ordered_news_items[0].title
         story.update_status(change=story_actor)
         story.record_revision(user, note="delete_news_item")
-        db.session.commit()
+        # Deleting the last item deletes the story.
+        if error := Story.commit_deletion(story_id):
+            return error
         refresh_misp_auto_update_jobs([story.id])
         logger.debug(f"NewsItem with id: {news_item_id} deleted")
         return {"message": "News Item deleted", "id": news_item.id, "story_id": story.id}, 200

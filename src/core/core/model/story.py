@@ -1183,15 +1183,14 @@ class Story(BaseModel):
 
     @classmethod
     def delete_by_id(cls, story_id, user):
-        # Keep the report check below valid until commit; report assignment locks the story too.
-        story = cls.lock_many([story_id]).get(story_id)
+        story = cls.get(story_id)
         if not story:
             logger.debug(f"Story with id: {story_id} not found")
             return {"error": "Story not found"}, 404
 
         if cls.is_assigned_to_report([story_id]):
             logger.debug(f"Story with: {story_id} assigned to a report")
-            return {"error": "Story is assigned to a report"}, 500
+            return cls.in_report_response()
 
         for news_item in story.news_items[:]:
             if news_item.allowed_with_acl(user, True):
@@ -1203,7 +1202,8 @@ class Story(BaseModel):
 
         story.update_status()
 
-        db.session.commit()
+        if error := cls.commit_deletion(story_id):
+            return error
 
         return {"message": "Successfully deleted story"}, 200
 
@@ -1213,6 +1213,26 @@ class Story(BaseModel):
     @classmethod
     def is_assigned_to_report(cls, story_ids: list) -> bool:
         return any(ReportItemStory.is_assigned(story_id) for story_id in story_ids)
+
+    @staticmethod
+    def in_report_response() -> tuple[dict[str, str], int]:
+        return {"error": "Story is used in a report"}, 409
+
+    @classmethod
+    def commit_deletion(cls, story_id: str) -> tuple[dict[str, str], int] | None:
+        """Commit a change that may delete the story; return 409 if a report link blocks the deletion.
+
+        The report link's foreign key restricts deleting a linked story (#1258), so a link committed
+        after the caller's report check makes the commit fail instead of being dropped.
+        """
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            if cls.is_assigned_to_report([story_id]):
+                return cls.in_report_response()
+            raise
+        return None
 
     @classmethod
     def group_multiple_stories(
@@ -1408,7 +1428,7 @@ class Story(BaseModel):
 
             # Collect before detaching: afterwards the emptied stories are no longer linked to their reports.
             reports_to_revise = ReportItem.get_for_stories([story.id for story in affected_stories])
-            # An emptied story is deleted, and ON DELETE CASCADE would drop its report links silently,
+            # An emptied story is deleted, and its report links restrict that deletion (#1258),
             # so detach it from its reports explicitly first, clearing its ID from report STORY attributes.
             for report in emptied_reports:
                 stories_to_detach = [story for story in emptied_stories if story in report.stories]
@@ -1758,7 +1778,8 @@ class ReportItemStory(BaseModel):
     __tablename__ = "report_item_story"
 
     report_item_id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), db.ForeignKey("report_item.id", ondelete="CASCADE"), primary_key=True)
-    story_id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), db.ForeignKey("story.id", ondelete="CASCADE"), primary_key=True)
+    # RESTRICT (#1258): deleting a story never drops its report links silently; callers detach or reject first.
+    story_id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), db.ForeignKey("story.id", ondelete="RESTRICT"), primary_key=True)
 
     @classmethod
     def is_assigned(cls, story_id: str) -> bool:

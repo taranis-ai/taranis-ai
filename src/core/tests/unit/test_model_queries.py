@@ -214,7 +214,7 @@ def _report_link_exists(report_id: str, story_id: str) -> bool:
     return db.session.execute(link).scalar() is not None
 
 
-# #1258: attaching and deleting both lock the story, so whichever runs second waits and sees the first one's result.
+# #1258: deleting waits for the attachment's story lock; the committed report link then restricts the deletion.
 def test_postgres_report_attachment_blocks_deleting_the_last_news_item(postgres_story_and_report, monkeypatch):
     app, user, story_id, item_id, report_id = postgres_story_and_report
 
@@ -225,7 +225,7 @@ def test_postgres_report_attachment_blocks_deleting_the_last_news_item(postgres_
         wait=lambda: NewsItemService.delete(item_id, user),
     )
 
-    assert result == ({"error": "Story is assigned to a report"}, 400)
+    assert result == ({"error": "Story is used in a report"}, 409)
     assert _report_link_exists(report_id, story_id)
 
 

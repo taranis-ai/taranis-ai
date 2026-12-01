@@ -1,11 +1,14 @@
 import pytest
 
 from core.managers.db_manager import db
+from core.model.osint_source import OSINTSource
 from core.model.report_item import ReportItem
 from core.model.revision import ReportRevision
 from core.model.story import Story
 from core.model.user import User
-from tests.application.support.builders import create_report, create_story
+from core.service.news_item import NewsItemService
+from core.service.story import StoryService
+from tests.application.support.builders import build_news_item_payload, create_osint_source, create_report, create_story
 
 
 # Issue #1177: clustering or moving news items must not silently drop a story from a report.
@@ -413,3 +416,70 @@ def test_add_stories_records_the_current_report_title(
     assert report_tag is not None and report_tag.value == "Revised"
     latest = db.select(ReportRevision.data).filter_by(report_item_id=report.id).order_by(ReportRevision.revision.desc()).limit(1)
     assert db.session.execute(latest).scalar_one()["title"] == "Revised"
+
+
+# #1258: report_item_story restricts deleting a linked story, so no deletion drops a report link silently.
+@pytest.mark.usefixtures("app")
+def test_deleting_a_story_in_a_report_returns_409(
+    session,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+    story_relevance_report_payload_factory,
+):
+    story = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Report story")
+    report = _report_with_stories(story_relevance_report_payload_factory, [story])
+    in_report = ({"error": "Story is used in a report"}, 409)
+
+    assert Story.delete_by_id(story.id, _admin()) == in_report
+    assert NewsItemService.delete(story.news_items[0].id, _admin()) == in_report
+    assert _report_story_ids(report.id) == [story.id]
+
+
+@pytest.mark.usefixtures("app")
+def test_empty_story_cleanup_keeps_stories_in_reports(
+    session,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+    story_relevance_report_payload_factory,
+):
+    reported, unreported = (
+        _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, title)
+        for title in ("Reported", "Unreported")
+    )
+    report = _report_with_stories(story_relevance_report_payload_factory, [reported])
+    reported_id, unreported_id = reported.id, unreported.id
+    Story.delete_news_items([item.id for item in [*reported.news_items, *unreported.news_items]])
+    db.session.commit()
+
+    assert StoryService.delete_stories_with_no_items() == 1
+
+    assert Story.get(unreported_id) is None
+    assert _report_story_ids(report.id) == [reported_id]
+
+
+@pytest.mark.usefixtures("app")
+def test_forced_source_deletion_keeps_emptied_stories_in_reports(session, story_relevance_report_payload_factory):
+    source = create_osint_source(rank=0)
+    story = create_story(news_items=[build_news_item_payload(source.id)])
+    report = _report_with_stories(story_relevance_report_payload_factory, [story])
+    story_id = story.id
+
+    assert OSINTSource.delete(source.id, force=True)[1] == 200
+
+    assert _report_story_ids(report.id) == [story_id]
+
+
+@pytest.mark.usefixtures("app")
+def test_deleting_all_stories_removes_report_links(
+    session,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+    story_relevance_report_payload_factory,
+):
+    story = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Report story")
+    report = _report_with_stories(story_relevance_report_payload_factory, [story])
+
+    assert StoryService.delete_all()[1] == 200
+
+    assert db.session.execute(db.select(Story.id)).first() is None
+    assert _report_story_ids(report.id) == []

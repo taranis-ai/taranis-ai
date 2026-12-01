@@ -684,7 +684,7 @@ class OSINTSource(BaseModel):
     def delete_many(cls, source_ids: list[str], force: bool = False) -> tuple[dict, int]:
         from core.managers import queue_manager
         from core.model.news_item import NewsItem
-        from core.model.story import Story
+        from core.model.story import ReportItemStory, Story
         from core.service.misp_auto_update import cancel_misp_auto_update_jobs, refresh_misp_auto_update_jobs
         from core.service.news_item import NewsItemService
 
@@ -719,11 +719,11 @@ class OSINTSource(BaseModel):
                         .all()
                     )
                     db.session.execute(news_item_table.delete().where(news_item_table.c.osint_source_id.in_(source_ids)))
-                deleted_story_ids = list(
-                    db.session.execute(db.delete(Story).where(~db.exists().where(NewsItem.story_id == Story.id)).returning(Story.id))
-                    .scalars()
-                    .all()
+                # Emptied stories in a report stay, so deleting a source never removes a story from a report (#1258).
+                orphaned_stories = db.delete(Story).where(
+                    ~db.exists().where(NewsItem.story_id == Story.id), ~db.exists().where(ReportItemStory.story_id == Story.id)
                 )
+                deleted_story_ids = list(db.session.execute(orphaned_stories.returning(Story.id)).scalars().all())
             for source in sources:
                 db.session.delete(source)
             db.session.commit()

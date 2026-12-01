@@ -16,7 +16,7 @@ from core.managers.db_manager import db
 from core.model.news_item import NewsItem
 from core.model.news_item_attribute import NewsItemAttribute
 from core.model.revision import StoryRevision
-from core.model.story import Story
+from core.model.story import ReportItemStory, Story
 from core.model.user import User
 from core.service.cache_invalidation import invalidate_frontend_cache_on_success
 from core.service.misp_auto_update import cancel_misp_auto_update_jobs, refresh_misp_auto_update_jobs
@@ -104,6 +104,8 @@ class StoryService:
     @classmethod
     def delete_all(cls) -> tuple[dict, int]:
         story_ids = db.session.execute(db.select(Story.id)).scalars().all()
+        # Report links restrict deleting stories (#1258); deleting every story deliberately empties the reports.
+        db.session.execute(db.delete(ReportItemStory))
         result = Story.delete_all()
         if result[1] == 200:
             cancel_misp_auto_update_jobs(story_ids)
@@ -306,7 +308,12 @@ class StoryService:
 
     @staticmethod
     def delete_stories_with_no_items() -> int:
-        query = db.delete(Story).where(~db.exists().where(NewsItem.story_id == Story.id)).returning(Story.id)
+        # Empty stories in a report stay, so the cleanup never removes a story from a report (#1258).
+        query = (
+            db.delete(Story)
+            .where(~db.exists().where(NewsItem.story_id == Story.id), ~db.exists().where(ReportItemStory.story_id == Story.id))
+            .returning(Story.id)
+        )
 
         result = db.session.execute(query)
         deleted_ids = result.scalars().all()

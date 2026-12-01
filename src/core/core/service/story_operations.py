@@ -184,7 +184,7 @@ class StoryOperationsService:
             db.session.execute(db.select(Story.id).where(Story.id.in_(absorbed_story_ids)).order_by(Story.id).with_for_update()).all()
             db.session.execute(db.update(Comment).where(Comment.story_id.in_(absorbed_story_ids)).values(story_id=target_story.id))
         cls.merge_votes_into_story(target_story, absorbed_story_ids)
-        # Absorbed stories are deleted below; ON DELETE CASCADE would otherwise drop their report links.
+        # Absorbed stories are deleted below, and their report links restrict that deletion; move the links to the target first.
         affected_reports = ReportStorySyncService.keep_memberships_after_merge(target_story, source_stories, absorbed_story_ids)
         type(target_story).update_stories(processed_stories, actor=actor)
         # Snapshot reports only after update_stories recomputed TLP and other status fields.
