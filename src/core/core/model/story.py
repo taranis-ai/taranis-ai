@@ -37,6 +37,10 @@ from core.service.story_operations import StoryOperationsService
 
 class Story(BaseModel):
     __tablename__ = "story"
+    __table_args__ = (
+        db.Index("ix_story_created", "created").ddl_if(dialect="postgresql"),
+        db.Index("ix_story_updated", "updated").ddl_if(dialect="postgresql"),
+    )
 
     id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), primary_key=True, default=BaseModel.uuid7_str)
     title: Mapped[str] = db.Column(db.String())
@@ -52,7 +56,6 @@ class Story(BaseModel):
     relevance: Mapped[int] = db.Column(db.Integer, default=0)
     relevance_override: Mapped[int] = db.Column(db.Integer, default=0)
 
-    comments: Mapped[str] = db.Column(db.String(), default="")
     summary: Mapped[str] = db.Column(db.Text, default="")
     revision: Mapped[int] = db.Column(db.Integer, nullable=False, default=0)
     news_items: Mapped[list["NewsItem"]] = relationship("NewsItem")
@@ -79,7 +82,6 @@ class Story(BaseModel):
         read: bool = False,
         important: bool = False,
         summary: str = "",
-        comments: str = "",
         revision: int = 0,
         attributes: list[dict[str, Any]] | None = None,
         news_items: list[dict[str, Any]] | list[str] | list[NewsItem] | None = None,
@@ -95,7 +97,6 @@ class Story(BaseModel):
         self.read = read
         self.important = important
         self.summary = summary
-        self.comments = comments
         self.revision = revision
         self.news_items = self.load_news_items(news_items)
         self.last_change = last_change or "internal"
@@ -369,6 +370,12 @@ class Story(BaseModel):
 
         if source := filter_args.get("source"):
             source_group_filters.append(OSINTSource.id.in_(source))
+            if len(source) == 1 and not group and filter_args.get("limit") and db.engine.dialect.name == "postgresql":
+                # Bound a single feed's page by linked IDs while still sorting by the story dates.
+                from_source = NewsItem.osint_source_id == source[0]
+                first_id = db.select(func.min(NewsItem.story_id)).where(from_source).scalar_subquery()
+                last_id = db.select(func.max(NewsItem.story_id)).where(from_source).scalar_subquery()
+                query = query.where(cls.id.between(first_id, last_id))
 
         if source_group_filters:
             matching_items = matching_items.where(or_(*source_group_filters))
@@ -960,9 +967,6 @@ class Story(BaseModel):
 
         if "description" in data:
             story.description = data["description"]
-
-        if "comments" in data:
-            story.comments = data["comments"]
 
         if "summary" in data:
             story.summary = data["summary"]
