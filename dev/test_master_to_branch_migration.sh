@@ -45,61 +45,7 @@ run_core_db_setup() {
       DEBUG=true \
       DISABLE_SCHEDULER=true \
       TARANIS_CORE_SENTRY_DSN= \
-      uv run --frozen python - "$sample_action" <<'PY'
-import sys
-
-from flask import Flask
-
-from core.managers import db_manager
-from core.managers.db_manager import db
-from core.model.news_item import NewsItem
-from core.model.product import Product
-from core.model.product_type import ProductTypeReportType
-from core.model.report_item import ReportItem
-from core.model.story import Story
-
-
-# Each row follows a product back to its report, story, and source news item.
-samples = [
-    ("Flood bulletin", "Flood assessment", "River levels rising", "Gauge reaches flood stage"),
-    ("Port bulletin", "Port assessment", "Harbor reopens", "Ferry service resumes"),
-]
-
-
-def seed_samples():
-    type_pair = db.session.execute(db.select(ProductTypeReportType).limit(1)).scalar_one()
-    for product_title, report_title, story_title, news_title in samples:
-        story = Story(title=story_title, news_items=[NewsItem(title=news_title)])
-        report = ReportItem(title=report_title, report_item_type_id=type_pair.report_item_type_id)
-        report.stories = [story]
-        product = Product(title=product_title, product_type_id=type_pair.product_type_id)
-        product.report_items = [report]
-        db.session.add(product)
-    db.session.commit()
-
-
-def verify_samples():
-    query = (
-        db.select(Product.title, ReportItem.title, Story.title, NewsItem.title)
-        .select_from(Product)
-        .join(Product.report_items)
-        .join(ReportItem.stories)
-        .join(Story.news_items)
-        .where(Product.title.in_([sample[0] for sample in samples]))
-    )
-    rows = db.session.execute(query).all()
-    if sorted(rows) != sorted(samples):
-        raise SystemExit(f"Migration sample mismatch. Expected {samples!r}, found {rows!r}")
-
-
-app = Flask(__name__)
-app.config.from_object("core.config.Config")
-with app.app_context():
-    db_manager.initialize(app, initial_setup=True)
-    if sys.argv[1] == "seed":
-        seed_samples()
-    verify_samples()
-PY
+      uv run --frozen python "$ROOT_DIR/dev/migration_samples.py" "$sample_action" "$TMP_DIR/samples.json"
   )
 }
 

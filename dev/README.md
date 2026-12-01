@@ -283,7 +283,9 @@ This harness requires Podman, or Docker with `CONTAINER_CLI=docker`.
 
 The script creates a temporary git worktree from the base ref (default `origin/master`) and starts a disposable PostgreSQL container. It seeds linked products, reports, stories, and news items, then copies the database. It renames the copy's `public` schema and sets the database's `search_path` before applying the current branch's migrations. Hard-coded application schema references therefore fail during the upgrade.
 
-The harness checks the sample titles and links directly in PostgreSQL before and after the upgrade, then runs the configured pytest target (default `tests/unit`). The PostgreSQL single-source paging test uses the migrated database. Tests using the standard Core app fixture use isolated SQLite.
+The harness checks all three paths from products to news items, including a story shared by two reports. It verifies that the original IDs, titles, and type references survive the upgrade. On releases with legacy story comments it also checks that the analyst's note moves to the correct discussion and whitespace produces no comment.
+
+The harness then runs the configured pytest target (default `tests/unit`). The PostgreSQL single-source paging test uses the migrated database. Tests using the standard Core app fixture use isolated SQLite.
 
 The development Compose database and this migration harness default to PostgreSQL 18.
 
@@ -298,7 +300,7 @@ CONTAINER_CLI=docker BASE_REF=1.4.1 ./dev/test_master_to_branch_migration.sh
 
 `KEEP_MIGRATION_TEST_DB=1` leaves the temporary worktree and PostgreSQL container running for inspection. Do not point this harness at shared or production databases.
 
-After a schema-related PR is approved, CI uses this harness with the latest stable Git release tag as `BASE_REF` and the approved PR checkout as the migration target.
+After a schema-related PR is approved, CI upgrades databases from both the latest stable release and `1.3.4`, which uses integer type IDs.
 
 ### RQ Cron Scheduler
 
