@@ -1,6 +1,7 @@
 import base64
 import json
-from collections.abc import Sequence
+import re
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
@@ -11,7 +12,7 @@ from models.admin import OSINTSource as OSINTSourceModel
 from models.scheduler import StoredTaskResult
 from models.types import COLLECTOR_TYPES
 from PIL import Image, ImageOps, UnidentifiedImageError
-from sqlalchemy import String, and_, cast, func, literal, select
+from sqlalchemy import String, and_, case, cast, func, literal, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, deferred, relationship
 from sqlalchemy.sql import Select
@@ -238,6 +239,38 @@ class OSINTSource(BaseModel):
     @property
     def task_id(self):
         return f"collect_{self.type}_{self.id}"
+
+    @property
+    def preview_id(self) -> str:
+        return f"preview-{self.id}"
+
+    def saved_previews(self) -> Iterator[TaskModel]:
+        # Older requests could use a source key instead of its UUID in the RQ ID.
+        identities = (self.id, self.key) if self.key else (self.id,)
+        bases = [self.preview_id, *(f"source_preview_{identity}" for identity in identities)]
+        pattern = "^(" + "|".join(re.escape(base) for base in bases) + ")(--[0-9]{20})?$"
+        job_id = TaskModel.job_id
+        generation = case((job_id.in_(bases), ""), else_=func.substr(job_id, func.length(job_id) - 19))
+        query = (
+            select(TaskModel)
+            .where(or_(*(job_id.startswith(base, autoescape=True) for base in bases)), job_id.regexp_match(pattern))
+            .order_by(generation.desc(), job_id.startswith("preview-").desc(), TaskModel.last_run.desc())
+            .execution_options(yield_per=25)
+        )
+        for task in db.session.scalars(query):
+            if task.worker_id:
+                if task.worker_id in identities:
+                    yield task
+            elif task.job_id.startswith("source_preview_") and re.search(r"--[0-9]{20}$", task.job_id):
+                # A legacy source key can end in a generation suffix. Only its recorded owner disambiguates it.
+                result = task.stored_result()
+                data = result.get("data")
+                if (isinstance(data, dict) and data.get("source_id") in identities) or any(
+                    result.get("message") == f"Preview for source {identity} collected" for identity in identities
+                ):
+                    yield task
+            else:
+                yield task
 
     @property
     def cron_job_id(self) -> str:
@@ -618,8 +651,7 @@ class OSINTSource(BaseModel):
         db.session.commit()
 
         if "parameters" in update_fields and validated_update.parameters is not None:
-            preview_id = f"source_preview_{osint_source_id}"
-            queue_manager.queue_manager.purge_job_artifacts(exact_ids={preview_id}, prefixes=[f"{preview_id}--"])
+            queue_manager.queue_manager.clear_source_previews(osint_source)
 
         osint_source.schedule_osint_source()
         return osint_source

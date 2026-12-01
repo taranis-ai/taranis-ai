@@ -7,8 +7,9 @@ from contextlib import contextmanager
 from typing import Any
 
 from models.queue_suspension import read_queue_state
-from models.task import COLLECTION_STOPPED_MESSAGE
+from models.task import COLLECTION_STOPPED_MESSAGE, FAILURE_MESSAGES
 from models.worker_parameters import effective_parameter_values
+from redis.exceptions import RedisError
 from rq import get_current_job
 from rq.job import Job
 
@@ -39,14 +40,19 @@ def collector_log_fmt(logger: TaranisLogger, collector_formatter: TaranisLogForm
         stream_handler.setFormatter(old_fmt)
 
 
-def require_collection_enabled(job: Job | None) -> None:
-    state = read_queue_state(job.connection, "collectors") if job else None
+def collection_skip(job: Job | None) -> tuple[dict[str, str], int] | None:
+    try:
+        state = read_queue_state(job.connection, "collectors") if job else None
+    except (RedisError, ValueError):
+        logger.warning("Collector queue state could not be read")
+        state = None
     if state is None or job is None:
-        raise RuntimeError("Collector queue unavailable. Collection was skipped.")
+        return {"error": "Collector queue unavailable. Collection was skipped."}, 503
     if state.stopped:
-        raise RuntimeError(COLLECTION_STOPPED_MESSAGE)
+        return {"error": COLLECTION_STOPPED_MESSAGE}, 409
     if state.resumed_at != job.meta.get("collector_resumed_at", 0):
-        raise RuntimeError("Collector job predates the last resume and was skipped.")
+        return {"error": "Collector job predates the last resume and was skipped."}, 409
+    return None
 
 
 class Collector:
@@ -137,7 +143,8 @@ def collector_task(osint_source_id: str, manual: bool = False):
         RuntimeError: If collection fails
     """
     job = get_current_job()
-    require_collection_enabled(job)
+    if skipped := collection_skip(job):
+        return skipped
     core_api = CoreApi()
     collector = Collector()
 
@@ -324,58 +331,41 @@ def collector_preview(osint_source_id: str):
         Preview data from the collector
     """
     job = get_current_job()
-    require_collection_enabled(job)
+    if skipped := collection_skip(job):
+        return skipped
     collector = Collector()
-    source = collector.get_source(osint_source_id)
-    source["parameters"] = effective_parameter_values(source["type"], source.get("parameters", {}))
-    collector_impl = collector.get_collector(source)
-    formatter = TaranisLogFormatter(logger.module, custom_prefix=f"{collector_impl.name} {job.id if job else 'preview'}")
-    task_description = (
-        f"Preview: source '{source.get('name')}' with id {source.get('id')} using collector: '{collector_impl.name}' "
-        f"with job id {job.id if job else 'preview'}"
-    )
-
-    logger.info(f"Starting preview task: {task_description}")
-    with collector_log_fmt(logger, formatter):
-        try:
+    task_description = f"source {osint_source_id}, job {job.id if job else 'preview'}"
+    try:
+        source = collector.get_source(osint_source_id)
+        source["parameters"] = effective_parameter_values(source["type"], source.get("parameters", {}))
+        collector_impl = collector.get_collector(source)
+        formatter = TaranisLogFormatter(logger.module, custom_prefix=f"{collector_impl.name} preview")
+        with collector_log_fmt(logger, formatter):
+            logger.info(f"Starting preview for {task_description}")
             preview_result = collector_impl.preview_collector(source)
-        except NoChangeError as e:
-            logger.info(f"No changes detected: {e}")
-            preview_result = []
-        except MastodonCollectorError as e:
-            logger.error(f"Mastodon collector preview failed: {task_description}")
-            if job:
-                collector.core_api.save_task_result(
-                    job.id,
-                    "collector_preview",
-                    "FAILURE",
-                    result=build_failure_task_result(
-                        e.public_message,
-                        reason=e.reason,
-                        data={"source_id": osint_source_id},
-                    ),
-                )
-            raise RuntimeError(e.public_message) from e
-        except Exception as e:
-            logger.error(f"Collector preview task failed: {task_description}")
-            if job:
-                collector.core_api.save_task_result(
-                    job.id,
-                    "collector_preview",
-                    "FAILURE",
-                    result=build_failure_task_result(
-                        str(e),
-                        reason="preview_failed",
-                        data={"source_id": osint_source_id},
-                    ),
-                )
-            raise RuntimeError(e) from e
+    except NoChangeError:
+        logger.info("No changes detected during preview")
+        preview_result = []
+    except Exception as exc:
+        reason = exc.reason if isinstance(exc, MastodonCollectorError) else "preview_failed"
+        message = FAILURE_MESSAGES[reason]
+        logger.error(f"Collector preview failed for {task_description} ({type(exc).__name__})")
+        if job:
+            collector.core_api.save_task_result(
+                job.id,
+                "collector_preview",
+                "FAILURE",
+                worker_id=osint_source_id,
+                result=build_failure_task_result(message, reason=reason, data={"source_id": osint_source_id}),
+            )
+        raise RuntimeError(message) from None
 
     if job:
         collector.core_api.save_task_result(
             job.id,
             "collector_preview",
             "PREVIEW",
+            worker_id=osint_source_id,
             result=build_success_task_result(
                 default_message=f"Preview for source {osint_source_id} collected",
                 data=preview_result,
@@ -390,7 +380,8 @@ def collector_preview(osint_source_id: str):
 @task_started
 def fetch_single_news_item(parameters: dict[str, Any]):
     job = get_current_job()
-    require_collection_enabled(job)
+    if skipped := collection_skip(job):
+        return skipped
     collector = worker.collectors.SimpleWebCollector()
     worker_type = "simple_web_collector"
     collector_parameters = parameters["parameters"]

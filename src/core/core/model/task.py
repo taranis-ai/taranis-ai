@@ -2,7 +2,7 @@ import json
 from datetime import datetime
 from typing import Any, ClassVar
 
-from models.task import TaskRunFilter, UserTaskFilter
+from models.task import FAILURE_MESSAGES, TaskRunFilter, UserTaskFilter
 from sqlalchemy import String, column, func, or_, select, values
 from sqlalchemy.orm import Mapped
 from sqlalchemy.sql.elements import ColumnElement
@@ -90,7 +90,7 @@ class Task(BaseModel):
             db.session.flush()
         return new_entry.to_dict(), 201
 
-    def to_dict(self):
+    def stored_result(self) -> dict:
         if not self.result:
             logger.warning("Task %s has no stored result; using the default result", self.job_id)
             result = self.DEFAULT_RESULT.copy()
@@ -104,6 +104,19 @@ class Task(BaseModel):
                 if not isinstance(result, dict):
                     logger.warning("Task %s has a non-object result payload", self.job_id)
                     result = self.DEFAULT_RESULT.copy()
+        return result
+
+    def to_dict(self):
+        result = self.stored_result()
+        if self.status == "FAILURE" and (self.task == "collector_preview" or self.job_id.startswith("source_preview_")):
+            code = result.get("reason")
+            reason = code if isinstance(code, str) and code in FAILURE_MESSAGES else "preview_failed"
+            result = {
+                "message": FAILURE_MESSAGES[reason],
+                "reason": reason,
+                "retryable": bool(result.get("retryable")),
+                "data": None,
+            }
         return {
             "id": self.id,
             "job_id": self.job_id,

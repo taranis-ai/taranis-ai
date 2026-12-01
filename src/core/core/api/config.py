@@ -869,23 +869,19 @@ class OSINTSourceCollect(MethodView):
 class OSINTSourcePreview(MethodView):
     @auth_required("CONFIG_OSINT_SOURCE_UPDATE")
     def get(self, source_id: str):
-        preview_id = f"source_preview_{source_id}"
+        source = osint_source.OSINTSource.get(source_id)
+        if source is None:
+            return {"error": "OSINT source not found"}, 404
         state = Settings.get_collector_state()
-        # Prefer the latest generation even if an older queued preview finishes later.
-        result = task.Task.get_first(
-            select(task.Task)
-            .where((task.Task.job_id == preview_id) | task.Task.job_id.startswith(f"{preview_id}--", autoescape=True))
-            .order_by(task.Task.job_id.desc())
-            .limit(1)
-        )
-        job_id = state.job_id(preview_id)
+        result = next(source.saved_previews(), None)
+        job_id = state.job_id(source.preview_id)
         if result and (state.stopped or result.job_id == job_id):
             return result.to_dict(), 200
         if state.stopped:
             return {"error": "No saved preview. Collection is stopped."}, 409
         preview_result, status = queue_manager.queue_manager.get_task(job_id)
         if status == 202 and preview_result.get("status") not in {"STOPPED", "CANCELED"}:
-            return preview_result, status
+            return {**preview_result, "worker_id": source.id}, status
         if result:
             return result.to_dict(), 200
         return queue_manager.queue_manager.preview_osint_source(source_id, user_id=current_user.id)

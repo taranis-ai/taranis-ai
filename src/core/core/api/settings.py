@@ -65,6 +65,12 @@ class CollectorControl(MethodView):
         state = Settings.get_collector_state()
         stop = action == "stop"
         manager = queue_manager.queue_manager
+        if action == "confirm-interruption":
+            if not state.stopped or manager.active_collector_count(confirm_workers=True) != 0:
+                return {"error": "Confirmation requires a reachable, stopped queue with no registered active jobs."}, 409
+            db.session.commit()
+            realtime_publisher.publish("global:events", "collectors.changed", "updated")
+            return self._stop_response(0)
         changed = state.stopped != stop
         if changed:
             if not stop and manager.active_collector_count() != 0:
@@ -84,7 +90,7 @@ class CollectorControl(MethodView):
         elif synced:
             response = {"message": "Collection is enabled."}, 200
         else:
-            response = {"error": "Collector queue unavailable. Retry Resume collectors."}, 503
+            response = {"message": "Resume saved. Collection will resume when the collector queue recovers."}, 202
         db.session.commit()
         if changed:
             realtime_publisher.publish("global:events", "collectors.changed", "updated")
@@ -236,7 +242,7 @@ def initialize(app: Flask):
     settings_bp.add_url_rule("/reset-database", view_func=ResetDatabase.as_view("reset_database"))
     control = CollectorControl.as_view("collector_control")
     settings_bp.add_url_rule("/collectors", view_func=control, methods=["GET"])
-    settings_bp.add_url_rule("/collectors/<any(stop,resume):action>", view_func=control, methods=["POST"])
+    settings_bp.add_url_rule("/collectors/<any(stop,resume,'confirm-interruption'):action>", view_func=control, methods=["POST"])
     settings_bp.add_url_rule("/clear-queues", view_func=ClearQueues.as_view("clear_queue"))
     settings_bp.add_url_rule(
         "/rebuild-story-search-vectors",

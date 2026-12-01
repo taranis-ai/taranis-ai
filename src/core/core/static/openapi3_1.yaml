@@ -9275,24 +9275,26 @@ paths:
       required: true
       schema:
         type: string
-        enum: [stop, resume]
+        enum: [stop, resume, confirm-interruption]
     post:
       tags: [config]
       security:
       - UserAuth: []
       operationId: settings.collector_control.post
-      description: Stop collectors until an administrator explicitly resumes them. Requires ADMIN_OPERATIONS.
+      description: Stop or resume collection. After Redis data loss, confirm-interruption attests that all earlier collector workers have finished or restarted. Requires ADMIN_OPERATIONS.
       responses:
         '200':
           description: Requested state confirmed
         '202':
-          description: The stop is active and interruption is pending or unconfirmed
+          description: The requested change was saved and queue synchronization or interruption is pending
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
           description: Administrator operations permission required
         '409':
           description: Resume requires a confirmed suspension and zero active collector executions
+        '503':
+          description: The requested change could not be saved or Resume could not close admission
   /settings/clear-queues:
     post:
       security:

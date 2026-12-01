@@ -181,11 +181,11 @@ class TaskService:
         if (
             submission.user_id
             and submission.task == "collector_preview"
-            and submission.id.startswith("source_preview_")
+            and (submission.worker_id or submission.id.startswith("source_preview_"))
             and submission.status in {"PREVIEW", "FAILURE"}
         ):
             realtime_publisher.osint_source_preview_finished(
-                submission.id.removeprefix("source_preview_").partition("--")[0],
+                submission.worker_id or submission.id.removeprefix("source_preview_"),
                 submission.user_id,
                 submission.status,
             )

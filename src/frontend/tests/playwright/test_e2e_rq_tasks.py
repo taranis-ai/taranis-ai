@@ -486,6 +486,26 @@ def test_emergency_collector_stop(logged_in_page, worker_process, rq_harness: Rq
     page = logged_in_page
     dashboard = page.context.new_page()
     editor = page.context.new_page()
+    # The isolated stack omits Centrifugo. Pass its publication envelope through the browser subscriber.
+    dashboard.add_init_script("""
+        window.EventSource = class extends EventTarget {
+            constructor() { super(); window.collectorEvents = this; }
+            close() {}
+        };
+    """)
+    dashboard_url = url_for("admin.dashboard", _external=True)
+
+    def enable_realtime(route):
+        response = route.fetch()
+        route.fulfill(response=response, body=response.text().replace('data-realtime-enabled="false"', 'data-realtime-enabled="true"'))
+
+    dashboard.route(dashboard_url, enable_realtime)
+
+    def deliver_change():
+        dashboard.evaluate("""window.collectorEvents.dispatchEvent(new MessageEvent("message", {
+            data: JSON.stringify({pub: {data: {v: 1, type: "collectors.changed", change: "updated"}}})
+        }))""")
+
     dashboard.goto(url_for("admin.dashboard", _external=True))
     editor.goto(url_for("assess.get_news_item", news_item_id="0", _external=True))
     editor.get_by_role("button", name="From URL", exact=True).click()
@@ -510,20 +530,24 @@ def test_emergency_collector_stop(logged_in_page, worker_process, rq_harness: Rq
     preview.evaluate("document.dispatchEvent(new CustomEvent('realtime:resync'))")
     expect(preview.locator("#source_preview")).to_have_text("Preview unavailable.")
     try:
-        page.get_by_role("button", name="Stop collectors", exact=True).click()
-        expect(page.locator(".swal2-popup")).to_contain_text("until an administrator selects Resume collectors")
-        page.locator(".swal2-confirm").click()
+        with editor.expect_response(url_for("assess.create_news_item", _external=True)) as submission:
+            editor.locator("#collect-url-submit").click()
+            deadline = time.monotonic() + 10
+            while not any(job_id.startswith("fetch_single_news_item_") for job_id in collectors.job_ids):
+                assert time.monotonic() < deadline, "The URL request was not admitted before Stop"
+                page.wait_for_timeout(50)
+            page.get_by_role("button", name="Stop collectors", exact=True).click()
+            expect(page.locator(".swal2-popup")).to_contain_text("until an administrator selects Resume collectors")
+            page.locator(".swal2-confirm").click()
+        assert submission.value.status == 409
         expect(page.get_by_role("button", name="Resume collectors", exact=True)).to_be_visible()
-        # The isolated stack omits Centrifugo. Deliver the same invalidation to the open tab.
-        dashboard.evaluate("document.dispatchEvent(new CustomEvent('realtime:collectors.changed'))")
+        dashboard.evaluate("window.originalDashboard = document.querySelector('#dashboard')")
+        deliver_change()
         expect(dashboard.locator("#collector-status")).to_contain_text("Collector stop is active")
         active.latest_result(timeout=15)
         assert active.is_stopped
         rq_harness.update_osint_source(source_id, {"parameters": {"FEED_URL": rss_server, "REFRESH_INTERVAL": "0 5 1 1 *"}})
 
-        with editor.expect_response(url_for("assess.create_news_item", _external=True)) as submission:
-            editor.locator("#collect-url-submit").click()
-        assert submission.value.status == 409
         expect(editor.locator("#create-from-url")).to_have_value("https://example.invalid/article")
         editor.reload()
         expect(editor.get_by_role("button", name="From URL", exact=True)).to_be_disabled()
@@ -532,8 +556,10 @@ def test_emergency_collector_stop(logged_in_page, worker_process, rq_harness: Rq
         page.get_by_role("button", name="Resume collectors", exact=True).click()
         page.locator(".swal2-confirm").click()
         expect(page.get_by_role("button", name="Stop collectors", exact=True)).to_be_visible()
-        dashboard.reload()
-        expect(dashboard.locator("#collector-status")).not_to_contain_text("Collector stop is active")
+        deliver_change()
+        expect(dashboard.get_by_role("button", name="Stop collectors", exact=True)).to_be_visible()
+        expect(dashboard.locator("#collector-status")).not_to_contain_text("status unavailable")
+        assert dashboard.evaluate("window.originalDashboard === document.querySelector('#dashboard')")
         rq_harness.assert_cron_registration(f"osint_source_{source_id}", expected_cron="0 5 1 1 *")
     finally:
         rq_harness.core_client.post("/settings/collectors/resume", raise_for_status=False)

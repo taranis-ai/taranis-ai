@@ -27,11 +27,13 @@ Use **Source Rank** to prioritize or classify sources for analyst workflows. Upl
 
 ## Stop or resume collection
 
-On **OSINT Sources**, an administrator with the `ADMIN_OPERATIONS` permission can select **Stop collectors**. The stop applies to the whole instance and persists across restarts until an administrator selects **Resume collectors**. The Admin Dashboard shows a warning while the stop is active.
+On the **Admin Dashboard** or **OSINT Sources**, an administrator with the `ADMIN_OPERATIONS` permission can select **Stop collectors**. The stop applies to the whole instance and persists across restarts until an administrator selects **Resume collectors**. Both pages show interruption progress.
 
 The stop blocks scheduled collection, **Collect**, **Collect All**, live source previews, and **From URL** in the news item editor. Saved news and completed previews remain readable. Manual news entry and JSON file import remain available.
 
 Stopping requests interruption of running collectors. Waiting jobs can stay in the queue and skip collection when a worker picks them up. OSINT Sources shows whether interruption is confirmed. Core saves the stop even when it cannot reach Redis. Until the queue confirms the stop, scheduled or previously queued jobs may still run. Use **Retry interruption** to apply the saved stop and check the queue. Once the queue confirms the stop and active runs have ended, you can resume even with jobs still waiting. Resuming allows new manual collection immediately and preserves each source's enabled state and schedule. Missed slots are skipped.
+
+If Redis loses its data, its empty job registry cannot confirm that earlier collectors stopped. Keep collection stopped, verify that every collector worker active before the loss has finished or restarted, then select **Confirm interruption**. This leaves collection stopped until you select **Resume collectors**. If Resume was saved while the queue was recovering, collection resumes when Core restores the gate.
 
 Deploy the updated Core, worker and cron services together before relying on the stop. Active jobs can make further requests until interruption succeeds. A fetch may already have processed content. Patch affected components and investigate suspected compromise before resuming. Opening a publisher link in a browser or generating a PDF with external resources can still make network requests.
 

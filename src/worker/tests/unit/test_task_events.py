@@ -23,7 +23,7 @@ def task_with_outcome(outcome):
     return "done"
 
 
-def test_delayed_collectors_wait_for_queue_admission(requests_mock):
+def test_delayed_collectors_wait_for_queue_admission(requests_mock, monkeypatch):
     connection = fakeredis.FakeRedis()
     queue = Queue("collectors", connection=connection)
     due = datetime.now(UTC) - timedelta(seconds=1)
@@ -37,6 +37,18 @@ def test_delayed_collectors_wait_for_queue_admission(requests_mock):
     assert queue.count == 0
     write_queue_state(connection, queue.name, QueueState(stopped=False, resumed_at=1))
     requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/tasks/changed", json={})
+    with monkeypatch.context() as race:
+        enqueue = Queue._enqueue_job
+
+        def stop_before_commit(self, *args, **kwargs):
+            write_queue_state(connection, queue.name, QueueState(stopped=True, resumed_at=1))
+            return enqueue(self, *args, **kwargs)
+
+        race.setattr(Queue, "_enqueue_job", stop_before_commit)
+        scheduler.enqueue_scheduled_jobs()
+    assert job.get_status() == JobStatus.SCHEDULED
+    assert queue.count == 0 and not requests_mock.called
+    write_queue_state(connection, queue.name, QueueState(stopped=False, resumed_at=1))
     scheduler.enqueue_scheduled_jobs()
     assert queue.job_ids == [job.id]
     assert older.is_canceled

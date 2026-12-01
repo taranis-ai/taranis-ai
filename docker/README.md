@@ -82,7 +82,8 @@ checks and empty word-list downloads are refreshed. Frontend caches
 refill on demand; completed task results and token revocations remain in PostgreSQL.
 
 After a collector stop, Resume checks that Redis confirms the stop and that active
-runs have ended. Waiting jobs may stay queued and will skip collection. See the
+runs have ended. If Redis lost its data, verify all earlier collector workers have
+finished or restarted, then select **Confirm interruption** before Resume. Waiting jobs may stay queued and will skip collection. See the
 [collector controls](../docs/user/admin/osint-sources.md#stop-or-resume-collection).
 
 Pending one-off jobs, delayed MISP pushes, retries, and unfinished bot chains are

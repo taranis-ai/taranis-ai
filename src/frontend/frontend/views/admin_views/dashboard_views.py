@@ -29,7 +29,7 @@ class AdminDashboardView(AdminBaseView):
 
     @classmethod
     def static_view(cls):
-        collectors_stopped = CoreApi().get_collector_status().get("stopped")
+        collector_status = CoreApi().get_collector_status(progress=True)
         data_persistence = DataPersistenceLayer()
         try:
             dashboard = data_persistence.get_first(Dashboard)
@@ -41,10 +41,10 @@ class AdminDashboardView(AdminBaseView):
 
         template = cls.get_list_template()
         if not dashboard:
-            return render_template(template, data=None, collectors_stopped=collectors_stopped), 404
+            return render_template(template, data=None, collector_status=collector_status), 404
         context = {
             "data": dashboard,
-            "collectors_stopped": collectors_stopped,
+            "collector_status": collector_status,
             "dashboard_health": cls.get_dashboard_health(dashboard),
             "release_info": cls.get_release_info(),
             "health_badge_classes": cls.get_health_badge_classes(),
@@ -55,7 +55,7 @@ class AdminDashboardView(AdminBaseView):
     @staticmethod
     @admin_required()
     def collector_status():
-        return render_template("admin_dashboard/collector_status.html", collectors_stopped=CoreApi().get_collector_status().get("stopped"))
+        return render_template("admin_dashboard/collector_status.html", collector_status=CoreApi().get_collector_status(progress=True))
 
     @classmethod
     def get_build_info(cls) -> dict[str, str]:

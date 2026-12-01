@@ -7,6 +7,7 @@ import pytest
 from models.queue_suspension import QueueState, write_queue_state
 from models.task import CronTaskSpec
 from pydantic import ValidationError
+from redis.exceptions import WatchError
 from rq import Queue
 from rq.utils import import_attribute
 
@@ -205,26 +206,43 @@ def test_decode_rejects_awaitable_values():
         coroutine.close()
 
 
-def test_enqueue_due_job_updates_next_run_and_notifies_wait_key():
+def test_enqueue_due_job_updates_next_run_and_notifies_wait_key(monkeypatch):
     redis_conn = fakeredis.FakeRedis(decode_responses=False)
 
     write_queue_state(redis_conn, "collectors", QueueState(stopped=False, resumed_at=0))
     redis_conn.zadd(NEXT_KEY, {"osint_source_source-1": 1000})
-    rq_job_id = _enqueue_due_job(
-        redis_conn,
-        {},
-        "osint_source_source-1",
-        {
-            "queue_name": "collectors",
-            "func_path": "collector_task",
-            "cron": "*/5 * * * *",
-            "args": ["source-1", False],
-            "meta": {"name": "Collector: Source 1"},
-            "job_options": {"job_timeout": 300},
-        },
-        due_ts=1000.0,
-    )
 
+    def enqueue_due():
+        return _enqueue_due_job(
+            redis_conn,
+            {},
+            "osint_source_source-1",
+            {
+                "queue_name": "collectors",
+                "func_path": "collector_task",
+                "cron": "*/5 * * * *",
+                "args": ["source-1", False],
+                "meta": {"name": "Collector: Source 1"},
+                "job_options": {"job_timeout": 300},
+            },
+            due_ts=1000.0,
+        )
+
+    enqueue = Queue.enqueue
+
+    def stop_before_commit(queue, *args, **kwargs):
+        write_queue_state(redis_conn, "collectors", QueueState(stopped=True, resumed_at=0))
+        return enqueue(queue, *args, **kwargs)
+
+    with monkeypatch.context() as race:
+        race.setattr(Queue, "enqueue", stop_before_commit)
+        with pytest.raises(WatchError):
+            enqueue_due()
+    assert Queue("collectors", connection=redis_conn).count == 0
+    assert redis_conn.zscore(NEXT_KEY, "osint_source_source-1") == 1000
+    assert not redis_conn.exists(_enqueue_key("osint_source_source-1"))
+    write_queue_state(redis_conn, "collectors", QueueState(stopped=False, resumed_at=0))
+    rq_job_id = enqueue_due()
     assert rq_job_id == "cron_osint_source_source-1_1000"
     job = Queue("collectors", connection=redis_conn).fetch_job(rq_job_id)
     assert job.func_name == "worker.collectors.collector_tasks.collector_task"

@@ -43,7 +43,7 @@ from typing import Any
 from croniter import croniter
 from flask import Flask
 from models.admin import CronSpec
-from models.queue_suspension import QueueState, suspension_key, watch_queue_state, write_queue_state
+from models.queue_suspension import QueueState, watch_queue_state, write_queue_state
 from models.scheduler import JobFilter, ScheduledJob, StoredTaskResult
 from models.task import COLLECTION_STOPPED_MESSAGE, FAILURE_MESSAGES
 from opentelemetry.propagate import inject
@@ -67,6 +67,7 @@ from core.service.simple_web_collector import get_simple_web_collector_url
 from core.service.task_events import batch_task_changes, notify_task_change
 
 
+COLLECTOR_REGISTRY_WITNESS = "taranis:queue:collectors:registry-confirmed"
 CRON_DEFS_KEY = "rq:cron:def"
 CRON_EVENTS_KEY = "rq:cron:events"
 CRON_NEXT_KEY = "rq:cron:next"
@@ -174,6 +175,16 @@ class QueueManager:
         try:
             from core.managers.db_manager import db
 
+            # Initialize the witness once, before the first gate can admit work. Restoration
+            # after Redis data loss must leave it missing until an operator checks the workers.
+            entry = Settings.get_settings_entry(for_update=True)
+            if entry is None:
+                return False
+            if "collector_state" not in entry.settings:
+                state = QueueState(stopped=False, resumed_at=0)
+                self._redis.set(COLLECTOR_REGISTRY_WITNESS, "1")
+                entry.settings = {**entry.settings, "collector_state": state.model_dump()}
+                db.session.commit()
             # Serialize gate restoration with Stop and Resume.
             if not self.set_queue_state("collectors", Settings.get_collector_state(for_update=True)):
                 return False
@@ -581,7 +592,10 @@ class QueueManager:
                     pipe.multi()
                     if state is None:
                         # Only Core may restore the queue from its durable setting.
-                        state = Settings.get_collector_state(for_update=True)
+                        entry = Settings.get_settings_entry(for_update=True)
+                        if entry is None or "collector_state" not in entry.settings:
+                            return False
+                        state = QueueState.model_validate(entry.settings["collector_state"])
                         write_queue_state(pipe, queue_name, state)
                     if state.stopped or kwargs["meta"].setdefault("collector_resumed_at", state.resumed_at) != state.resumed_at:
                         pipe.execute()
@@ -741,17 +755,26 @@ class QueueManager:
             return None
         return self.active_collector_count()
 
-    def active_collector_count(self) -> int | None:
+    def active_collector_count(self, *, confirm_workers: bool = False) -> int | None:
         """Count active executions only when Redis confirms the collector stop."""
         queue = self.get_queue("collectors")
         if queue is None:
             return None
         try:
             with queue.connection.pipeline() as pipe:
-                pipe.get(suspension_key(queue.name))
+                state = watch_queue_state(pipe, queue.name, COLLECTOR_REGISTRY_WITNESS, queue.started_job_registry.key)
+                if state is None or not state.stopped:
+                    return None
+                witnessed = pipe.exists(COLLECTOR_REGISTRY_WITNESS)
+                if not witnessed and not confirm_workers:
+                    return None
+                if confirm_workers and pipe.zcard(queue.started_job_registry.key):
+                    return None
+                pipe.multi()
                 pipe.zcard(queue.started_job_registry.key)
-                state, count = pipe.execute()
-            return count if state and QueueState.model_validate_json(state).stopped else None
+                if confirm_workers:
+                    pipe.set(COLLECTOR_REGISTRY_WITNESS, "1")
+                return pipe.execute()[0]
         except (RedisError, ValueError):
             logger.exception("Could not verify active collector executions")
             return None
@@ -810,44 +833,77 @@ class QueueManager:
             return {"message": "Refresh for source scheduled"}, 200
         return {"message": f"Refresh for {len(sources)} sources scheduled"}, 200
 
+    def clear_source_previews(self, source):
+        from core.managers.db_manager import db
+
+        state = Settings.get_collector_state()
+        saved = list(source.saved_previews())
+        owners = {task.user_id for task in saved if task.user_id}
+        for task in saved:
+            db.session.delete(task)
+        db.session.commit()
+
+        bases = {source.preview_id, f"source_preview_{source.id}"}
+        if source.key and RQ_JOB_ID_COMPONENT_RE.fullmatch(source.key):
+            bases.add(f"source_preview_{source.key}")
+        queue = self.get_queue("collectors")
+        if queue:
+            try:
+                for base in bases:
+                    job = queue.fetch_job(state.job_id(base))
+                    if job and job.args and job.args[0] in (source.id, source.key) and not job.is_started:
+                        if owner := job.meta.get("user_id"):
+                            owners.add(owner)
+                        job.delete()
+            except RedisError:
+                logger.warning("Could not clear queued source preview")
+        notify_task_change(list(owners))
+
     def preview_osint_source(self, source_id: str, user_id: str | None = None):
         """Preview OSINT source collection"""
         from core.managers.db_manager import db
         from core.model.osint_source import OSINTSource
+        from core.model.task import Task
         from core.service.worker_parameters import effective_parameters
 
-        # Serialize the decision to discard the previous preview with Stop.
-        state = Settings.get_collector_state(for_update=True)
+        state = Settings.get_collector_state()
         if state.stopped:
             return {"error": COLLECTION_STOPPED_MESSAGE}, 409
         if error := self.queue_action_error():
             return error
         if not (source := OSINTSource.get(source_id)):
             return {"error": "OSINT source not found"}, 404
+        # Serialize replacements for this source only. Redis WATCH orders admission with Stop.
+        db.session.refresh(source, with_for_update=True)
         try:
             effective_parameters(source.type, source.parameters)
         except ValueError:
             logger.exception("Invalid OSINT source configuration for %s", source_id)
             return {"error": "Invalid OSINT source configuration"}, 400
 
-        task_id = f"source_preview_{source_id}"
-        self.purge_job_artifacts(exact_ids={task_id}, prefixes=[f"{task_id}--"], commit=False)
+        task_id = state.job_id(source.preview_id)
+        pending, status = self.get_task(task_id)
+        if status == 202 and pending.get("status") not in {"STOPPED", "CANCELED"}:
+            return {**pending, "worker_id": source.id}, status
+        if saved := Task.get_by_job_id(task_id):
+            db.session.delete(saved)
+            db.session.flush()
         if job := self.enqueue_task(
             "collectors",
             "collector_preview",
-            source_id,
-            job_id=state.job_id(task_id),
+            source.id,
+            job_id=task_id,
             meta={"collector_resumed_at": state.resumed_at}
             | self._build_task_meta(
                 "collector_preview",
                 user_id=user_id,
-                worker_id=source_id,
+                worker_id=source.id,
                 worker_type=source.type.value,
             ),
         ):
             db.session.commit()
-            logger.info(f"Preview for source {source_id} scheduled")
-            return {"message": "Preview for source scheduled", "id": job.id, "status": "STARTED"}, 201
+            logger.info("Preview for source %s scheduled", source.id)
+            return {"message": "Preview for source scheduled", "id": job.id, "status": "STARTED", "worker_id": source.id}, 201
         db.session.rollback()
         return self._collector_enqueue_error()
 
