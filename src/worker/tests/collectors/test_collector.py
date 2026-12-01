@@ -785,6 +785,7 @@ def test_parse_parameters_error_cases(parameters, missing_field, expected_messag
 def test_article_capture_follows_selected_content_and_checks_redirects(rss_collector, monkeypatch, requests_mock):
     import base64
     import socket
+    from functools import partial
     from io import BytesIO
     from unittest.mock import AsyncMock, MagicMock
 
@@ -824,22 +825,23 @@ def test_article_capture_follows_selected_content_and_checks_redirects(rss_colle
     picture = Image.linear_gradient("L").resize((500, 334)).convert("RGB")
     ImageDraw.Draw(picture).ellipse((50, 75, 310, 210), fill="navy")
     thumbnail = picture.resize((154, 87), Image.Resampling.LANCZOS, box=(0, 0, 500, 282))
-    files = []
-    for image, quality in ((picture, 88), (thumbnail, 50)):
+
+    async def chunks(data, _size):
+        yield data
+
+    files = {}
+    responses = {}
+    for image_url, image, quality in ((cover_url, picture, 88), (chart_url, thumbnail, 50)):
         buffer = BytesIO()
         image.save(buffer, format="JPEG", quality=quality)
-        files.append(buffer.getvalue())
-    bodies = iter(files)
-
-    async def chunks(_size):
-        yield next(bodies)
-
-    response = MagicMock(spec=requests.AsyncResponse)
-    response.status_code = 200
-    response.headers = {}
-    response.is_redirect = False
-    response.iter_content.side_effect = chunks
-    send = AsyncMock(return_value=response)
+        files[image_url] = buffer.getvalue()
+        response = MagicMock(spec=requests.AsyncResponse)
+        response.status_code = 200
+        response.headers = {}
+        response.is_redirect = False
+        response.iter_content.side_effect = partial(chunks, files[image_url])
+        responses[image_url] = response
+    send = AsyncMock(side_effect=lambda request, **kwargs: responses[request.url])
     monkeypatch.setattr(requests.adapters.AsyncHTTPAdapter, "send", send)
     lookup = f"{Config.TARANIS_CORE_URL}/worker/news-items/known-images"
     requests_mock.post(lookup, json={})
@@ -847,7 +849,8 @@ def test_article_capture_follows_selected_content_and_checks_redirects(rss_colle
     assert rss_collector.publish([item], source) == "Collected 1 stories"
     (captured,) = published.last_request.json()[0]["captured_images"]
     assert (captured["source_url"], captured["aliases"], captured["alt_text"]) == (cover_url, [chart_url], "Cover & key")
-    assert base64.b64decode(captured["data"]) == files[0]
+    assert base64.b64decode(captured["data"]) == files[cover_url]
+    response = responses[chart_url]
     response.is_redirect = True
     response.headers = {"Location": "http://localhost/private"}
     with pytest.raises(ValueError, match="not public"):
@@ -862,7 +865,7 @@ def test_article_capture_follows_selected_content_and_checks_redirects(rss_colle
     response.iter_content.side_effect = stalled_chunks
     response.__aexit__.reset_mock()
     monkeypatch.setattr("worker.collectors.news_images.IMAGE_TIMEOUT_SECONDS", 0.1)
-    assert asyncio.run(rss_collector._capture_images({cover_url: None}, None, 1024)) == []
+    assert asyncio.run(rss_collector._capture_images({chart_url: None}, None, 1024)) == []
     assert rss_collector.skipped_images == 1
     response.__aexit__.assert_awaited_once()
 
