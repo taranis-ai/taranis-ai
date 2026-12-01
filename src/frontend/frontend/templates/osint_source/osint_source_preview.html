@@ -2,7 +2,10 @@
 {% from 'assess/simple_story_card.html' import preview_story_card %}
 
 {% block content %}
-  <div id="source_preview">
+  <div id="source_preview"
+       hx-status:400:inherited="swap:outerHTML"
+       hx-status:4xx:inherited="swap:outerHTML"
+       hx-status:5xx:inherited="swap:outerHTML">
     {% if task_result %}
       {% if task_result.status in ["STARTED", "QUEUED", "DEFERRED", "SCHEDULED", "READY_TO_ENQUEUE"] %}
         <div class="alert alert-info my-5 mx-5"

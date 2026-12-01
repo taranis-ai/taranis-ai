@@ -216,8 +216,8 @@ def run_scheduler(
 
             now_ts = time.time()
             specs = _sync_next_index(redis, now_ts)
-            due_ids = _sync_response(redis.zrangebyscore(NEXT_KEY, min=0, max=now_ts, start=0, num=100), "redis.zrangebyscore")
-            changed = False
+            due_ids = _sync_response(redis.zrangebyscore(NEXT_KEY, min=0, max=now_ts), "redis.zrangebyscore")
+            enqueued = 0
             user_ids: set[str] = set()
             # All due collectors in this poll share one Core read. Workers recheck at execution.
             collector_state = cache(CoreApi().get_collector_state)
@@ -239,21 +239,26 @@ def run_scheduler(
                     resumed_at = None
                     if spec["queue_name"] == "collectors":
                         state = collector_state()
-                        if state is None or state.stopped or due_ts < state.resumed_at:
-                            base_ts = state.resumed_at if state and not state.stopped else now_ts
+                        if state is None:
+                            continue
+                        if state.stopped or due_ts < state.resumed_at:
+                            base_ts = now_ts if state.stopped else state.resumed_at
                             _advance_skipped_slot(redis, job_id, due_ts, compute_next(spec, base_ts))
                             continue
                         resumed_at = state.resumed_at
                     if _enqueue_due_job(redis, queues, job_id, spec, due_ts, resumed_at):
-                        changed = True
+                        enqueued += 1
                         meta = (spec.get("job_options") or {}).get("meta", spec.get("meta")) or {}
                         if user_id := meta.get("user_id"):
                             user_ids.add(user_id)
+                        # Blocked collectors stay due without consuming another queue's place in the batch.
+                        if enqueued == 100:
+                            break
                 except Exception:
                     # Keep the job alive and retry on next poll cycle.
                     redis.zadd(NEXT_KEY, {job_id: now_ts + poll_interval_seconds})
                     logger.exception(f"Failed processing scheduled job {job_id}")
-            if changed:
+            if enqueued:
                 CoreApi().notify_task_change(list(user_ids))
         except RedisError:
             logger.exception("Cron scheduler could not reach Redis; retrying")

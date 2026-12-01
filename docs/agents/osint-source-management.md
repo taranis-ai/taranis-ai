@@ -24,6 +24,8 @@ OSINT Sources exposes a persistent, instance-wide stop to `ADMIN_OPERATIONS`. Th
 
 Scheduled and manual collection, new previews, and Assess URL fetches all honor the stop. Preview GET serves a stored result during a stop and otherwise returns 409. Manual entry, JSON imports and reading saved articles stay available. An active run can make further requests until interrupted. A response already being processed may have reached a vulnerable decoder. Verify deployed fixes and investigate suspected compromise before resuming. Browser navigation and external assets fetched by PDF presenters are outside this control.
 
+If Core cannot confirm collector state, cron keeps the original due time and checks again on the next poll. Preview refresh and retrigger errors replace the waiting or failed preview with “Preview unavailable” and end polling.
+
 ## Code and Tests
 
 `src/frontend/frontend/views/admin_views/source_views.py`, `src/frontend/frontend/templates/osint_source/`, `src/core/core/model/osint_source.py`, `src/core/core/api/config.py`, `src/core/core/static/curated_osint_sources.json`.
