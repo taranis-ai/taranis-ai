@@ -14,6 +14,7 @@ from core.model.news_item import NewsItem
 from core.model.organization import Organization
 from core.model.osint_source import OSINTSource
 from core.model.report_item import ReportItem, ReportItemCpe
+from core.model.revision import ReportRevision
 from core.model.story import ReportItemStory, Story
 from core.model.task import Task
 from core.model.user import User
@@ -230,3 +231,22 @@ def test_postgres_deleting_the_last_news_item_rejects_report_attachment(postgres
 
     assert result == ({"error": "One or more stories were not found", "story_ids": [story_id]}, 404)
     assert not _report_link_exists(report_id, story_id)
+
+
+def test_postgres_report_attachment_waits_for_a_report_rename(postgres_story_and_report, monkeypatch):
+    app, user, story_id, _item_id, report_id = postgres_story_and_report
+
+    result = _run_against_open_transaction(
+        app,
+        monkeypatch,
+        hold=lambda: ReportItem.update_report_item(report_id, {"title": "T1258-pg-lock-revised"}, user),
+        wait=lambda: ReportItem.add_stories(report_id, [story_id], user),
+    )
+
+    assert result == ({"message": "Successfully added stories"}, 200)
+    db.session.expire_all()
+    story = Story.get(story_id)
+    report_tag = story.find_attribute_by_key(f"report_{report_id}") if story else None
+    assert report_tag is not None and report_tag.value == "T1258-pg-lock-revised"
+    latest = select(ReportRevision.data).filter_by(report_item_id=report_id).order_by(ReportRevision.revision.desc()).limit(1)
+    assert db.session.execute(latest).scalar_one()["title"] == "T1258-pg-lock-revised"

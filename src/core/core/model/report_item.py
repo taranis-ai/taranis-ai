@@ -550,8 +550,10 @@ class ReportItem(BaseModel):
         return cls.get_filtered(query)
 
     @classmethod
-    def get_report_item_and_check_permission(cls, report_id: str, user: User) -> tuple[ReportItem | None, dict, int]:
-        if not (report_item := cls.get(report_id)):
+    def get_report_item_and_check_permission(cls, report_id: str, user: User, *, lock: bool = False) -> tuple[ReportItem | None, dict, int]:
+        """With `lock`, lock and reload the report (after the caller's story locks, #1258) before checking write access."""
+        report_item = db.session.execute(cls.lock_select([report_id])).scalar_one_or_none() if lock else cls.get(report_id)
+        if not report_item:
             return None, {"error": "Report Item not Found"}, 404
 
         if not report_item.access_allowed(user, True):
@@ -576,13 +578,14 @@ class ReportItem(BaseModel):
 
     @classmethod
     def add_stories(cls, report_id: str, story_ids: list[str], user: User) -> tuple[dict, int]:
-        report_item, err, status = cls.get_report_item_and_check_permission(report_id, user)
-        if err or not report_item:
-            return err, status
-
         normalized_ids = cls._extract_story_ids(story_ids)
         if normalized_ids is None:
             return {"error": "stories must be a list of story ids"}, 400
+        # Stories before the report; read title and membership only from the locked report.
+        Story.lock_many(normalized_ids)
+        report_item, err, status = cls.get_report_item_and_check_permission(report_id, user, lock=True)
+        if err or not report_item:
+            return err, status
         stories, missing_story_ids = report_item._resolve_stories_to_attach(normalized_ids, user)
         if missing_story_ids:
             return cls._stories_not_found_error(missing_story_ids)

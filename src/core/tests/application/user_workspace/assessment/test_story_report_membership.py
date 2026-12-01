@@ -389,3 +389,27 @@ def test_locked_report_lookup_matches_report_lookup(
     assert [report.id for report in ReportItem.get_for_stories([first.id, second.id])] == expected
     assert [report.id for report in ReportItem.lock_for_stories([first.id, second.id])] == expected
     assert ReportItem.lock_for_stories([]) == []
+
+
+@pytest.mark.usefixtures("app")
+def test_add_stories_records_the_current_report_title(
+    session,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+    story_relevance_report_payload_factory,
+):
+    story = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Added story")
+    report = _report_with_stories(story_relevance_report_payload_factory, [])
+    # Another request renames the report after this session loaded it.
+    db.session.execute(
+        db.update(ReportItem).where(ReportItem.id == report.id).values(title="Revised").execution_options(synchronize_session=False)
+    )
+    assert report.title != "Revised"
+
+    response, status = ReportItem.add_stories(report.id, [story.id], _admin())
+
+    assert status == 200, response
+    report_tag = story.find_attribute_by_key(f"report_{report.id}")
+    assert report_tag is not None and report_tag.value == "Revised"
+    latest = db.select(ReportRevision.data).filter_by(report_item_id=report.id).order_by(ReportRevision.revision.desc()).limit(1)
+    assert db.session.execute(latest).scalar_one()["title"] == "Revised"

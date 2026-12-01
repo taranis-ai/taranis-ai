@@ -29,7 +29,8 @@ class AnalystReviewService:
         report = None
         story_attached = False
         if payload.action == "add":
-            report, error, status = ReportItem.get_report_item_and_check_permission(payload.report_id or "", user)
+            # The story is locked above; lock and reload the report so its title and membership are current.
+            report, error, status = ReportItem.get_report_item_and_check_permission(payload.report_id or "", user, lock=True)
             if error or not report:
                 return error, status
 
