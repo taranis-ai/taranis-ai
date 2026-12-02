@@ -319,16 +319,19 @@ def test_sentiment_analysis_bot(stories, requests_mock, mock_job, monkeypatch):
 
 def test_image2text_processes_only_missing_captions_and_preserves_partial_success(requests_mock, caplog):
     from worker.bot_api import BotServiceUnavailableError
-    from worker.bots.image2text_bot import BASE_URL, Image2TextBot
+    from worker.bots.image2text_bot import Image2TextBot
 
     bot = Image2TextBot()
     bot.pipeline_stories = [
         {
+            "id": "public",
+            "tlp_level": "green",
             "news_items": [
                 {"images": [{"id": "first", "mime_type": "image/webp"}, {"id": "old", "description": "Existing caption"}]},
                 {"images": [{"id": name, "mime_type": "image/jpeg"} for name in ("missing", "second", "unavailable")]},
-            ]
-        }
+            ],
+        },
+        {"id": "unclassified", "news_items": [{"images": [{"id": "restricted", "mime_type": "image/png"}]}]},
     ]
     webp = BytesIO()
     Image.new("RGB", (16, 16)).save(webp, "WEBP")
@@ -336,9 +339,10 @@ def test_image2text_processes_only_missing_captions_and_preserves_partial_succes
     for image_id in ("missing", "second"):
         requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/images/{image_id}", content=b"stored jpeg")
     requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/images/unavailable", status_code=404)
-    login = requests_mock.post(f"{BASE_URL}/login", json={"authenticated": True})
+    base_url = "https://miner.example/caption"
+    login = requests_mock.post(f"{base_url}/login", json={"authenticated": True})
     submit = requests_mock.post(
-        f"{BASE_URL}/modules/groundedsam/inference",
+        f"{base_url}/modules/groundedsam/inference",
         [{"json": {"job_id": "batch"}}, {"status_code": 503}],
     )
     records = [
@@ -346,7 +350,7 @@ def test_image2text_processes_only_missing_captions_and_preserves_partial_succes
         for name, caption in [("second.jpg", " Second caption "), ("extra.jpg", "Unrequested"), ("first.png", "First caption")]
     ]
     requests_mock.get(
-        f"{BASE_URL}/job/get/batch",
+        f"{base_url}/job/get/batch",
         [
             {"json": {"status": "processing"}},
             {"json": {"status": "success", "j_metadata": {"groundedsam": {"model_results": [{"file_records": records}]}}}},
@@ -356,6 +360,7 @@ def test_image2text_processes_only_missing_captions_and_preserves_partial_succes
     checkpoints = []
     parameters = {
         "CAPTIONING_API": "media_miner",
+        "MEDIA_MINER_URL": base_url,
         "USERNAME": "test-user",
         "PASSWORD": "test-password",
         "_llm_batch_state": state,
@@ -384,11 +389,13 @@ def test_image2text_processes_only_missing_captions_and_preserves_partial_succes
 
 
 def test_image2text_regenerates_captions_for_the_selected_story(requests_mock):
-    from worker.bots.image2text_bot import BASE_URL, Image2TextBot
+    from worker.bots.image2text_bot import Image2TextBot
 
     bot = Image2TextBot()
+    base_url = "https://miner.example"
     parameters = {
         "CAPTIONING_API": "media_miner",
+        "MEDIA_MINER_URL": base_url,
         "USERNAME": "test-user",
         "PASSWORD": "test-password",
         "ITEM_FILTER": "missing_image_description=true&limit=0",
@@ -396,27 +403,34 @@ def test_image2text_regenerates_captions_for_the_selected_story(requests_mock):
     }
     image = {"id": "diagram", "description": "Source caption", "mime_type": "image/png"}
     requests_mock.get(
-        f"{Config.TARANIS_CORE_URL}/worker/stories?story_id=selected",
+        f"{Config.TARANIS_CORE_URL}/worker/stories?story_id=selected&image_max_tlp=green",
         complete_qs=True,
-        json=[{"id": "selected", "revision": 2, "news_items": [{"images": [image]}]}],
+        json=[{"id": "selected", "revision": 2, "tlp_level": "green", "news_items": [{"images": [image]}]}],
     )
     requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/images/diagram", content=b"stored png")
-    requests_mock.post(f"{BASE_URL}/login", json={"authenticated": True})
-    requests_mock.post(f"{BASE_URL}/modules/groundedsam/inference", json={"job_id": "batch"})
+    requests_mock.post(f"{base_url}/login", json={"authenticated": True})
+    requests_mock.post(f"{base_url}/modules/groundedsam/inference", json={"job_id": "batch"})
     record = {"name": "diagram.png", "status": "success", "result": {"image_caption": "Updated caption"}}
-    requests_mock.get(f"{BASE_URL}/job/get/batch", json={"j_metadata": {"groundedsam": {"model_results": [{"file_records": [record]}]}}})
+    requests_mock.get(f"{base_url}/job/get/batch", json={"j_metadata": {"groundedsam": {"model_results": [{"file_records": [record]}]}}})
 
     assert bot.execute(parameters)["changes"] == {"image_descriptions": {"diagram": "Updated caption"}}
 
 
 def test_image2text_rejected_login_stops_before_upload(requests_mock):
-    from worker.bots.image2text_bot import BASE_URL, Image2TextAuthenticationError, Image2TextBot
+    from worker.bots.image2text_bot import Image2TextAuthenticationError, Image2TextBot
 
     bot = Image2TextBot()
-    bot.pipeline_stories = [{"news_items": [{"images": [{"id": "pending", "mime_type": "image/png"}]}]}]
-    requests_mock.post(f"{BASE_URL}/login", json={"authenticated": False})
+    bot.pipeline_stories = [{"id": "public", "tlp_level": "clear", "news_items": [{"images": [{"id": "pending", "mime_type": "image/png"}]}]}]
+    requests_mock.post("https://miner.example/login", json={"authenticated": False})
     with pytest.raises(Image2TextAuthenticationError):
-        bot.execute({"CAPTIONING_API": "media_miner", "USERNAME": "test-user", "PASSWORD": "test-password"})
+        bot.execute(
+            {
+                "CAPTIONING_API": "media_miner",
+                "MEDIA_MINER_URL": "https://miner.example",
+                "USERNAME": "test-user",
+                "PASSWORD": "test-password",
+            }
+        )
 
 
 @pytest.mark.parametrize(("api_format", "batch"), [("chat_completions", False), ("responses", True)])
@@ -433,7 +447,7 @@ def test_image2text_uses_the_selected_llm_endpoint(requests_mock, mock_job, monk
         "api_format": api_format,
         "processing_mode": "openrouter_batch" if batch else "realtime",
     }
-    config = {"id": "captions", "type": "image2text_bot", "parameters": {"CAPTIONING_API": "llm_bot"}, "llm_endpoint": endpoint}
+    config = {"id": "captions", "type": "image2text_bot", "parameters": {}, "llm_endpoint": endpoint}
     requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/bots/captions", json=config)
     images = [
         {"id": "kept", "description": "Existing caption"},
@@ -441,7 +455,10 @@ def test_image2text_uses_the_selected_llm_endpoint(requests_mock, mock_job, monk
         {"id": "diagram", "mime_type": "image/png"},
         {"id": "gone", "mime_type": "image/png"},
     ]
-    requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/stories", json=[{"id": "story", "revision": 2, "news_items": [{"images": images}]}])
+    requests_mock.get(
+        f"{Config.TARANIS_CORE_URL}/worker/stories",
+        json=[{"id": "story", "revision": 2, "tlp_level": "clear", "news_items": [{"images": images}]}],
+    )
     png = BytesIO()
     Image.new("RGB", (1, 1)).save(png, "PNG")
     image_url = f"data:image/png;base64,{b64encode(png.getvalue()).decode('ascii')}"

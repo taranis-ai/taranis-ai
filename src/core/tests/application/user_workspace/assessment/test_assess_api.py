@@ -37,7 +37,16 @@ class TestAssessApi(BaseTest):
         from tests.application.support.builders import build_news_item_payload, create_story
 
         story = create_story(news_items=[build_news_item_payload()])
-        bot = Bot(name="Image captions", type="image2text_bot", parameters={"USERNAME": "test-user", "PASSWORD": "test-password"})
+        bot = Bot(
+            name="Image captions",
+            type="image2text_bot",
+            parameters={
+                "CAPTIONING_API": "media_miner",
+                "MEDIA_MINER_URL": "https://miner.example",
+                "USERNAME": "test-user",
+                "PASSWORD": "test-password",
+            },
+        )
         session.add(bot)
         session.commit()
         for _ in range(2):

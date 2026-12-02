@@ -16,7 +16,7 @@ Workers include the llm-bot library and call the inference provider selected in 
 
 1. In **Admin Settings > LLM Endpoints**, add a provider base URL reachable from the worker. Enable the API format you need, enter the model and optional API key, then enable and save the endpoint.
 2. Select the endpoint for the feature and save the assignments. A blank assignment inherits the default endpoint. A bot’s **LLM endpoint** selection takes precedence over both.
-3. For **Image2Text**, select **llm-bot** under **Captioning API**. The worker sends stored images to the assigned vision model. The default **Media Miner API** option uses its own credentials.
+3. **Image2Text** defaults to **llm-bot** and sends stored images to the assigned vision model. To use **Media Miner API**, select it under **Captioning API** and enter its base URL and account credentials.
 4. Check the endpoint health in Admin, then run the bot on a selected story. Verify the generated image description or sentiment attributes in Assess.
 
 For sentiment, enable **Decisions** and select **System One (vLLM / llama.cpp)**, **OpenRouter**, or **OpenAI** and a supported Decisions model. An endpoint can also enable generative formats with separate models. Sentiment always runs in realtime.

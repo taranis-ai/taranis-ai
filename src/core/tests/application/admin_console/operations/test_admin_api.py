@@ -28,6 +28,7 @@ class TestAdminApi(BaseTest):
                 "default_collector_proxy": "http://test_server:1111",
                 "default_collector_interval": "5 5 * * *",
                 "rss_collector_max_entries": "75",
+                "news_item_image_limit": "4",
                 "collection_group_threshold": "90",
                 "collection_lookback_days": "45",
                 "default_tlp_level": "clear",
@@ -43,11 +44,18 @@ class TestAdminApi(BaseTest):
         assert response_settings["message"] == "Successfully updated settings"
         expected_settings = test_settings["settings"] | {
             "rss_collector_max_entries": 75,
+            "news_item_image_limit": 4,
             "collection_group_threshold": 90,
             "collection_lookback_days": 45,
         }
         for key, value in expected_settings.items():
             assert response_settings["settings"][key] == value
+        for invalid_limit in (0, 9):
+            response = client.patch(
+                self.concat_url("settings"), json={"settings": {"news_item_image_limit": invalid_limit}}, headers=auth_header
+            )
+            assert response.status_code == 400
+            assert response.json["error"] == "Images per news item must be between 1 and 8"
 
     def test_settings_patch_updates_single_field(self, client, auth_header):
         initial_settings = {
@@ -211,10 +219,7 @@ class TestAdminApi(BaseTest):
                 90,
             )
             assert Settings.get_settings()["chat_max_stories"] == 8
-        parameters = {"CAPTIONING_API": "llm_bot"} if bot_type == "image2text_bot" else {}
-        bot_response = client.post(
-            "/api/config/bots", json={"name": "Endpoint selection", "type": bot_type, "parameters": parameters}, headers=auth_header
-        )
+        bot_response = client.post("/api/config/bots", json={"name": "Endpoint selection", "type": bot_type}, headers=auth_header)
         assert bot_response.status_code == 201
         bot_id = bot_response.json["id"]
         worker_url = f"/api/worker/bots/{bot_id}"
@@ -288,12 +293,18 @@ class TestAdminApi(BaseTest):
         if bot_type == "image2text_bot":
             assert client.patch(bot_url, json={"parameters": {"CAPTIONING_API": "media_miner"}}, headers=auth_header).status_code == 400
             media = {"CAPTIONING_API": "media_miner", "USERNAME": "media-user", "PASSWORD": "media-password"}
+            assert client.patch(bot_url, json={"parameters": media}, headers=auth_header).status_code == 400
+            media["MEDIA_MINER_URL"] = "ftp://miner.example/caption"
+            assert client.patch(bot_url, json={"parameters": media}, headers=auth_header).status_code == 400
+            media["MEDIA_MINER_URL"] = "https://miner.example/caption/"
             assert client.patch(bot_url, json={"parameters": media}, headers=auth_header).status_code == 200
             worker = client.get(worker_url, headers=worker_headers).json
             assert "llm_endpoint" not in worker and worker["parameters"]["PASSWORD"] == "media-password"
+            assert worker["parameters"]["MEDIA_MINER_URL"] == "https://miner.example/caption"
             assert "media-password" not in client.get(bot_url, headers=auth_header).text
             assert client.patch(bot_url, json={"parameters": {"CAPTIONING_API": "llm_bot"}}, headers=auth_header).status_code == 200
-            assert client.get(worker_url, headers=worker_headers).json["parameters"]["PASSWORD"] == ""
+            parameters = client.get(worker_url, headers=worker_headers).json["parameters"]
+            assert parameters["PASSWORD"] == parameters["MEDIA_MINER_URL"] == ""
         assert client.delete(bot_url, headers=auth_header).status_code == 200
         self.assert_post_ok(client, f"llm-endpoints/{endpoint_id}/delete", {}, auth_header)
 

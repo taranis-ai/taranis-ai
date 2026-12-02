@@ -5,6 +5,7 @@ from urllib.parse import quote
 
 from models.news_image import MAX_DESCRIPTION_LENGTH
 from models.task import FAILURE_MESSAGES
+from models.types import TLPLevel
 from niquests import Response, Session
 from niquests.exceptions import RequestException
 from PIL import Image
@@ -16,7 +17,6 @@ from worker.bots.image2text_llm import describe_with_llm
 from worker.log import logger
 
 
-BASE_URL = "https://media-intelligence.ait.ac.at"
 MODULE = "groundedsam"
 BATCH_SIZE = 4
 POLL_TIMEOUT = 120
@@ -41,7 +41,7 @@ def _service_json(response: Response) -> dict:
 def authenticate_media_int(session: Session, parameters: dict) -> None:
     try:
         response = session.post(
-            f"{BASE_URL}/login",
+            f"{parameters['MEDIA_MINER_URL']}/login",
             data={"username": parameters["USERNAME"], "password": parameters["PASSWORD"]},
             timeout=(5, 10),
             allow_redirects=False,
@@ -65,9 +65,9 @@ def _upload_file(image_id: str, data: bytes, mime_type: str) -> tuple[str, bytes
     return f"{image_id}.{extension}", data, mime_type
 
 
-def media_int_image_service(session: Session, files: list[tuple[str, bytes, str]]) -> dict[str, str]:
+def media_int_image_service(session: Session, base_url: str, files: list[tuple[str, bytes, str]]) -> dict[str, str]:
     response = session.post(
-        f"{BASE_URL}/modules/{MODULE}/inference",
+        f"{base_url}/modules/{MODULE}/inference",
         data={"image_caption_class": "Tag2Text"},
         files=[("file", file) for file in files],
         timeout=(5, 60),
@@ -78,7 +78,7 @@ def media_int_image_service(session: Session, files: list[tuple[str, bytes, str]
         raise ValueError("Missing Media Intelligence job ID")
     deadline = time.monotonic() + POLL_TIMEOUT
     while time.monotonic() < deadline:
-        job = _service_json(session.get(f"{BASE_URL}/job/get/{quote(job_id, safe='')}", timeout=(5, 10), allow_redirects=False))
+        job = _service_json(session.get(f"{base_url}/job/get/{quote(job_id, safe='')}", timeout=(5, 10), allow_redirects=False))
         if job.get("status") != "processing":
             break
         time.sleep(0.5)
@@ -104,6 +104,7 @@ class Image2TextBot(BaseBot):
         super().__init__()
         self.type = "IMAGE2TEXT_BOT"
         self.name = "Image2Text"
+        self.max_tlp = TLPLevel.GREEN
 
     @staticmethod
     def _regeneration_story_id(parameters: dict) -> str | None:
@@ -111,18 +112,19 @@ class Image2TextBot(BaseBot):
         return run_filter.get("story_id") if run_filter.get("missing_image_description") is False else None
 
     def get_filter_dict(self, parameters: dict) -> dict:
+        limit = parameters.get("MAX_TLP", TLPLevel.GREEN)
         if story_id := self._regeneration_story_id(parameters):
-            return {"story_id": story_id}
-        return {**super().get_filter_dict(parameters), "missing_image_description": True}
+            return {"story_id": story_id, "image_max_tlp": limit}
+        return {**super().get_filter_dict(parameters), "missing_image_description": True, "image_max_tlp": limit}
 
     def _read_image(self, image_id: str) -> bytes | None:
         try:
-            return self.core_api.get_image(image_id)
+            return self.core_api.get_image(image_id, self.max_tlp)
         except (RequestException, ValueError) as exc:
             logger.warning(f"Image2Text failed for image {image_id} ({type(exc).__name__})")
             return None
 
-    def _describe_batch(self, session: Session, images: tuple[tuple[str, str], ...]) -> dict[str, str]:
+    def _describe_batch(self, session: Session, base_url: str, images: tuple[tuple[str, str], ...]) -> dict[str, str]:
         files = {}
         for image_id, mime_type in images:
             try:
@@ -133,7 +135,7 @@ class Image2TextBot(BaseBot):
         if not files:
             return {}
         try:
-            captions = media_int_image_service(session, list(files.values()))
+            captions = media_int_image_service(session, base_url, list(files.values()))
         except (RequestException, TimeoutError, ValueError, KeyError, IndexError, TypeError) as exc:
             logger.warning(f"Image2Text inference failed for {len(files)} images ({type(exc).__name__})")
             raise BotServiceUnavailableError from None
@@ -141,12 +143,19 @@ class Image2TextBot(BaseBot):
 
     def execute(self, parameters: dict | None = None) -> dict | Retry:
         parameters = parameters or {}
+        self.max_tlp = TLPLevel(parameters.get("MAX_TLP", TLPLevel.GREEN))
         descriptions = parameters.get("_llm_batch_state", {}).setdefault("image_descriptions", {})
         save_state = parameters.get("_save_llm_batch_state")
         regenerate = self._regeneration_story_id(parameters)
+        allowed = self.max_tlp.get_accessible_levels()
+        stories = [story for story in self.get_stories(parameters) if story.get("tlp_level") in allowed]
+        selected_ids = {story["id"] for story in stories}
+        self.story_revisions = {story_id: revision for story_id, revision in self.story_revisions.items() if story_id in selected_ids}
+        if hasattr(self, "pipeline_stories"):
+            self.pipeline_stories = stories
         images = {
             image["id"]: image["mime_type"]
-            for story in self.get_stories(parameters)
+            for story in stories
             for item in story["news_items"]
             for image in item["images"]
             if regenerate or not image.get("description")
@@ -160,11 +169,12 @@ class Image2TextBot(BaseBot):
             with Session(retries=0, disable_http3=True) as session:
                 authenticate_media_int(session, parameters)
                 for batch in batched(pending.items(), BATCH_SIZE):
-                    if captions := self._describe_batch(session, batch):
+                    if captions := self._describe_batch(session, parameters["MEDIA_MINER_URL"], batch):
                         descriptions.update(captions)
                         if save_state:
                             save_state()
         errors = [image_id for image_id in pending if image_id not in descriptions]
+        descriptions = {image_id: caption for image_id, caption in descriptions.items() if image_id in images}
         return {
             "message": f"Described {len(descriptions)} images. Failed: {len(errors)}.",
             "changes": {"image_descriptions": descriptions},

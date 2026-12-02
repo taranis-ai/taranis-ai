@@ -813,7 +813,7 @@ def test_article_capture_follows_selected_content_and_checks_redirects(rss_colle
     send = AsyncMock(side_effect=lambda request, **kwargs: responses[request.url])
     monkeypatch.setattr(requests.adapters.AsyncHTTPAdapter, "send", send)
     lookup = f"{Config.TARANIS_CORE_URL}/worker/news-items/known-images"
-    requests_mock.post(lookup, json={})
+    requests_mock.post(lookup, json={"urls": {}, "at_capacity": False})
     published = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"story_ids": ["story"]})
     assert rss_collector.publish([item], source) == "Collected 1 stories"
     (captured,) = published.last_request.json()[0]["captured_images"]
@@ -838,7 +838,7 @@ def test_article_capture_follows_selected_content_and_checks_redirects(rss_colle
     assert rss_collector.skipped_images == 1
     response.__aexit__.assert_awaited_once()
 
-    stored = requests_mock.post(lookup, json={cover_url: "stored-id"})
+    stored = requests_mock.post(lookup, json={"urls": {cover_url: "stored-id"}, "at_capacity": False})
     rss_collector.skipped_images = 0
     send.reset_mock()
     assert rss_collector.publish([item], source) == "Collected 1 stories. Skipped 1 images"
@@ -846,3 +846,22 @@ def test_article_capture_follows_selected_content_and_checks_redirects(rss_colle
     assert send.await_args.args[0].url == chart_url
     assert published.last_request.json()[0]["known_image_descriptions"] == {"stored-id": "Cover & key"}
     assert published.last_request.json()[0]["captured_images"] == []
+    requests_mock.post(lookup, json={"urls": {cover_url: "stored-id"}, "at_capacity": True})
+    rss_collector.skipped_images = 0
+    send.reset_mock()
+    assert rss_collector.publish([item], source) == "Collected 1 stories. Skipped 1 at the per-item image limit"
+    send.assert_not_awaited()
+    assert published.last_request.json()[0]["known_image_descriptions"] == {"stored-id": "Cover & key"}
+    requests_mock.post(lookup, json={"urls": {cover_url: "stored-id"}, "at_capacity": False})
+
+    requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"story_ids": ["story"], "news_item_ids": ["item"]})
+    rss_collector.skipped_images = 0
+    source["parameters"]["PROXY_SERVER"] = "http://proxy.example"
+    send.reset_mock()
+    result = rss_collector.publish_with_images([item], source)
+    assert result == {
+        "message": "Collected 1 stories. Skipped 1 images (1 required a proxy)",
+        "story_ids": ["story"],
+        "news_item_ids": ["item"],
+    }
+    send.assert_not_awaited()

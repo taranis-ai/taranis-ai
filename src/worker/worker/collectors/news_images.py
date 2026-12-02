@@ -8,12 +8,16 @@ from urllib.parse import urldefrag, urlencode, urljoin, urlsplit
 
 import niquests
 from bs4 import BeautifulSoup
-from models.news_image import MAX_IMAGE_BYTES, MAX_IMAGE_COUNT, normalize_alt_text
+from models.news_image import MAX_IMAGE_BYTES, MAX_IMAGE_CANDIDATES, normalize_alt_text
 from niquests.utils import get_environ_proxies, select_proxy
 from pydantic import HttpUrl
 
 
 IMAGE_TIMEOUT_SECONDS = 15
+
+
+class ImageProxyRequired(ValueError):
+    """The configured proxy prevents direct validation of this image destination."""
 
 
 def document_base_url(markup: str, page_url: str) -> str:
@@ -32,7 +36,7 @@ def markup_images(markup: str, *, article_only: bool = False) -> list[tuple[str,
         for element in soup.select("nav, aside, footer, body > header"):
             element.decompose()
     root = (soup.select_one("article") or soup.select_one("main") or soup) if article_only else soup
-    return [(str(node["src"]), str(node.get("alt") or "")) for node in root.select("img[src], graphic[src]", limit=MAX_IMAGE_COUNT)]
+    return [(str(node["src"]), str(node.get("alt") or "")) for node in root.select("img[src], graphic[src]", limit=MAX_IMAGE_CANDIDATES)]
 
 
 def resolve_candidates(base: str, candidates: Iterable[tuple[str, str | None]]) -> dict[str, str | None]:
@@ -46,7 +50,7 @@ def resolve_candidates(base: str, candidates: Iterable[tuple[str, str | None]]) 
             url = str(HttpUrl(url))
         except ValueError:
             continue
-        if url in result or len(result) < MAX_IMAGE_COUNT:
+        if url in result or len(result) < MAX_IMAGE_CANDIDATES:
             result[url] = result.get(url) or normalize_alt_text(alt_text)
     return result
 
@@ -63,7 +67,7 @@ async def download_image(url: str, proxy_server: str | None = None) -> bytes:
                 raise ValueError("Invalid image URL")
             if proxy_server or select_proxy(url, get_environ_proxies(url)):
                 # A remote proxy resolves the target independently of our validated addresses.
-                raise ValueError("Image requests require direct public egress")
+                raise ImageProxyRequired("Image requests require direct public egress")
             addresses = await asyncio.get_running_loop().getaddrinfo(host, parsed.port, type=socket.SOCK_STREAM)
             ips = [ipaddress.ip_address(entry[4][0]) for entry in addresses]
             if not ips or any(not ip.is_global or ip.is_multicast for ip in ips):

@@ -422,10 +422,12 @@ def test_pipeline_submits_surviving_group_ids(current_job, requests_mock, redund
         {
             "id": story_id,
             "revision": 0,
+            "tlp_level": "red" if story_id == "B" else "green",
             "tags": {story_id: {"name": story_id, "tag_type": "misc"}},
             "news_items": [
                 {
                     "id": f"{story_id}-{index}",
+                    "images": [{"id": f"image-{story_id}-{index}", "mime_type": "image/png"}],
                     "title": "",
                     "content": f"CVE-2026-{cve}",
                     "tags": [{"name": story_id, "tag_type": "misc"}],
@@ -448,11 +450,15 @@ def test_pipeline_submits_surviving_group_ids(current_job, requests_mock, redund
         f"{Config.TARANIS_CORE_URL}/worker/bots/cluster",
         json={"id": "cluster", "type": "story_bot", "parameters": {}, "llm_endpoint": {"name": "Cluster", "base_url": "https://llm.test/v1"}},
     )
+    requests_mock.get(
+        f"{Config.TARANIS_CORE_URL}/worker/bots/captions",
+        json={"id": "captions", "type": "image2text_bot", "parameters": {}},
+    )
     requests_mock.post(
         f"{Config.TARANIS_CORE_URL}/worker/bot-pipeline/stories",
         json={
             "stories": stories,
-            "selected": {bot_id: ["A", "B", "C"] for bot_id in ("group", "regroup", "cluster")},
+            "selected": {"group": ["A", "B", "C"], "regroup": ["A", "B", "C"], "cluster": ["A", "B", "C"], "captions": ["A", "C"]},
             "revisions": {story["id"]: 0 for story in stories},
         },
     )
@@ -460,17 +466,19 @@ def test_pipeline_submits_surviving_group_ids(current_job, requests_mock, redund
 
     with patch.object(LLMClient, "create_response", autospec=True) as provider:
         provider.return_value = {"output_text": '{"cluster_ids": {"event_clusters": [[1]]}, "cluster_reasons": [], "message": "Done"}'}
-        bot_pipeline_task(["group", "regroup", "cluster"])
+        bot_pipeline_task(["group", "regroup", "cluster", "captions"])
     assert json.loads(provider.call_args.args[2])["stories"][0]["tags"] == {"A": "misc", "B": "misc", "C": "misc"}
 
     assert submission.call_count == 1
     payload = submission.last_request.json()
     assert payload["status"] == "SUCCESS"
-    first, second, cluster = payload["result"]["data"]["bot_stages"]
+    first, second, cluster, captions = payload["result"]["data"]["bot_stages"]
     assert first["result"]["changes"]["groups"] == [["A", "B"], ["A", "C"]]
     assert second["story_ids"] == ["A"]
     assert second["result"]["changes"]["groups"] == []
     assert cluster["story_ids"] == ["A"]
+    assert captions["story_ids"] == [] and captions["result"]["changes"] == {"image_descriptions": {}}
+    assert all("/worker/images/" not in request.url for request in requests_mock.request_history)
     assert current_job.meta == {}
 
 

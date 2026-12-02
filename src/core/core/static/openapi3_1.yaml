@@ -2595,6 +2595,12 @@ paths:
       description: Get stories
       operationId: worker.stories_worker.get
       parameters:
+      - name: image_max_tlp
+        in: query
+        description: Limit Image2Text selection to stories within the provider's allowed classification.
+        schema:
+          type: string
+          enum: [clear, green, amber, amber+strict, red]
       - name: story_ids
         in: query
         description: Filter to one or more story IDs. Repeat the query parameter for multiple stories.
@@ -10120,6 +10126,14 @@ paths:
       tags: [worker]
       description: Retrieve the stored bytes of a news-item image.
       operationId: worker.image_worker.get
+      parameters:
+        - name: image_max_tlp
+          in: query
+          description: The maximum story classification configured on the captioning bot. Images outside the limit return 404.
+          schema:
+            type: string
+            enum: [clear, green, amber, amber+strict, red]
+            default: green
       responses:
         "200":
           description: Stored image
@@ -10175,6 +10189,8 @@ paths:
             application/json:
               schema:
                 type: object
+                properties:
+                  images_at_capacity: {type: integer, description: Number of images skipped because the item reached its retention limit.}
         '201':
           description: created
           content:
@@ -10212,12 +10228,18 @@ paths:
                 content: {type: [string, "null"]}
       responses:
         '200':
-          description: Stored image IDs keyed by source URL, empty for an unknown article.
+          description: Known image URLs and whether the article has reached its retention limit.
           content:
             application/json:
               schema:
                 type: object
-                additionalProperties: {type: string}
+                required: [urls, at_capacity]
+                properties:
+                  urls:
+                    type: object
+                    additionalProperties: {type: string}
+                    description: Stored image IDs keyed by URL, empty for an unknown article.
+                  at_capacity: {type: boolean}
         '400':
           description: Invalid article identity
         '401':

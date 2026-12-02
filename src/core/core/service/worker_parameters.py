@@ -45,7 +45,11 @@ def set_parameters(
         worker_type, candidate, complete=complete, context={"rq_job_timeout": Config.RQ_DEFAULT_JOB_TIMEOUT}
     )
     if worker_type.lower() == "image2text_bot":
-        inactive = ("USERNAME", "PASSWORD") if normalized.get("CAPTIONING_API") == "llm_bot" else ("LLM_ENDPOINT", "REQUESTS_TIMEOUT")
+        inactive = (
+            ("LLM_ENDPOINT", "REQUESTS_TIMEOUT")
+            if normalized.get("CAPTIONING_API") == "media_miner"
+            else ("MEDIA_MINER_URL", "USERNAME", "PASSWORD")
+        )
         for name in inactive:
             normalized.pop(name, None)
     if endpoint_id := normalized.get("LLM_ENDPOINT"):

@@ -7,6 +7,7 @@ from functools import partial
 from typing import Any
 
 from models.llm import LLM_BOT_FEATURES
+from models.types import TLPLevel
 from models.worker_parameters import effective_parameter_values
 from rq import Retry, get_current_job
 from rq.job import Job
@@ -350,8 +351,14 @@ def bot_pipeline_task(bot_ids: list[str], filter: dict | None = None):
             selected = snapshot["selected"][bot_id]
             selected_ids = list(dict.fromkeys(aliases.get(story_id, story_id) for story_id in selected))
             bot.pipeline_stories = [stories[story_id] for story_id in selected_ids if story_id in stories]
-            bot.story_revisions = snapshot["revisions"]
             batch_state = state["llm_batch"]
+            if isinstance(bot, worker.bots.Image2TextBot) and aliases:
+                # Grouping is still uncommitted in Core. Each original member limits the surviving story.
+                allowed = TLPLevel(config.get("parameters", {}).get("MAX_TLP", TLPLevel.GREEN)).get_accessible_levels()
+                restricted = {aliases.get(story["id"], story["id"]) for story in snapshot["stories"] if story.get("tlp_level") not in allowed}
+                bot.pipeline_stories = [story for story in bot.pipeline_stories if story["id"] not in restricted]
+                batch_state["stories"] = bot.pipeline_stories
+            bot.story_revisions = snapshot["revisions"]
             batch_state["story_revisions"] = snapshot["revisions"]
             result = _execute_by_config(
                 config,

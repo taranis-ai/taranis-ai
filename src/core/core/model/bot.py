@@ -501,7 +501,7 @@ class Bot(BaseModel):
     def llm_feature(self) -> str | None:
         from models.llm import LLM_BOT_FEATURES
 
-        if self.type == BOT_TYPES.IMAGE2TEXT_BOT and self.parameters.get("CAPTIONING_API") != "llm_bot":
+        if self.type == BOT_TYPES.IMAGE2TEXT_BOT and self.parameters.get("CAPTIONING_API") == "media_miner":
             return None
         return LLM_BOT_FEATURES.get(self.type.value)
 

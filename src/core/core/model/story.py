@@ -350,12 +350,22 @@ class Story(BaseModel):
         return db.session.execute(count_query).one()
 
     @classmethod
+    def within_image_tlp_limit(cls, level: str):
+        maximum = TLPLevel.get_tlp_level(level)
+        allowed = maximum.get_accessible_levels() if maximum else []
+        tlp = NewsItemAttribute.key == "TLP"
+        outside = db.or_(NewsItemAttribute.value.is_(None), NewsItemAttribute.value.not_in(allowed))
+        return cls.attributes.any(tlp) & ~cls.attributes.any(db.and_(tlp, outside))
+
+    @classmethod
     def get_filter_query(cls, filter_args: dict) -> Select:
         matching_items = (
             db.select(NewsItem.id).join(OSINTSource, NewsItem.osint_source_id == OSINTSource.id).where(NewsItem.story_id == cls.id)
         )
         query = db.select(cls)
 
+        if "image_max_tlp" in filter_args:
+            query = query.where(cls.within_image_tlp_limit(filter_args["image_max_tlp"]))
         if str(filter_args.get("missing_image_description", "")).lower() == "true":
             query = query.where(cls.news_items.any(NewsItem.images.any(NewsItemImage.description.is_(None))))
 
@@ -1616,7 +1626,12 @@ class Story(BaseModel):
     def to_worker_dict(self) -> dict[str, Any]:
         data = super().to_dict()
         data.pop("news_item_order", None)
-        data["tlp_level"] = self.tlp_level.value
+        # A later pipeline stage can group this story before Image2Text runs.
+        try:
+            levels = [TLPLevel(attribute.value) for attribute in self.attributes if attribute.key == "TLP"]
+            data["tlp_level"] = TLPLevel.get_most_restrictive_tlp(levels).value if levels else None
+        except ValueError:
+            data["tlp_level"] = None
         data["news_items"] = [news_item.to_dict() for news_item in self.news_items]
         data["tags"] = {tag.name: tag.to_dict() for tag in self.tags}
         if self.misp_auto_update:

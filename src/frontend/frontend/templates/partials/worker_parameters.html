@@ -66,6 +66,9 @@
       {{ form_textarea(label=field.label, name='parameters[' + field.name + ']', value=textarea_value, required=field_required, preserve=preserve) }}
     {% elif field.type == "switch" %}
       {{ form_switch(label=field.label, name='parameters[' + field.name + ']', value=field_value, yes_val='true', no_val='false', required=false, preserve=preserve) }}
+      {% if field.name == "COLLECT_IMAGES" %}
+        <p class="-mt-3 mb-5 text-sm text-base-content/70">Images that require a source, global, or worker proxy are skipped.</p>
+      {% endif %}
     {% elif field.type == "cron_interval" %}
       {{ form_cron(label=field.label, name='parameters[' + field.name + ']', value=field_value, required=field_required, pattern=field.pattern) }}
     {% else %}

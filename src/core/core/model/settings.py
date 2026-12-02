@@ -4,6 +4,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from models.llm import DECISIONS_FEATURES, LLM_FEATURES, LLMEndpoint, LLMProvider
+from models.news_image import MAX_RETAINED_IMAGES
 from sqlalchemy import event
 from sqlalchemy.orm import Mapped, Session
 
@@ -45,6 +46,7 @@ class Settings(BaseModel):
         merged.setdefault("default_collector_proxy", "")
         merged.setdefault("default_collector_interval", "0 */8 * * *")
         merged.setdefault("rss_collector_max_entries", 42)
+        merged.setdefault("news_item_image_limit", MAX_RETAINED_IMAGES)
         merged.setdefault("collection_group_threshold", 85)
         merged.setdefault("collection_lookback_days", 30)
         merged.setdefault("default_bot_lookback_days", 7)
@@ -119,6 +121,11 @@ class Settings(BaseModel):
                 update_data["default_bot_lookback_days"] = cls._validate_non_negative_int(update_data["default_bot_lookback_days"])
             except (TypeError, ValueError):
                 return {"error": "Invalid bot lookback setting"}, 400
+        if "news_item_image_limit" in update_data:
+            try:
+                update_data["news_item_image_limit"] = cls._validate_image_limit(update_data["news_item_image_limit"])
+            except (TypeError, ValueError):
+                return {"error": f"Images per news item must be between 1 and {MAX_RETAINED_IMAGES}"}, 400
         if "rss_collector_max_entries" in update_data:
             try:
                 update_data["rss_collector_max_entries"] = cls._validate_non_negative_int(update_data["rss_collector_max_entries"])
@@ -239,7 +246,7 @@ class Settings(BaseModel):
         if delete:
             from core.model.bot import Bot
 
-            if endpoint_id not in endpoints:
+            if endpoint_id is None or endpoint_id not in endpoints:
                 return {"error": "LLM endpoint not found"}, 404
             if endpoint_id in [values.get("llm_default_endpoint"), *(values.get(f"llm_{feature}_endpoint") for feature in LLM_FEATURES)]:
                 return {"error": "Reassign this endpoint before deleting it"}, 409
@@ -322,6 +329,8 @@ class Settings(BaseModel):
             for key in ("default_bot_lookback_days", "rss_collector_max_entries"):
                 if key in seed:
                     seed[key] = cls._validate_non_negative_int(seed[key])
+            if "news_item_image_limit" in seed:
+                seed["news_item_image_limit"] = cls._validate_image_limit(seed["news_item_image_limit"])
             if seed.get("rss_collector_max_entries") == 0:
                 raise ValueError("Invalid RSS collector entry limit")
             if "onboarding_enabled" in seed:
@@ -394,6 +403,13 @@ class Settings(BaseModel):
         if normalized < 0:
             raise ValueError("Invalid non-negative integer")
         return normalized
+
+    @classmethod
+    def _validate_image_limit(cls, value: Any) -> int:
+        limit = cls._validate_non_negative_int(value)
+        if not 1 <= limit <= MAX_RETAINED_IMAGES:
+            raise ValueError("Invalid image limit")
+        return limit
 
     @classmethod
     def _normalize_collection_settings(cls, data: dict) -> None:

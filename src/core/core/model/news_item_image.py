@@ -3,13 +3,16 @@ import hashlib
 from datetime import datetime
 
 from models.image_match import close_colors, possible_article_colors, same_picture
-from models.news_image import MAX_IMAGE_COUNT, CapturedImage
+from models.news_image import MAX_IMAGE_ALIASES, CapturedImage
 from sqlalchemy import DDL, event
 from sqlalchemy.orm import Mapped, relationship
 
 from core.managers.db_manager import db
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
 from core.model.news_image_blob import NewsImageBlob
+
+
+MAX_SOURCE_MATCH_CANDIDATES = 8
 
 
 class NewsItemImage(BaseModel):
@@ -62,7 +65,7 @@ class NewsItemImage(BaseModel):
             db.select(NewsImageBlob)
             .where(NewsImageBlob.visual_key.in_(keys), attached.exists())
             .order_by(NewsImageBlob.digest)
-            .limit(MAX_IMAGE_COUNT)
+            .limit(MAX_SOURCE_MATCH_CANDIDATES)
         )
         for blob in db.session.scalars(query):
             if close_colors(candidate.colors, blob.colors) and same_picture(candidate.data, blob.data, candidate.colors, same_article=False):
@@ -80,7 +83,7 @@ class NewsItemImage(BaseModel):
 
     def remember_urls(self, duplicate: "NewsItemImage") -> None:
         urls = [*self.aliases, duplicate.source_url, *duplicate.aliases]
-        self.aliases = list(dict.fromkeys(url for url in urls if url != self.source_url))[-MAX_IMAGE_COUNT:]
+        self.aliases = list(dict.fromkeys(url for url in urls if url != self.source_url))[-MAX_IMAGE_ALIASES:]
 
     def to_image_metadata(self):
         return {"id": self.id, "mime_type": self.blob.mime_type, "description": self.description}

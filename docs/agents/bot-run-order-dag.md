@@ -25,6 +25,8 @@ Load for: Bot dependencies, `RUN_AFTER_COLLECTOR`, `RUN_AFTER_BOTS`, DAG preview
 
 ## Code and Tests
 
+Image2Text applies its maximum story TLP during selection, including targeted regeneration. After grouping, every original member must qualify before the pipeline sends images or marks the surviving story complete. Core rechecks the current story classification when the worker requests each file.
+
 `src/core/core/model/bot.py`, `src/core/core/managers/queue_manager.py`, `src/core/core/service/task.py`, `src/models/models/admin.py`, `src/worker/worker/bots/bot_tasks.py`, `src/frontend/frontend/views/admin_views/bot_views.py`.
 
 Tests: Core `test_bot_dag.py`, `test_bot_pipeline.py`, `test_worker_api.py`, `test_queue_manager_timeout.py`, and `test_queue_manager_scheduler_extended.py`; frontend `test_bot_view.py`/admin E2E; worker `tests/bots/test_bot_tasks.py`. Cover selection union/scope, completion, rollback/retries, real RQ deadlines, and shared realtime/batch context. Tagging workflows cover partial/empty uploads, resume, and failure for all four producers. Register only expected HTTP calls; avoid duplicate provider-error matrices.

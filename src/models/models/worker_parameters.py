@@ -304,17 +304,34 @@ class SharedLLMBotParameters(BotParameters):
     BOT_API_KEY: SkipJsonSchema[SecretStr] = SecretStr("")
 
 
+def _media_miner_base_url(value: str) -> str:
+    if not value:
+        return ""
+    if not value.lower().startswith(("https://", "http://")) or "\\" in value:
+        raise ValueError("Enter an absolute HTTP or HTTPS Media Miner base URL")
+    url = AnyHttpUrl(value)
+    if url.username is not None or url.password is not None or url.query is not None or url.fragment is not None:
+        raise ValueError("Enter the Media Miner base URL without credentials, a query, or a fragment")
+    return str(url).rstrip("/")
+
+
 class Image2TextBotParameters(SharedLLMBotParameters):
-    CAPTIONING_API: Literal["media_miner", "llm_bot"] = Field(
-        "media_miner", title="Captioning API", description="Service that receives stored images and generates their descriptions."
+    MAX_TLP: TLPLevel = Field(
+        TLPLevel.GREEN, title="Maximum image TLP", description="Highest story classification this bot may send to its captioning provider."
     )
-    USERNAME: str = Field("", title="Media Miner username", description="AIT Media Intelligence account used to submit images.")
-    PASSWORD: SecretStr = Field(SecretStr(""), title="Media Miner password", description="Password for the AIT Media Intelligence account.")
+    CAPTIONING_API: Literal["llm_bot", "media_miner"] = Field(
+        "llm_bot", title="Captioning API", description="Service that receives stored images and generates their descriptions."
+    )
+    MEDIA_MINER_URL: Annotated[str, AfterValidator(_media_miner_base_url)] = Field(
+        "", title="Media Miner base URL", description="Base URL of the Media Miner service. Use HTTPS across untrusted networks."
+    )
+    USERNAME: str = Field("", title="Media Miner username", description="Media Miner account used to submit images.")
+    PASSWORD: SecretStr = Field(SecretStr(""), title="Media Miner password", description="Password for the Media Miner account.")
 
     @model_validator(mode="after")
-    def validate_media_credentials(self):
-        if self.CAPTIONING_API == "media_miner" and (not self.USERNAME.strip() or not self.PASSWORD.get_secret_value()):
-            raise ValueError("Enter a Media Miner username and password")
+    def validate_media_configuration(self):
+        if self.CAPTIONING_API == "media_miner" and not (self.MEDIA_MINER_URL and self.USERNAME.strip() and self.PASSWORD.get_secret_value()):
+            raise ValueError("Enter a Media Miner base URL, username, and password")
         return self
 
 

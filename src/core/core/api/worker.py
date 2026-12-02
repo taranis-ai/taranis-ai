@@ -3,6 +3,7 @@ from datetime import timedelta
 from flask import Blueprint, Flask, Response, jsonify, make_response, request, send_file
 from flask.views import MethodView
 from models.task import TaskChangeNotice
+from models.types import TLPLevel
 from pydantic import ValidationError
 from werkzeug.datastructures import FileStorage
 
@@ -16,6 +17,7 @@ from core.managers.realtime_publisher import realtime_publisher
 from core.model.bot import Bot, BotIndexConflictError
 from core.model.connector import Connector
 from core.model.ioc import IOC
+from core.model.news_image_blob import NewsImageBlob
 from core.model.news_item import NewsItem
 from core.model.news_item_image import NewsItemImage
 from core.model.news_item_tag import NewsItemTag
@@ -72,8 +74,16 @@ class KnownNewsItemImages(MethodView):
 class StoredImage(MethodView):
     @api_key_required
     def get(self, image_id: str):
-        if image := NewsItemImage.get(image_id):
-            return Response(image.blob.data, mimetype=image.blob.mime_type, headers={"Cache-Control": "no-store"})
+        limit = request.args.get("image_max_tlp", TLPLevel.GREEN)
+        query = (
+            db.select(NewsImageBlob.data, NewsImageBlob.mime_type)
+            .join(NewsItemImage, NewsItemImage.blob_digest == NewsImageBlob.digest)
+            .join(NewsItem, NewsItem.id == NewsItemImage.news_item_id)
+            .join(Story, Story.id == NewsItem.story_id)
+            .where(NewsItemImage.id == image_id, Story.within_image_tlp_limit(limit))
+        )
+        if image := db.session.execute(query).one_or_none():
+            return Response(image.data, mimetype=image.mime_type, headers={"Cache-Control": "no-store"})
         return {"error": "Image not found"}, 404
 
 
@@ -243,6 +253,7 @@ class Stories(MethodView):
             "worker",
             "exclude_attr",
             "missing_image_description",
+            "image_max_tlp",
             "include_attr",
             "story_id",
             "story_ids",
@@ -291,6 +302,7 @@ class BotPipelineStories(MethodView):
             "worker",
             "exclude_attr",
             "missing_image_description",
+            "image_max_tlp",
             "include_attr",
             "story_id",
             "story_ids",

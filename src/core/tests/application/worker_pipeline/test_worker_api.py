@@ -1751,7 +1751,7 @@ class TestOSINTSourceScheduling:
                 OSINTSource.delete(source_id)
 
 
-def test_capture_retains_distinct_images_and_checks_access(client, session, api_header, auth_header_user_permissions):
+def test_capture_retains_distinct_images_and_checks_access(client, session, api_header, auth_header, auth_header_user_permissions):
     from base64 import b64encode
     from io import BytesIO
     from unittest.mock import patch
@@ -1810,9 +1810,12 @@ def test_capture_retains_distinct_images_and_checks_access(client, session, api_
     lookup = "/api/worker/news-items/known-images"
     assert client.post(lookup, json=article).status_code == 401
     known = client.post(lookup, json=article, headers=api_header).json
-    assert known == {image.source_url: image.id for image in item.images}
-    assert client.post(lookup, json=article | {"link": "https://example.org/another"}, headers=api_header).json == {}
-    descriptions = {known[captures[0]["source_url"]]: "Different caption", known[captures[1]["source_url"]]: "Second figure"}
+    assert known == {"urls": {image.source_url: image.id for image in item.images}, "at_capacity": False}
+    assert client.post(lookup, json=article | {"link": "https://example.org/another"}, headers=api_header).json == {
+        "urls": {},
+        "at_capacity": False,
+    }
+    descriptions = {known["urls"][captures[0]["source_url"]]: "Different caption", known["urls"][captures[1]["source_url"]]: "Second figure"}
     assert ingest([], known_image_descriptions=descriptions)["counts"]["updated"] == 1
     assert ingest([], known_image_descriptions=descriptions)["counts"]["unchanged"] == 1
     assert len(item.images) == 2
@@ -1837,10 +1840,30 @@ def test_capture_retains_distinct_images_and_checks_access(client, session, api_
     story.refresh_tlp()
     session.commit()
     assert client.get(url, headers=auth_header_user_permissions).status_code == 404
-    assert ingest(captures[2:])["counts"]["updated"] == 1
-    assert [image.source_url for image in item.images] == [capture["source_url"] for capture in captures[1:]]
+    # Imported stories can carry conflicting TLP attributes.
+    story.attributes.append(NewsItemAttribute("TLP", "clear"))
+    session.commit()
+    assert story.to_worker_dict()["tlp_level"] == "red"
     assert client.get(worker_url, headers=api_header).status_code == 404
-    assert ingest(captures[2:])["counts"]["unchanged"] == 1
+    assert client.get(worker_url, query_string={"image_max_tlp": "red"}, headers=api_header).mimetype == "image/png"
+    assert (
+        client.get("/api/worker/stories", query_string={"story_id": story.id, "image_max_tlp": "green"}, headers=api_header).status_code
+        == 404
+    )
+    filled = ingest(captures[2:])
+    assert filled["counts"]["updated"] == 1
+    assert filled["images_at_capacity"] == 1
+    assert [image.source_url for image in item.images] == [capture["source_url"] for capture in captures[:8]]
+    assert client.get(worker_url, query_string={"image_max_tlp": "red"}, headers=api_header).status_code == 200
+    assert client.patch("/api/settings/settings", json={"settings": {"news_item_image_limit": 3}}, headers=auth_header).status_code == 200
+    assert client.post(lookup, json=article, headers=api_header).json["at_capacity"] is True
+    repeat = ingest(captures[2:])
+    assert repeat["counts"]["unchanged"] == 1 and repeat["images_at_capacity"] == 1
+    assert repeat["story_ids"] == [] and len(item.images) == 8
+    another = build_news_item_payload(source.id)
+    assert ingest(captures[1:], **another)["images_at_capacity"] == 5
+    stored = client.post(lookup, json=another, headers=api_header).json
+    assert stored["at_capacity"] and len(stored["urls"]) == 3
     retained_url = f"/api/worker/images/{item.images[-1].id}"
     item.delete_item()
     session.commit()
@@ -1892,7 +1915,7 @@ def test_visual_image_duplicates_keep_the_original_and_remember_alternate_urls(c
     assert result["counts"]["unchanged"] == 1
     assert result["story_ids"] == []
     known = client.post("/api/worker/news-items/known-images", json=article, headers=api_header).json
-    assert known == dict.fromkeys([first_alias, alias, *(c["source_url"] for c in (original, thumbnail, reencoded, crop))], image.id)
+    assert known["urls"] == dict.fromkeys([first_alias, alias, *(c["source_url"] for c in (original, thumbnail, reencoded, crop))], image.id)
     assert image.description == "Source figure"
 
     # A one-pixel edit survives even though the two color signatures look alike.

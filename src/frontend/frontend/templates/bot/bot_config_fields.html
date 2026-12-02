@@ -14,10 +14,10 @@
   {% set selected = parameter_values.get(provider.name, provider.value) %}
   <div x-data='{ provider: {{ selected | tojson }} }'>
     <div x-on:change="provider = $event.target.value">
-      {{ form_select(provider.label, 'parameters[CAPTIONING_API]', selected, options=[{'id': 'media_miner', 'name': 'Media Miner API'}, {'id': 'llm_bot', 'name': 'llm-bot'}]) }}
+      {{ form_select(provider.label, 'parameters[CAPTIONING_API]', selected, options=[{'id': 'llm_bot', 'name': 'llm-bot'}, {'id': 'media_miner', 'name': 'Media Miner API'}]) }}
     </div>
     <fieldset x-show="provider === 'media_miner'" x-bind:disabled="provider !== 'media_miner'">
-      {% for field in parameters if field.name in ['USERNAME', 'PASSWORD'] %}
+      {% for field in parameters if field.name in ['MEDIA_MINER_URL', 'USERNAME', 'PASSWORD'] %}
         {{ worker_parameter(dict(field, required=true), parameter_values, [], false, secret_reveal_url, [], []) }}
       {% endfor %}
     </fieldset>
@@ -32,7 +32,7 @@
       {% endfor %}
     </fieldset>
   </div>
-  {% set parameters = parameters | rejectattr('name', 'in', ['CAPTIONING_API', 'USERNAME', 'PASSWORD', 'REQUESTS_TIMEOUT']) | list %}
+  {% set parameters = parameters | rejectattr('name', 'in', ['CAPTIONING_API', 'MEDIA_MINER_URL', 'USERNAME', 'PASSWORD', 'REQUESTS_TIMEOUT']) | list %}
 {% elif llm_endpoint_options is defined and llm_endpoint_options is not none %}
   {{ llm_endpoint_selector() }}
 {% endif %}
