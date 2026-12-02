@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% from "macros/table.html" import table_controls %}
+{% block content %}
+  <section id="asset-tactical" class="p-4 space-y-4">
+    <nav aria-label="Breadcrumb" class="flex gap-2 text-sm">
+      <a class="link" href="{{ url_for('assets.assets') }}">Assets</a>
+      <span aria-hidden="true">/</span>
+      <span>Tactical overview</span>
+    </nav>
+    <h1 class="text-3xl font-bold">Tactical overview</h1>
+    {% if assets is none %}
+      <div role="alert" class="alert alert-error">Unable to load the tactical overview.</div>
+    {% elif assets %}
+      <p class="text-sm">Showing {{ assets.current_range }} of {{ assets.total_count }} imported assets</p>
+      <div class="overflow-x-auto">
+        <table class="table table-zebra">
+          <caption class="sr-only">Imported assets, reported services and software inventories</caption>
+          <thead>
+            <tr>
+              <th scope="col">Asset</th>
+              <th scope="col">Host</th>
+              <th scope="col">Reported services</th>
+              <th scope="col">Software inventory</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for asset in assets %}
+              <tr>
+                <th scope="row">
+                  <a class="link" href="{{ url_for('assets.asset', asset_id=asset.id) }}">{{ asset.name }}</a>
+                  {% if asset.scope %}
+                    <div class="text-xs font-normal">
+                      {{ 'Host' if asset.scope == asset.host else 'Workload' }} · {{ asset.source }}
+                      {% if asset.scope != asset.name %}· {{ asset.scope }}{% endif %}
+                    </div>
+                  {% endif %}
+                </th>
+                <td>{{ asset.host or 'Unreported' }}</td>
+                <td>
+                  {% if asset.services %}
+                    <ul>
+                      {% for service in asset.services %}<li>{{ service }}</li>{% endfor %}
+                    </ul>
+                  {% endif %}
+                  {% if asset.scope %}
+                    <a class="link" href="{{ url_for('assets.asset_services', asset_id=asset.id) }}">
+                      {% if asset.service_count > asset.services | length %}
+                        View all {{ asset.service_count }} services
+                      {% elif asset.services %}
+                        View service evidence
+                      {% else %}
+                        No services reported · View evidence
+                      {% endif %}
+                    </a>
+                  {% else %}
+                    No discovery imported
+                  {% endif %}
+                </td>
+                <td>
+                  {% if asset.has_sbom %}
+                    <a class="link" href="{{ url_for('assets.asset_sbom', asset_id=asset.id) }}">View SBOM</a>
+                  {% else %}
+                    No SBOM linked
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <div hx-target:inherited="#asset-tactical" hx-select:inherited="#asset-tactical" hx-swap:inherited="outerHTML">
+        {{ table_controls(url_for('assets.tactical'), assets) }}
+      </div>
+    {% else %}
+      <p>No imported assets to display.</p>
+      {% if "ASSETS_CREATE" in current_user.permissions %}<a class="btn btn-primary"
+                                                             href="{{ url_for('assets.sbom_upload') }}">Import SBOM or discovery</a>{% endif %}
+    {% endif %}
+  </section>
+{% endblock content %}
