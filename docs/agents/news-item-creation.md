@@ -8,7 +8,7 @@ The new-item route starts with a three-way chooser (From file, From URL, Manuall
 
 Manual entry requires either title or content. Blank Published defaults to current UTC time. Identity and duplicate rules belong in [Fuzzy Deduplication](fuzzy-deduplication.md).
 
-The instance-wide collector stop disables From URL. A stale form receives a 409 notification and retains its draft. See [OSINT Source Management](osint-source-management.md#emergency-collector-stop).
+From URL is disabled when collection is stopped or Core cannot report collector status. Submitting a stale form during a stop returns a 409 notification and preserves its draft. See [OSINT Source Management](osint-source-management.md#emergency-collector-stop).
 
 URL collection defaults to a single article with automatic extraction and direct requests. Linked-article mode requires a container XPath and a positive item limit; the limit is submitted only in that mode. The frontend normalizes parameters through [Worker Parameters](worker-parameters.md) before contacting Core; the single-article worker path independently expands effective values. Explicit TLP applies to every returned item. Request headers are omitted from task descriptions.
 

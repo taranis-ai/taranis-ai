@@ -2733,11 +2733,17 @@ paths:
               $ref: '#/components/schemas/task_submission'
       responses:
         '200':
-          description: task result saved
+          description: Task result saved, or superseded source preview acknowledged
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/task'
+                oneOf:
+                - $ref: '#/components/schemas/task'
+                - type: object
+                  required: [message]
+                  properties:
+                    message:
+                      const: Preview superseded.
         '400':
           description: invalid payload
         '409':
@@ -9268,6 +9274,8 @@ paths:
                     description: Active collector executions, or null if Redis cannot confirm the stop.
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '503':
+          description: The collector settings row is unavailable
   /settings/collectors/{action}:
     parameters:
     - name: action

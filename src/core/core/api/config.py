@@ -874,7 +874,7 @@ class OSINTSourcePreview(MethodView):
             return {"error": "OSINT source not found"}, 404
         state = Settings.get_collector_state()
         result = next(source.saved_previews(), None)
-        job_id = state.job_id(source.preview_id)
+        job_id = state.job_id(source.preview_bases[0])
         if result and (state.stopped or result.job_id == job_id):
             return result.to_dict(), 200
         if state.stopped:

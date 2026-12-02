@@ -110,6 +110,19 @@ class CollectorHTTPState(BaseModel):
         return {"url": self.url, "etag": self.etag, "last_modified": self.last_modified}
 
 
+class SourcePreviewRevision(BaseModel):
+    __tablename__ = "source_preview_revision"
+
+    osint_source_id: Mapped[str] = db.Column(
+        db.String(UUID_STR_LENGTH), db.ForeignKey("osint_source.id", ondelete="CASCADE"), primary_key=True
+    )
+    revision: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), nullable=False)
+
+    def __init__(self, source_id: str):
+        self.osint_source_id = source_id
+        self.revision = self.uuid7_str()
+
+
 class OSINTSource(BaseModel):
     __tablename__ = "osint_source"
 
@@ -241,13 +254,20 @@ class OSINTSource(BaseModel):
         return f"collect_{self.type}_{self.id}"
 
     @property
-    def preview_id(self) -> str:
-        return f"preview-{self.id}"
+    def preview_bases(self) -> list[str]:
+        """Current preview job ID, followed by any readable legacy IDs, before the resume suffix."""
+        if revision := db.session.get(SourcePreviewRevision, self.id, populate_existing=True):
+            return [f"preview-{self.id}-{revision.revision}"]
+        # Until the first edit, saved previews can also be keyed by the original source key.
+        bases = [f"preview-{self.id}", f"source_preview_{self.id}"]
+        if self.key:
+            bases.append(f"source_preview_{self.key}")
+        return bases
 
     def saved_previews(self) -> Iterator[TaskModel]:
         # Older requests could use a source key instead of its UUID in the RQ ID.
         identities = (self.id, self.key) if self.key else (self.id,)
-        bases = [self.preview_id, *(f"source_preview_{identity}" for identity in identities)]
+        bases = self.preview_bases
         pattern = "^(" + "|".join(re.escape(base) for base in bases) + ")(--[0-9]{20})?$"
         job_id = TaskModel.job_id
         generation = case((job_id.in_(bases), ""), else_=func.substr(job_id, func.length(job_id) - 19))
@@ -271,6 +291,24 @@ class OSINTSource(BaseModel):
                     yield task
             else:
                 yield task
+
+    @classmethod
+    def accepts_preview_result(cls, job_id: str, worker_id: str | None) -> bool:
+        if job_id.startswith("preview-"):
+            source_id = job_id.removeprefix("preview-")[:UUID_STR_LENGTH]
+        elif job_id.startswith("source_preview_"):
+            source_id = worker_id or job_id.removeprefix("source_preview_")
+        else:
+            return True
+        source = cls.get(source_id)
+        if not source or (worker_id and worker_id not in (source.id, source.key)):
+            return False
+        # Serialize accepting a result with an edit that deletes superseded previews.
+        if db.engine.dialect.name == "sqlite":
+            db.session.execute(db.update(cls).where(cls.id == source.id).values(id=cls.id))
+        else:
+            db.session.refresh(source, with_for_update=True)
+        return any(re.fullmatch(re.escape(base) + r"(--[0-9]{20})?", job_id) for base in source.preview_bases)
 
     @property
     def cron_job_id(self) -> str:
@@ -577,12 +615,13 @@ class OSINTSource(BaseModel):
         if not osint_source:
             return {"error": "OSINT Source not found"}, 404
 
+        parameters = osint_source.parameters
         if state == "enabled":
             logger.debug(f"Enabling OSINT Source: {osint_source.name}")
             if osint_source.type == COLLECTOR_TYPES.PPN_COLLECTOR and Config.DISABLE_PPN_COLLECTOR:
                 return {"error": "PPN collector is disabled in this deployment"}, 400
             try:
-                osint_source.parameters = set_parameters(osint_source.type, osint_source.parameters, {}, patch=True, complete=True)
+                parameters = set_parameters(osint_source.type, parameters, {}, patch=True, complete=True)
             except (TypeError, ValueError):
                 db.session.rollback()
                 logger.warning("Cannot enable OSINT source %s because its parameters are invalid", osint_source.id, exc_info=True)
@@ -595,7 +634,7 @@ class OSINTSource(BaseModel):
             logger.warning(f"Unknown state {state} for OSINT Source: {osint_source.name}")
             return {"error": "Invalid state"}, 400
 
-        db.session.commit()
+        osint_source._commit_parameters(parameters)
         if osint_source.enabled:
             osint_source.schedule_osint_source()
         else:
@@ -647,11 +686,7 @@ class OSINTSource(BaseModel):
         if parsed_icon is not None:
             osint_source.icon = parsed_icon
         osint_source.enabled = target_enabled
-        osint_source.parameters = target_parameters
-        db.session.commit()
-
-        if "parameters" in update_fields and validated_update.parameters is not None:
-            queue_manager.queue_manager.clear_source_previews(osint_source)
+        osint_source._commit_parameters(target_parameters)
 
         osint_source.schedule_osint_source()
         return osint_source
@@ -702,8 +737,25 @@ class OSINTSource(BaseModel):
         cls._normalize_icon_image(icon_bytes)
 
     def update_parameters(self, parameters: dict[str, Any]):
+        """Normalize legacy settings during database setup, before the queue is initialized."""
         self.parameters = set_parameters(self.type, self.parameters, parameters, patch=True, complete=self.enabled)
         db.session.commit()
+
+    def _commit_parameters(self, parameters: dict[str, Any]) -> None:
+        if parameters == self.parameters:
+            db.session.commit()
+            return
+        self.parameters = parameters
+        db.session.flush()  # Serialize concurrent edits before rotating this source's revision.
+        old_bases = self.preview_bases
+        owners = set()
+        for task in self.saved_previews():
+            if task.user_id:
+                owners.add(task.user_id)
+            db.session.delete(task)
+        db.session.merge(SourcePreviewRevision(self.id))
+        db.session.commit()
+        queue_manager.queue_manager.clear_source_preview_jobs(self, old_bases, owners)
 
     @classmethod
     def delete(cls, source_id: str, force: bool = False) -> tuple[dict, int]:

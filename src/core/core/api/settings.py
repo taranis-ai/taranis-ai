@@ -6,6 +6,7 @@ from models.llm import LLM_API_FORMATS
 from models.llm_catalog import LLMModelCatalogQuery
 from models.queue_suspension import QueueState
 from pydantic import ValidationError
+from sqlalchemy.exc import NoResultFound
 
 from core.config import Config
 from core.managers import queue_manager
@@ -51,7 +52,10 @@ class ResetDatabase(MethodView):
 class CollectorControl(MethodView):
     @auth_required()
     def get(self):
-        state = Settings.get_collector_state()
+        try:
+            state = Settings.get_collector_state()
+        except NoResultFound:
+            return {"error": "Collector status unavailable."}, 503
         response = state.model_dump()
         if state.stopped and request.args.get("progress") == "true":
             response["job_count"] = queue_manager.queue_manager.active_collector_count()

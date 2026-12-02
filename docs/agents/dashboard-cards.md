@@ -1,6 +1,6 @@
 # Dashboard Cards
 
-Load for: Dashboard workflow cards, weekly counts, or the analyst review entry.
+Load for: Dashboard workflow cards, weekly counts, the analyst review entry, or admin collector status.
 
 ## Contracts
 
@@ -10,7 +10,7 @@ Weekly counts run from Monday 00:00 UTC through now, inclusive, excluding future
 
 Dashboard `health_status.core.debug` comes from the shared Core health response and reflects Core's `Config.DEBUG`. The admin health card consumes that existing snapshot without another Core request.
 
-The Admin Dashboard shows the durable collector stop independently of service health. Stop and resume publish `collectors.changed`. The admin page reads collector status directly, even when statistics come from the dashboard cache or are unavailable. Open dashboards refresh only the collector controls and status, including on realtime reconnect.
+The Admin Dashboard reads [collector status](osint-source-management.md#emergency-collector-stop) independently of cached statistics and service health. The status panel refreshes on collector changes, reconnects, and scheduler events while interruption is pending. Refresh status also works when realtime is unavailable.
 
 Source distribution respects per-user `show_charts` and `source_distribution_limit` (default 3, non-negative integer). Zero disables it, including Other; positive limits group remaining sources as Other. Profile saves invalidate the dashboard cache. The authenticated query uses the user profile; calls without a user retain the default.
 
@@ -21,3 +21,5 @@ The source query caps its SQL limit at the total news-item count, so even config
 `src/core/core/service/dashboard.py`, `src/models/models/dashboard.py`, `src/frontend/frontend/templates/dashboard/user_item_cards.html`.
 
 Extend existing dashboard service coverage for calendar boundaries and the user dashboard browser workflow for navigation.
+
+The admin collector panel lives in `admin_dashboard/collector_status.html` and `dashboard_views.py`. The emergency stop workflow is covered in `test_e2e_rq_tasks.py`.

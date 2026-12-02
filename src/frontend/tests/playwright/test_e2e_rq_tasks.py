@@ -501,10 +501,13 @@ def test_emergency_collector_stop(logged_in_page, worker_process, rq_harness: Rq
 
     dashboard.route(dashboard_url, enable_realtime)
 
-    def deliver_change():
-        dashboard.evaluate("""window.collectorEvents.dispatchEvent(new MessageEvent("message", {
-            data: JSON.stringify({pub: {data: {v: 1, type: "collectors.changed", change: "updated"}}})
-        }))""")
+    def deliver_change(event_type):
+        dashboard.evaluate(
+            """type => window.collectorEvents.dispatchEvent(new MessageEvent("message", {
+            data: JSON.stringify({pub: {data: {v: 1, type, change: "updated"}}})
+        }))""",
+            event_type,
+        )
 
     dashboard.goto(url_for("admin.dashboard", _external=True))
     editor.goto(url_for("assess.get_news_item", news_item_id="0", _external=True))
@@ -540,12 +543,26 @@ def test_emergency_collector_stop(logged_in_page, worker_process, rq_harness: Rq
             expect(page.locator(".swal2-popup")).to_contain_text("until an administrator selects Resume collectors")
             page.locator(".swal2-confirm").click()
         assert submission.value.status == 409
-        expect(page.get_by_role("button", name="Resume collectors", exact=True)).to_be_visible()
-        dashboard.evaluate("window.originalDashboard = document.querySelector('#dashboard')")
-        deliver_change()
-        expect(dashboard.locator("#collector-status")).to_contain_text("Collector stop is active")
         active.latest_result(timeout=15)
         assert active.is_stopped
+        # Hold a registry entry until both open pages have observed a pending interruption.
+        with collectors.connection.pipeline() as pipe:
+            execution = Execution.create(active, ttl=60, pipeline=pipe)
+            pipe.execute()
+        try:
+            dashboard.evaluate("window.originalDashboard = document.querySelector('#dashboard')")
+            deliver_change("collectors.changed")
+            expect(dashboard.locator("#collector-status")).to_contain_text("Active jobs may still fetch")
+            page.get_by_role("button", name="Refresh status").click()
+            expect(page.locator("#collector-status")).to_contain_text("Active jobs may still fetch")
+        finally:
+            with collectors.connection.pipeline() as pipe:
+                execution.delete(active, pipe)
+                pipe.execute()
+        deliver_change("scheduler.changed")
+        expect(dashboard.get_by_role("button", name="Resume collectors", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Refresh status").click()
+        expect(page.get_by_role("button", name="Resume collectors", exact=True)).to_be_visible()
         rq_harness.update_osint_source(source_id, {"parameters": {"FEED_URL": rss_server, "REFRESH_INTERVAL": "0 5 1 1 *"}})
 
         expect(editor.locator("#create-from-url")).to_have_value("https://example.invalid/article")
@@ -556,10 +573,22 @@ def test_emergency_collector_stop(logged_in_page, worker_process, rq_harness: Rq
         page.get_by_role("button", name="Resume collectors", exact=True).click()
         page.locator(".swal2-confirm").click()
         expect(page.get_by_role("button", name="Stop collectors", exact=True)).to_be_visible()
-        deliver_change()
+        deliver_change("collectors.changed")
         expect(dashboard.get_by_role("button", name="Stop collectors", exact=True)).to_be_visible()
         expect(dashboard.locator("#collector-status")).not_to_contain_text("status unavailable")
         assert dashboard.evaluate("window.originalDashboard === document.querySelector('#dashboard')")
+        stop_url = url_for("admin.change_collector_state", action="stop", force="true", _external=True)
+        dashboard.route(
+            stop_url,
+            lambda route: route.fulfill(
+                status=400, content_type="text/html", body='<section id="notification-bar">Invalid collector action.</section>'
+            ),
+            times=1,
+        )
+        dashboard.get_by_role("button", name="Stop collectors", exact=True).click()
+        dashboard.locator(".swal2-confirm").click()
+        expect(dashboard.locator("#notification-bar")).to_have_text("Invalid collector action.")
+        expect(dashboard.get_by_role("button", name="Stop collectors", exact=True)).to_be_visible()
         rq_harness.assert_cron_registration(f"osint_source_{source_id}", expected_cron="0 5 1 1 *")
     finally:
         rq_harness.core_client.post("/settings/collectors/resume", raise_for_status=False)

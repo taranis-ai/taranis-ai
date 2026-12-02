@@ -10,7 +10,7 @@ from models.queue_suspension import read_queue_state
 from models.task import COLLECTION_STOPPED_MESSAGE, FAILURE_MESSAGES
 from models.worker_parameters import effective_parameter_values
 from redis.exceptions import RedisError
-from rq import get_current_job
+from rq import Retry, get_current_job
 from rq.job import Job
 
 import worker.collectors
@@ -144,6 +144,9 @@ def collector_task(osint_source_id: str, manual: bool = False):
     """
     job = get_current_job()
     if skipped := collection_skip(job):
+        if not manual and job is not None and skipped[1] == 503:
+            # The delayed-job scheduler checks the original resume generation before promotion.
+            return Retry(max=(job.number_of_retries or 0) + 1, interval=15)
         return skipped
     core_api = CoreApi()
     collector = Collector()

@@ -58,6 +58,7 @@ from rq.command import send_stop_execution_command
 from rq.exceptions import InvalidJobOperation, NoSuchJobError
 from rq.job import Dependency, Job, JobStatus
 from rq.registry import ScheduledJobRegistry, StartedJobRegistry
+from rq.utils import as_text
 from sqlalchemy import select
 
 from core.config import Config
@@ -588,17 +589,7 @@ class QueueManager:
             enqueue = queue.enqueue if scheduled_time is None else partial(queue.enqueue_at, scheduled_time)
             if queue_name == "collectors":
                 with queue.connection.pipeline() as pipe:
-                    state = watch_queue_state(pipe, queue_name)
-                    pipe.multi()
-                    if state is None:
-                        # Only Core may restore the queue from its durable setting.
-                        entry = Settings.get_settings_entry(for_update=True)
-                        if entry is None or "collector_state" not in entry.settings:
-                            return False
-                        state = QueueState.model_validate(entry.settings["collector_state"])
-                        write_queue_state(pipe, queue_name, state)
-                    if state.stopped or kwargs["meta"].setdefault("collector_resumed_at", state.resumed_at) != state.resumed_at:
-                        pipe.execute()
+                    if not self._begin_collector_enqueue(pipe, kwargs["meta"]):
                         return False
                     job = enqueue(task_func, *args, job_id=job_id, at_front=user_triggered, pipeline=pipe, **kwargs)
                     pipe.execute()
@@ -612,6 +603,22 @@ class QueueManager:
         except Exception as e:
             logger.error(f"Failed to enqueue task {task_name}: {e}")
             return False
+
+    @staticmethod
+    def _begin_collector_enqueue(pipe, meta: dict) -> bool:
+        state = watch_queue_state(pipe, "collectors")
+        pipe.multi()
+        if state is None:
+            # Only Core may restore the queue from its durable setting.
+            entry = Settings.get_settings_entry(for_update=True)
+            if entry is None or "collector_state" not in entry.settings:
+                return False
+            state = QueueState.model_validate(entry.settings["collector_state"])
+            write_queue_state(pipe, "collectors", state)
+        if state.stopped or meta.setdefault("collector_resumed_at", state.resumed_at) != state.resumed_at:
+            pipe.execute()
+            return False
+        return True
 
     def _await_job_result(self, job: Job, timeout: float = 60.0, poll_interval: float = 0.2):
         deadline = time.time() + timeout if timeout is not None else None
@@ -833,23 +840,14 @@ class QueueManager:
             return {"message": "Refresh for source scheduled"}, 200
         return {"message": f"Refresh for {len(sources)} sources scheduled"}, 200
 
-    def clear_source_previews(self, source):
-        from core.managers.db_manager import db
-
+    def clear_source_preview_jobs(self, source, bases, owners):
         state = Settings.get_collector_state()
-        saved = list(source.saved_previews())
-        owners = {task.user_id for task in saved if task.user_id}
-        for task in saved:
-            db.session.delete(task)
-        db.session.commit()
-
-        bases = {source.preview_id, f"source_preview_{source.id}"}
-        if source.key and RQ_JOB_ID_COMPONENT_RE.fullmatch(source.key):
-            bases.add(f"source_preview_{source.key}")
         queue = self.get_queue("collectors")
         if queue:
             try:
                 for base in bases:
+                    if not RQ_JOB_ID_COMPONENT_RE.fullmatch(base):
+                        continue
                     job = queue.fetch_job(state.job_id(base))
                     if job and job.args and job.args[0] in (source.id, source.key) and not job.is_started:
                         if owner := job.meta.get("user_id"):
@@ -873,37 +871,57 @@ class QueueManager:
             return error
         if not (source := OSINTSource.get(source_id)):
             return {"error": "OSINT source not found"}, 404
-        # Serialize replacements for this source only. Redis WATCH orders admission with Stop.
-        db.session.refresh(source, with_for_update=True)
         try:
             effective_parameters(source.type, source.parameters)
         except ValueError:
             logger.exception("Invalid OSINT source configuration for %s", source_id)
             return {"error": "Invalid OSINT source configuration"}, 400
 
-        task_id = state.job_id(source.preview_id)
-        pending, status = self.get_task(task_id)
-        if status == 202 and pending.get("status") not in {"STOPPED", "CANCELED"}:
-            return {**pending, "worker_id": source.id}, status
-        if saved := Task.get_by_job_id(task_id):
-            db.session.delete(saved)
-            db.session.flush()
-        if job := self.enqueue_task(
-            "collectors",
-            "collector_preview",
-            source.id,
-            job_id=task_id,
-            meta={"collector_resumed_at": state.resumed_at}
-            | self._build_task_meta(
-                "collector_preview",
-                user_id=user_id,
-                worker_id=source.id,
-                worker_type=source.type.value,
-            ),
-        ):
-            db.session.commit()
-            logger.info("Preview for source %s scheduled", source.id)
-            return {"message": "Preview for source scheduled", "id": job.id, "status": "STARTED", "worker_id": source.id}, 201
+        task_id = state.job_id(source.preview_bases[0])
+        queue = self.get_queue("collectors")
+        if queue is None:
+            return self._collector_enqueue_error()
+        meta: dict[str, Any] = self._build_task_meta("collector_preview", user_id=user_id, worker_id=source.id, worker_type=source.type.value)
+        meta["collector_resumed_at"] = state.resumed_at
+        inject(meta)
+        # A concurrent request or Stop can win WATCH. Reread both keys before reporting the outcome.
+        for _ in range(2):
+            try:
+                with queue.connection.pipeline() as pipe:
+                    job_key = Job.key_for(task_id)
+                    pipe.watch(job_key)
+                    raw_status = pipe.hget(job_key, "status")
+                    status = JobStatus(as_text(raw_status)) if isinstance(raw_status, (str, bytes)) else None
+                    if not self._begin_collector_enqueue(pipe, meta):
+                        break
+                    if status and status not in {
+                        JobStatus.FINISHED,
+                        JobStatus.FAILED,
+                        JobStatus.STOPPED,
+                        JobStatus.CANCELED,
+                    }:
+                        pipe.execute()
+                        return {"id": task_id, "status": status.name, "worker_id": source.id}, 202
+                    if saved := Task.get_by_job_id(task_id):
+                        db.session.delete(saved)
+                        db.session.flush()
+                    queue.enqueue(
+                        TASK_MAP["collector_preview"],
+                        source.id,
+                        job_id=task_id,
+                        meta=meta,
+                        at_front=self._is_user_triggered(meta),
+                        pipeline=pipe,
+                    )
+                    pipe.execute()
+                db.session.commit()
+                notify_task_change([user_id] if user_id else None)
+                return {"message": "Preview for source scheduled", "id": task_id, "status": "STARTED", "worker_id": source.id}, 201
+            except WatchError:
+                db.session.rollback()
+            except (RedisError, ValueError):
+                logger.exception("Could not enqueue source preview")
+                break
         db.session.rollback()
         return self._collector_enqueue_error()
 

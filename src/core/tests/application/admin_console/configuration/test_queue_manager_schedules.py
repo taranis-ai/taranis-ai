@@ -2,10 +2,11 @@ import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta, timezone
+from threading import Barrier
 from unittest.mock import DEFAULT, Mock, call
 
 import pytest
-from models.queue_suspension import read_queue_state
+from models.queue_suspension import read_queue_state, write_queue_state
 from models.scheduler import ScheduledJob
 from redis.exceptions import AuthenticationError, AuthorizationError, BusyLoadingError, ConnectionError, TimeoutError
 from rq.executions import Execution
@@ -16,6 +17,7 @@ from core.managers.queue_manager import COLLECTOR_REGISTRY_WITNESS, QueueManager
 from core.managers.realtime_publisher import realtime_publisher
 from core.model.bot import Bot
 from core.model.osint_source import OSINTSource
+from core.model.settings import Settings
 from tests.application.support.builders import create_osint_source
 
 
@@ -68,6 +70,19 @@ def test_collector_stop_persists_across_queue_recovery_and_requires_explicit_res
     fresh, old = queue.jobs
     assert old.id == pending.id and fresh.id != old.id
     assert fresh.meta["collector_resumed_at"] > old.meta["collector_resumed_at"]
+
+
+def test_collector_status_requires_settings_row(client, session, auth_header):
+    entry = Settings.get_settings_entry()
+    entry.settings = {key: value for key, value in entry.settings.items() if key != "collector_state"}
+    session.flush()
+    control = "/api/settings/collectors"
+    assert client.get(control, headers=auth_header).json == {"stopped": False, "resumed_at": 0}
+    session.delete(entry)
+    session.flush()
+    response = client.get(control, headers=auth_header)
+    assert response.status_code == 503
+    assert response.json == {"error": "Collector status unavailable."}
 
 
 def test_redis_loss_while_collector_is_running(client, session, redis_client, auth_header, monkeypatch):
@@ -125,12 +140,29 @@ def test_stop_blocks_collect_all_already_entering_the_queue(app, client, session
 
 
 def test_source_preview_reuses_pending_job_and_keeps_saved_result_until_retrigger(
-    client, redis_client, auth_header, api_header, fake_source, monkeypatch
+    app, client, redis_client, auth_header, api_header, fake_source, monkeypatch
 ):
     preview = f"/api/config/osint-sources/{fake_source}/preview"
-    started = client.get(preview, headers=auth_header)
-    assert started.status_code == 201
-    job_id = started.json["id"]
+    queue = app.extensions["rq"].get_queue("collectors")
+    enqueue = queue.enqueue
+    admissions = Barrier(2, timeout=10)
+    write_queue_state(redis_client, queue.name, Settings.get_collector_state())
+
+    def enqueue_together(*args, **kwargs):
+        admissions.wait()
+        return enqueue(*args, **kwargs)
+
+    def request_preview():
+        with app.test_client() as requester:
+            return requester.post(preview, headers=auth_header)
+
+    with monkeypatch.context() as race, ThreadPoolExecutor(2) as pool:
+        race.setattr(queue, "enqueue", enqueue_together)
+        requests = [pool.submit(request_preview) for _ in range(2)]
+        responses = [request.result() for request in requests]
+    assert sorted(response.status_code for response in responses) == [201, 202]
+    job_id = responses[0].json["id"]
+    assert responses[1].json["id"] == job_id and queue.job_ids.count(job_id) == 1
     pending = client.get(preview, headers=auth_header)
     assert pending.status_code == 202
     assert pending.json == {"id": job_id, "status": "QUEUED", "worker_id": fake_source}
@@ -151,6 +183,32 @@ def test_source_preview_reuses_pending_job_and_keeps_saved_result_until_retrigge
 
     assert client.post(preview, headers=auth_header).status_code == 201
     assert client.get(preview, headers=auth_header).status_code == 202
+
+
+def test_editing_source_excludes_inflight_preview(client, session, redis_client, auth_header, api_header, fake_source):
+    source = f"/api/config/osint-sources/{fake_source}"
+    preview = f"{source}/preview"
+    control = "/api/settings/collectors"
+    old_id = client.post(preview, headers=auth_header).json["id"]
+    queue = client.application.extensions["rq"].get_queue("collectors")
+    queue.fetch_job(old_id).set_status(JobStatus.STARTED)
+    assert client.patch(source, headers=auth_header, json={"parameters": {"FEED_URL": "https://example.org/new.xml"}}).status_code == 200
+    current = client.post(preview, headers=auth_header)
+    assert current.status_code == 201 and current.json["id"] != old_id
+    result = {"task": "collector_preview", "worker_id": fake_source, "status": "PREVIEW"}
+    redis_client.set(COLLECTOR_REGISTRY_WITNESS, "1")
+    assert client.post(f"{control}/stop", headers=auth_header).status_code == 200
+    try:
+        assert (
+            client.post("/api/tasks", headers=api_header, json={**result, "id": old_id, "result": {"message": "Old feed"}}).status_code == 200
+        )
+        assert client.get(preview, headers=auth_header).status_code == 409
+        result.update(id=current.json["id"], result={"message": "New feed"})
+        assert client.post("/api/tasks", headers=api_header, json=result).status_code == 200
+        saved = client.get(preview, headers=auth_header)
+        assert saved.status_code == 200 and saved.json["result"]["message"] == "New feed"
+    finally:
+        client.post(f"{control}/resume", headers=auth_header)
 
 
 def test_preview_isolated_by_source_key(client, session, redis_client, auth_header):

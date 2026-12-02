@@ -422,7 +422,7 @@ class SourceView(AdminBaseView):
         except RequestException:
             return cls.render_response_notification({"error": "Collector status unavailable."}), 502
         if not response.ok:
-            return cls.get_notification_from_response(response), response.status_code
+            return cls.get_notification_from_response(response, oob=False), response.status_code
         fragment = render_template("admin_dashboard/collector_status.html", collector_status=CoreApi().get_collector_status(progress=True))
         return (
             cls.get_notification_from_response(response) + fragment,

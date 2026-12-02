@@ -8,7 +8,7 @@ from core.config import Config
 from core.log import logger
 from core.managers.db_manager import db
 from core.managers.realtime_publisher import realtime_publisher
-from core.model.osint_source import CollectorHTTPState
+from core.model.osint_source import CollectorHTTPState, OSINTSource
 from core.model.product import Product
 from core.model.task import Task as TaskModel
 from core.model.token_blacklist import TokenBlacklist
@@ -126,6 +126,8 @@ class TaskService:
 
     @classmethod
     def save_task_result(cls, submission: TaskSubmission) -> tuple[dict[str, Any], int]:
+        if submission.task == "collector_preview" and not OSINTSource.accepts_preview_result(submission.id, submission.worker_id):
+            return {"message": "Preview superseded."}, 200
         task_kind = cls._resolve_task_kind(submission.id, submission.task)
         result_data = cls._get_result_dict_data(submission.result)
         if submission.status == "SUCCESS" and result_data and "bot_stages" in result_data:
