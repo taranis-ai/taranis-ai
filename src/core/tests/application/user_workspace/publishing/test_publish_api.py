@@ -179,7 +179,7 @@ class TestPublishApi(BaseTest):
         with app.app_context():
             db.session.remove()
             product = Product.get(cleanup_product["id"])
-            assert "render_result" in inspect(product).unloaded
+            assert product is not None
             assert "render_result" not in product.to_dict()
             assert "render_result" in inspect(product).unloaded
             assert "render_result" in product.to_detail_dict()

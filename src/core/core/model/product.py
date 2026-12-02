@@ -216,7 +216,7 @@ class Product(BaseModel):
         return response, 200
 
     @classmethod
-    def get_for_api(cls, item_id: str, user: User | None = None, *, include_render: bool = True) -> tuple[dict[str, Any], int]:
+    def get_for_api(cls, item_id: str, user: User | None = None, include_render: bool = True) -> tuple[dict[str, Any], int]:
         query = (
             cls.get_filter_query({})
             .where(cls.id == item_id)
@@ -247,14 +247,15 @@ class Product(BaseModel):
         )
         return {"items": [dict(row) for row in db.session.execute(query).mappings()]}, 200
 
-    def to_detail_dict(self, user: User | None = None, *, include_render: bool = True) -> dict[str, Any]:
+    def to_detail_dict(self, user: User | None = None, include_render: bool = True) -> dict[str, Any]:
         data = self.to_dict()
+        render_result = self.render_result if include_render else None
         restriction = self.get_access_restriction(user)
         data["report_access_warning"] = restriction
         data["supported_reports"] = [r.to_supported_products_dict() for r in self.get_supported_reports(user)]
         if include_render:
             # The stored render holds the full content of every linked report, so restricted users can't see it.
-            data["render_result"] = None if restriction else self.render_result
+            data["render_result"] = None if restriction else render_result
             data["render_access_warning"] = self.RESTRICTED_RENDER_MESSAGE if restriction else None
         data["mime_type"] = self.product_type.get_mimetype() if self.product_type else None
         return data
