@@ -815,6 +815,7 @@ class TestRBACAclBehavior:
         from core.model.revision import ReportRevision
         from core.model.role import Role
         from core.model.role_based_access import ItemType
+        from core.model.story import Story
         from core.model.user import User
         from core.service.cti import CTIService
 
@@ -889,12 +890,18 @@ class TestRBACAclBehavior:
         for story, ip in ((allowed_story, "192.0.2.1"), (hidden_story, "192.0.2.2")):
             story.news_items[0].tags.append(NewsItemTag(ip, "ip"))
         asset = Asset("RBAC asset", "serial", "Asset linked to the shared report")
-        session.add(asset)
+        second_report = ReportItem("Another asset report", shared_report.report_item_type_id)
+        second_report.stories = [allowed_story]
+        session.add_all([asset, second_report])
         session.flush()
-        asset.vulnerabilities.append(AssetVulnerability(asset.id, shared_report.id))
+        asset.vulnerabilities.extend(AssetVulnerability(asset.id, report.id) for report in (shared_report, second_report))
         db.session.commit()
         report_cti = client.get(f"/api/analyze/report-items/{shared_report.id}/cti", headers=auth_header_user_permissions)
-        asset_cti = CTIService._asset_response(asset.id, [asset], User.find_by_name("user"))
+        with monkeypatch.context() as lookup:
+            visible_stories = Mock(wraps=Story.get_visible_bulk)
+            lookup.setattr(Story, "get_visible_bulk", visible_stories)
+            asset_cti = CTIService._asset_response(asset.id, [asset], User.find_by_name("user"))
+            visible_stories.assert_called_once()
         for cti in (report_cti.json, asset_cti):
             assert [ioc["value"] for ioc in cti["iocs"]] == ["192.0.2.1"]
 
