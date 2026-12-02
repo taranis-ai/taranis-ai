@@ -12,7 +12,7 @@ def strip_story_metadata(data):
     changed = False
     stories = data.get("stories") or []
     for index, story in enumerate(stories):
-        if isinstance(story, dict):
+        if isinstance(story, dict) and "id" in story:
             stories[index] = story["id"]
             changed = True
 
@@ -25,7 +25,7 @@ def strip_story_metadata(data):
             if not isinstance(choices, list):
                 continue
             for index, choice in enumerate(choices):
-                if isinstance(choice, dict) and choice.keys() != {"id"}:
+                if isinstance(choice, dict) and "id" in choice and choice.keys() != {"id"}:
                     choices[index] = {"id": choice["id"]}
                     changed = True
     return changed

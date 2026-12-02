@@ -83,8 +83,8 @@ def test_product_view_always_shows_last_publication_section(app, last_published_
 
 
 @pytest.mark.parametrize("render_result", [None, "cHJpdmF0ZSBjb250ZW50"])
-def test_product_view_replaces_render_with_hidden_story_warning(app, render_result):
-    warning = "Some linked reports or stories are restricted, so the render can't be shown or downloaded."
+@pytest.mark.parametrize("warning", ["Some linked reports or stories are restricted, so the render can't be shown or downloaded.", None])
+def test_product_view_replaces_render_with_hidden_story_warning(app, render_result, warning):
     product = Product.model_construct(
         id="product-1",
         title="Existing product",
@@ -111,6 +111,10 @@ def test_product_view_replaces_render_with_hidden_story_warning(app, render_resu
         )
 
     tree = html.fromstring(markup)
+    if not warning:
+        assert not tree.xpath('//*[@data-testid="product-render-access-warning"]')
+        assert bool(tree.xpath(f'//iframe[contains(@src, "{render_result}")]')) == bool(render_result)
+        return
     assert warning in tree.xpath('//*[@data-testid="product-render-access-warning"]')[0].text_content()
     assert not tree.xpath('//*[@data-testid="download-product"]')
     assert not tree.xpath("//iframe")
