@@ -41,10 +41,9 @@
               hx-target="#story-conflicts-wrapper"
               hx-swap="outerHTML"
               data-editor-id="mergeEditor{{ loop.index }}"
-              data-editor-container-id="merge-editor-{{ loop.index }}"
               onsubmit="prepareStoryConflictForm(this);">
+          <input type="hidden" name="version" value="{{ sc.version }}">
           <input type="hidden" id="resolved-{{ loop.index }}" name="resolved_story">
-          <input type="hidden" id="incoming-original-{{ loop.index }}" name="incoming_original">
 
           <button class="btn btn-primary">Submit Resolution</button>
         </form>

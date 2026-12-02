@@ -316,7 +316,7 @@ class MISPStories(MethodView):
         configured_story_ids = _configured_misp_story_ids()
         result, status = Story.add_or_update_for_misp(data)
         _cancel_deleted_misp_story_jobs(configured_story_ids)
-        if 200 <= status < 300:
+        if result.get("details", {}).get("story_ids"):
             realtime_publisher.assess_changed()
         return make_response(jsonify(result), status)
 

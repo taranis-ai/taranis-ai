@@ -16,6 +16,10 @@ Grouping and moving news items (`Story.group_stories`, `Story.move_items_to_stor
 
 In the same transaction, grouping and moving news items reassign comments from fully absorbed stories to the surviving story before deleting the empty stories. Comments on stories that retain news items stay on their original story.
 
+Grouping and explicit item moves append writable items in caller order using one ownership update. Each item must still belong to its expected parent, including a parentless item selected for an explicit move. An overlapping transfer returns 409 and its transaction owner rolls back. Core reloads affected memberships before merge finalization and revisions. PostgreSQL refreshes the distinct old and new parents' search vectors at the end of each news-item statement. Worker imports of existing stories commit new items, grouping, and incoming story fields together.
+
+The bot multi-group endpoint applies all groups in a single transaction. A rejected group rolls back earlier merges in the same request. Assess notifications and MISP job refresh run after the batch commits.
+
 ## Coverage
 
 `src/worker/tests/bots/test_bots.py::test_story_bot_clusters_via_library` covers real prompts/parsing with mocked responses, reduced inputs, original IDs, empty/singleton results, and timeouts. `tests/bots/test_bot_tasks.py::test_llm_bot_failure_is_safe` covers persisted failures. Neither establishes live model quality. Core report membership during grouping/moving is covered by `src/core/tests/application/user_workspace/assessment/test_story_report_membership.py`.

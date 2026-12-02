@@ -322,7 +322,7 @@ class Story(TaranisBaseModel):
             return value
 
         normalized = dict(value)
-        attributes = normalized.get("attributes") or []
+        attributes = normalized.get("attributes")
         if isinstance(attributes, dict):
             attributes = list(attributes.values())
             normalized["attributes"] = attributes

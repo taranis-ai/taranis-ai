@@ -778,6 +778,26 @@ class TestWorkerApi:
             assert _tag_names(news_item.get("tags", [])) == _tag_names(expected_item.get("tags", []))
         assert len(story.get("attributes", {})) == len(full_story[0].get("attributes", [])) + 1  # TLP is automatically added
 
+    def test_misp_update_keeps_local_article_matched_under_a_new_id(self, session, client, api_header):
+        from core.model.story import Story
+        from tests.application.support.builders import build_news_item_payload, create_story
+
+        retained, removed = build_news_item_payload(), build_news_item_payload()
+        story = create_story(news_items=[retained, removed])
+        story.last_change = "connector_misp"
+        session.commit()
+        story_id = story.id
+
+        response = client.post(
+            f"{self.base_uri}/misp/stories",
+            headers=api_header,
+            json=[{"id": story_id, "news_items": [{**retained, "id": str(uuid.uuid4())}]}],
+        )
+
+        assert response.status_code == 200
+        session.expire_all()
+        assert [item.id for item in Story.get(story_id).news_items] == [retained["id"]]
+
     def test_worker_post_to_misp_endpoint(self, client, full_story: list[dict], api_header):
         """Test if MISP endpoint handles updates without conflicts correctly"""
         story_id = full_story[0].get("id")

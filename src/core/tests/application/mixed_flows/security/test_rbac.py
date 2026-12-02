@@ -47,6 +47,25 @@ class TestRBAC:
         assert response.status_code == 200
         assert response.json == [{"name": "10-public", "story_count": 1}, {"name": "11-shared", "story_count": 1}]
 
+    def test_conflict_documents_require_read_access_to_incoming_articles(self, client, session, auth_header_user_permissions, api_header):
+        from core.model.role import Role
+        from core.model.role_based_access import ItemType
+
+        visible, target, _ = create_rbac_source_story("conflict-visible")
+        restricted, _, incoming_item = create_rbac_source_story("conflict-restricted")
+        role = Role.filter_by_name("User")
+        grant_acl(role, ItemType.OSINT_SOURCE, visible.id, read_only=True)
+        target.last_change = "internal"
+        db.session.commit()
+        payload = {"id": target.id, "news_items": [incoming_item.to_dict()]}
+        endpoint = f"/api/connectors/conflicts/stories/{target.id}"
+
+        assert client.post("/api/worker/misp/stories", json=[payload], headers=api_header).status_code == 409
+        assert client.get(endpoint, headers=auth_header_user_permissions).status_code == 404
+
+        grant_acl(role, ItemType.OSINT_SOURCE, restricted.id, read_only=True)
+        assert client.get(endpoint, headers=auth_header_user_permissions).status_code == 200
+
     def test_selected_export_requires_read_access_to_every_item(self, client, session, auth_header_user_permissions):
         from core.model.news_item_attribute import NewsItemAttribute
         from core.model.role import Role
@@ -268,7 +287,7 @@ class TestRBAC:
         assert item.tlp_level == TLPLevel.RED
         source.refresh_tlp()
         assert source.tlp_level == TLPLevel.RED
-        StoryOperationsService.transfer_news_item_to_story(target, item, {})
+        StoryOperationsService.transfer_news_items_to_story(target, [item])
         target.refresh_tlp()
         assert target.tlp_level == TLPLevel.RED
         db.session.commit()
@@ -627,22 +646,29 @@ class TestRBACAclBehavior:
     def test_inherited_group_acl_preserves_read_only_for_write_checks(self, session):
         from core.model.role import Role
         from core.model.role_based_access import ItemType
+        from core.model.story import Story
         from core.model.user import User
 
-        source, _, item = create_rbac_source_story("group-write")
+        source, original, item = create_rbac_source_story("group-write")
+        target_source, target, _ = create_rbac_source_story("group-target")
         group = create_rbac_source_group("RBAC Group Write", [source])
         user = User.find_by_name("user")
         user_role = Role.filter_by_name("User")
         assert user is not None
         assert user_role is not None
         acl = grant_acl(user_role, ItemType.OSINT_SOURCE_GROUP, group.id, read_only=True)
+        grant_acl(user_role, ItemType.OSINT_SOURCE, target_source.id)
 
         assert item.allowed_with_acl(user, require_write_access=False)
         assert not item.allowed_with_acl(user, require_write_access=True)
+        assert Story.move_items_to_story(target.id, [item.id], user=user)[1] == 200
+        assert item.story_id == original.id
 
         acl.read_only = False
         db.session.commit()
         assert item.allowed_with_acl(user, require_write_access=True)
+        assert Story.move_items_to_story(target.id, [item.id], user=user)[1] == 200
+        assert item.story_id == target.id
 
     @pytest.mark.parametrize("operation", ["put", "patch", "reorder"])
     def test_story_updates_require_write_access_and_tlp(self, client, session, auth_header_user_permissions, operation):

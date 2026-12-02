@@ -132,9 +132,23 @@ class StoryConflict(TaranisBaseModel):
     _pretty_name = "Story Conflicts"
 
     story_id: str
+    version: str
     existing_story: str
     incoming_story: str
     has_proposals: str | None = None
+
+
+class NewsItemConflictResolution(TaranisBaseModel):
+    version: str
+    incoming_story: dict[str, Any]
+    existing_story_ids: set[str] = Field(min_length=1)
+    incoming_news_item_ids: set[str] = Field(min_length=1)
+
+
+class NewsItemConflictMatch(TaranisBaseModel):
+    existing_story_id: str
+    news_item_id: str
+    incoming_news_item_id: str | None = None
 
 
 class NewsItemConflict(TaranisBaseModel):
@@ -144,7 +158,16 @@ class NewsItemConflict(TaranisBaseModel):
     _pretty_name = "News Item Conflicts"
 
     incoming_story_id: str
-    news_item_id: str
-    existing_story_id: str
+    version: str
     incoming_story: dict[str, Any]
-    misp_address: str | None = None
+    matches: list[NewsItemConflictMatch]
+    local_story_ids: list[str]
+
+    @property
+    def existing_story_ids(self) -> list[str]:
+        return list(dict.fromkeys(match.existing_story_id for match in self.matches))
+
+    @property
+    def unique_news_items(self) -> list[dict]:
+        matched = {match.incoming_news_item_id for match in self.matches}
+        return [item for item in self.incoming_story["news_items"] if item.get("id") and item["id"] not in matched]

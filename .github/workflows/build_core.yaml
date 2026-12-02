@@ -13,6 +13,7 @@ on:
     paths:
     - 'src/core/**'
     - 'src/models/**'
+    - 'dev/test_core_postgres.sh'
     - 'docker/Containerfile.core'
     - 'docker/git_info.sh'
     - '.dockerignore'
@@ -55,6 +56,9 @@ jobs:
 
       - name: unit tests
         run: uv run pytest
+
+      - name: PostgreSQL story search
+        run: ../../dev/test_core_postgres.sh
 
       - name: Create SBOM
         run: uv export --format cyclonedx1.5 --preview-features sbom-export --frozen --no-dev > "${{ runner.temp }}/taranis_core_sbom.json"
