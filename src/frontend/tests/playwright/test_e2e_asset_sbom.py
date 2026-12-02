@@ -309,7 +309,10 @@ class TestAssetSbomWorkflow(BaseE2ETest):
         expect(page.locator('[data-test-id="asset-cve-summary"]')).to_have_count(1)
         expect(prod_row).to_be_visible()
         page.get_by_role("link", name="Clear filters", exact=True).click()
-        page.get_by_role("link", name="monitoring-prod", exact=True).click()
+        expect(page.get_by_role("link", name="monitoring-prod", exact=True)).to_have_attribute(
+            "href", url_for("assets.asset", asset_id=control_id, _external=False)
+        )
+        page.get_by_role("link", name="monitoring-prod: 0 CVEs", exact=True).click()
         expect(page.locator('[data-test-id="asset-cve-row"]')).to_have_count(0)
         expect(page.locator('[data-test-id="asset-cve-count"]')).to_have_text("0 CVEs")
 

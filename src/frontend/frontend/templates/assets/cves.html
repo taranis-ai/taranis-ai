@@ -121,7 +121,7 @@
               {% for asset in data.items %}
                 <tr class="border-base-300" data-test-id="asset-cve-summary" data-asset-id="{{ asset.id }}">
                   <th scope="row">
-                    <a class="link font-semibold" href="{{ url_for('assets.asset_cves', asset_id=asset.id) }}">{{ asset.name }}</a>
+                    <a class="link font-semibold" href="{{ url_for('assets.asset', asset_id=asset.id) }}">{{ asset.name }}</a>
                     {% if asset.tags %}<div class="mt-1 text-xs font-normal text-base-content/60">{{ asset.tags | join(" · ") }}</div>{% endif %}
                   </th>
                   <td>{{ asset.group_name }}</td>
