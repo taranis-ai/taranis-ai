@@ -60,8 +60,8 @@ Common bots include:
 - NLP Bot: Tags News Items via named entity recognition.
 - Story Clustering Bot: Groups related Stories.
 - Summary Bot: Summarizes Stories and can generate Story titles.
-- Sentiment Analysis Bot: Adds sentiment attributes to News Items.
-- Cybersecurity Classifier Bot: Classifies whether content is cybersecurity related.
+- Sentiment Analysis Bot adds sentiment attributes through realtime Decisions.
+- Topic Classifier assigns a topic to each News Item.
 
 CRUD: Bots can be created, updated and deleted.
 
@@ -69,7 +69,7 @@ Index: Decides the order of bots
 
 RUN_AFTER_COLLECTOR: Indicates if bot is active after collection
 
-LLM-backed bots can use the optional [LLM Bot Service](../getting-started/08_llm-bot.md). Full bot configuration is documented in [Bots](bots.md).
+Configure providers in **Admin Settings > LLM Endpoints**. See [LLM-backed bots](../getting-started/08_llm-bot.md) for supported formats and [Bots](bots.md) for bot configuration.
 
 The optional IntelOwl Bot enriches indicators extracted by the IOC Bot. Configure IntelOwl and keep the IOC Bot before it in the run order; see [IntelOwl enrichment](intelowl.md).
 

@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = "==3.13.*"
 required-markers = [
     "platform_machine == 'x86_64' and sys_platform == 'linux'",
@@ -1898,17 +1898,21 @@ wheels = [
 
 [[package]]
 name = "taranis-llm-bot"
-version = "0.1.6"
+version = "0.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "langcodes", extra = ["data"] },
-    { name = "niquests" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/69/42/8dd06d1749143d4ee23481a67fc3ac7e511c7b9eca824f373ae1124e5288/taranis_llm_bot-0.1.6.tar.gz", hash = "sha256:4d1368fe43b837d53af7a5e29cc6657806213ba4014d9301788c409dd5b19503", size = 145208, upload-time = "2026-10-21T11:30:32.197Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/05/08/0d7de774d51c7fdc45fbcff62b1acfc5e74415f7679418722bc98b51ac7e/taranis_llm_bot-0.2.0.tar.gz", hash = "sha256:33f73a653a924203425f45a45aa2c8c53ebf904f184ff7ffc5a9306a53f2b17b", size = 189638, upload-time = "2026-12-01T10:24:11.143Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/82/5c/ed236ac95f27e3d9c5fd7593f8f0b99bdc63942cd09f55a23ee1a0d809fb/taranis_llm_bot-0.1.6-py3-none-any.whl", hash = "sha256:27a6f0a550c400f2cfe65d055d2b453f8137255d202b1f4fa66bd1ad97788d6b", size = 72950, upload-time = "2026-10-21T11:30:31.223Z" },
+    { url = "https://files.pythonhosted.org/packages/38/cf/208b305d743d1968ce3d10158d572a2d6777c6f3dfa2d5191d88c47dd3a2/taranis_llm_bot-0.2.0-py3-none-any.whl", hash = "sha256:3dceeb353e69107c79fa6aaf0fbc086a141b2b2d056bba4380368985e3f30fae", size = 74812, upload-time = "2026-12-01T10:24:10.131Z" },
+]
+
+[package.optional-dependencies]
+inference = [
+    { name = "niquests" },
 ]
 
 [[package]]
@@ -1967,7 +1971,7 @@ dependencies = [
     { name = "python-gnupg" },
     { name = "redis" },
     { name = "rq" },
-    { name = "taranis-llm-bot" },
+    { name = "taranis-llm-bot", extra = ["inference"] },
     { name = "taranis-models" },
     { name = "taxii2-client" },
     { name = "trafilatura" },
@@ -2029,7 +2033,7 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "setuptools", marker = "extra == 'dev'" },
     { name = "setuptools-scm", marker = "extra == 'dev'" },
-    { name = "taranis-llm-bot", specifier = "==0.1.6" },
+    { name = "taranis-llm-bot", extras = ["inference"], specifier = "==0.2.0" },
     { name = "taranis-models", editable = "../models" },
     { name = "taxii2-client" },
     { name = "trafilatura" },

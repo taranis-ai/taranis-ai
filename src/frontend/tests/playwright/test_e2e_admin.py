@@ -2002,7 +2002,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             expect(endpoint).to_have_count(1)
             expect(page.locator("#notification-bar")).to_contain_text("Reassign this endpoint")
             reset_htmx_state(page)
-            for bot_type in ("story_bot", "summary_bot", "nlp_bot", "sentiment_analysis_bot"):
+            for bot_type in ("story_bot", "summary_bot", "nlp_bot"):
                 page.goto(url_for("admin.bots", _external=True))
                 page.get_by_test_id("new-bot-button").click()
                 selector = page.get_by_role("combobox", name="LLM endpoint", exact=True)
@@ -2051,9 +2051,11 @@ class TestEndToEndAdmin(BaseE2ETest):
             with_htmx_wait(page, lambda: endpoint.get_by_role("button", name="Save Endpoint", exact=True).click())
             assignments.get_by_label("Default endpoint").select_option(label="E2E shared model")
             assignments.get_by_label("Topic classification").select_option(label="E2E shared model")
+            assignments.get_by_label("Sentiment analysis").select_option(label="E2E shared model")
             with_htmx_wait(page, lambda: assignments.get_by_role("button", name="Save Assignments").click())
             page.reload()
             expect(assignments.get_by_label("Topic classification").locator("option:checked")).to_have_text("E2E shared model")
+            expect(assignments.get_by_label("Sentiment analysis").locator("option:checked")).to_have_text("E2E shared model")
             endpoint.locator("summary").click()
             expect(endpoint.get_by_label("Enable Responses", exact=True)).to_be_checked()
             expect(endpoint.get_by_label("Enable Decisions", exact=True)).to_be_checked()
@@ -2085,6 +2087,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             endpoint.get_by_label("Enable Decisions", exact=True).check()
             assignments.get_by_label("Default endpoint").select_option("")
             assignments.get_by_label("Topic classification").select_option("")
+            assignments.get_by_label("Sentiment analysis").select_option("")
             with_htmx_wait(page, lambda: assignments.get_by_role("button", name="Save Assignments").click())
             endpoint.locator("summary").click()
             with_htmx_wait(page, lambda: endpoint.get_by_role("button", name="Delete Endpoint").click())
