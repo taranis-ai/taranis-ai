@@ -80,6 +80,23 @@ def test_conflict_form_uses_local_id_for_replacement_and_offers_only_new_items(a
     assert json.loads(form.xpath('//input[@name="news_items"]/@value')[0]) == [incoming["news_items"][1]]
 
 
+@pytest.mark.parametrize(("error", "status"), [("Reload before resolving it.", 409), ({"conflicts_number": 1}, 200)])
+def test_resolving_story_conflict_keeps_stale_form_or_refreshes_list(authenticated_client, responses_mock, htmx_header, error, status):
+    put = responses_mock.put(
+        f"{Config.TARANIS_CORE_URL}/connectors/conflicts/stories/target", status=409, json={"details": {"errors": [{"error": error}]}}
+    )
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}/connectors/conflicts/stories", json={"conflicts": []})
+    response = authenticated_client.post(
+        "/conflicts/story/target/resolve", headers=htmx_header, data={"resolved_story": "{}", "version": "reviewed"}
+    )
+    assert _json_request_body(put.calls[0])["version"] == "reviewed"
+    assert response.status_code == status
+    if status == 409:
+        assert 'id="notification-bar"' in response.text and error in response.text
+    else:
+        assert 'id="story-conflicts-wrapper"' in response.text
+
+
 def _json_request_body(call: Any) -> dict[str, Any]:
     body = call.request.body
     if isinstance(body, bytes):

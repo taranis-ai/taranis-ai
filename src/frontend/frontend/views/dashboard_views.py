@@ -254,18 +254,23 @@ class DashboardView(BaseView):
 
         return raw_value if isinstance(raw_value, dict) else None
 
+    @staticmethod
+    def _conflict_error(message, status):
+        notification = {"message": message, "error": True}
+        return make_response(render_template("notification/index.html", notification=notification, oob=False), status)
+
     @classmethod
     @auth_required("ASSESS_UPDATE")
     def resolve_story_conflict(cls, story_id: str):
         resolved = request.form.get("resolved_story")
 
         if not resolved:
-            return make_response("Missing resolved_story", 400)
+            return cls._conflict_error("Missing resolved_story", 400)
 
         try:
             resolved_json = json.loads(resolved)
         except Exception:
-            return make_response("Invalid JSON in resolved_story", 400)
+            return cls._conflict_error("Invalid JSON in resolved_story", 400)
 
         api = CoreApi()
         resp = api.resolve_story_conflict(story_id, resolved_json, request.form.get("version", ""))
@@ -276,8 +281,7 @@ class DashboardView(BaseView):
             error = errors[0].get("error") if errors else body.get("error")
             if resp.status_code != 409 or not isinstance(error, dict) or not error.get("conflicts_number"):
                 message = error if isinstance(error, str) else None
-                notification = {"message": message or "Story conflict resolution failed", "error": True}
-                return make_response(render_template("notification/index.html", notification=notification, oob=False), resp.status_code)
+                return cls._conflict_error(message or "Story conflict resolution failed", resp.status_code)
 
         result = api.get_story_conflicts() or {}
         conflict_list = [StoryConflict(**c) for c in result.get("conflicts", [])]
@@ -296,17 +300,17 @@ class DashboardView(BaseView):
             if not isinstance(payload, dict):
                 payload = parse_formdata(request.form)
             if not isinstance(payload, dict):
-                return make_response("Invalid payload", 400)
+                return cls._conflict_error("Invalid payload", 400)
 
             incoming_story_id = payload.get("incoming_story_id")
             if not incoming_story_id:
-                return make_response("Missing incoming_story_id", 400)
+                return cls._conflict_error("Missing incoming_story_id", 400)
 
             raw_news_items = payload.get("news_items")
             if isinstance(raw_news_items, str):
                 raw_news_items = cls._safe_json_load(raw_news_items)
             if not isinstance(raw_news_items, list):
-                return make_response("Missing news_items", 400)
+                return cls._conflict_error("Missing news_items", 400)
 
             api_payload = {
                 "incoming_story_id": incoming_story_id,
@@ -318,7 +322,7 @@ class DashboardView(BaseView):
 
             if not response.ok:
                 logger.error(f"Core API error: {response.status_code} {response.text}")
-                return make_response(response.text, response.status_code)
+                return make_response(cls.get_notification_from_response(response, oob=False), response.status_code)
 
             return cls.news_item_conflict_view()
 
@@ -326,7 +330,7 @@ class DashboardView(BaseView):
             raise
         except Exception as exc:
             logger.exception(f"Failed POST add-unique-items: {exc}")
-            return make_response("Internal error adding unique news items", 500)
+            return cls._conflict_error("Internal error adding unique news items", 500)
 
     @classmethod
     @auth_required("ASSESS_UPDATE")
@@ -339,7 +343,7 @@ class DashboardView(BaseView):
                 incoming_story = cls._load_incoming_story_snapshot(str(payload.get("incoming_story_id")))
             if not incoming_story:
                 logger.error("Unable to resolve conflict without incoming story data")
-                return make_response("Unable to load incoming story data", 400)
+                return cls._conflict_error("Unable to load incoming story data", 400)
 
             payload["incoming_story"] = incoming_story
 
@@ -347,7 +351,7 @@ class DashboardView(BaseView):
             response = api.api_put("/connectors/conflicts/news-items", json_data=payload)
 
             if not response.ok:
-                return make_response(response.text, response.status_code)
+                return make_response(cls.get_notification_from_response(response, oob=False), response.status_code)
 
             return cls.news_item_conflict_view()
 
@@ -355,7 +359,7 @@ class DashboardView(BaseView):
             raise
         except Exception as exc:
             logger.exception(f"Failed PUT news-item conflict resolve: {exc}")
-            return make_response("Internal error resolving conflict", 500)
+            return cls._conflict_error("Internal error resolving conflict", 500)
 
     @classmethod
     def render_country_chart(cls, country_data: list[dict]) -> str:

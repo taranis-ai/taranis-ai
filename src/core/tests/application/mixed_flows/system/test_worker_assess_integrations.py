@@ -355,6 +355,7 @@ class TestNewsItemConflictStoreUpdates:
         body = response.get_json()
         assert "items" in body
         assert "conflicts" not in body
+        assert len(body["items"]) == len({group["incoming_story_id"] for group in body["items"]})
         return [{**group, **match} for group in body["items"] for match in group["matches"]]
 
     def _group_conflicts_by_story(self, conflicts: list[dict]) -> dict[str, list[dict]]:

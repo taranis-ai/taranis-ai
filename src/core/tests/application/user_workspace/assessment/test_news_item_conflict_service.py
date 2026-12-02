@@ -44,6 +44,18 @@ def test_import_resolves_an_identity_match_under_a_different_id(stories, news_it
     assert NewsItem.get(match["news_item_id"]).story_id == owner_id
     assert NewsItemConflict.get(target_id)
 
+    assert Story.update(owner_id, {"title": "Local edit"})[1] == 200
+    assert client.put(endpoint, headers=auth_header, json={**resolution, "incoming_story": incoming}).status_code == 409
+    assert Story.get(owner_id).title == "Local edit"
+
+    # The same incoming document needs fresh approval after a local owner is merged.
+    new_owner = create_story(news_items=[build_news_item_payload()])
+    assert Story.group_stories([new_owner.id, owner_id])[1] == 200
+    assert client.put(endpoint, headers=auth_header, json={**resolution, "incoming_story": incoming}).status_code == 409
+    (refreshed,) = client.get(endpoint, headers=auth_header).json["items"]
+    assert refreshed["version"] != conflict["version"]
+    assert refreshed["matches"][0]["existing_story_id"] == new_owner.id
+    resolution.update(version=refreshed["version"], existing_story_ids=[new_owner.id])
     assert client.put(endpoint, headers=auth_header, json={**resolution, "incoming_story": incoming}).status_code == 200
     assert NewsItem.get(match["news_item_id"]) is None
     assert NewsItem.get(duplicate["id"]).story_id == NewsItem.get(fresh["id"]).story_id == target_id
@@ -53,6 +65,7 @@ def test_import_resolves_an_identity_match_under_a_different_id(stories, news_it
 
 def test_keep_local_stories_adds_selected_new_articles(client, auth_header, api_header, conflict_store):
     duplicate, fresh = build_news_item_payload(), build_news_item_payload()
+    fresh.pop("id")
     local = create_story(news_items=[duplicate])
     incoming = {"id": str(uuid.uuid4()), "news_items": [duplicate, fresh]}
     assert client.post("/api/worker/stories", headers=api_header, json=incoming).status_code == 409
@@ -68,8 +81,70 @@ def test_keep_local_stories_adds_selected_new_articles(client, auth_header, api_
     )
     assert response.status_code == 200
     assert NewsItem.get(duplicate["id"]).story_id == local.id
-    assert NewsItem.get(fresh["id"]).story_id != local.id
+    (added_id,) = response.json["added_ids"]
+    added = NewsItem.get(added_id)
+    assert added.title == fresh["title"] and added.story_id != local.id
     assert NewsItemConflict.get(incoming["id"]) is None
+
+
+def test_automatic_retry_preserves_analyst_edits(client, session, auth_header, api_header, conflict_store):
+    from core.model.story_conflict import StoryConflict
+
+    item = build_news_item_payload()
+    create_story(news_items=[item])
+    first, second = [create_story(news_items=[build_news_item_payload()]) for _ in range(2)]
+    for target in (first, second):
+        assert (
+            client.post(
+                "/api/worker/stories", headers=api_header, json={"id": target.id, "title": "Upstream edit", "news_items": [item]}
+            ).status_code
+            == 409
+        )
+    assert Story.update(second.id, {"title": "Analyst edit"})[1] == 200
+    endpoint = "/api/connectors/conflicts/news-items"
+    forms = client.get(endpoint, headers=auth_header).json["items"]
+    form = next(form for form in forms if form["incoming_story_id"] == first.id)
+    assert (
+        client.post(
+            endpoint, headers=auth_header, json={"incoming_story_id": first.id, "version": form["version"], "news_items": []}
+        ).status_code
+        == 200
+    )
+    session.expire_all()
+    assert second.title == "Analyst edit"
+    assert NewsItemConflict.get(second.id) is None
+    assert StoryConflict.get(second.id).incoming_story["title"] == "Upstream edit"
+
+
+def test_report_membership_survives_rejected_replacement(
+    client, isolated_commits, auth_header, api_header, admin_user, story_relevance_report_payload_factory, conflict_store
+):
+    from core.model.report_item import ReportItem
+    from tests.application.support.builders import create_report
+
+    item = build_news_item_payload()
+    owner = create_story(news_items=[item])
+    report = create_report(story_relevance_report_payload_factory())
+    assert ReportItem.add_stories(report.id, [owner.id], admin_user)[1] == 200
+    incoming = {"id": str(uuid.uuid4()), "news_items": [item]}
+    assert client.post("/api/worker/stories", headers=api_header, json=incoming).status_code == 409
+    endpoint = "/api/connectors/conflicts/news-items"
+    (form,) = client.get(endpoint, headers=auth_header).json["items"]
+    response = client.put(
+        endpoint,
+        headers=auth_header,
+        json={
+            "version": form["version"],
+            "incoming_story": incoming,
+            "existing_story_ids": [owner.id],
+            "incoming_news_item_ids": [item["id"]],
+        },
+    )
+    assert response.status_code == 400
+    isolated_commits.expire_all()
+    assert NewsItem.get(item["id"]).story_id == owner.id
+    assert [story.id for story in report.stories] == [owner.id]
+    assert NewsItemConflict.get(incoming["id"])
 
 
 @pytest.mark.usefixtures("session")

@@ -226,14 +226,10 @@ class TestWorkerApi:
         assert response.status_code == 200
         assert response.json["counts"]["created"] == 1
 
-    def test_collection_invalid_batch_is_not_unchanged(self, client, api_header, session, monkeypatch):
+    def test_collection_invalid_batch_is_not_unchanged(self, client, api_header, isolated_commits, monkeypatch):
         from core.model.news_item import NewsItem
         from tests.application.support.builders import build_news_item_payload, create_osint_source
 
-        # Keep per-item commits and rollbacks independent inside the fixture's transaction.
-        if session.get_bind().dialect.name == "sqlite":
-            session.get_bind().exec_driver_sql("BEGIN")
-        session().join_transaction_mode = "create_savepoint"
         response = client.post(f"{self.base_uri}/news-items", json=[{"osint_source_id": "missing"}], headers=api_header)
         assert response.status_code == 400
         assert "error" in response.json
@@ -797,6 +793,40 @@ class TestWorkerApi:
         assert response.status_code == 200
         session.expire_all()
         assert [item.id for item in Story.get(story_id).news_items] == [retained["id"]]
+
+    def test_misp_batch_reports_and_announces_only_committed_stories(self, session, client, api_header, monkeypatch):
+        from tests.application.support.builders import build_news_item_payload, build_story_payload, create_story
+
+        first, second = build_news_item_payload(), build_news_item_payload()
+        owner = create_story(news_items=[first])
+        other = create_story(news_items=[second])
+        owner.last_change = "connector_misp"
+        session.commit()
+        ambiguous = {"id": owner.id, "news_items": [{**second, "id": first["id"]}]}
+        fresh = build_story_payload(news_items=[build_news_item_payload()])
+        fresh["id"] = str(uuid.uuid4())
+        notify = Mock()
+        monkeypatch.setattr("core.api.worker.realtime_publisher.assess_changed", notify)
+        response = client.post(f"{self.base_uri}/misp/stories", headers=api_header, json=[ambiguous, fresh])
+        assert response.status_code == 409
+        assert response.json["details"]["story_ids"] == [fresh["id"]]
+        assert set(response.json["details"]["errors"][0]["matching_story_ids"]) == {owner.id, other.id}
+        assert owner.news_items[0].id == first["id"] and other.news_items[0].id == second["id"]
+        notify.assert_called_once_with()
+
+    def test_rejected_import_keeps_original_story_and_revision(self, session, client, api_header):
+        from core.model.news_item import NewsItem
+        from tests.application.support.builders import build_news_item_payload, create_story
+
+        original, fresh = build_news_item_payload(), build_news_item_payload()
+        destination = create_story(news_items=[original])
+        revision = destination.revision
+        payload = {"id": destination.id, "news_items": [fresh], "misp_auto_update": True}
+        response = client.post(f"{self.base_uri}/stories", headers=api_header, json=payload)
+        assert response.status_code == 403
+        session.expire_all()
+        assert destination.revision == revision and [item.id for item in destination.news_items] == [original["id"]]
+        assert NewsItem.get(fresh["id"]) is None
 
     def test_worker_post_to_misp_endpoint(self, client, full_story: list[dict], api_header):
         """Test if MISP endpoint handles updates without conflicts correctly"""

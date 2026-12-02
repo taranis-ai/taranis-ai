@@ -64,6 +64,9 @@
             <form class="space-y-4"
                   hx-post="{{ url_for('base.news_item_conflicts') }}"
                   hx-target="#newsitem-conflicts-wrapper"
+                  hx-status:400="target:#notification-bar swap:outerHTML"
+                  hx-status:4xx="target:#notification-bar swap:outerHTML"
+                  hx-status:5xx="target:#notification-bar swap:outerHTML"
                   hx-swap="outerHTML">
               <input type="hidden" name="version" value="{{ conflict_group.version }}">
               <input type="hidden" name="incoming_story_id" value="{{ incoming_story_id }}">
@@ -81,6 +84,9 @@
             <form class="flex flex-wrap gap-4"
                   hx-put="{{ url_for('base.news_item_conflicts') }}"
                   hx-target="#newsitem-conflicts-wrapper"
+                  hx-status:400="target:#notification-bar swap:outerHTML"
+                  hx-status:4xx="target:#notification-bar swap:outerHTML"
+                  hx-status:5xx="target:#notification-bar swap:outerHTML"
                   hx-swap="outerHTML">
               <input type="hidden" name="version" value="{{ conflict_group.version }}">
               <input type="hidden" name="incoming_story_id" value="{{ incoming_story_id }}">

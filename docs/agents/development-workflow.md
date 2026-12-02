@@ -22,7 +22,7 @@ Run component commands from that component's directory; CI definitions are in `.
 - Models has no unit tests. Worker browser-scraping tests require Playwright browsers. The spawned-worker lifecycle check runs in the existing frontend E2E worker service and shares its isolated Redis; worker unit tests use in-process Redis fakes.
 - Core tests use a per-session temporary SQLite database and in-process Redis fakes to avoid affecting concurrent test runs or running instances. Do not uncomment disabled E2E admin tests on `master` without proving they pass.
 - Project Codex configuration filters inherited `DEBUG` values so the extension's `DEBUG=release` cannot override component boolean settings.
-- The Core workflow and local signoff also run `./dev/test_core_postgres.sh`. It runs the partial-move search test on a disposable PostgreSQL 18 container bound to a dynamic loopback port.
+- The Core workflow and local signoff also run `./dev/test_core_postgres.sh`. It checks search triggers, concurrent article moves, and batch grouping on a disposable PostgreSQL 18 container bound to a dynamic loopback port.
 - `jactionlint` reads `.github/jactionlint.yaml`. It allows version-tagged actions and the release action while keeping other workflow checks enabled.
 - Workflows with `run` steps set `defaults.run.shell: bash` so a failing pipeline command fails the step. Keep exceptions explicit at the step level.
 - The model package workflow disables uv caching because pushed tags publish package artifacts.

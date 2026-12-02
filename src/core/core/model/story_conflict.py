@@ -68,7 +68,9 @@ class StoryConflict(PendingConflict):
             payload["news_items"] = [
                 item.model_dump(mode="json", include=EDITABLE_ARTICLE_FIELDS, exclude_unset=True) for item in resolved.news_items
             ]
-        response, code = Story.import_story({**payload, "id": story_id}, replace_membership=conflict.replace_membership, edit_articles=True)
+        response, code = Story.import_story(
+            {**payload, "id": story_id}, replace_membership=conflict.replace_membership, edit_articles=True, user=user
+        )
         if code == 200 or isinstance(response.get("error"), dict) and response["error"].get("conflicts_number"):
             db.session.delete(conflict)
             db.session.commit()

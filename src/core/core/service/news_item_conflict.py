@@ -1,5 +1,6 @@
 from collections.abc import Iterable
 
+from models.dashboard import NewsItemConflict as ConflictForm
 from models.dashboard import NewsItemConflictResolution
 from pydantic import ValidationError
 from sqlalchemy import select, tuple_
@@ -58,11 +59,16 @@ class NewsItemConflictService:
         try:
             locked = Story.lock_for_update(story_ids | {incoming_story_id})
             conflict = NewsItemConflict.lock_version(incoming_story_id, selection.version.partition(":")[0])
-            if conflict is None or conflict.form_version(locked) != selection.version or conflict.incoming_story != selection.incoming_story:
+            matches = conflict.current_matches() if conflict else []
+            if (
+                conflict is None
+                or conflict.form_version(locked, matches) != selection.version
+                or conflict.incoming_story != selection.incoming_story
+            ):
                 db.session.rollback()
                 return stale, 409
             snapshot = conflict.incoming_story
-            expected_owners = {entry["news_item_id"]: entry["existing_story_id"] for entry in conflict.matches}
+            expected_owners = {entry["news_item_id"]: entry["existing_story_id"] for entry in matches}
             if selection.incoming_news_item_ids != expected_owners.keys() or story_ids != set(expected_owners.values()):
                 db.session.rollback()
                 return stale, 409
@@ -94,7 +100,7 @@ class NewsItemConflictService:
             # The worker derives deletion and conflict directives itself. A resolution contains story fields only.
             payload = {key: value for key, value in snapshot.items() if key not in {"conflict", "news_items_to_delete"}}
             if incoming_story_id in locked:
-                response, code = Story.import_story(payload, replace_membership=conflict.replace_membership, edit_articles=True)
+                response, code = Story.import_story(payload, replace_membership=conflict.replace_membership, edit_articles=True, user=user)
             else:
                 # A concurrently created destination has not been authorized for replacement.
                 response, code = Story.add(payload, commit=False)
@@ -118,22 +124,26 @@ class NewsItemConflictService:
         if not isinstance(story_id, str) or not isinstance(data_json.get("version"), str):
             return {"error": "Reload the conflict before resolving it."}, 409
         pending = NewsItemConflict.get(story_id)
-        locked = Story.lock_for_update(pending.local_story_ids()) if pending else {}
+        locked = Story.lock_for_update(pending.local_story_ids(pending.current_matches())) if pending else {}
         conflict = NewsItemConflict.lock_version(story_id, data_json["version"].partition(":")[0])
-        if conflict is None or conflict.form_version(locked) != data_json["version"]:
+        if conflict is None:
             return {"error": "The conflict changed. Reload before resolving it."}, 409
-        matched_ids = {match["incoming_news_item_id"] for match in conflict.matches}
-        unique = {item["id"]: item for item in conflict.incoming_story["news_items"] if item.get("id") and item["id"] not in matched_ids}
+        form = conflict.form_for(ConflictAccess(user))
+        if form is None:
+            return {"error": "User is not allowed to resolve this conflict"}, 403
+        if form["version"] != data_json["version"] or set(form["local_story_ids"]) != set(locked):
+            return {"error": "The conflict changed. Reload before resolving it."}, 409
+        unique = ConflictForm.model_validate(form).unique_news_items
         selected = data_json.get("news_items")
-        if (
-            not isinstance(selected, list)
-            or (not selected and unique)
-            or any(not isinstance(item, dict) or not isinstance(item.get("id"), str) or unique.get(item["id"]) != item for item in selected)
-        ):
+        if not isinstance(selected, list) or (not selected and unique):
             return {"error": "Invalid selection of incoming articles"}, 400
-        if conflict.form_for(ConflictAccess(user)) is None or not ConflictAccess(user, write=True).permits({"news_items": selected}):
+        for item in selected:
+            if item not in unique:
+                return {"error": "Invalid selection of incoming articles"}, 400
+            unique.remove(item)
+        if not ConflictAccess(user, write=True).permits({"news_items": selected}):
             return {"error": "User is not allowed to import these articles"}, 403
-        if not selected and any(not story.allowed_to_update(user) for story in locked.values()):
+        if any(not story.allowed_to_update(user) for sid, story in locked.items() if not selected or sid == story_id):
             return {"error": "User is not allowed to resolve this conflict"}, 403
         added_ids = []
         for item in selected:

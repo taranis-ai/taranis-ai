@@ -517,9 +517,13 @@ def test_rt_collector_malformed_json_error(rt_mock, rt_collector):
     assert str(exception.value) == error_msg
 
 
-def test_misp_collector_collect(misp_collector_mock, misp_collector):
+@pytest.mark.parametrize("status", [200, 409])
+def test_misp_collector_collect(misp_collector_mock, misp_collector, requests_mock, status):
     from tests.misp_collector_test_data import source
 
+    requests_mock.post(
+        f"{Config.TARANIS_CORE_URL}/worker/misp/stories", status_code=status, json={"details": {"story_ids": ["misp-story-1"]}}
+    )
     result = misp_collector.collect(source)
 
     assert result is None

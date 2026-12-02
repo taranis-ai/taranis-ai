@@ -564,10 +564,14 @@ class CoreApi:
         Add or update a story for MISP.
         """
         try:
-            return self.api_post(
-                url="/worker/misp/stories",
-                json_data=stories,
+            url = f"{self.api_url}/worker/misp/stories"
+            response = http_request(
+                "POST", url=url, headers=self.get_request_headers(), verify=self.verify, json=stories, timeout=self.timeout
             )
+            if not response.ok:
+                logger.warning(f"MISP import returned {response.status_code}")
+            result = response.json()
+            return result if isinstance(result, dict) else None
         except requests.exceptions.RequestException:
             logger.exception("Cannot add or update story.")
             return None

@@ -1,3 +1,4 @@
+import json
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any
 
@@ -20,27 +21,37 @@ class NewsItemConflict(PendingConflict):
     destination_revision: Mapped[int | None] = db.Column(db.Integer)
     edit_articles: Mapped[bool] = db.Column(db.Boolean, nullable=False)
 
-    def local_story_ids(self) -> set[str]:
-        return {self.id, *(match["existing_story_id"] for match in self.matches)}
+    def current_matches(self) -> list[dict]:
+        from core.model.news_item import NewsItem
 
-    def form_version(self, stories: dict[str, "Story"]) -> str:
-        revisions = [str(stories[sid].revision) if sid in stories else "absent" for sid in sorted(self.local_story_ids())]
-        return f"{self.version}:{sha256(','.join(revisions).encode()).hexdigest()}"
+        item_ids = [match["news_item_id"] for match in self.matches]
+        owners = dict(db.session.execute(select(NewsItem.id, NewsItem.story_id).where(NewsItem.id.in_(item_ids))).all())
+        return [{**match, "existing_story_id": owner} for match in self.matches if (owner := owners.get(match["news_item_id"])) is not None]
+
+    def local_story_ids(self, matches: list[dict]) -> set[str]:
+        return {self.id, *(match["existing_story_id"] for match in matches)}
+
+    def form_version(self, stories: dict[str, "Story"], matches: list[dict]) -> str:
+        revisions = sorted((sid, story.revision) for sid, story in stories.items())
+        ownership = [(match["news_item_id"], match["existing_story_id"]) for match in matches]
+        digest = sha256(json.dumps([revisions, ownership]).encode()).hexdigest()
+        return f"{self.version}:{digest}"
 
     def form_for(self, access: ConflictAccess) -> dict[str, Any] | None:
         from core.model.story import Story
 
-        stories, missing = Story.get_visible_bulk(sorted(self.local_story_ids()), access.user)
-        owners = {m["existing_story_id"] for m in self.matches}
+        matches = self.current_matches()
+        stories, missing = Story.get_visible_bulk(sorted(self.local_story_ids(matches)), access.user)
+        owners = {m["existing_story_id"] for m in matches}
         if any(sid in owners or Story.get(sid) is not None for sid in missing):
             return None
         if any(not access.permits_articles(story) for story in stories) or not access.permits(self.incoming_story):
             return None
         return {
             "incoming_story_id": self.id,
-            "version": self.form_version({story.id: story for story in stories}),
+            "version": self.form_version({story.id: story for story in stories}, matches),
             "incoming_story": self.incoming_story,
-            "matches": self.matches,
+            "matches": matches,
             "local_story_ids": [story.id for story in stories],
         }
 

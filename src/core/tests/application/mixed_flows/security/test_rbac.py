@@ -66,6 +66,37 @@ class TestRBAC:
         grant_acl(role, ItemType.OSINT_SOURCE, restricted.id, read_only=True)
         assert client.get(endpoint, headers=auth_header_user_permissions).status_code == 200
 
+    def test_article_resolution_requires_writable_stories(self, client, isolated_commits, api_header, auth_header_user_permissions):
+        from core.model.role import Role
+        from core.model.role_based_access import ItemType
+        from tests.application.support.builders import build_news_item_payload
+
+        source, owner, article = create_rbac_source_story("matched-owner")
+        destination_source, destination, _ = create_rbac_source_story("conflict-destination")
+        role = Role.filter_by_name("User")
+        owner_acl = grant_acl(role, ItemType.OSINT_SOURCE, source.id, read_only=False)
+        dest_acl = grant_acl(role, ItemType.OSINT_SOURCE, destination_source.id, read_only=True)
+        fresh = build_news_item_payload(source.id)
+        incoming = {"id": destination.id, "news_items": [article.to_dict(), fresh]}
+        assert client.post("/api/worker/stories", headers=api_header, json=incoming).status_code == 409
+        endpoint = "/api/connectors/conflicts/news-items"
+        (form,) = client.get(endpoint, headers=auth_header_user_permissions).json["items"]
+        keep = {"incoming_story_id": destination.id, "version": form["version"], "news_items": [fresh]}
+        assert client.post(endpoint, headers=auth_header_user_permissions, json=keep).status_code == 403
+
+        owner_acl.read_only, dest_acl.read_only = True, False
+        isolated_commits.commit()
+        replace = {
+            "version": form["version"],
+            "incoming_story": incoming,
+            "existing_story_ids": [owner.id],
+            "incoming_news_item_ids": [article.id],
+        }
+        assert client.put(endpoint, headers=auth_header_user_permissions, json=replace).status_code == 403
+        isolated_commits.expire_all()
+        assert article.story_id == owner.id
+        assert client.get(endpoint, headers=auth_header_user_permissions).json["items"][0]["version"] == form["version"]
+
     def test_selected_export_requires_read_access_to_every_item(self, client, session, auth_header_user_permissions):
         from core.model.news_item_attribute import NewsItemAttribute
         from core.model.role import Role

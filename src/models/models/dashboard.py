@@ -141,14 +141,15 @@ class StoryConflict(TaranisBaseModel):
 class NewsItemConflictResolution(TaranisBaseModel):
     version: str
     incoming_story: dict[str, Any]
-    existing_story_ids: set[str] = Field(min_length=1)
-    incoming_news_item_ids: set[str] = Field(min_length=1)
+    existing_story_ids: set[str] = Field(default_factory=set)
+    incoming_news_item_ids: set[str] = Field(default_factory=set)
 
 
 class NewsItemConflictMatch(TaranisBaseModel):
     existing_story_id: str
     news_item_id: str
     incoming_news_item_id: str | None = None
+    incoming_index: int | None = None
 
 
 class NewsItemConflict(TaranisBaseModel):
@@ -169,5 +170,12 @@ class NewsItemConflict(TaranisBaseModel):
 
     @property
     def unique_news_items(self) -> list[dict]:
-        matched = {match.incoming_news_item_id for match in self.matches}
-        return [item for item in self.incoming_story["news_items"] if item.get("id") and item["id"] not in matched]
+        positions = {match.incoming_index for match in self.matches}
+        matched_ids = {
+            match.incoming_news_item_id for match in self.matches if match.incoming_index is None and match.incoming_news_item_id is not None
+        }
+        return [
+            item
+            for index, item in enumerate(self.incoming_story["news_items"])
+            if index not in positions and item.get("id") not in matched_ids
+        ]

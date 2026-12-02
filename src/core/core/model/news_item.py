@@ -530,7 +530,7 @@ class NewsItem(BaseModel):
         return TLPLevel.get_most_restrictive_tlp(overrides) if overrides else source_tlp
 
     @staticmethod
-    def collection_hash(source_id: str, title: str, link: str, content: str) -> str:
+    def collection_hash(source_id: str, title: str | None, link: str | None, content: str | None) -> str:
         identity = [source_id, link] if link else [source_id, title, content]
         return hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
 

@@ -11,7 +11,7 @@ for _ in {1..60}; do
   if docker exec "$container" pg_isready -h 127.0.0.1 -U core_test -d core_test >/dev/null; then
     port=$(docker port "$container" 5432/tcp)
     CORE_TEST_POSTGRES_PORT="${port##*:}" uv run --frozen --no-sync pytest \
-      tests/application/user_workspace/assessment/test_story_search_updates.py::test_partial_move_updates_both_searchable_stories
+      tests/application/user_workspace/assessment/test_story_search_updates.py -k 'partial_move or concurrent_batches'
     exit 0
   fi
   sleep 1

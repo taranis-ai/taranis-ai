@@ -681,7 +681,13 @@ class Story(BaseModel):
 
     @classmethod
     def import_story(
-        cls, data: dict, *, replace_membership: bool = False, edit_articles: bool = False, check_internal: bool = False
+        cls,
+        data: dict,
+        *,
+        replace_membership: bool = False,
+        edit_articles: bool = False,
+        check_internal: bool = False,
+        user: User | None = None,
     ) -> tuple[dict, int]:
         """Stage an import or its pending conflict in the caller's transaction."""
         story_id = data.get("id")
@@ -691,25 +697,43 @@ class Story(BaseModel):
 
         articles = []
         matches = []
-        for raw in data.get("news_items") or []:
+        for index, raw in enumerate(data.get("news_items") or []):
             item, error = cls.check_news_item_data(raw)
             if not item:
                 return error or {"error": "Invalid news item data"}, 400
-            by_id = NewsItem.get(item.id)
-            by_content = NewsItem.get_by_payload_identity(item)
+            by_id = NewsItem.get(item.id) if item.id else None
+            same_identity = (
+                by_id
+                and by_id.title == (item.title or "")
+                and by_id.link == (item.link or "")
+                and (item.title or item.link or by_id.content == (item.content or ""))
+            )
+            by_content = by_id if same_identity else NewsItem.get_by_payload_identity(item)
             if by_id and by_content and by_id.id != by_content.id:
                 return {
                     "error": "Article ID and content match different local articles. Correct the incoming article before retrying.",
                     "matching_story_ids": [by_id.story_id, by_content.story_id],
                 }, 409
             local = by_id or by_content
+            if (
+                user
+                and local
+                and local.story_id is None
+                and (
+                    not local.allowed_with_acl(user, require_write_access=True)
+                    or local.tlp_level.value not in user.get_highest_tlp().get_accessible_levels()
+                )
+            ):
+                return {"error": "User is not allowed to import these articles"}, 403
             if by_id and by_content is None and by_id.story_id == story_id and not edit_articles:
                 if replace_membership and story:
                     return cls.update_with_conflicts(story, data, replace_membership)
                 return {"error": "The incoming article ID already exists with a different identity."}, 409
             articles.append((item, local))
             if local and local.story_id:
-                matches.append({"news_item_id": local.id, "existing_story_id": local.story_id, "incoming_news_item_id": item.id})
+                matches.append(
+                    {"news_item_id": local.id, "existing_story_id": local.story_id, "incoming_news_item_id": item.id, "incoming_index": index}
+                )
 
         if story_id and any(match["existing_story_id"] != story_id for match in matches):
             NewsItemConflict.save(
@@ -736,6 +760,12 @@ class Story(BaseModel):
         cls, story: "Story", data: dict, articles: list[tuple[AssessNewsItem, NewsItem | None]], replace_membership: bool, edit_articles: bool
     ) -> tuple[dict, int]:
         removed = {item.id for item in story.news_items} if replace_membership else set(data.get("news_items_to_delete") or [])
+        unowned = [local for _, local in articles if local is not None and local.story_id is None]
+        if unowned:
+            try:
+                StoryOperationsService.transfer_news_items_to_story(story, unowned, locked_stories={story.id: story})
+            except StaleDataError:
+                return {"error": "Article ownership changed. Retry the import."}, 409
         added_stories = []
         for item, local in articles:
             if local:
@@ -1036,7 +1066,10 @@ class Story(BaseModel):
         if actor is not None:
             story.last_change = actor
 
-        story.refresh_tlp()
+        if external and "news_items" in data:
+            story.update_status_attributes()
+        else:
+            story.refresh_tlp()
         story.update_timestamps()
         story.recompute_relevance()
         story.record_revision(user, note="update")
@@ -1201,8 +1234,11 @@ class Story(BaseModel):
         actor: str | None = None,
     ):
         try:
+            # Hold all existing story locks in ID order across the entire batch, preserving each group's target.
+            candidates = {sid for group in story_mappings if isinstance(group, list) for sid in group if isinstance(sid, str)}
+            locked = cls.lock_for_update(candidates)
             for story_ids in story_mappings:
-                response, status = cls.group_stories(story_ids, user=user, actor=actor, commit=False)
+                response, status = cls.group_stories(story_ids, user=user, actor=actor, commit=False, locked_stories=locked)
                 if status != 200:
                     db.session.rollback()
                     return response, status
@@ -1257,6 +1293,7 @@ class Story(BaseModel):
         actor: str | None = None,
         *,
         commit: bool = True,
+        locked_stories: dict[str, "Story"] | None = None,
     ):
         actor = cls.resolve_actor(user=user, actor=actor)
         try:
@@ -1266,7 +1303,11 @@ class Story(BaseModel):
             if len(story_ids) < 2 or any(not isinstance(a_id, str) or len(a_id) == 0 for a_id in story_ids):
                 return {"error": "at least two valid Story ids needed"}, 404
 
-            stories = cls.lock_for_update(story_ids)
+            stories = (
+                cls.lock_for_update(story_ids)
+                if locked_stories is None
+                else {sid: locked_stories[sid] for sid in story_ids if sid in locked_stories and not inspect(locked_stories[sid]).deleted}
+            )
             first_story = stories.get(story_ids[0])
             if not first_story:
                 return {"error": "Story not found"}, 404

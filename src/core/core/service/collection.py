@@ -78,7 +78,7 @@ class CollectionService:
         now = NewsItem.utcnow()
         payload.published = payload.published or now
         # Keep the legacy title/URL hash contract outside this ingestion boundary.
-        collection_hash = NewsItem.collection_hash(source.id, payload.title or "", payload.link or "", payload.content or "")
+        collection_hash = NewsItem.collection_hash(source.id, payload.title, payload.link, payload.content)
         if item := cls._find_existing_item(payload, collection_hash):
             return cls._update_item(item, payload, now)
         return cls._create_item(payload, collection_hash)
