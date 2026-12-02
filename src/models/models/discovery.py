@@ -219,7 +219,7 @@ def report(document):
     for item in document["hosts"]:
         collection = item["collection"]
         if not isinstance(collection, dict):
-            raise ValueError
+            raise TypeError
         stages: dict[CollectionStage, str] = {k: collection[k] for k in ("runtime", "docker", "external") if k in collection}
         complete = (
             document["status"] == "complete"
