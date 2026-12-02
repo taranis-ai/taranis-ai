@@ -935,6 +935,8 @@ class Story(BaseModel):
                 else item.allowed_with_acl(user, require_write_access=True)
                 for item in self.news_items
             )
+            # An empty story (kept in a report, #1258) has no items to check, so the story ACL filter decides.
+            and (bool(self.news_items) or self.allowed_to_read(user))
         )
 
     @classmethod
@@ -1310,7 +1312,8 @@ class Story(BaseModel):
             # Use only locked stories: one created after the lock is treated as missing.
             locked_stories = cls.lock_many(ordered_story_ids)
             first_story = locked_stories.get(ordered_story_ids[0])
-            if not first_story:
+            # Items moved into an empty report story the user can't see would make it visible to them (#1258).
+            if not first_story or (user is not None and not first_story.news_items and not first_story.allowed_to_read(user)):
                 return {"error": "Story not found"}, 404
             source_stories_by_id: dict[str, Story] = {}
             for source_story_id in ordered_story_ids[1:]:

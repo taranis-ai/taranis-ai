@@ -15,6 +15,27 @@ from tests.application.support.rbac import (
 )
 
 
+def _emptied_report_story(label: str, read_only: bool = True):
+    """Return a story whose news items were deleted while it is in a report (#1258); its sources are unknown then."""
+    from core.model.report_item import ReportItem
+    from core.model.role import Role
+    from core.model.role_based_access import ItemType
+    from core.model.story import Story
+    from core.model.user import User
+
+    source, story, item = create_rbac_source_story(label)
+    user_role = Role.filter_by_name("User")
+    user = User.find_by_name("user")
+    assert user_role is not None and user is not None
+    grant_acl(user_role, ItemType.OSINT_SOURCE, source.id, read_only=read_only)
+    report = create_rbac_report_item(label)
+    assert ReportItem.add_stories(report.id, [story.id], User.find_by_name("admin"))[1] == 200
+    assert visible_story_ids([story.id], user) == {story.id}
+    Story.delete_news_items([item.id])
+    db.session.commit()
+    return story
+
+
 class TestRBAC:
     def test_tag_filter_candidates_require_visible_non_report_tags_before_limit(
         self, client, session, auth_header_user_permissions, monkeypatch
@@ -506,30 +527,53 @@ class TestRBACAclBehavior:
         assert response.json["id"] == group.id
 
     def test_empty_report_story_is_hidden_without_acl_bypass(self, client, session, auth_header, auth_header_user_permissions):
-        from core.model.report_item import ReportItem
-        from core.model.role import Role
-        from core.model.role_based_access import ItemType
         from core.model.story import Story
         from core.model.user import User
 
-        # #1258: a story in a report stays after its news items are deleted; its original sources are unknown then.
-        source, story, item = create_rbac_source_story("empty-report-story")
-        user_role = Role.filter_by_name("User")
-        user = User.find_by_name("user")
-        admin = User.find_by_name("admin")
-        assert user_role is not None and user is not None and admin is not None
-        grant_acl(user_role, ItemType.OSINT_SOURCE, source.id)
-        report = create_rbac_report_item("empty-report-story")
-        assert ReportItem.add_stories(report.id, [story.id], admin)[1] == 200
-        assert visible_story_ids([story.id], user) == {story.id}
-        Story.delete_news_items([item.id])
-        db.session.commit()
+        story = _emptied_report_story("empty-report-story")
+        user, admin = User.find_by_name("user"), User.find_by_name("admin")
+        assert user is not None and admin is not None
 
         assert Story.get_visible_bulk([story.id], user) == ([], [story.id])
         assert Story.get_visible_bulk([story.id], admin) == ([story], [])
         revisions = f"/api/assess/stories/{story.id}/revisions"
         assert client.get(revisions, headers=auth_header_user_permissions).status_code == 404
         assert client.get(revisions, headers=auth_header).status_code == 200
+
+    def test_selected_export_rejects_empty_report_story_without_acl_bypass(self, client, session, auth_header, auth_header_user_permissions):
+        story = _emptied_report_story("empty-report-export")
+        query = {"story_ids": story.id}
+
+        response = client.get("/api/assess/stories/export", headers=auth_header_user_permissions, query_string=query)
+        assert response.status_code == 404
+        assert response.json == {"error": "One or more selected stories are unavailable"}
+        response = client.get("/api/assess/stories/export", headers=auth_header, query_string=query)
+        assert response.status_code == 200
+        assert [exported["id"] for exported in response.json["items"]] == [story.id]
+
+    def test_empty_report_story_rejects_updates_without_acl_bypass(self, client, session, auth_header, auth_header_user_permissions):
+        story = _emptied_report_story("empty-report-update", read_only=False)
+        title = story.title
+        endpoint = f"/api/assess/stories/{story.id}"
+
+        assert client.put(endpoint, headers=auth_header_user_permissions, json={"title": "Changed"}).status_code == 403
+        db.session.refresh(story)
+        assert story.title == title
+        assert client.put(endpoint, headers=auth_header, json={"title": "Changed"}).status_code == 200
+
+    def test_grouping_into_empty_report_story_is_rejected_without_acl_bypass(self, client, session, auth_header_user_permissions):
+        from core.model.role import Role
+        from core.model.role_based_access import ItemType
+
+        story = _emptied_report_story("empty-report-group", read_only=False)
+        own_source, own_story, own_item = create_rbac_source_story("empty-report-group-own")
+        grant_acl(Role.filter_by_name("User"), ItemType.OSINT_SOURCE, own_source.id, read_only=False)
+
+        response = client.put("/api/assess/stories/group", headers=auth_header_user_permissions, json=[story.id, own_story.id])
+        assert response.status_code == 404
+        db.session.refresh(own_item)
+        assert own_item.story_id == own_story.id
+        assert client.get(f"/api/assess/stories/{story.id}", headers=auth_header_user_permissions).status_code == 404
 
     def test_direct_source_acl_filters_assess_stories_and_news_items(self, session):
         from core.model.news_item import NewsItem
