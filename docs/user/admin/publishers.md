@@ -22,6 +22,8 @@ weight: 6
 
 Keep API keys, passwords, app secrets, and private keys in protected configuration. Do not reuse personal credentials for shared publishers.
 
+When autopublish is enabled, saving a linked Report can send the full Product to its default Publisher, including Reports or Stories the editor cannot read. With the Taranis Publisher, anyone with the published `/reports/<product-id>` link can open that file without signing in.
+
 ## Email Publisher
 
 The Email Publisher allows sending out Products.

@@ -323,8 +323,9 @@ class TestRBACAclBehavior:
         visible_type = ReportItemType(f"Visible report type {restriction}")
         session.add(visible_type)
         session.flush()
-        grant_acl(role, ItemType.REPORT_ITEM_TYPE, visible_type.id)
-        visible_report = ReportItem("Visible report", visible_type.id)
+        # A TLP restriction can lock the editor even when a linked legacy report without a type is readable.
+        grant_acl(role, ItemType.REPORT_ITEM_TYPE, "*" if restriction == "tlp" else visible_type.id)
+        visible_report = ReportItem("Visible report", None if restriction == "tlp" else visible_type.id)
         session.add(visible_report)
         session.flush()
         product_type = ProductType.filter_by_title("Default TEXT Presenter")
@@ -358,7 +359,7 @@ class TestRBACAclBehavior:
         assert detail.json["report_access_warning"] == Product.RESTRICTED_REPORTS_MESSAGE
         assert set(detail.json["report_items"]) == original_report_ids
         assert report.title not in str(detail.json["supported_reports"])
-        assert visible_report.id in {item["id"] for item in detail.json["supported_reports"]}
+        assert {item["id"]: item["title"] for item in detail.json["supported_reports"]}[visible_report.id] == visible_report.title
         full_detail = client.get(f"/api/publish/products/{product.id}", headers=auth_header_user_permissions)
         assert full_detail.json["render_result"] is None
         assert full_detail.json["render_access_warning"] == Product.RESTRICTED_RENDER_MESSAGE

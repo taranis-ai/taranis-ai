@@ -23,7 +23,11 @@ class ProductService:
         return Path(current_app.config["DATA_FOLDER"]).resolve() / cls.PUBLISHED_REPORTS_FOLDER
 
     @classmethod
-    def get_render(cls, product_id: str):
+    def get_render(cls, product: Product, user: User):
+        render_result, restriction = product.get_visible_render(user)
+        if restriction:
+            return {"error": Product.RESTRICTED_RENDER_MESSAGE}, 403
+        product_id = product.id
         render_error = Task.get_latest_matching(
             exact_ids={product_id, f"presenter_task_{product_id}"},
             prefixes=[f"presenter_task_{product_id}_"],
@@ -32,12 +36,11 @@ class ProductService:
         if render_error and render_error.status == "FAILURE":
             logger.error(f"Failed to render product {product_id}: {render_error.to_dict()}")
             return {"error": render_error.result}, 200
-        if product_data := Product.get_render(product_id):
-            binary = b64decode(product_data["blob"])
+        if render_result:
             return Response(
-                binary,
-                mimetype=product_data["mime_type"],
-                headers={"Content-Disposition": f'attachment; filename="{product_data["filename"]}"'},
+                b64decode(render_result),
+                mimetype=product.product_type.get_mimetype(),
+                headers={"Content-Disposition": f'attachment; filename="{product.get_file_name()}"'},
                 status=200,
             )
         return {"error": "Product not found"}, 404

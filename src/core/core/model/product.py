@@ -82,17 +82,12 @@ class Product(BaseModel):
         return RoleBasedAccessService.filter_query_with_acl(query, rbac)
 
     def get_supported_reports(self, user: User | None = None) -> list[ReportItem]:
-        """Returns list of ReportItems that have the correct 'report_item_type' which is set by the 'product_type' of the current 'product'"""
-        if not self.product_type or not self.product_type.report_types:
-            return []
-
-        allowed_type_ids = [rt.id for rt in self.product_type.report_types if rt]
-        if not allowed_type_ids:
-            return []
-
-        query = ReportItem.get_filter_query_with_acl({}, user) if user else db.select(ReportItem)
+        """Return readable linked reports and compatible choices for the product editor."""
+        allowed_type_ids = [rt.id for rt in self.product_type.report_types] if self.product_type else []
+        linked_report_ids = [report.id for report in self.report_items]
+        query = ReportItem.visible_query(user) if user else db.select(ReportItem)
         query = (
-            query.where(ReportItem.report_item_type_id.in_(allowed_type_ids))
+            query.where(db.or_(ReportItem.id.in_(linked_report_ids), ReportItem.report_item_type_id.in_(allowed_type_ids)))
             .order_by(ReportItem.title, ReportItem.id)
             .options(
                 lazyload(ReportItem.attributes),
@@ -125,6 +120,25 @@ class Product(BaseModel):
         if self.has_hidden_stories(user):
             return self.RESTRICTED_STORIES_MESSAGE
         return None
+
+    def get_visible_render(self, user: User | None) -> tuple[str | None, str | None]:
+        if user is None:
+            return self.render_result, None
+
+        # Check current links and select the blob in one snapshot, independent of loaded ORM relationships.
+        query = (
+            self.get_filter_query_with_acl({}, user)
+            .with_only_columns(Product.render_result)
+            .where(
+                Product.id == self.id,
+                Product.product_type_id == self.product_type_id,
+                Product.id.not_in(self._restricted_product_ids_query(user, [self.id])),
+            )
+        )
+        row = db.session.execute(query).one_or_none()
+        if row is None:
+            return None, self.get_access_restriction(user) or self.RESTRICTED_RENDER_MESSAGE
+        return row[0], None
 
     def get_action_error(self, user_id: str | None, *, allow_restricted_content: bool = False) -> str | None:
         """Why the user may not act on this product. Autopublish after a Report save allows restricted content."""
@@ -249,14 +263,13 @@ class Product(BaseModel):
 
     def to_detail_dict(self, user: User | None = None, include_render: bool = True) -> dict[str, Any]:
         data = self.to_dict()
-        render_result = self.render_result if include_render else None
-        restriction = self.get_access_restriction(user)
+        if include_render:
+            data["render_result"], restriction = self.get_visible_render(user)
+            data["render_access_warning"] = self.RESTRICTED_RENDER_MESSAGE if restriction else None
+        else:
+            restriction = self.get_access_restriction(user)
         data["report_access_warning"] = restriction
         data["supported_reports"] = [r.to_supported_products_dict() for r in self.get_supported_reports(user)]
-        if include_render:
-            # The stored render holds the full content of every linked report, so restricted users can't see it.
-            data["render_result"] = None if restriction else render_result
-            data["render_access_warning"] = self.RESTRICTED_RENDER_MESSAGE if restriction else None
         data["mime_type"] = self.product_type.get_mimetype() if self.product_type else None
         return data
 
