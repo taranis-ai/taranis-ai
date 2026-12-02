@@ -12,6 +12,7 @@ from core.managers.db_manager import db
 from core.model.product import Product
 from core.model.report_item import ReportItem
 from core.model.task import Task
+from core.model.user import User
 
 
 class ProductService:
@@ -82,12 +83,12 @@ class ProductService:
         return response
 
     @classmethod
-    def autopublish_product(cls, report_item_id: str, user_id: str | None = None, *, from_report_save: bool = False):
+    def autopublish_product(cls, report_item_id: str, user: User, *, from_report_save: bool = False):
         products = cls.get_products_for_auto_render(report_item_id)
         first_error = None
         for product in products:
             result, status = queue_manager.queue_manager.autopublish_product(
-                product.id, product.default_publisher, user_id=user_id, from_report_save=from_report_save
+                product.id, product.default_publisher, user_id=user.id, from_report_save=from_report_save
             )
             if status != 200:
                 logger.error(
@@ -95,6 +96,12 @@ class ProductService:
                     product.id,
                     result.get("error", "unknown error"),
                 )
+                if from_report_save and (
+                    "PUBLISH_ACCESS" not in user.get_permissions()
+                    or not product.product_type
+                    or not product.product_type.allowed_with_acl(user, require_write_access=False)
+                ):
+                    continue
                 if first_error is None:
                     first_error = result, status
         return products, first_error

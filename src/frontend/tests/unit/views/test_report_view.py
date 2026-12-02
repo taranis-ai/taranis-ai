@@ -388,6 +388,17 @@ def test_report_create_post_renders_saved_report_when_core_response_only_contain
     assert response.status_code == 204
     assert response.headers["HX-Redirect"].endswith(f"/report/{saved_report_id}?layout=split")
 
+    warning = "Report saved. Automatic publishing could not be scheduled for all linked products."
+    responses_mock.put(f"{Config.TARANIS_CORE_URL}/analyze/report-items/{saved_report_id}", json={"id": saved_report_id, "warning": warning})
+    response = authenticated_client_basic.put(
+        f"/report/{saved_report_id}",
+        data={"title": "Changed", "report_item_type_id": "report-type-1"},
+        headers={"HX-Request": "true"},
+    )
+    assert response.status_code == 204
+    with authenticated_client_basic.session_transaction() as session:
+        assert ("warning", warning) in session["_flashes"]
+
 
 def test_report_process_form_data_keeps_stories_when_remove_all_flag_is_false(app, monkeypatch):
     captured: dict[str, object] = {}

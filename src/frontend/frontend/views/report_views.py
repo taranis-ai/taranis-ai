@@ -1,7 +1,7 @@
 from itertools import batched
 from typing import Any
 
-from flask import Response, abort, make_response, render_template, request, url_for
+from flask import Response, abort, flash, make_response, render_template, request, url_for
 from flask.typing import ResponseReturnValue
 from flask_jwt_extended import current_user
 from models.assess import Story
@@ -342,7 +342,10 @@ class ReportItemView(BaseView):
 
     @classmethod
     def handle_submit_success(cls, object_id: str, core_response: dict[str, Any]) -> ResponseReturnValue:
-        cls.add_flash_notification(core_response)
+        if warning := core_response.get("warning"):
+            flash(warning, "warning")
+        else:
+            cls.add_flash_notification(core_response)
         return cls.redirect_htmx(cls.get_submit_redirect_target(object_id, core_response))
 
     @classmethod

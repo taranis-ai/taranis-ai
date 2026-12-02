@@ -127,7 +127,7 @@ class ProductsRender(MethodView):
 class AutoRenderProducts(MethodView):
     @auth_required("PUBLISH_ACCESS")
     def get(self, report_item_id: str):
-        products, error = ProductService.autopublish_product(report_item_id, user_id=current_user.id)
+        products, error = ProductService.autopublish_product(report_item_id, current_user)
         if error:
             return error
         product_list = [product.to_dict() for product in products]

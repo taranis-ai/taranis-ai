@@ -965,6 +965,7 @@ class TestRBACAclBehavior:
             json={"stories": all_story_ids, "attributes": {story_attribute.id: story_attribute.value}},
         )
         assert saved.status_code == 200
+        assert "warning" not in saved.json
         assert saved.json["report"]["stories"] == all_story_ids
         assert saved.json["report"]["used_story_ids"] == [hidden_story.id, allowed_story.id]
         assert "report-stories-hidden" not in str(saved.json["report"])
@@ -980,10 +981,13 @@ class TestRBACAclBehavior:
         assert hidden_product.render_result == "ZXhpc3RpbmcgcmVuZGVy"
 
         # Analysts may deselect and remove stories they can't read, so such a story can't lock them out of a report.
-        removed = client.put(
-            report_url, headers=auth_header_user_permissions, json={"stories": [allowed_story.id], "attributes": {story_attribute.id: ""}}
-        )
+        with monkeypatch.context() as scheduling_failure:
+            scheduling_failure.setattr(enqueue, "return_value", None)
+            removed = client.put(
+                report_url, headers=auth_header_user_permissions, json={"stories": [allowed_story.id], "attributes": {story_attribute.id: ""}}
+            )
         assert removed.status_code == 200
+        assert "Automatic publishing could not be scheduled" in removed.json["warning"]
         assert removed.json["report"]["stories"] == [allowed_story.id]
         db.session.refresh(shared_report)
         db.session.refresh(story_attribute)
@@ -1042,6 +1046,11 @@ class TestRBACAclBehavior:
             )
             ids = [item["id"] for item in listed.json["items"]]
             assert ids.index(visible_product.id) < ids.index(hidden_product.id)
+
+        grant_acl(Role.filter_by_name("Admin"), ItemType.PRODUCT_TYPE, product_type.id)
+        saved = client.put(report_url, headers=auth_header_user_permissions, json={"completed": True})
+        assert saved.status_code == 200
+        assert "warning" not in saved.json
 
         # A hidden story can't be smuggled in when creating a report either.
         new_report_id = str(uuid.uuid4())

@@ -11071,6 +11071,9 @@ components:
       properties:
         message:
           type: string
+        warning:
+          type: string
+          description: The report was saved, but automatic publishing could not be scheduled for a product visible to the caller.
         id:
           type: string
         report:
