@@ -9239,21 +9239,27 @@ paths:
       - UserAuth: []
       tags:
       - publish
-      description: auto render products
+      description: Schedule rendering and publishing for each linked product configured for autopublish. If scheduling fails for any product, return the first error. Other products can still be queued.
       operationId: publish.auto_render_products.get
       responses:
         '200':
-          description: success
+          description: All eligible products were scheduled
           content:
             application/json:
               schema:
                 type: object
+        '400':
+          description: Invalid autopublish configuration
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
-          description: forbidden
+          description: The caller cannot publish a linked product
         '404':
           $ref: '#/components/responses/404NotFound'
+        '500':
+          description: A job could not be scheduled
+        '503':
+          description: Queue unavailable
   /settings/clear-queues:
     post:
       security:

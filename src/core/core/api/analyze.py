@@ -249,7 +249,7 @@ class ReportItemRevisionData(MethodView):
                 "created_by": revision.created_by.username if revision.created_by else None,
                 "created_by_id": revision.created_by_id,
                 "note": revision.note,
-                "data": revision.data,
+                "data": revision.data_for_api(),
             }, 200
 
         return {"error": "Revision not found"}, 404

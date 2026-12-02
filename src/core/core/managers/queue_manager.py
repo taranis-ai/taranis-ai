@@ -1798,7 +1798,7 @@ class QueueManager:
         return fallback
 
     def autopublish_product(
-        self, product_id: str, auto_publisher_id: str, user_id: str | None = None, *, from_report_save: bool = False
+        self, product_id: str, auto_publisher_id: str | None, user_id: str | None = None, *, from_report_save: bool = False
     ) -> tuple[dict[str, Any], int]:
         """Render a product and publish it once rendering finishes.
 
@@ -1816,6 +1816,8 @@ class QueueManager:
             return {"error": "Product not found"}, 404
         if user_id and (error := product.get_action_error(user_id, allow_restricted_content=from_report_save)):
             return {"error": error}, 403
+        if not auto_publisher_id:
+            return {"error": "No default publisher configured"}, 400
         if not (publisher := PublisherPreset.get(auto_publisher_id)):
             return {"error": "Publisher preset not found"}, 404
         try:

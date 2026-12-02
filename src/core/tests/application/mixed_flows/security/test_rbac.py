@@ -811,6 +811,7 @@ class TestRBACAclBehavior:
         from core.model.product_type import ProductType
         from core.model.publisher_preset import PublisherPreset
         from core.model.report_item import AttributeType, ReportItem, ReportItemAttribute
+        from core.model.revision import ReportRevision
         from core.model.role import Role
         from core.model.role_based_access import ItemType
         from core.model.user import User
@@ -865,6 +866,23 @@ class TestRBACAclBehavior:
         assert revision.status_code == 200
         assert revision.json["data"]["stories"] == all_story_ids
         assert "story_context" not in revision.json["data"]
+
+        # A retained SQLite snapshot can still contain the old Story and choice objects.
+        legacy_story = {"id": hidden_story.id, "title": hidden_story.title, "links": hidden_story.links}
+        stored_revision = session.get(ReportRevision, revision.json["id"])
+        stored_revision.data = {
+            "stories": [allowed_story.id, legacy_story],
+            "grouped_attributes": [{"attributes": [{"render_data": {"story_choices": [legacy_story]}}]}],
+        }
+        session.commit()
+        legacy = client.get(revision_url, headers=auth_header_user_permissions)
+        assert legacy.status_code == 200
+        assert legacy.json["data"] == {
+            "stories": all_story_ids,
+            "grouped_attributes": [{"attributes": [{"render_data": {"story_choices": [{"id": hidden_story.id}]}}]}],
+        }
+        session.refresh(stored_revision)
+        assert stored_revision.data["stories"][1] == legacy_story
 
         # Report and asset CTI only include indicators from readable stories.
         for story, ip in ((allowed_story, "192.0.2.1"), (hidden_story, "192.0.2.2")):
@@ -953,7 +971,10 @@ class TestRBACAclBehavior:
         assert enqueue.called, "autopublish should still render and publish the product"
         # The explicit auto-render endpoint is user-initiated and stays blocked.
         enqueue.reset_mock()
-        assert client.get(f"/api/publish/products/auto-render/{shared_report.id}", headers=auth_header_user_permissions).status_code == 200
+        auto_render_url = f"/api/publish/products/auto-render/{shared_report.id}"
+        denied = client.get(auto_render_url, headers=auth_header_user_permissions)
+        assert denied.status_code == 403
+        assert denied.json == {"error": Product.RESTRICTED_STORIES_MESSAGE}
         enqueue.assert_not_called()
         db.session.refresh(hidden_product)
         assert hidden_product.render_result == "ZXhpc3RpbmcgcmVuZGVy"
@@ -972,6 +993,9 @@ class TestRBACAclBehavior:
         db.session.refresh(hidden_product)
         assert hidden_product.render_result is None
         assert hidden_product.last_rendered is None
+        queued = client.get(auto_render_url, headers=auth_header_user_permissions)
+        assert queued.status_code == 200
+        assert [product["id"] for product in queued.json["products"]] == [hidden_product.id]
         # A linked story the user can't read can still be selected by ID.
         ReportItem.add_stories(shared_report.id, [hidden_story.id], None)
         response = client.put(report_url, headers=auth_header_user_permissions, json={"attributes": {story_attribute.id: hidden_story.id}})

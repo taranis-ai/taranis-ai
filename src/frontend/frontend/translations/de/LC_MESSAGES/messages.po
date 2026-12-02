@@ -707,6 +707,10 @@ msgstr "Profileinstellungen konnten nicht aktualisiert werden."
 msgid "Permission denied story count"
 msgstr "Keine Berechtigung zum Anzeigen der Story-Anzahl."
 
+#: frontend/templates/publish/product.html:129
+msgid "Restricted reports show only their ID. All existing report links will be kept when you save."
+msgstr "Bei eingeschränkten Berichten wird nur die ID angezeigt. Beim Speichern bleiben alle bestehenden Berichtsverknüpfungen erhalten."
+
 #~ msgid "Ask a question or search the stories available to you in Taranis."
 #~ msgstr ""
 

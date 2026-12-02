@@ -297,14 +297,21 @@ class Product(BaseModel):
 
     @classmethod
     def update_render_for_id(cls, product_id: str, render_result: str, render_revision: str):
-        if not (product := cls.get(product_id)):
+        # Report invalidation updates this same row. SQLite needs a write to acquire the lock.
+        if db.engine.dialect.name == "sqlite":
+            db.session.execute(db.update(cls).where(cls.id == product_id).values(last_rendered=cls.last_rendered))
+        db.session.expire_all()
+        if not (product := db.session.get(cls, product_id, with_for_update=True)):
+            db.session.rollback()
             return {"error": "Product not found"}, 404
         if render_revision != product.to_worker_dict()["render_revision"]:
+            db.session.rollback()
             logger.warning("Discarded stale render result for Product %s", product_id)
             return {"error": "Stale product render"}, 409
         if product.update_render(render_result):
             logger.debug(f"Render result for Product {product_id} updated")
             return {"message": "Product updated"}, 200
+        db.session.rollback()
         return {"error": "Product not updated"}, 500
 
     def get_file_name(self) -> str:

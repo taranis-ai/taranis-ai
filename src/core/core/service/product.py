@@ -83,11 +83,9 @@ class ProductService:
 
     @classmethod
     def autopublish_product(cls, report_item_id: str, user_id: str | None = None, *, from_report_save: bool = False):
-        products = ProductService.get_products_for_auto_render(report_item_id)
+        products = cls.get_products_for_auto_render(report_item_id)
+        first_error = None
         for product in products:
-            if not product.default_publisher:
-                logger.warning(f"Product {product.id} is set to auto publish but has no default publisher")
-                continue
             result, status = queue_manager.queue_manager.autopublish_product(
                 product.id, product.default_publisher, user_id=user_id, from_report_save=from_report_save
             )
@@ -97,7 +95,9 @@ class ProductService:
                     product.id,
                     result.get("error", "unknown error"),
                 )
-        return products
+                if first_error is None:
+                    first_error = result, status
+        return products, first_error
 
     @classmethod
     def get_products_for_auto_render(cls, report_item_id: str) -> list[Product]:
