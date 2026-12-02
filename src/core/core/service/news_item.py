@@ -47,7 +47,7 @@ class NewsItemService:
 
         if Story.is_assigned_to_report([story_id]):
             logger.debug(f"Story with: {story_id} assigned to a report")
-            return {"error": "Story is assigned to a report"}, 400
+            return Story.in_report_response()
 
         story_actor = Story.last_change_for_user(user) or "internal"
         story.last_change = story_actor
@@ -58,7 +58,9 @@ class NewsItemService:
             story.title = story.ordered_news_items[0].title
         story.update_status(change=story_actor)
         story.record_revision(user, note="delete_news_item")
-        db.session.commit()
+        # Deleting the last item deletes the story.
+        if error := Story.commit_deletion(story_id):
+            return error
         refresh_misp_auto_update_jobs([story.id])
         logger.debug(f"NewsItem with id: {news_item_id} deleted")
         return {"message": "News Item deleted", "id": news_item.id, "story_id": story.id}, 200

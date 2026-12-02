@@ -13,6 +13,11 @@ from core.service.report_story_sync import ReportStorySyncService
 class AnalystReviewService:
     @classmethod
     def triage(cls, payload: AnalystReviewActionPayload, user: User) -> tuple[dict[str, Any], int]:
+        # Lock the story so a concurrent deletion cannot drop the new report link (#1258),
+        # then check visibility in a separate statement that sees changes made during the lock wait.
+        # A story created after the lock was never locked and counts as missing.
+        if payload.story_id not in Story.lock_many([payload.story_id]):
+            return {"error": "Story not found"}, 404
         story_query = Story.visible_query(user).where(Story.id == payload.story_id)
         story = db.session.execute(story_query).scalar()
         if not story:
@@ -24,7 +29,8 @@ class AnalystReviewService:
         report = None
         story_attached = False
         if payload.action == "add":
-            report, error, status = ReportItem.get_report_item_and_check_permission(payload.report_id or "", user)
+            # The story is locked above; lock and reload the report so its title and membership are current.
+            report, error, status = ReportItem.get_report_item_and_check_permission(payload.report_id or "", user, lock=True)
             if error or not report:
                 return error, status
 

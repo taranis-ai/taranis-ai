@@ -103,8 +103,10 @@ class RoleBasedAccessService:
         if cls._user_bypasses_acl(user) or not cls._is_enabled_for_resource_type(rbac.resource_type):
             return query
         readable_sources = cls.filter_query_with_acl(select(OSINTSource.id), rbac)
+        # An empty story (kept because it is in a report, #1258) has no sources left to check, so deny it.
         return query.where(
-            ~Story.news_items.any(db.or_(NewsItem.osint_source_id.is_(None), NewsItem.osint_source_id.not_in(readable_sources)))
+            Story.news_items.any(),
+            ~Story.news_items.any(db.or_(NewsItem.osint_source_id.is_(None), NewsItem.osint_source_id.not_in(readable_sources))),
         )
 
     @classmethod
