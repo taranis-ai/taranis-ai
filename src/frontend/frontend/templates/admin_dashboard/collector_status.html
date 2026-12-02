@@ -34,13 +34,11 @@
     <p class="alert alert-warning mb-4">Collector status unavailable.</p>
   {% endif %}
   <div class="flex flex-wrap gap-2 mb-4">
-    {% if collector_status.stopped is not sameas false %}
-      <button type="button"
-              class="btn btn-outline"
-              hx-get="{{ url_for('admin.collector_status') }}"
-              hx-target="#collector-status"
-              hx-swap="outerHTML">Refresh status</button>
-    {% endif %}
+    <button type="button"
+            class="btn btn-outline"
+            hx-get="{{ url_for('admin.collector_status') }}"
+            hx-target="#collector-status"
+            hx-swap="outerHTML">Refresh status</button>
     {% if current_user and "ADMIN_OPERATIONS" in current_user.permissions %}
       {% if not collector_status.stopped or job_count != 0 %}
         {{ collector_button('stop', 'Retry interruption' if collector_status.stopped else 'Stop collectors', 'Collection stays stopped across restarts until an administrator selects Resume collectors. Taranis will request interruption of active runs. Jobs queued before the stop will skip collection.') }}

@@ -539,9 +539,10 @@ def test_emergency_collector_stop(logged_in_page, worker_process, rq_harness: Rq
             while not any(job_id.startswith("fetch_single_news_item_") for job_id in collectors.job_ids):
                 assert time.monotonic() < deadline, "The URL request was not admitted before Stop"
                 page.wait_for_timeout(50)
-            page.get_by_role("button", name="Stop collectors", exact=True).click()
-            expect(page.locator(".swal2-popup")).to_contain_text("until an administrator selects Resume collectors")
-            page.locator(".swal2-confirm").click()
+            # The sources page still shows running controls until its user refreshes.
+            dashboard.get_by_role("button", name="Stop collectors", exact=True).click()
+            expect(dashboard.locator(".swal2-popup")).to_contain_text("until an administrator selects Resume collectors")
+            dashboard.locator(".swal2-confirm").click()
         assert submission.value.status == 409
         active.latest_result(timeout=15)
         assert active.is_stopped
