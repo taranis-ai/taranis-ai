@@ -505,6 +505,32 @@ class TestRBACAclBehavior:
         assert response.status_code == 201
         assert response.json["id"] == group.id
 
+    def test_empty_report_story_is_hidden_without_acl_bypass(self, client, session, auth_header, auth_header_user_permissions):
+        from core.model.report_item import ReportItem
+        from core.model.role import Role
+        from core.model.role_based_access import ItemType
+        from core.model.story import Story
+        from core.model.user import User
+
+        # #1258: a story in a report stays after its news items are deleted; its original sources are unknown then.
+        source, story, item = create_rbac_source_story("empty-report-story")
+        user_role = Role.filter_by_name("User")
+        user = User.find_by_name("user")
+        admin = User.find_by_name("admin")
+        assert user_role is not None and user is not None and admin is not None
+        grant_acl(user_role, ItemType.OSINT_SOURCE, source.id)
+        report = create_rbac_report_item("empty-report-story")
+        assert ReportItem.add_stories(report.id, [story.id], admin)[1] == 200
+        assert visible_story_ids([story.id], user) == {story.id}
+        Story.delete_news_items([item.id])
+        db.session.commit()
+
+        assert Story.get_visible_bulk([story.id], user) == ([], [story.id])
+        assert Story.get_visible_bulk([story.id], admin) == ([story], [])
+        revisions = f"/api/assess/stories/{story.id}/revisions"
+        assert client.get(revisions, headers=auth_header_user_permissions).status_code == 404
+        assert client.get(revisions, headers=auth_header).status_code == 200
+
     def test_direct_source_acl_filters_assess_stories_and_news_items(self, session):
         from core.model.news_item import NewsItem
         from core.model.role import Role

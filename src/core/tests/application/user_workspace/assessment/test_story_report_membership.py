@@ -1,6 +1,7 @@
 import pytest
 
 from core.managers.db_manager import db
+from core.model.news_item_attribute import NewsItemAttribute
 from core.model.osint_source import OSINTSource
 from core.model.report_item import ReportItem
 from core.model.revision import ReportRevision
@@ -482,4 +483,91 @@ def test_deleting_all_stories_removes_report_links(
     assert StoryService.delete_all()[1] == 200
 
     assert db.session.execute(db.select(Story.id)).first() is None
+    assert _report_story_ids(report.id) == []
+
+
+def _empty_report_story(news_item_factory, story_factory, report_factory) -> tuple[Story, ReportItem]:
+    """A story in a report whose news items were deleted, as the conflict path or a forced source deletion leaves it."""
+    story = _story(news_item_factory, story_factory, "Emptied report story")
+    report = _report_with_stories(report_factory, [story])
+    item = story.news_items[0]
+    item.upsert_attribute(NewsItemAttribute("TLP", "red"))
+    story.refresh_tlp()
+    Story.delete_news_items([item.id])
+    db.session.commit()
+    db.session.expire_all()
+    assert not story.news_items and story.tlp_level.value == "red"
+    return story, report
+
+
+@pytest.mark.usefixtures("app")
+def test_renaming_the_report_keeps_the_tlp_of_an_empty_story(
+    session,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+    story_relevance_report_payload_factory,
+):
+    story, report = _empty_report_story(
+        story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, story_relevance_report_payload_factory
+    )
+
+    response, status = ReportItem.update_report_item(report.id, {"title": "Renamed report"}, _admin())
+
+    assert status == 200, response
+    db.session.expire_all()
+    assert story.find_attribute_by_key(f"report_{report.id}").value == "Renamed report"
+    assert story.tlp_level.value == "red"
+
+
+@pytest.mark.usefixtures("app")
+def test_worker_attribute_update_keeps_an_empty_report_story(
+    client,
+    api_header,
+    session,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+    story_relevance_report_payload_factory,
+):
+    story, report = _empty_report_story(
+        story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, story_relevance_report_payload_factory
+    )
+
+    response = client.patch(f"/api/bots/story/{story.id}/attributes", json=[{"key": "bot-note", "value": "kept"}], headers=api_header)
+
+    assert response.status_code == 200, response.json
+    db.session.expire_all()
+    assert story.find_attribute_by_key("bot-note").value == "kept"
+    assert _report_story_ids(report.id) == [story.id]
+
+
+@pytest.mark.parametrize("path", ["add_stories", "update_report_item"])
+@pytest.mark.usefixtures("app")
+def test_attaching_uses_only_stories_locked_before_the_report(
+    session,
+    monkeypatch,
+    path,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+    story_relevance_report_payload_factory,
+):
+    story = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Late story")
+    report = _report_with_stories(story_relevance_report_payload_factory, [])
+    lock_many = Story.lock_many
+    calls = []
+
+    def miss_story_on_first_lock(story_ids):
+        # The story appears only after the first lock, so locking it later would happen after the report lock.
+        calls.append(list(story_ids))
+        locked = lock_many(story_ids)
+        return {story_id: locked_story for story_id, locked_story in locked.items() if len(calls) > 1 or story_id != story.id}
+
+    monkeypatch.setattr(Story, "lock_many", staticmethod(miss_story_on_first_lock))
+    if path == "add_stories":
+        result = ReportItem.add_stories(report.id, [story.id], _admin())
+    else:
+        result = ReportItem.update_report_item(report.id, {"story_ids": [story.id]}, _admin())
+    monkeypatch.undo()
+
+    assert result == ({"error": "One or more stories were not found", "story_ids": [story.id]}, 404)
+    assert len(calls) == 1
     assert _report_story_ids(report.id) == []

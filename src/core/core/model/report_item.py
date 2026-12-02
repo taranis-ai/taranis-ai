@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -566,15 +567,18 @@ class ReportItem(BaseModel):
         # Unknown and inaccessible stories get the same answer, so this can't be used to probe for hidden stories.
         return {"error": "One or more stories were not found", "story_ids": story_ids}, 404
 
-    def _resolve_stories_to_attach(self, story_ids: list[str], user: User | None) -> tuple[list[Story], list[str]]:
+    def _resolve_stories_to_attach(
+        self, story_ids: list[str], user: User | None, locked_ids: Collection[str] | None = None
+    ) -> tuple[list[Story], list[str]]:
         """Resolve stories that are not yet part of this report, considering the user's story ACL/TLP visibility.
 
         Stories already attached to the report are skipped, so editing a report that contains
         stories the current user cannot see does not fail; only newly attached stories must be visible.
+        Callers holding the report lock pass the stories they locked before it, so no story is locked after the report.
         """
         existing_story_ids = {story.id for story in self.stories}
         new_story_ids = [story_id for story_id in story_ids if story_id not in existing_story_ids]
-        return Story.get_visible_bulk(new_story_ids, user, lock=True)
+        return Story.get_visible_bulk(new_story_ids, user, lock=True, locked_ids=locked_ids)
 
     @classmethod
     def add_stories(cls, report_id: str, story_ids: list[str], user: User) -> tuple[dict, int]:
@@ -582,11 +586,11 @@ class ReportItem(BaseModel):
         if normalized_ids is None:
             return {"error": "stories must be a list of story ids"}, 400
         # Stories before the report; read title and membership only from the locked report.
-        Story.lock_many(normalized_ids)
+        locked_stories = Story.lock_many(normalized_ids)
         report_item, err, status = cls.get_report_item_and_check_permission(report_id, user, lock=True)
         if err or not report_item:
             return err, status
-        stories, missing_story_ids = report_item._resolve_stories_to_attach(normalized_ids, user)
+        stories, missing_story_ids = report_item._resolve_stories_to_attach(normalized_ids, user, locked_stories.keys())
         if missing_story_ids:
             return cls._stories_not_found_error(missing_story_ids)
         report_item.stories.extend(stories)
@@ -678,7 +682,7 @@ class ReportItem(BaseModel):
         affected_stories = list(report_item.stories)
 
         if normalized_story_ids is not None:
-            stories_to_attach, missing_story_ids = report_item._resolve_stories_to_attach(normalized_story_ids, user)
+            stories_to_attach, missing_story_ids = report_item._resolve_stories_to_attach(normalized_story_ids, user, locked_stories.keys())
             if missing_story_ids:
                 return cls._stories_not_found_error(missing_story_ids)
 

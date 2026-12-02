@@ -1,6 +1,6 @@
 import re
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -891,23 +891,27 @@ class Story(BaseModel):
         return {story.id: story for story in db.session.execute(cls.lock_select(unique_ids)).scalars()}
 
     @classmethod
-    def get_visible_bulk(cls, story_ids: list[str], user: User | None, *, lock: bool = False) -> tuple[list["Story"], list[str]]:
+    def get_visible_bulk(
+        cls, story_ids: list[str], user: User | None, *, lock: bool = False, locked_ids: Collection[str] | None = None
+    ) -> tuple[list["Story"], list[str]]:
         """Resolve story ids, applying ACL and TLP filters when a user is given.
 
         Returns the resolved stories (deduplicated, in request order) and the ids that
         were not found or are not visible to the user. Both cases are reported the
         same way so callers cannot be used to probe for hidden stories.
         With `lock`, the stories stay locked until commit, so a story deleted meanwhile is reported missing.
+        With `locked_ids`, the caller has locked the stories already; ids outside it are missing and nothing is locked again.
         """
         unique_ids = list(dict.fromkeys(story_ids))
         if not unique_ids:
             return [], []
         candidate_ids = unique_ids
-        if lock:
+        if lock and locked_ids is None:
+            locked_ids = cls.lock_many(unique_ids).keys()
+        if locked_ids is not None:
             # Check visibility in a separate statement: after a lock wait, PostgreSQL rechecks only
             # the locked row, while the TLP/ACL subqueries would still see the old snapshot.
             # Only locked stories count; one created after the lock was never locked and is missing.
-            locked_ids = cls.lock_many(unique_ids).keys()
             candidate_ids = [story_id for story_id in unique_ids if story_id in locked_ids]
             if not candidate_ids:
                 return [], unique_ids
@@ -1559,7 +1563,8 @@ class Story(BaseModel):
         return leaders[0] if len(leaders) == 1 else "mixed"
 
     def remove_empty_story(self) -> bool:
-        if len(self.news_items) == 0:
+        # A story in a report stays even without news items; its report links restrict deleting it (#1258).
+        if len(self.news_items) == 0 and not ReportItemStory.is_assigned(self.id):
             StoryOperationsService.delete_votes_for_story_ids([self.id])
             NewsItemTag.remove_by_story(self)
             db.session.delete(self)
@@ -1609,6 +1614,9 @@ class Story(BaseModel):
 
     def refresh_tlp(self) -> None:
         levels = [item.tlp_level for item in self.news_items]
+        if not levels and (stored := self.find_attribute_by_key("TLP")):
+            # Without news items the revisions still hold their content, so never lower the stored TLP (#1258).
+            levels.append(stored.tlp_level)
         if (override := self.find_attribute_by_key("tlp_override")) and override.value:
             levels.append(override.tlp_level)
         self.upsert_attribute(NewsItemAttribute("TLP", TLPLevel.get_most_restrictive_tlp(levels).value))
