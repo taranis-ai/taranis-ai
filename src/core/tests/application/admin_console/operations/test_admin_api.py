@@ -19,7 +19,7 @@ class TestAdminApi(BaseTest):
         response = client.get("/api/assess/stories", headers=auth_header)
         assert response.get_json()["counts"]["total_count"] == 0
 
-    def test_settings_update(self, client, auth_header):
+    def test_settings_update(self, client, auth_header, session):
         """
         Test updating settings
         """
