@@ -5,6 +5,7 @@ from flask.views import MethodView
 from models.task import TaskChangeNotice
 from models.types import TLPLevel
 from pydantic import ValidationError
+from sqlalchemy import select
 from werkzeug.datastructures import FileStorage
 
 from core.config import Config
@@ -76,14 +77,15 @@ class StoredImage(MethodView):
     def get(self, image_id: str):
         limit = request.args.get("image_max_tlp", TLPLevel.GREEN)
         query = (
-            db.select(NewsImageBlob.data, NewsImageBlob.mime_type)
+            select(NewsImageBlob.data, NewsImageBlob.mime_type)
             .join(NewsItemImage, NewsItemImage.blob_digest == NewsImageBlob.digest)
             .join(NewsItem, NewsItem.id == NewsItemImage.news_item_id)
             .join(Story, Story.id == NewsItem.story_id)
             .where(NewsItemImage.id == image_id, Story.within_image_tlp_limit(limit))
         )
         if image := db.session.execute(query).one_or_none():
-            return Response(image.data, mimetype=image.mime_type, headers={"Cache-Control": "no-store"})
+            data, mime_type = image
+            return Response(data, mimetype=mime_type, headers={"Cache-Control": "no-store"})
         return {"error": "Image not found"}, 404
 
 

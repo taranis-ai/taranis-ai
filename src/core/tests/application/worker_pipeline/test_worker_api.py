@@ -1839,6 +1839,22 @@ def test_capture_retains_distinct_images_and_checks_access(client, session, api_
     assert client.get(worker_url).status_code == 401
     assert b64encode(client.get(worker_url, headers=api_header).data).decode() == captures[0]["data"]
 
+    assert client.patch("/api/settings/settings", json={"settings": {"default_tlp_level": "red"}}, headers=auth_header).status_code == 200
+    assert client.get(worker_url, headers=api_header).status_code == 404
+    source.parameters = source.parameters | {"TLP_LEVEL": "green"}
+    session.commit()
+    assert client.get(worker_url, headers=api_header).status_code == 200
+    source.parameters = source.parameters | {"TLP_LEVEL": "red"}
+    session.commit()
+    assert story.to_worker_dict()["tlp_level"] == "red"
+    story_filter = {"story_id": story.id, "image_max_tlp": "green"}
+    assert client.get("/api/worker/stories", query_string=story_filter, headers=api_header).status_code == 404
+    assert client.get(worker_url, headers=api_header).status_code == 404
+    item.attributes.append(NewsItemAttribute("TLP", "clear"))
+    session.commit()
+    assert client.get("/api/worker/stories", query_string=story_filter, headers=api_header).status_code == 200
+    assert client.get(worker_url, headers=api_header).status_code == 200
+
     role = Role.filter_by_name("User")
     role.tlp_level = TLPLevel.CLEAR
     acl = grant_acl(role, ItemType.OSINT_SOURCE, source.id, read_only=True)
@@ -1861,10 +1877,7 @@ def test_capture_retains_distinct_images_and_checks_access(client, session, api_
     assert story.to_worker_dict()["tlp_level"] == "red"
     assert client.get(worker_url, headers=api_header).status_code == 404
     assert client.get(worker_url, query_string={"image_max_tlp": "red"}, headers=api_header).mimetype == "image/png"
-    assert (
-        client.get("/api/worker/stories", query_string={"story_id": story.id, "image_max_tlp": "green"}, headers=api_header).status_code
-        == 404
-    )
+    assert client.get("/api/worker/stories", query_string=story_filter, headers=api_header).status_code == 404
     filled = ingest(captures[2:])
     assert filled["counts"]["updated"] == 1
     assert filled["images_at_capacity"] == 1

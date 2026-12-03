@@ -30,6 +30,7 @@ from core.model.osint_source import OSINTSource, OSINTSourceGroup, OSINTSourceGr
 from core.model.revision import StoryRevision
 from core.model.role import TLPLevel
 from core.model.role_based_access import ItemType
+from core.model.settings import Settings
 from core.model.story_conflict import StoryConflict
 from core.model.user import User
 from core.service.role_based_access import RBACQuery, RoleBasedAccessService
@@ -355,7 +356,24 @@ class Story(BaseModel):
         allowed = maximum.get_accessible_levels() if maximum else []
         tlp = NewsItemAttribute.key == "TLP"
         outside = db.or_(NewsItemAttribute.value.is_(None), NewsItemAttribute.value.not_in(allowed))
-        return cls.attributes.any(tlp) & ~cls.attributes.any(db.and_(tlp, outside))
+        # A source or global TLP edit can raise an item's classification after the story was saved.
+        item_override = db.and_(tlp, NewsItemAttribute.value != "")
+        default_tlp = (
+            select(Settings.settings["default_tlp_level"].as_string()).filter_by(singleton_key=Settings.SINGLETON_KEY).scalar_subquery()
+        )
+        inherited_tlp = func.coalesce(func.nullif(OSINTSource.parameters["TLP_LEVEL"].as_string(), ""), default_tlp, TLPLevel.CLEAR.value)
+        restricted_item = (
+            select(NewsItem.id)
+            .outerjoin(NewsItem.osint_source)
+            .where(
+                NewsItem.story_id == cls.id,
+                NewsItem.attributes.any(db.and_(item_override, outside))
+                | (~NewsItem.attributes.any(item_override) & inherited_tlp.not_in(allowed)),
+            )
+            .correlate(cls)
+            .exists()
+        )
+        return cls.attributes.any(tlp) & ~cls.attributes.any(db.and_(tlp, outside)) & ~restricted_item
 
     @classmethod
     def get_filter_query(cls, filter_args: dict) -> Select:
@@ -1626,13 +1644,15 @@ class Story(BaseModel):
     def to_worker_dict(self) -> dict[str, Any]:
         data = super().to_dict()
         data.pop("news_item_order", None)
+        data["news_items"] = [news_item.to_dict() for news_item in self.news_items]
         # A later pipeline stage can group this story before Image2Text runs.
         try:
             levels = [TLPLevel(attribute.value) for attribute in self.attributes if attribute.key == "TLP"]
+            if levels:
+                levels.extend(TLPLevel(item["tlp_level"]) for item in data["news_items"])
             data["tlp_level"] = TLPLevel.get_most_restrictive_tlp(levels).value if levels else None
         except ValueError:
             data["tlp_level"] = None
-        data["news_items"] = [news_item.to_dict() for news_item in self.news_items]
         data["tags"] = {tag.name: tag.to_dict() for tag in self.tags}
         if self.misp_auto_update:
             data["misp_auto_update"] = self.misp_auto_update.to_dict()

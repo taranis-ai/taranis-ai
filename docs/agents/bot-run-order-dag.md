@@ -25,7 +25,7 @@ Load for: Bot dependencies, `RUN_AFTER_COLLECTOR`, `RUN_AFTER_BOTS`, DAG preview
 
 ## Code and Tests
 
-Image2Text applies its maximum story TLP during selection, including targeted regeneration. After grouping, every original member must qualify before the pipeline sends images or marks the surviving story complete. Core rechecks the current story classification when the worker requests each file.
+Image2Text checks the saved story TLP and every item's current effective TLP during selection and again when serving each image. Items without a TLP override inherit the current source or global default. Worker snapshots carry the most restrictive level. After grouping, every original member must qualify before the pipeline sends images or marks the surviving story complete.
 
 `src/core/core/model/bot.py`, `src/core/core/managers/queue_manager.py`, `src/core/core/service/task.py`, `src/models/models/admin.py`, `src/worker/worker/bots/bot_tasks.py`, `src/frontend/frontend/views/admin_views/bot_views.py`.
 
