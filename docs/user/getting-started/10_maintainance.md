@@ -10,13 +10,31 @@ Upgrade to the highest published patch of your current minor version, then to th
 
 **PostgreSQL exception.** When leaving `1.3.x`, run Core on `1.4.0` to convert integer IDs to strings. The path from `1.3.3` is **1.3.3 → 1.3.6 → 1.4.0 → 1.4.4 → 1.5.3**.
 
-For each release, complete these steps manually with writes blocked and scheduling paused.
+Before the first Compose backup, save this override as `docker/compose.maintenance.yml`.
+
+```yaml
+services:
+  ingress:
+    deploy: { replicas: 0 }
+  frontend:
+    deploy: { replicas: 0 }
+```
+
+For the standard deployment, set `COMPOSE_FILE=compose.yml:compose.maintenance.yml` in `docker/.env`. If you use additional Compose files, include them in their usual order (including any automatically loaded `compose.override.yml`) and put the maintenance file last. Keep this list active for every release so database upgrade scripts use it too.
+
+Pause scheduling in the same override. Under `services`, set `core.environment.DISABLE_SCHEDULER` to `"true"` for `1.3.x`. For each release that defines `cron`, set `cron.deploy.replicas` to `0` before starting it.
+
+Run `docker compose stop ingress frontend` to close traffic before draining jobs. Keep any direct public route to Core closed as well. On Kubernetes or Helm, keep the ingress, frontend, and scheduler disabled in the manifests or values applied at each release.
+
+Repeat these steps for each release.
 
 1. **Take a fresh backup.** For [Compose](../admin/backup-restore.md#backup), run the installed release’s `bash database/backup.sh` from `docker/`. For [Kubernetes or Helm](../admin/backup-restore.md#kubernetes-and-helm), back up PostgreSQL and the Core volume. Proceed only after backup succeeds.
-2. Pin the exact release (`TARANIS_TAG` in Compose) and apply its configuration. Complete the [Redis/RQ transition](#redisrq-migration) or [PostgreSQL 18 upgrade](https://github.com/taranis-ai/taranis-ai/blob/1.5.3/docker/README.md#upgrade-the-bundled-postgresql-database-to-18) when applicable. Pull the published images and restart the services (`docker compose pull`, then `docker compose up -d`).
-3. Confirm Core finished database initialization, check `/api/health`, and open a known story or report before continuing. Resume traffic and scheduling after the final step passes.
+2. Pin the exact release (`TARANIS_TAG` in Compose) and apply its configuration with the maintenance settings above. Complete the [Redis/RQ transition](#redisrq-migration) or [PostgreSQL 18 upgrade](https://github.com/taranis-ai/taranis-ai/blob/1.5.3/docker/README.md#upgrade-the-bundled-postgresql-database-to-18) when applicable. Pull the published images and restart the services (`docker compose pull`, then `docker compose up -d`).
+3. Confirm Core finished database initialization. From the private deployment network, check Core’s `/api/health` and retrieve a known story or report through its authenticated API before continuing.
 
 If a step fails, stop the deployment. **The only supported rollback is to [restore the backup taken before that step](../admin/backup-restore.md).**
+
+After the final release passes verification, restore the normal `COMPOSE_FILE` setting and run `docker compose up -d` to reopen traffic and resume scheduling. On Kubernetes or Helm, reapply the normal replica counts and scheduling settings.
 
 ## Redis/RQ migration
 
@@ -26,7 +44,7 @@ Before upgrading an older deployment:
 
 1. Let running and queued Celery jobs finish.
 2. Stop old Celery/RabbitMQ services.
-3. Deploy Redis plus the `collector`, `workers`, and `cron` services.
+3. Deploy Redis plus the `collector`, `workers`, and `cron` services. Keep `cron` at zero replicas during the upgrade.
 4. Verify `/api/health` reports database, seed data, broker, and workers as `up`.
 
 See [Background Jobs](07_background-jobs.md) for the current worker architecture.
