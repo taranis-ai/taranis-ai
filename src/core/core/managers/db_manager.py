@@ -20,17 +20,6 @@ def initial_database_setup(engine: Engine):
     import_module("core.model.ioc")
 
     is_empty = is_db_empty(engine)
-    if not is_empty and engine.dialect.name == "postgresql":
-        # New tables reference string IDs. Upgrade legacy keys before creating those foreign keys.
-        with engine.connect() as connection:
-            user_id_type = connection.scalar(
-                text(
-                    "SELECT data_type FROM information_schema.columns "
-                    "WHERE table_schema = current_schema() AND table_name = 'user' AND column_name = 'id'"
-                )
-            )
-        if user_id_type == "integer":
-            perform_migration("migrate", through="20260417_01_pK8sR-migrate-primary-keys-to-uuidv7")
     db.metadata.create_all(bind=engine)
     setup_fts(engine)
     if is_empty:

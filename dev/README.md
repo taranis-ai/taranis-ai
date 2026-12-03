@@ -276,14 +276,14 @@ Use the migration harness to reproduce production-like upgrades from the current
 
 ```bash
 ./dev/test_master_to_branch_migration.sh
-./dev/test_master_to_branch_migration.sh 1.4.0
+./dev/test_master_to_branch_migration.sh 1.5.3
 ```
 
 This harness requires Podman, or Docker with `CONTAINER_CLI=docker`.
 
 The script creates a temporary git worktree from the base ref (default `origin/master`) and starts a disposable PostgreSQL container. It seeds linked products, reports, stories, and news items, then copies the database. It renames the copy's `public` schema and sets the database's `search_path` before applying the current branch's migrations. Hard-coded application schema references therefore fail during the upgrade.
 
-The harness checks all three paths from products to news items, including a story shared by two reports. It verifies that the original IDs, titles, and type references survive the upgrade. On releases with legacy story comments it also checks that the analyst's note moves to the correct discussion and whitespace produces no comment.
+The harness checks all three paths from products to news items, including a story shared by two reports. It verifies the original IDs, titles, and type references, including the association that makes the report type eligible for the product type. On releases with legacy story comments it also checks that the analyst's note moves to the correct discussion and whitespace produces no comment.
 
 The harness then runs the configured pytest target (default `tests/unit`). The PostgreSQL single-source paging test uses the migrated database. Tests using the standard Core app fixture use isolated SQLite.
 
@@ -295,12 +295,12 @@ Useful options:
 BASE_REF=master ./dev/test_master_to_branch_migration.sh
 KEEP_MIGRATION_TEST_DB=1 ./dev/test_master_to_branch_migration.sh
 PYTEST_TARGET=tests ./dev/test_master_to_branch_migration.sh
-CONTAINER_CLI=docker BASE_REF=1.4.1 ./dev/test_master_to_branch_migration.sh
+CONTAINER_CLI=docker BASE_REF=1.5.3 ./dev/test_master_to_branch_migration.sh
 ```
 
 `KEEP_MIGRATION_TEST_DB=1` leaves the temporary worktree and PostgreSQL container running for inspection. Do not point this harness at shared or production databases.
 
-After a schema-related PR is approved, CI upgrades databases from both the latest stable release and `1.3.4`, which uses integer type IDs.
+After a schema-related PR is approved, CI tests the upgrade from the latest stable release to the PR. Operators upgrading older databases must complete each release step in the [maintenance procedure](../docs/user/getting-started/10_maintainance.md#standard-image-upgrade).
 
 ### RQ Cron Scheduler
 

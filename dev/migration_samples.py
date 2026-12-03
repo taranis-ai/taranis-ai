@@ -4,6 +4,9 @@ import json
 import sys
 from pathlib import Path
 
+from flask import Flask
+from sqlalchemy import String, cast, select
+
 from core.managers import db_manager
 from core.managers.db_manager import db
 from core.model.news_item import NewsItem
@@ -11,8 +14,6 @@ from core.model.product import Product
 from core.model.product_type import ProductTypeReportType
 from core.model.report_item import ReportItem
 from core.model.story import Story
-from flask import Flask
-from sqlalchemy import String, cast, select
 
 
 def make_story(title, headline):
@@ -88,6 +89,11 @@ def verify_paths(expected):
         .join(Product.report_items)
         .join(ReportItem.stories)
         .join(Story.news_items)
+        .join(
+            ProductTypeReportType,
+            (ProductTypeReportType.product_type_id == Product.product_type_id)
+            & (ProductTypeReportType.report_item_type_id == ReportItem.report_item_type_id),
+        )
         .where(Product.id.in_([path[0] for path in expected]))
     )
     actual = [list(row) for row in db.session.execute(query)]

@@ -74,10 +74,3 @@ jobs:
         run: |
           BASE_REF="$(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*')"
           BASE_REF="$BASE_REF" ./dev/test_master_to_branch_migration.sh
-
-      - name: Migrate a database with legacy integer type IDs
-        env:
-          CONTAINER_CLI: docker
-          BASE_REF: 1.3.4
-          PYTEST_TARGET: tests/unit/test_model_queries.py::test_postgres_single_source_pages_follow_publication_dates
-        run: ./dev/test_master_to_branch_migration.sh
