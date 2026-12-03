@@ -16,30 +16,59 @@ from frontend.core_api import CoreApi
 from frontend.log import logger
 
 
-def topology_layout(assets):
+def network_segments(data, selected_subnet):
+    segments = {}
+    for asset in data.assets.values():
+        for capture in asset.network_captures:
+            for iface in capture.interfaces:
+                key = iface.segment_key(capture.source, capture.host)
+                if key not in data.subnets or (selected_subnet and key != selected_subnet):
+                    continue
+                segment = segments.setdefault(key, {"cidr": str(iface.address.network), "members": set(), "points": set()})
+                segment["members"].add(asset.id)
+                if point := asset.map_location:
+                    segment["points"].add((point.latitude, point.longitude))
+    return dict(sorted(segments.items()))
+
+
+def topology_layout(assets, segments):
+    memberships = defaultdict(int)
+    for segment in segments.values():
+        for member in segment["members"]:
+            memberships[member] += 1
     columns = defaultdict(list)
     for asset in sorted(assets.values(), key=lambda item: (item.name.casefold(), item.id)):
-        column = "Workloads" if asset.workload else "Hosts" if asset.host else "No placement reported"
-        columns[column].append(asset)
-    lanes = [name for name in ("Hosts", "Workloads", "No placement reported") if columns[name]]
+        if asset.workload:
+            lane = "Workloads"
+        elif memberships[asset.id] > 1:
+            lane = "Multi-network hosts"
+        else:
+            lane = "Hosts" if asset.host else "No placement reported"
+        columns[lane].append(asset.id)
+    columns["Network segments"] = list(segments)
+    lanes = [name for name in ("Multi-network hosts", "Network segments", "Hosts", "Workloads", "No placement reported") if columns[name]]
     children = defaultdict(list)
-    for asset in columns["Workloads"]:
-        parent = next((p for p in asset.parent_ids if not assets[p].workload), None)
-        children[parent].append(asset)
+    for asset_id in columns["Workloads"]:
+        parent = next((p for p in assets[asset_id].parent_ids if not assets[p].workload), None)
+        children[parent].append(asset_id)
     rows = {}
     row = 0
-    columns["Hosts"].sort(key=lambda host: not children[host.id])
-    for host in columns["Hosts"]:
-        rows[host.id] = row
-        for offset, child in enumerate(children[host.id]):
-            rows[child.id] = row + offset
-        row += max(1, len(children[host.id]))
-    grouped_workloads = sum(len(children[host.id]) for host in columns["Hosts"])
-    rows.update((asset.id, grouped_workloads + offset) for offset, asset in enumerate(children[None]))
+    for lane in ("Multi-network hosts", "Hosts"):
+        columns[lane].sort(key=lambda host: not children[host])
+        next_host = 0
+        for host in columns[lane]:
+            host_row = max(next_host, row) if children[host] else next_host
+            rows[host] = host_row
+            next_host = host_row + 1
+            if children[host]:
+                for offset, child in enumerate(children[host]):
+                    rows[child] = host_row + offset
+                row = host_row + len(children[host])
+    rows.update((asset, row + offset) for offset, asset in enumerate(children[None]))
     positions = {
-        asset.id: (20 + 350 * column, 46 + 72 * rows.get(asset.id, index))
+        key: (20 + 350 * column, 46 + 72 * rows.get(key, index))
         for column, lane in enumerate(lanes)
-        for index, asset in enumerate(columns[lane])
+        for index, key in enumerate(columns[lane])
     }
     height = max((y + 72 for x, y in positions.values()), default=38)
     return {"lanes": lanes, "positions": positions, "height": height}
@@ -77,7 +106,8 @@ def terrain_query():
 def render_terrain(view, *, error=None, status=200):
     query = terrain_query()
     data = pagination = None
-    layout, sites, lines = {}, {}, []
+    layout, segments, sites, lines = {}, {}, {}, []
+    link_count = 0
     try:
         response = CoreApi().api_get_response(f"/assets/{view}", query)
         if response.ok:
@@ -85,10 +115,14 @@ def render_terrain(view, *, error=None, status=200):
             pagination = CacheObject[TerrainAsset](
                 [data.assets[i] for i in data.page_ids], page=data.page, limit=data.limit, total_count=data.total_count
             )
+            segments = network_segments(data, query.get("subnet"))
+            link_count = sum(len(segment["members"]) for segment in segments.values()) + sum(
+                len(asset.parent_ids) for asset in data.assets.values()
+            )
             if view == "geography":
                 sites, lines = geographic_features(data.assets)
             else:
-                layout = topology_layout(data.assets)
+                layout = topology_layout(data.assets, segments)
         else:
             status, error = response.status_code, "Unable to load the asset view."
     except RequestException, ValueError:
@@ -101,6 +135,8 @@ def render_terrain(view, *, error=None, status=200):
         pagination=pagination,
         layout=layout,
         sites=sites,
+        segments=segments,
+        link_count=link_count,
         lines=lines,
         error=error,
         query=query,

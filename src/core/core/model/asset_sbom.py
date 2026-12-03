@@ -3,6 +3,7 @@
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy import ForeignKeyConstraint
 from sqlalchemy.orm import Mapped, deferred, relationship
 
 from core.managers.db_manager import db
@@ -159,6 +160,25 @@ class DiscoveryAsset(BaseModel):
     asset_id: Mapped[str] = db.Column(db.ForeignKey("asset.id", ondelete="CASCADE"), nullable=False, index=True)
     host: Mapped[str] = db.Column(db.String(255), nullable=False)
     link: Mapped[dict] = db.Column(db.JSON, nullable=False, default=dict)
+
+
+class DiscoveryNetworkFacts(BaseModel):
+    """Latest Ansible interface capture for one source-scoped host binding."""
+
+    __tablename__ = "discovery_network_facts"
+    organization_id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), primary_key=True)
+    source: Mapped[str] = db.Column(db.String(100), primary_key=True)
+    host: Mapped[str] = db.Column(db.String(255), primary_key=True)
+    observed_at: Mapped[str] = db.Column(db.String(40), nullable=False)
+    digest: Mapped[str] = db.Column(db.String(64), nullable=False)
+    facts: Mapped[dict] = db.Column(db.JSON, nullable=False)
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "source", "host"],
+            ["discovery_asset.organization_id", "discovery_asset.source", "discovery_asset.key"],
+            ondelete="CASCADE",
+        ),
+    )
 
 
 class DiscoveryDojoProduct(BaseModel):

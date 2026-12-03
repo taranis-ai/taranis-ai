@@ -3,7 +3,7 @@
 <div class="terrain-panel-heading">
   <div>
     <h2 class="font-semibold">{{ sites | length }} map {{ 'site' if sites | length == 1 else 'sites' }}</h2>
-    <p class="text-sm text-base-content/70">{{ data.total_count }} {{ 'asset' if data.total_count == 1 else 'assets' }}{% if synthetic %} · {{ synthetic }} with synthetic Vienna coordinates{% endif %}</p>
+    <p class="text-sm text-base-content/70">{{ data.total_count }} {{ 'asset' if data.total_count == 1 else 'assets' }}{% if synthetic %} · {{ synthetic }} with synthetic Vienna coordinates{% endif %} · {{ segments | length }} network segments · {{ link_count }} links</p>
   </div>
   <div class="flex flex-wrap gap-2">
     <button class="btn btn-sm" type="button" data-fit disabled>Fit assets</button>
@@ -16,11 +16,10 @@
 <div class="terrain-map relative isolate" data-map aria-label="Asset locations in Austria"></div>
 <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs">
   <div class="flex flex-wrap items-center gap-x-3 gap-y-1" aria-label="Map legend">
-    <span class="font-semibold">CVE severity</span>
-    {% for severity, label in [('critical','Critical'),('high','High'),('medium','Medium'),('low','Low'),('none','None'),('unknown','Unscored'),('zero','Zero CVEs'),('unassessed','Unassessed')] %}
-      <span><span class="terrain-swatch" data-severity="{{ severity }}"></span> {{ label }}</span>
-    {% endfor %}
-    <span>◆ Key terrain</span>
+    {{ severity_legend() }}
+    <span>◇ Multi-network candidate</span><span>◆ Selected key terrain</span>
+    <span><span class="terrain-line-key"></span> Subnet membership</span>
+    <span><span class="terrain-line-key terrain-placement"></span> Runs on host</span>
   </div>
   <details class="text-base-content/70">
     <summary class="cursor-pointer">Map credits</summary>
@@ -29,16 +28,22 @@
 </div>
 <p role="status" class="px-4 pb-2 text-sm empty:hidden" data-map-status></p>
 <noscript>Use the asset list and coordinate form below to view and edit locations.</noscript>
+{% for key, segment in segments.items() %}
+  <template data-segment data-members="{{ segment.points | sort | tojson | forceescape }}">
+    <a href="{{ subnet_link(key) }}" title="Filter to {{ data.subnets[key] }}">{{ segment.cidr }}</a>
+  </template>
+{% endfor %}
 <script type="application/json" data-lines>{{ lines | tojson }}</script>
 {% for point, members in sites.items() %}
   {% set marked = members | selectattr('key_terrain') | first %}
   {% set primary = members | selectattr('host') | first | default(members[0]) %}
+  {% set candidate = members | selectattr('shared_subnet_count', 'gt', 1) | first %}
   {% set severity = members[0].severity or ('zero' if members[0].assessed else 'unassessed') %}
   <template data-lat="{{ point[0] }}"
             data-lon="{{ point[1] }}"
             data-label="{{ primary.name }} · {{ primary.location_label }} · {{ primary.assessment_label if members | length == 1 else members | length ~ ' assets' }}{{ ' · Cyber key terrain' if marked }}">
     <span class="terrain-pin" data-severity="{{ severity }}" data-marked="{{ 'true' if marked else 'false' }}">
-      <b>{{ '◆' if marked else members | length }}</b><span>{{ primary.name }}</span>
+      <b>{{ '◆' if marked else '◇' if candidate else members | length }}</b><span>{{ primary.name }}</span>
     </span>
     <ul class="terrain-popup">
       {% for member in members %}

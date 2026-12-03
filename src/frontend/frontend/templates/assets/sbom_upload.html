@@ -18,7 +18,7 @@
             class="space-y-4 max-w-3xl">
         <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
         <label class="block"
-               for="sbom-file">{{ "CycloneDX file" if target_asset_id else "CycloneDX SBOM and service discovery JSON" }}</label>
+               for="sbom-file">{{ "CycloneDX file" if target_asset_id else "Inventory, discovery or Ansible host facts JSON" }}</label>
         <input id="sbom-file"
                name="file"
                type="file"
@@ -29,6 +29,7 @@
                data-test-id="sbom-file">
         {% if not target_asset_id %}
           <p>Use the same inventory source for follow-up imports. A CycloneDX finding supplement identifies the original SBOM through <code>source:inventory:sha256</code>. Ownership evidence can arrive separately.</p>
+          <p>For network membership, select one Ansible setup file named for its host alias and choose Import network facts.</p>
           <details>
             <summary>Inventory source</summary>
             <label for="discovery-source">Source name</label>
@@ -43,6 +44,11 @@
             </label>
           </details>
           <button class="btn btn-primary" type="submit" formaction="{{ url_for('assets.discovery_upload') }}">Import</button>
+          <button class="btn btn-outline"
+                  type="submit"
+                  name="format"
+                  value="ansible-facts"
+                  formaction="{{ url_for('assets.discovery_upload') }}">Import network facts</button>
         {% endif %}
         <button class="btn btn-outline" type="submit" data-test-id="sbom-preview">Preview SBOM</button>
       </form>

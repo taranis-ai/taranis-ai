@@ -7245,8 +7245,10 @@ paths:
               required: [file]
               properties:
                 file: {type: array, minItems: 1, maxItems: 2, items: {type: string, format: binary}}
+                format: {type: string, enum: [ansible-facts], description: Import one saved Ansible host capture synchronously.}
                 source: {type: string, description: Omit to reuse your last successfully imported source in this organization.}
       responses:
+        '200': {description: Network facts receipt with applied state or a destination or identity decision.}
         '202': {description: Private import ID and queued state}
   /assets/discovery-imports/{upload_id}:
     parameters:
@@ -7324,6 +7326,9 @@ paths:
       - {name: search, in: query, schema: {type: string, maxLength: 200}}
       - {name: group, in: query, schema: {type: string}}
       - {name: tag, in: query, schema: {type: string, maxLength: 200}}
+      - {name: subnet, in: query, schema: {type: string, maxLength: 400}, description: Source-scoped key from the subnets catalog.}
+      - {name: bridges, in: query, schema: {type: boolean, default: false}}
+      - {name: band, in: query, schema: {enum: ['', critical-high, medium, low-none, unknown]}}
       - {name: key_terrain, in: query, schema: {type: boolean, default: false}}
       - {name: selected, in: query, schema: {type: string, format: uuid}}
       - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
@@ -7346,6 +7351,9 @@ paths:
       - {name: search, in: query, schema: {type: string, maxLength: 200}}
       - {name: group, in: query, schema: {type: string}}
       - {name: tag, in: query, schema: {type: string, maxLength: 200}}
+      - {name: subnet, in: query, schema: {type: string, maxLength: 400}, description: Source-scoped key from the subnets catalog.}
+      - {name: bridges, in: query, schema: {type: boolean, default: false}}
+      - {name: band, in: query, schema: {enum: ['', critical-high, medium, low-none, unknown]}}
       - {name: key_terrain, in: query, schema: {type: boolean, default: false}}
       - {name: selected, in: query, schema: {type: string, format: uuid}}
       - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
@@ -11606,12 +11614,30 @@ components:
               severity: {enum: [critical, high, medium, low, none, unknown, null]}
               host: {type: boolean}
               workload: {type: boolean}
+              network_captures:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    source: {type: string}
+                    host: {type: string}
+                    observed_at: {type: string, format: date-time}
+                    platform: {type: string}
+                    interfaces:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          name: {type: string}
+                          address: {type: string, description: Interface address with CIDR prefix length.}
+                          host_local: {type: boolean}
               parent_ids: {type: array, items: {type: string}}
               location: {anyOf: [{$ref: '#/components/schemas/AssetCoordinates'}, {type: 'null'}]}
               synthetic_location:
                 description: Display-only coordinates in Vienna when no recorded location is available. A workload shares its unambiguous visible host's site.
                 anyOf: [{$ref: '#/components/schemas/AssetCoordinates'}, {type: 'null'}]
               inherited_from: {type: [string, 'null']}
+        subnets: {type: object, additionalProperties: {type: string}, description: Accessible network segment labels keyed by source and subnet.}
         page_ids: {type: array, items: {type: string}}
         total_count: {type: integer}
         page: {type: integer}

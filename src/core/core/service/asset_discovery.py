@@ -3,7 +3,8 @@
 from datetime import datetime
 from hashlib import sha256
 
-from models.discovery import PreparedDiscovery, Scope
+from models.discovery import PreparedDiscovery, Scope, ansible_host_scope
+from models.sbom_parser import SbomValidationError
 from sqlalchemy import or_, select
 
 from core.managers import queue_manager
@@ -16,6 +17,7 @@ from core.model.asset_sbom import (
     DiscoveryDestination,
     DiscoveryDojoProduct,
     DiscoveryImport,
+    DiscoveryNetworkFacts,
     DiscoveryObservation,
 )
 from core.model.organization import Organization
@@ -25,8 +27,8 @@ from core.service.asset_sbom_evidence import attach_findings, supplement_hashes,
 from core.service.sbom_upload import queue_upload
 
 
-def stage_discovery(files: list[tuple[str, bytes]], source: str, user: User, *, match_existing: bool = False):
-    if queue_manager.queue_manager.queue_action_error():
+def stage_discovery(files: list[tuple[str, bytes]], source: str, user: User, *, match_existing: bool = False, network_facts: bool = False):
+    if not network_facts and queue_manager.queue_manager.queue_action_error():
         raise SbomImportError("Discovery processing is unavailable. Please try again later.", 503)
     explicit_source = bool(source)
     if not source:
@@ -45,12 +47,21 @@ def stage_discovery(files: list[tuple[str, bytes]], source: str, user: User, *, 
             or "default"
         )
     filename, raw = files[0]
+    scope = None
+    if network_facts:
+        if len(files) != 1:
+            raise SbomImportError("Select one Ansible host facts file.", 400)
+        try:
+            scope = ansible_host_scope(raw, filename)
+        except SbomValidationError as exc:
+            raise SbomImportError(exc.public_message, 400) from None
     upload = AssetSbomUpload(
         user_id=user.id,
         organization_id=user.organization.id,
         target_asset_id=None,
         filename=filename,
-        source=raw,
+        source=None if scope else raw,
+        status="READY" if scope else "QUEUED",
         sha256=sha256(raw).hexdigest(),
     )
     db.session.add(upload)
@@ -62,6 +73,11 @@ def stage_discovery(files: list[tuple[str, bytes]], source: str, user: User, *, 
         discovery.second_name, discovery.second_file = files[1]
         discovery.second_hash = sha256(files[1][1]).hexdigest()
     db.session.add(discovery)
+    if scope:
+        prepare_discovery_import(upload, discovery, PreparedDiscovery(scopes=[scope]))
+        apply_discovery(upload, discovery, user, {})
+        db.session.commit()
+        return upload
     return queue_upload(upload)
 
 
@@ -108,6 +124,20 @@ def destination(job, user, choice):
 
 
 def record_observation(binding, scope, digest):
+    if scope.network_facts is not None:
+        db.session.flush()
+        identity = (binding.organization_id, binding.source, binding.key)
+        capture = db.session.get(DiscoveryNetworkFacts, identity)
+        observed_at = scope.observed_at.isoformat(timespec="microseconds")
+        if capture is None:
+            capture = DiscoveryNetworkFacts()
+            capture.organization_id, capture.source, capture.host = identity
+            db.session.add(capture)
+        elif (observed_at, digest) <= (capture.observed_at, capture.digest):
+            return
+        capture.observed_at, capture.digest = observed_at, digest
+        capture.facts = scope.network_facts.model_dump(mode="json")
+        return
     bind_dojo_product(binding, scope)
     observation = db.session.get(DiscoveryObservation, (binding.asset_id, binding.source, digest))
     if not observation:

@@ -1,13 +1,14 @@
-"""Normalize saved ScanMate reports and SBOMProber service inventories for asset imports."""
+"""Normalize ScanMate reports, SBOMProber service inventories and Ansible network facts for asset imports."""
 
 import json
 import re
 from datetime import UTC
-from ipaddress import ip_address
+from ipaddress import ip_address, ip_interface
+from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import quote
 
-from pydantic import AnyHttpUrl, AwareDatetime, BaseModel, Field, StrictBool, field_validator, model_validator
+from pydantic import AnyHttpUrl, AwareDatetime, BaseModel, Field, IPvAnyInterface, StrictBool, field_validator, model_validator
 
 from models.sbom_parser import SbomValidationError
 
@@ -96,9 +97,24 @@ class Service(BaseModel):
     processes: list[Process] = Field(default_factory=list, max_length=1000)
 
 
+class NetworkInterface(BaseModel):
+    name: Name
+    address: IPvAnyInterface
+    host_local: bool
+
+    def segment_key(self, source: str, host: str) -> str:
+        return f"{source}/{host if self.host_local else ''}/{self.address.network}"
+
+
+class NetworkFacts(BaseModel):
+    platform: str = Field(default="", max_length=255)
+    interfaces: list[NetworkInterface] = Field(max_length=4096)
+
+
 class Scope(BaseModel):
     key: Name
     host: Segment
+    network_facts: NetworkFacts | None = None
     scanmate_id: Name | None = None
     image_id: Image | None = None
     container_id: Name | None = None
@@ -113,6 +129,8 @@ class Scope(BaseModel):
 
     @model_validator(mode="after")
     def scoped_identity(self):
+        if self.network_facts is not None and (self.key != self.host or self.services or self.processes or self.source_sha256):
+            raise ValueError("Network facts belong to a separate host capture")
         if self.key == self.host and (self.container_id or self.image_id):
             raise ValueError("Host scope cannot declare a container identity")
         if self.key != self.host:
@@ -144,6 +162,43 @@ class PreparedDiscovery(BaseModel):
         if len({scope.key for scope in self.scopes}) != len(self.scopes) or not (self.scopes or self.sbom_file):
             raise ValueError("Missing or duplicate scope")
         return self
+
+
+def ansible_host_scope(raw: bytes, filename: str) -> Scope:
+    """Extract host membership from a saved setup result, whose inventory alias may exist only in the filename."""
+    try:
+        document = json.loads(raw)
+        facts = {k.removeprefix("ansible_"): v for k, v in document.get("ansible_facts", document).items()}
+        alias = document.get("inventory_hostname") or (Path(filename).stem if filename != "facts.json" else None)
+        if not isinstance(alias, str):
+            raise TypeError
+        names = facts["interfaces"]
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            raise ValueError
+        interfaces = []
+        for name in dict.fromkeys(names):
+            record = facts.get(name, facts.get(name.replace("-", "_"), {}))
+            if name == "lo":
+                continue
+            host_local = record.get("type") in ("bridge", "veth") or name.startswith(("docker", "veth", "br-"))
+            addresses = [record.get("ipv4", {}), *record.get("ipv4_secondaries", []), *record.get("ipv6", [])]
+            for fields in addresses:
+                prefix = fields.get("prefix", fields.get("netmask"))
+                if not fields.get("address") or prefix is None:
+                    continue
+                address = ip_interface(f"{fields['address']}/{prefix}")
+                if not (address.ip.is_loopback or address.ip.is_link_local or address.ip.is_unspecified):
+                    interfaces.append(NetworkInterface(name=name, address=address, host_local=host_local))
+        platform = " ".join(facts[k] for k in ("distribution", "distribution_version") if facts.get(k))
+        return Scope(
+            key=alias,
+            host=alias,
+            observed_at=facts["date_time"]["iso8601"],
+            complete=True,
+            network_facts=NetworkFacts(platform=platform, interfaces=interfaces),
+        )
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        raise SbomValidationError("Invalid Ansible host facts. Supply the inventory alias, interface list and capture time.") from None
 
 
 def distinct_processes(processes):

@@ -8,8 +8,17 @@
 {% macro asset_link(asset) -%}
   {{ base_url }}{{ update_query_params({'selected': asset.id}) | trim }}#asset-inspector
 {%- endmacro %}
+{% macro subnet_link(key) -%}
+  {{ base_url }}{{ update_query_params({'subnet': key, 'page': 1, 'selected': ''}) | trim }}
+{%- endmacro %}
 {% macro key_label(asset) %}
   {% if asset.key_terrain %}<span class="badge badge-sm badge-outline">◆ Cyber key terrain</span>{% endif %}
+{% endmacro %}
+{% macro severity_legend() %}
+  <span class="font-semibold">CVE severity</span>
+  {% for severity, label in [('critical','Critical / High'), ('medium','Medium'), ('low','Low / None / Zero CVEs'), ('unassessed','Unscored / Unassessed')] %}
+    <span><span class="terrain-swatch" data-severity="{{ severity }}"></span> {{ label }}</span>
+  {% endfor %}
 {% endmacro %}
 {% block head %}
   {% if geographic %}
@@ -31,10 +40,19 @@
     </header>
     {% if error %}<p role="alert" class="alert alert-error">{{ error }}</p>{% endif %}
     {% if data %}
-      <form method="get" action="{{ base_url }}" class="terrain-filters">
+      <form method="get"
+            action="{{ base_url }}"
+            class="terrain-filters"
+            hx-get="{{ base_url }}"
+            hx-trigger="submit, change, input delay:400ms from:#terrain-search"
+            hx-target="#asset-terrain"
+            hx-select="#asset-terrain"
+            hx-swap="outerHTML"
+            hx-sync="this:replace"
+            hx-push-url="true">
         <label class="grid gap-1">
           Asset name
-          <input class="input" type="search" name="search" value="{{ query.get('search', '') }}">
+          <input class="input" id="terrain-search" type="search" name="search" value="{{ query.get('search', '') }}">
         </label>
         <div class="grid gap-1">
           <label for="terrain-group">Group</label>
@@ -59,74 +77,111 @@
                     {% if query.get('key_terrain', '') | lower in ('true','1','yes','on','t','y') %}selected{% endif %}>Key terrain only</option>
           </select>
         </div>
+        <div class="grid gap-1">
+          <label for="terrain-band">CVE severity</label>
+          <select class="select" name="band" id="terrain-band">
+            {% for value, label in [('', 'All severities'), ('critical-high', 'Critical / High'), ('medium', 'Medium'), ('low-none', 'Low / None / Zero CVEs'), ('unknown', 'Unknown / Unassessed')] %}
+              <option value="{{ value }}" {% if query.get('band', '') == value %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="grid gap-1">
+          <label for="terrain-subnet">Network segment</label>
+          <select class="select" name="subnet" id="terrain-subnet">
+            <option value="">All segments</option>
+            {% for key, label in data.subnets | dictsort(by='value') %}
+              <option value="{{ key }}" {% if query.get('subnet') == key %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <label class="flex items-center gap-2">
+          <input type="checkbox"
+                 class="checkbox checkbox-sm"
+                 id="terrain-bridges"
+                 name="bridges"
+                 value="true"
+                 {% if query.get('bridges') == 'true' %}checked{% endif %}> Host-local bridges
+        </label>
         <button class="btn btn-primary" type="submit">Apply filters</button>
       </form>
-      {% if geographic %}
-        {% include "assets/geographic_map.html" %}
-      {% elif layout.lanes %}
-        {% include "assets/topology.html" %}
-      {% endif %}
-      {% if selected %}
-        <section id="asset-inspector" class="space-y-2 rounded-box border border-base-300 p-4 scroll-mt-20">
-          <h2 class="break-all text-xl font-semibold">{{ selected.name }}</h2>
-          {{ key_label(selected) }}
-          <p>{{ selected.assessment_label }}</p>
-          {% if not selected.assessed and not selected.severity %}
-            <p class="text-sm text-base-content/70">
-              {% if selected.has_sbom %}The imported SBOM lists software and omits the vulnerability section.{% else %}This asset has no linked software inventory.{% endif %}
-              A CycloneDX vulnerability report can supply CVE findings.
-              {% if "ASSETS_CREATE" in current_user.permissions %}<a class="link"
-                                                                     href="{{ url_for('assets.sbom_upload') }}">Import report</a>{% endif %}
-            </p>
-          {% endif %}
-          {% if data.service_summary %}
-            <p>{{ data.service_summary.service_count }} reported services{% if data.service_summary.services %} · {{ data.service_summary.services | join(", ") }}{% endif %}</p>
-          {% endif %}
-          <div class="flex flex-wrap gap-4">
-            <a class="link" href="{{ url_for('assets.asset', asset_id=selected.id) }}">Asset details</a>
-            <a class="link" href="{{ url_for('assets.asset_services', asset_id=selected.id) }}">Service evidence</a>
-            {% if selected.has_sbom %}<a class="link"
-                                         href="{{ url_for('assets.asset_sbom', asset_id=selected.id) }}">Software inventory</a>{% endif %}
-            <a class="link" href="{{ url_for('assets.asset_cves', asset_id=selected.id) }}">Asset CVEs</a>
-          </div>
-          {% if geographic %}
-            <p>{{ selected.location_label }}{% if selected.map_location %} · <span class="font-mono text-sm">{{ selected.map_location.latitude }}, {{ selected.map_location.longitude }}</span>{% endif %}</p>
-          {% endif %}
-          {% if "ASSETS_CREATE" in current_user.permissions %}
-            <form method="post" class="space-y-3">
-              <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
-              <button type="submit"
-                      class="btn btn-outline btn-sm"
-                      formnovalidate
-                      name="action"
-                      value="{{ 'unmark' if selected.key_terrain else 'mark' }}">
-                {{ 'Remove from cyber key terrain' if selected.key_terrain else 'Mark as cyber key terrain' }}
-              </button>
-              {% if geographic %}
-                <div class="flex flex-wrap items-end gap-3">
-                  {% for axis, bound in [('latitude', 90), ('longitude', 180)] %}
-                    <label class="grid gap-1">
-                      {{ axis | title }}
-                      <input type="number"
-                             step="any"
-                             min="-{{ bound }}"
-                             max="{{ bound }}"
-                             required
-                             name="{{ axis }}"
-                             class="input w-48"
-                             value="{{ request.form.get(axis, selected.location[axis] if selected.location else '') }}">
-                    </label>
-                  {% endfor %}
-                  <button type="submit" class="btn btn-primary" name="action" value="place">Save location</button>
-                  {% if selected.location and not selected.inherited_from %}
-                    <button type="submit" class="btn btn-outline" name="action" value="clear" formnovalidate>Clear location</button>
-                  {% endif %}
-                </div>
-              {% endif %}
-            </form>
-          {% endif %}
-        </section>
-      {% endif %}
+      <div class="{{ 'terrain-with-inspector' if selected }}">
+        {% if geographic %}
+          {% include "assets/geographic_map.html" %}
+        {% elif layout.lanes %}
+          {% include "assets/topology.html" %}
+        {% endif %}
+        {% if selected %}
+          <section id="asset-inspector" class="space-y-2 rounded-box border border-base-300 p-4 scroll-mt-20">
+            <h2 class="break-all text-xl font-semibold">{{ selected.name }}</h2>
+            {{ key_label(selected) }}
+            {% if selected.shared_subnet_count > 1 and not selected.key_terrain %}<p class="text-sm">◇ Key terrain candidate · Interfaces on {{ selected.shared_subnet_count }} shared subnets</p>{% endif %}
+            <p>{{ selected.assessment_label }}</p>
+            {% if not selected.assessed and not selected.severity %}
+              <p class="text-sm text-base-content/70">
+                {% if selected.has_sbom %}The imported SBOM lists software and omits the vulnerability section.{% else %}This asset has no linked software inventory.{% endif %}
+                A CycloneDX vulnerability report can supply CVE findings.
+                {% if "ASSETS_CREATE" in current_user.permissions %}<a class="link"
+                                                                       href="{{ url_for('assets.sbom_upload') }}">Import report</a>{% endif %}
+              </p>
+            {% endif %}
+            {% for capture in selected.network_captures %}
+              <h3 class="font-semibold">Network interfaces</h3>
+              <p class="text-sm">{{ capture.source }} · {{ capture.platform }} · <time datetime="{{ capture.observed_at }}">{{ capture.observed_at[:10] }} {{ capture.observed_at[11:16] }} UTC</time></p>
+              <ul class="text-sm space-y-1">
+                {% for iface in capture.interfaces %}
+                  <li><span class="font-mono">{{ iface.name }} · {{ iface.address }}</span>{{ ' · Host-local bridge' if iface.host_local }}</li>
+            {% else %}<li>No routable interface addresses reported.</li>{% endfor %}
+              </ul>
+            {% endfor %}
+            {% if data.service_summary %}
+              <p>{{ data.service_summary.service_count }} reported services{% if data.service_summary.services %} · {{ data.service_summary.services | join(", ") }}{% endif %}</p>
+            {% endif %}
+            <div class="flex flex-wrap gap-4">
+              <a class="link" href="{{ url_for('assets.asset', asset_id=selected.id) }}">Asset details</a>
+              <a class="link" href="{{ url_for('assets.asset_services', asset_id=selected.id) }}">Service evidence</a>
+              {% if selected.has_sbom %}<a class="link"
+                                           href="{{ url_for('assets.asset_sbom', asset_id=selected.id) }}">Software inventory</a>{% endif %}
+              <a class="link" href="{{ url_for('assets.asset_cves', asset_id=selected.id) }}">Asset CVEs</a>
+            </div>
+            {% if geographic %}
+              <p>{{ selected.location_label }}{% if selected.map_location %} · <span class="font-mono text-sm">{{ selected.map_location.latitude }}, {{ selected.map_location.longitude }}</span>{% endif %}</p>
+            {% endif %}
+            {% if "ASSETS_CREATE" in current_user.permissions %}
+              <form method="post" class="space-y-3">
+                <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
+                <button type="submit"
+                        class="btn btn-outline btn-sm"
+                        formnovalidate
+                        name="action"
+                        value="{{ 'unmark' if selected.key_terrain else 'mark' }}">
+                  {{ 'Remove from cyber key terrain' if selected.key_terrain else 'Mark as cyber key terrain' }}
+                </button>
+                {% if geographic %}
+                  <div class="flex flex-wrap items-end gap-3">
+                    {% for axis, bound in [('latitude', 90), ('longitude', 180)] %}
+                      <label class="grid gap-1">
+                        {{ axis | title }}
+                        <input type="number"
+                               step="any"
+                               min="-{{ bound }}"
+                               max="{{ bound }}"
+                               required
+                               name="{{ axis }}"
+                               class="input w-48"
+                               value="{{ request.form.get(axis, selected.location[axis] if selected.location else '') }}">
+                      </label>
+                    {% endfor %}
+                    <button type="submit" class="btn btn-primary" name="action" value="place">Save location</button>
+                    {% if selected.location and not selected.inherited_from %}
+                      <button type="submit" class="btn btn-outline" name="action" value="clear" formnovalidate>Clear location</button>
+                    {% endif %}
+                  </div>
+                {% endif %}
+              </form>
+            {% endif %}
+          </section>
+        {% endif %}
+      </div>
       <h2 class="text-xl font-semibold">Assets <span class="text-sm font-normal">({{ data.total_count }})</span></h2>
       {% if pagination %}
         <p>Showing {{ pagination.current_range }} of {{ data.total_count }}</p>

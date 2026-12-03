@@ -725,6 +725,9 @@ def test_cve_overview_combines_inventory_and_manual_entries_without_assess(
     summary = overview["items"][0]
     terrain = client.get("/api/assets/topology", headers=auth_header_user_permissions, query_string=query).json["assets"][asset.id]
     assert terrain["cve_count"] == summary["total"] and terrain["severity"] == "critical"
+    filtered = client.get("/api/assets/topology", headers=auth_header_user_permissions, query_string=query | {"band": "critical-high"}).json
+    assert filtered["page_ids"] == [asset.id] and filtered["total_count"] == 1
+
     assert summary["id"] == asset.id and summary["total"] == 9
     assert summary["counts"] == {"critical": 1, "high": 2, "medium": 1, "low": 1, "none": 1, "unknown": 3}
     assert private_group.id not in {group["id"] for group in overview["groups"]}
@@ -1766,3 +1769,58 @@ def test_shared_key_terrain_and_placement_follow_live_asset_access(client, auth_
         assert client.delete(mark, headers=auth_header).status_code == 200
     assert Asset.get(workload.id).to_dict()["tags"] == ["production"]
     assert client.get(key_map, headers=auth_header).json["total_count"] == 0
+
+
+def test_ansible_facts_update_host_membership_independently_of_services(client, auth_header, session):
+    from core.model.asset_sbom import DiscoveryImport
+
+    report = {
+        "schema_version": 2,
+        "collected_at": "2026-11-10T09:00:00Z",
+        "status": "complete",
+        "inventory": {"source": "facts-site"},
+        "hosts": [{"id": "h", "alias": "router", "collection": {"runtime": "complete"}}],
+        "containers": [{"id": "w", "identity": ["name", "web"], "host_id": "h"}],
+        "network_namespaces": [],
+        "processes": [],
+        "endpoints": [],
+    }
+    receipt = discovery_files(client, auth_header, json.dumps(report).encode())
+    host_id = next(a["id"] for a in receipt["assets"] if a["name"] == "router")
+    service_url = f"/api/assets/{host_id}/services"
+    services = client.get(service_url, headers=auth_header).json
+
+    def facts(when, address):
+        data = {
+            "ansible_interfaces": ["eth0", "br-test"],
+            "ansible_date_time": {"iso8601": when},
+            "ansible_eth0": {
+                "ipv4": {"address": address, "netmask": "255.255.255.0"},
+                "ipv6": [{"address": "fe80::a", "prefix": 64}, {"address": "2001:db8::4", "prefix": 64}],
+            },
+            "ansible_br_test": {"type": "bridge", "ipv4": {"address": "172.20.1.1", "prefix": 24}},
+            "ansible_env": {"UNRELATED": "omitted-from-inventory"},
+        }
+        return client.post(
+            "/api/assets/discovery-imports",
+            headers={"Authorization": auth_header["Authorization"]},
+            data={"source": "facts-site", "format": "ansible-facts", "file": (io.BytesIO(json.dumps(data).encode()), "router.json")},
+        )
+
+    current = facts("2026-11-12T10:00:00Z", "192.0.2.4")
+    assert current.status_code == 200 and current.json["assets"] == [{"id": host_id, "name": "router"}]
+    assert db.session.get(AssetSbomUpload, current.json["id"]).source is None
+    assert "omitted-from-inventory" not in json.dumps(db.session.get(DiscoveryImport, current.json["id"]).prepared)
+    assert facts("2026-11-11T10:00:00Z", "198.51.100.4").json["state"] == "applied"
+    assert facts("2026-11-13T10:00:00Z", "invalid").status_code == 400
+    url = "/api/assets/geography"
+    result = client.get(url, headers=auth_header, query_string={"subnet": "facts-site//192.0.2.0/24"}).json
+    assert set(result["subnets"]) == {"facts-site//192.0.2.0/24", "facts-site//2001:db8::/64"}
+    assert {a["name"] for a in result["assets"].values()} == {"router", "router/docker/container/web"}
+    assert {i["address"] for i in result["assets"][host_id]["network_captures"][0]["interfaces"]} == {
+        "192.0.2.4/24",
+        "2001:db8::4/64",
+        "172.20.1.1/24",
+    }
+    assert "facts-site/router/172.20.1.0/24" in client.get(url + "?bridges=true", headers=auth_header).json["subnets"]
+    assert client.get(service_url, headers=auth_header).json == services

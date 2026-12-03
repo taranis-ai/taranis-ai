@@ -476,6 +476,24 @@ class TestAssetSbomWorkflow(BaseE2ETest):
             expect(link).to_be_visible()
             created_sbom_assets[name] = urlparse(link.get_attribute("href")).path.split("/")[-1]
 
+        page.goto(url_for("assets.sbom_upload", _external=True))
+        facts = {
+            "inventory_hostname": host,
+            "ansible_interfaces": ["eth0"],
+            "ansible_eth0": {"ipv4": {"address": "192.0.2.3", "prefix": 24}},
+            "ansible_date_time": {"iso8601": "2026-11-10T09:00:00Z"},
+        }
+        page.locator("#sbom-file").set_input_files(
+            {"name": f"{host}.json", "mimeType": "application/json", "buffer": json.dumps(facts).encode()}
+        )
+        page.get_by_role("button", name="Import network facts").click()
+        expect(receipt.get_by_role("link", name=host, exact=True)).to_be_visible()
+        page.goto(url_for("assets.topology", _external=True))
+        page.get_by_label("Network segment", exact=True).select_option(value=f"{host}//192.0.2.0/24")
+        expect(page).to_have_url(re.compile("subnet="))
+        expect(page.get_by_role("group", name="Asset topology")).to_contain_text("192.0.2.0/24")
+        expect(page.get_by_role("table").get_by_role("row")).to_have_count(3)
+
         with page.context.browser.new_context(java_script_enabled=False, storage_state=page.context.storage_state()) as native:
             tab = native.new_page()
             tab.goto(url_for("assets.geography", search=host, _external=True))
@@ -493,7 +511,6 @@ class TestAssetSbomWorkflow(BaseE2ETest):
 
         page.goto(url_for("assets.topology", search=host, _external=True))
         page.get_by_label("Terrain", exact=True).select_option(label="Key terrain only")
-        page.get_by_role("button", name="Apply filters").click()
         expect(page.get_by_role("table").get_by_role("link", name=host, exact=True)).to_have_count(0)
         origin = urlparse(page.url).netloc
         page.route("**/*", lambda route: route.continue_() if urlparse(route.request.url).netloc == origin else route.abort())

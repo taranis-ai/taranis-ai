@@ -274,17 +274,23 @@ class DiscoveryUpload(MethodView):
         source = request.form.get("source", "").strip()
         if (
             not 1 <= len(files) <= 2
+            or request.form.get("format", "") not in ("", "ansible-facts")
             or not all(f.filename for f in files)
             or (source and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}", source))
         ):
             return {"error": "Select one or two JSON files and a valid inventory source."}, 400
+        network_facts = request.form.get("format") == "ansible-facts"
         try:
             upload = stage_discovery(
                 [(secure_filename(f.filename or "")[:255] or "inventory.json", f.read()) for f in files],
                 source,
                 current_user,
                 match_existing=request.form.get("match_existing") == "on",
+                network_facts=network_facts,
             )
+            if network_facts:
+                invalidate_frontend_cache_on_success(200, models=("asset",))
+                return {"id": upload.id, **db.session.get_one(DiscoveryImport, upload.id).result}, 200
             return {"id": upload.id, "state": "queued"}, 202
         except SbomImportError as exc:
             return {"error": exc.public_message}, exc.status

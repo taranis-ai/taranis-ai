@@ -20,7 +20,7 @@ class Terrain(MethodView):
             filters = TerrainFilters.model_validate(request.args.to_dict())
         except ValidationError:
             return {"error": "Invalid asset filters or page size."}, 400
-        return terrain_overview(current_user, filters, geography).model_dump(), 200
+        return terrain_overview(current_user, filters, geography).model_dump(mode="json"), 200
 
 
 @auth_required("ASSETS_CREATE")

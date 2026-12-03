@@ -6,12 +6,12 @@ from itertools import batched
 
 from models.asset import ServiceSummary
 from models.asset_cve import CVE_SEVERITIES
-from models.asset_terrain import KEY_TERRAIN_TAG, Coordinates, TerrainAsset, TerrainFilters, TerrainOverview
-from sqlalchemy import and_, func, select
+from models.asset_terrain import KEY_TERRAIN_TAG, Coordinates, NetworkCapture, TerrainAsset, TerrainFilters, TerrainOverview
+from sqlalchemy import and_, func, select, tuple_
 
 from core.managers.db_manager import db
 from core.model.asset import Asset, AssetLocation, AssetTag
-from core.model.asset_sbom import AssetSbomImport, DiscoveryAsset
+from core.model.asset_sbom import AssetSbomImport, DiscoveryAsset, DiscoveryNetworkFacts
 from core.model.user import User
 from core.service.asset_cves import asset_cves
 from core.service.asset_services import add_observed_services
@@ -100,11 +100,78 @@ def resolve_placement(organization_id: str, hosts, assets: dict[str, TerrainAsse
                 asset.synthetic_location = synthetic_vienna_location(asset.id)
 
 
+def visible_networks(user, visible, filters):
+    facts = DiscoveryNetworkFacts
+    captures = defaultdict(list)
+    choices = {}
+    members = set()
+    rows = db.session.execute(
+        select(DiscoveryAsset.asset_id, facts)
+        .join(
+            facts,
+            and_(
+                facts.organization_id == DiscoveryAsset.organization_id,
+                facts.source == DiscoveryAsset.source,
+                facts.host == DiscoveryAsset.key,
+            ),
+        )
+        .where(facts.organization_id == user.organization.id, DiscoveryAsset.asset_id.in_(visible.with_only_columns(Asset.id)))
+        .order_by(facts.source, facts.host)
+    )
+    for asset_id, row in rows:
+        capture = NetworkCapture(**row.facts, source=row.source, host=row.host, observed_at=row.observed_at)
+        captures[asset_id].append(capture)
+        for iface in capture.interfaces:
+            key = iface.segment_key(row.source, row.host)
+            if iface.host_local and not filters.bridges and key != filters.subnet:
+                continue
+            choices[key] = f"{iface.address.network} · {row.source}" + (f" · {row.host} bridge" if iface.host_local else "")
+            if key == filters.subnet:
+                members.add((row.source, row.host))
+    return captures, choices, members
+
+
+def cve_assessments(asset_ids):
+    counts = defaultdict(int)
+    highest = {}
+    for batch in batched(asset_ids, 400):
+        for asset_id, cve in asset_cves(list(batch)):
+            counts[asset_id] += 1
+            if asset_id not in highest or CVE_SEVERITIES.index(cve.severity) < CVE_SEVERITIES.index(highest[asset_id]):
+                highest[asset_id] = cve.severity
+    return counts, highest
+
+
 def terrain_overview(user: User, filters: TerrainFilters, geography: bool) -> TerrainOverview:
     visible = Asset.accessible_query(user.organization)
     matching = Asset.inventory_query(user.organization, filters)
     if filters.key_terrain:
         matching = matching.where(Asset.asset_tags.any(AssetTag.name == KEY_TERRAIN_TAG))
+    captures, subnets, network_members = visible_networks(user, visible, filters)
+    if filters.subnet:
+        members = select(DiscoveryAsset.asset_id).where(
+            DiscoveryAsset.organization_id == user.organization.id,
+            tuple_(DiscoveryAsset.source, DiscoveryAsset.host).in_(network_members),
+        )
+        matching = matching.where(Asset.id.in_(members))
+    counts, highest = {}, {}
+    evaluated = set()
+    if filters.band:
+        eligible = inventory_assets(matching)
+        evaluated.update(eligible)
+        counts, highest = cve_assessments(eligible)
+        bands = {
+            "critical": "critical-high",
+            "high": "critical-high",
+            "medium": "medium",
+            "low": "low-none",
+            "none": "low-none",
+            "unknown": "unknown",
+        }
+        ids = [
+            asset.id for asset in eligible.values() if bands[highest.get(asset.id, "none" if asset.assessed else "unknown")] == filters.band
+        ]
+        matching = matching.where(Asset.id.in_(ids))
     total = Asset.get_filtered_count(matching)
     page = filters.current_page(total)
     ordered_ids = matching.with_only_columns(Asset.id).order_by(func.lower(Asset.name), Asset.id)
@@ -128,12 +195,13 @@ def terrain_overview(user: User, filters: TerrainFilters, geography: bool) -> Te
             assets.update(parents)
     for item in assets.values():
         item.parent_ids = [parent for parent in item.parent_ids if parent in assets]
-    for batch in batched(assets, 400):
-        for asset_id, cve in asset_cves(list(batch)):
-            assets[asset_id].cve_count += 1
-            current = assets[asset_id].severity
-            if current is None or CVE_SEVERITIES.index(cve.severity) < CVE_SEVERITIES.index(current):
-                assets[asset_id].severity = cve.severity
+    extra_counts, extra_severities = cve_assessments(assets.keys() - evaluated)
+    counts.update(extra_counts)
+    highest.update(extra_severities)
+    for asset in assets.values():
+        asset.network_captures = captures.get(asset.id, [])
+        asset.cve_count = counts.get(asset.id, 0)
+        asset.severity = highest.get(asset.id)
     summary = None
     if (selected := assets.get(filters.selected)) and (selected.host or selected.workload):
         summary = ServiceSummary()
@@ -145,5 +213,6 @@ def terrain_overview(user: User, filters: TerrainFilters, geography: bool) -> Te
         limit=filters.limit,
         total_count=total,
         service_summary=summary,
+        subnets=subnets,
         **Asset.inventory_filter_choices(user.organization),
     )
