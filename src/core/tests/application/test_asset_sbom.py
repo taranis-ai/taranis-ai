@@ -730,6 +730,11 @@ def test_cve_overview_combines_inventory_and_manual_entries_without_assess(
 
     assert summary["id"] == asset.id and summary["total"] == 9
     assert summary["counts"] == {"critical": 1, "high": 2, "medium": 1, "low": 1, "none": 1, "unknown": 3}
+    # Older snapshots lack the stored severity totals. Their manual and imported CVEs still overlap.
+    snapshot = db.session.execute(db.select(AssetSbomImport).filter_by(asset_id=asset.id)).scalar_one()
+    snapshot.summary = {k: v for k, v in snapshot.summary.items() if k != "cve_severities"}
+    db.session.commit()
+    assert client.get(endpoint, headers=auth_header_user_permissions, query_string=query).json == overview
     assert private_group.id not in {group["id"] for group in overview["groups"]}
     assert "private-cve-tag" not in overview["tags"]
     second = client.get(endpoint, headers=auth_header_user_permissions, query_string=query | {"page": 2}).json
@@ -1477,13 +1482,19 @@ def test_discovery_links_exact_scopes_and_only_verified_findings(client, auth_he
     assert updated["findings"][0]["records"] == document["vulnerabilities"][:2]
 
     original, vendor = document["vulnerabilities"][:2]
-    revision = {**original, "analysis": {"state": "not_affected", "lastUpdated": "2026-11-15T10:00:00+01:00"}}
+    revision = {
+        **original,
+        "ratings": [{"severity": "high"}],
+        "analysis": {"state": "not_affected", "lastUpdated": "2026-11-15T10:00:00+01:00"},
+    }
     discovery_files(client, auth_header, json.dumps({**supplement, "vulnerabilities": [revision]}).encode())
     discovery_files(client, auth_header, json.dumps(supplement, indent=2).encode())
     [latest_service] = client.get(f"/api/assets/{asset_id}/services", headers=auth_header).json["services"]
     [finding] = latest_service["findings"]
     assert latest_service["provider_cve_count"] == 1
     assert finding["records"] == [vendor, revision] and finding["previous_records"] == [original]
+    terrain = client.get("/api/assets/geography", headers=auth_header).json["assets"][asset_id]
+    assert (terrain["cve_count"], terrain["severity"]) == (1, "high")
 
     changed_process = {**listener["processes"][0], "executable_evidence": {"status": "changed"}}
     disputed_process = {

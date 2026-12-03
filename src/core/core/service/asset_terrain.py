@@ -13,7 +13,7 @@ from core.managers.db_manager import db
 from core.model.asset import Asset, AssetLocation, AssetTag
 from core.model.asset_sbom import AssetSbomImport, DiscoveryAsset, DiscoveryNetworkFacts
 from core.model.user import User
-from core.service.asset_cves import asset_cves
+from core.service.asset_cves import asset_cve_counts
 from core.service.asset_services import add_observed_services
 
 
@@ -132,13 +132,11 @@ def visible_networks(user, visible, filters):
 
 
 def cve_assessments(asset_ids):
-    counts = defaultdict(int)
-    highest = {}
-    for batch in batched(asset_ids, 400):
-        for asset_id, cve in asset_cves(list(batch)):
-            counts[asset_id] += 1
-            if asset_id not in highest or CVE_SEVERITIES.index(cve.severity) < CVE_SEVERITIES.index(highest[asset_id]):
-                highest[asset_id] = cve.severity
+    counts, highest = {}, {}
+    for asset_id, severities in asset_cve_counts(asset_ids).items():
+        counts[asset_id] = severities.total()
+        if counts[asset_id]:
+            highest[asset_id] = next(severity for severity in CVE_SEVERITIES if severities[severity])
     return counts, highest
 
 

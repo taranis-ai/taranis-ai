@@ -8,6 +8,7 @@ from sqlalchemy import distinct, func, select
 
 from core.managers.db_manager import db
 from core.model.asset_sbom import AssetSbomFinding, AssetSbomFindingComponent, AssetSbomImport, AssetSbomUpload, DiscoveryImport
+from core.service.asset_cves import snapshot_cve_counts
 from core.service.asset_sbom import SbomImportError
 
 
@@ -71,6 +72,7 @@ def attach_findings(snapshot: AssetSbomImport, supplement: AssetSbomImport) -> N
     snapshot.summary = {
         **snapshot.summary,
         "has_supplemental_findings": True,
+        "cve_severities": snapshot_cve_counts(sorted(snapshot.findings, key=lambda f: f.cve_id)),
         "finding_count": len(snapshot.findings),
         "cve_count": sum(bool(f.cve_id) for f in snapshot.findings),
         "unresolved_reference_count": sum(len(f.details.get("unresolved_references", [])) for f in snapshot.findings),

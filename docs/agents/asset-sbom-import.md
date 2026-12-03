@@ -64,6 +64,8 @@ The overview and asset detail share the same service selection. A partial captur
 
 ### Tactical topology and geography
 
+Core stores distinct imported CVE counts by severity in the confirmed snapshot summary. Confirmation and supplemental findings recompute them in the inventory transaction. Tactical and the CVE overview read those totals and merge manual CVEs live, checking only their IDs for overlap. Older snapshots derive the same totals once per Core process while retained in its bounded cache.
+
 The topology and geographic views include accessible manual and imported assets. Workload placement is resolved by organization, inventory source and stable host key across all discovery bindings. A workload inherits coordinates only from one unambiguous visible host. An explicit asset location and the `cyber-key-terrain` classification are shared with everyone who can access that asset, including the default group. Only the location is inherited. Marking or unmarking changes a single asset tag. Both views use current asset CVE severity. The geographic asset list is paged, while pins cover all placed matches.
 
 Ansible setup imports retain the latest interface capture for each organization, inventory source and host alias. They use the existing discovery identity and destination review. Only normalized addresses, masks, interface names, bridge flags, platform and capture time are retained. The capture is independent of service observations. Subnets are scoped to the inventory source, host-local bridges additionally to the host. A subnet filter includes workloads placed on matching hosts. Network lines denote reported interface membership.

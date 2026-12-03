@@ -1,12 +1,13 @@
 """Read CVEs from current inventories and manual asset observables only."""
 
 import re
-from collections import defaultdict
-from itertools import groupby
+from collections import Counter, defaultdict
+from functools import lru_cache
+from itertools import batched, groupby
 
 from models.asset_cve import CVE_SEVERITIES, AssetCve, AssetCveFilters, AssetCveSummary, CveSeverity
 from models.cti import normalize_ioc_value
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.orm import joinedload, selectinload
 
 from core.managers.db_manager import db
@@ -25,8 +26,7 @@ def cve_severity(score: float | None, reported: set[str]) -> CveSeverity:
     return next((severity for severity in CVE_SEVERITIES if severity in reported), "unknown")
 
 
-def asset_cves(asset_ids: list[str]):
-    """Yield each asset/CVE once, streaming source records and merging manual entries."""
+def manual_cve_ids(asset_ids):
     manual = defaultdict(set)
     for asset_id, value in db.session.execute(
         select(AssetObservable.asset_id, AssetObservable.value).where(
@@ -36,6 +36,75 @@ def asset_cves(asset_ids: list[str]):
         cve_id = normalize_ioc_value(value, "cve")
         if re.fullmatch(r"CVE-\d{4}-\d{4,}", cve_id):
             manual[asset_id].add(cve_id)
+    return manual
+
+
+def imported_cve(cve_id, findings):
+    score, reported, sources = None, set(), set()
+    for finding in findings:
+        current, _ = finding_revisions(finding.details["records"])
+        for record in current:
+            if name := (record.get("source") or {}).get("name"):
+                sources.add(name)
+            for rating in record.get("ratings", []):
+                if name := (rating.get("source") or {}).get("name"):
+                    sources.add(name)
+                reported.add(str(rating.get("severity", "")).lower())
+                if validated := valid_cvss_rating(rating):
+                    score = max(score if score is not None else 0, validated["score"])
+    if "info" in reported:
+        reported.add("none")
+    return AssetCve(cve_id=cve_id, score=score, severity=cve_severity(score, reported), imported=True, sources=sorted(sources))
+
+
+def snapshot_cve_counts(findings):
+    """Count distinct CVEs across sources. Findings must be ordered by CVE ID."""
+    return dict(Counter(imported_cve(cve, group).severity for cve, group in groupby(findings, key=lambda f: f.cve_id) if cve))
+
+
+@lru_cache(maxsize=256)
+def legacy_snapshot_cve_counts(import_id: str):
+    # A replacement gets a new ID and a supplement writes its own counts in the same transaction.
+    rows = db.session.execute(
+        select(AssetSbomFinding.cve_id, AssetSbomFinding.details)
+        .where(AssetSbomFinding.import_id == import_id, AssetSbomFinding.cve_id != "")
+        .order_by(AssetSbomFinding.cve_id)
+        .execution_options(yield_per=200)
+    )
+    return snapshot_cve_counts(rows)
+
+
+def asset_cve_counts(asset_ids):
+    """Combine confirmed inventory counts with manual CVEs that have no imported finding."""
+    counts = defaultdict(Counter)
+    for batch in batched(asset_ids, 400):
+        asset_by_import = {}
+        for asset_id, import_id, stored in db.session.execute(
+            select(AssetSbomImport.asset_id, AssetSbomImport.id, AssetSbomImport.summary["cve_severities"]).where(
+                AssetSbomImport.asset_id.in_(batch)
+            )
+        ):
+            assert asset_id is not None  # Only confirmed snapshots match the asset IDs.
+            asset_by_import[import_id] = asset_id
+            counts[asset_id].update(stored if stored is not None else legacy_snapshot_cve_counts(import_id))
+        manual = manual_cve_ids(batch)
+        for asset_id, values in manual.items():
+            counts[asset_id]["unknown"] += len(values)
+        candidates = ((import_id, cve) for import_id, asset_id in asset_by_import.items() for cve in manual.get(asset_id, ()))
+        for pairs in batched(candidates, 400):
+            found = db.session.execute(
+                select(AssetSbomFinding.import_id, AssetSbomFinding.cve_id)
+                .where(tuple_(AssetSbomFinding.import_id, AssetSbomFinding.cve_id).in_(pairs))
+                .distinct()
+            )
+            for import_id, _ in found:
+                counts[asset_by_import[import_id]]["unknown"] -= 1
+    return counts
+
+
+def asset_cves(asset_ids: list[str]):
+    """Yield each asset/CVE once, streaming source records and merging manual entries."""
+    manual = manual_cve_ids(asset_ids)
     query = (
         select(AssetSbomImport.asset_id, AssetSbomFinding.cve_id, AssetSbomFinding.details)
         .join(AssetSbomFinding, AssetSbomFinding.import_id == AssetSbomImport.id)
@@ -45,28 +114,8 @@ def asset_cves(asset_ids: list[str]):
     )
     for (asset_id, cve_id), findings in groupby(db.session.execute(query), key=lambda row: (row[0], row[1])):
         assert asset_id is not None  # The asset-ID filter excludes unconfirmed previews.
-        score, reported, sources = None, set(), set()
-        for _, _, details in findings:
-            current, _ = finding_revisions(details["records"])
-            for record in current:
-                if name := (record.get("source") or {}).get("name"):
-                    sources.add(name)
-                for rating in record.get("ratings", []):
-                    if name := (rating.get("source") or {}).get("name"):
-                        sources.add(name)
-                    reported.add(str(rating.get("severity", "")).lower())
-                    if validated := valid_cvss_rating(rating):
-                        score = max(score if score is not None else 0, validated["score"])
-        if "info" in reported:
-            reported.add("none")
-        entry = AssetCve(
-            cve_id=cve_id,
-            score=score,
-            severity=cve_severity(score, reported),
-            imported=True,
-            manual=cve_id in manual[asset_id],
-            sources=sorted(sources),
-        )
+        entry = imported_cve(cve_id, findings)
+        entry.manual = cve_id in manual[asset_id]
         manual[asset_id].discard(cve_id)
         yield asset_id, entry
     for asset_id, values in manual.items():
@@ -90,9 +139,9 @@ def cve_overview(user: User, filters: AssetCveFilters) -> dict:
         )
         for asset in assets
     }
-    for asset_id, cve in asset_cves(list(summaries)):
-        summaries[asset_id].counts[cve.severity] += 1
-        summaries[asset_id].total += 1
+    for asset_id, counts in asset_cve_counts(summaries).items():
+        summaries[asset_id].counts.update(counts)
+        summaries[asset_id].total = counts.total()
     return {
         "items": [summary.model_dump() for summary in summaries.values()],
         "total_count": total,
