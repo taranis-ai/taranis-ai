@@ -21,7 +21,7 @@ from sqlalchemy.sql.expression import false, true
 from core.log import logger
 from core.managers.db_manager import db
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
-from core.model.news_item import NewsItem
+from core.model.news_item import NewsItem, NewsItemNewsItemAttribute
 from core.model.news_item_attribute import NewsItemAttribute
 from core.model.news_item_conflict import NewsItemConflict
 from core.model.news_item_image import NewsItemImage
@@ -357,19 +357,23 @@ class Story(BaseModel):
         tlp = NewsItemAttribute.key == "TLP"
         outside = db.or_(NewsItemAttribute.value.is_(None), NewsItemAttribute.value.not_in(allowed))
         # A source or global TLP edit can raise an item's classification after the story was saved.
-        item_override = db.and_(tlp, NewsItemAttribute.value != "")
+        item_tlps = (
+            select(NewsItemNewsItemAttribute.news_item_id, NewsItemAttribute.value)
+            .join(NewsItemAttribute, NewsItemAttribute.id == NewsItemNewsItemAttribute.news_item_attribute_id)
+            .where(tlp, NewsItemAttribute.value != "")
+            .subquery()
+        )
         default_tlp = (
             select(Settings.settings["default_tlp_level"].as_string()).filter_by(singleton_key=Settings.SINGLETON_KEY).scalar_subquery()
         )
-        inherited_tlp = func.coalesce(func.nullif(OSINTSource.parameters["TLP_LEVEL"].as_string(), ""), default_tlp, TLPLevel.CLEAR.value)
+        effective_tlp = func.coalesce(
+            item_tlps.c.value, func.nullif(OSINTSource.parameters["TLP_LEVEL"].as_string(), ""), default_tlp, TLPLevel.CLEAR.value
+        )
         restricted_item = (
             select(NewsItem.id)
             .outerjoin(NewsItem.osint_source)
-            .where(
-                NewsItem.story_id == cls.id,
-                NewsItem.attributes.any(db.and_(item_override, outside))
-                | (~NewsItem.attributes.any(item_override) & inherited_tlp.not_in(allowed)),
-            )
+            .outerjoin(item_tlps, item_tlps.c.news_item_id == NewsItem.id)
+            .where(NewsItem.story_id == cls.id, effective_tlp.not_in(allowed))
             .correlate(cls)
             .exists()
         )
