@@ -14,8 +14,8 @@ Find the highest patch in each minor version in the [published releases](https:/
 
 Manually complete the following steps for **each** release in your sequence.
 
-1. Read the release notes for changes since your installed version. Drain jobs, back up PostgreSQL, Core files, and deployment configuration, and record the current image tags. See [Backup / Restore](../admin/backup-restore.md).
-2. Apply the deployment configuration for this release. Complete any prerequisites before restarting, including the [Redis/RQ transition](#redisrq-migration) and the [bundled PostgreSQL 18 upgrade](https://github.com/taranis-ai/taranis-ai/blob/1.5.3/docker/README.md#upgrade-the-bundled-postgresql-database-to-18) when applicable. For Compose, pin `TARANIS_TAG` in `.env` to the exact version for this step. Pull its published images and restart the services from the deployment directory.
+1. **Take a fresh backup before every upgrade step.** Read the release notes, block user and API writes, pause scheduling, and let queued and running jobs finish. On Compose, run the installed release's `bash database/backup.sh` from the deployment's `docker/` directory. Proceed only after it succeeds. Keep the backup directory, current configuration, and exact image tags together. Keep traffic restricted and scheduling paused through verification. See [Backup / Restore](../admin/backup-restore.md) for the Compose steps and the Kubernetes/Helm procedure.
+2. Apply the deployment configuration for this release, including its maintenance settings to keep scheduling paused. For Compose, pin `TARANIS_TAG` in `.env` to the exact version for this step. Complete any prerequisites before restarting, including the [Redis/RQ transition](#redisrq-migration) and the [bundled PostgreSQL 18 upgrade](https://github.com/taranis-ai/taranis-ai/blob/1.5.3/docker/README.md#upgrade-the-bundled-postgresql-database-to-18) when applicable. Pull the published images and restart the services from the deployment directory.
 
    ```bash
    docker compose pull
@@ -30,9 +30,9 @@ Manually complete the following steps for **each** release in your sequence.
    curl -fsS "$TARANIS_BASE_URL/api/health"
    ```
 
-   Open a known story or report to verify your data. Continue to the next version only after these checks pass.
+   Open a known story or report to verify your data. Continue to the next version only after these checks pass. Reopen traffic and resume scheduling after the final step passes.
 
-If a step fails, stop the upgrade. To roll back, stop the services, restore the backup and configuration taken before that step, redeploy the matching previous images, and verify health and data again.
+If a step fails, stop the deployment. **The only supported rollback is to restore the backup taken immediately before that step.** Use fresh storage, the saved deployment configuration, and the original application and PostgreSQL versions. Verify health, records, and stored files before reopening traffic. Follow the [restore procedure for your deployment](../admin/backup-restore.md).
 
 ## Redis/RQ migration
 

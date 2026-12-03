@@ -16,14 +16,15 @@ Use the scripts in [`docker/database/`](https://github.com/taranis-ai/taranis-ai
 
 ### Backup
 
-Keep `core` and `database` running; the script executes inside both containers.
+Before each upgrade step, block external writes and pause scheduling. Run `docker compose config --services` in the installed release's deployment directory. On `1.3.x`, set `DISABLE_SCHEDULER=true` in the `core` service environment and apply it with `docker compose up -d --no-deps core`. If the service list includes `cron`, run `docker compose stop cron` and set `services.cron.deploy.replicas` to `0` in your maintenance Compose override so it stays stopped across restarts. Let queued and running jobs finish before stopping workers.
+
+The following command stops the writers shared by these releases. Keep `core` and `database` running for the backup script.
 
 ```bash
 cd /path/to/taranis-ai/docker
 umask 077
-docker compose stop ingress frontend cron collector workers
+docker compose stop ingress frontend collector workers
 bash database/backup.sh
-docker compose up -d --wait
 ```
 
 The script creates `backups/<timestamp>/` containing:
@@ -33,11 +34,13 @@ The script creates `backups/<timestamp>/` containing:
 | `database_backup.tar` | PostgreSQL logical dump (`pg_dump --format=tar`). |
 | `core_data.tar.gz` | Core's `/app/data` files. |
 
-Save `.env`, Compose overrides, and image versions separately. Do not run concurrent backups: the scripts use fixed temporary filenames.
+Record the directory printed on success and save the pre-upgrade `.env`, Compose files, and exact image versions alongside it. Run one backup at a time. For an upgrade, keep the deployment in maintenance until the upgraded or recovered data has been verified. For a routine backup, resume services and scheduling once the backup completes.
 
 ### Restore
 
-Restore into a fresh Compose project, setting an unused `COMPOSE_PROJECT_NAME` in its `.env` and retaining the backed-up credentials and application image versions. The script requires absent `<project>_core_data` and `<project>_database_data` volumes; retain the original volumes for rollback.
+To recover from a failed upgrade, stop the failed deployment and restore the backup made before that step. Use a fresh Compose project with an unused `COMPOSE_PROJECT_NAME`, empty recovery volumes, and the saved configuration, credentials, and image tags. Check that the recovery project points to fresh storage even if you use custom volume names or bind mounts. Keep traffic restricted and scheduling paused throughout recovery.
+
+**Bundled PostgreSQL 18 Alpine.** Use the provided restore script with the backup directory. It creates the recovery volumes and requires their names to be unused. It restores both archives and expects the database volume mounted at `/var/lib/postgresql`.
 
 ```bash
 cd /path/to/recovery/taranis-ai/docker
@@ -48,7 +51,17 @@ docker compose up -d --wait
 
 Use `--database` or `--core` before the backup directory to restore only that component. Custom volume names and bind mounts require a manual restore.
 
-The current restore script initializes **PostgreSQL 18 Alpine**, mounted at `/var/lib/postgresql`; the recovery Compose configuration must match. Physical archives from `upgrade-database.sh` are incompatible with this script—use the [upgrade rollback procedure](https://github.com/taranis-ai/taranis-ai/blob/master/docker/README.md#upgrade-the-bundled-postgresql-database-to-18).
+**Recovering an earlier PostgreSQL major, including 17 after an attempted upgrade to 18.** Use the saved Compose file with the original PostgreSQL image and its `/var/lib/postgresql/data` mount. From the fresh recovery project, start only the database and restore both archives made by `backup.sh` before starting Core.
+
+```bash
+BACKUP_DIR="/secure/backups/<timestamp>"
+docker compose up -d --wait database
+docker compose exec -T database sh -c 'pg_restore --exit-on-error --clean --if-exists -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$BACKUP_DIR/database_backup.tar"
+docker compose run --rm -T --no-deps --user 0:0 core tar -xzf - -C /app/data < "$BACKUP_DIR/core_data.tar.gz"
+docker compose up -d --wait
+```
+
+Verify recovery before resuming normal operation. If you are restoring the separate physical database archive created by `upgrade-database.sh`, use the [PostgreSQL volume recovery procedure](https://github.com/taranis-ai/taranis-ai/blob/master/docker/README.md#upgrade-the-bundled-postgresql-database-to-18).
 
 ## Kubernetes and Helm
 
