@@ -1,4 +1,5 @@
 import hashlib
+import json
 import unicodedata
 from collections.abc import Sequence
 from datetime import datetime, timedelta
@@ -403,6 +404,12 @@ class NewsItem(BaseModel):
     def find_attribute_by_key(self, key: str) -> NewsItemAttribute | None:
         return next((attribute for attribute in self.attributes if attribute.key == key), None)
 
+    def replace_attribute_values(self, attributes: list) -> None:
+        incoming = NewsItemAttribute.parse_attributes(attributes)
+        self.attributes[:] = [attribute for attribute in self.attributes if attribute.key in incoming]
+        for attribute in incoming.values():
+            self.upsert_attribute(attribute)
+
     def upsert_attribute(self, attribute: NewsItemAttribute) -> None:
         if existing_attribute := self.find_attribute_by_key(attribute.key):
             existing_attribute.value = attribute.value
@@ -522,6 +529,35 @@ class NewsItem(BaseModel):
         overrides = [attr.tlp_level for attr in self.attributes if attr.key == "TLP" and attr.value]
         return TLPLevel.get_most_restrictive_tlp(overrides) if overrides else source_tlp
 
+    @staticmethod
+    def collection_hash(source_id: str, title: str | None, link: str | None, content: str | None) -> str:
+        identity = [source_id, link] if link else [source_id, title, content]
+        return hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
+
+    def apply_resolution(self, payload: AssessNewsItem) -> tuple[dict, int]:
+        fields = payload.model_fields_set
+        old_identity = self.get_hash(self.title, self.link, self.content)
+        for name in ("title", "review", "author", "link", "content", "language", "source"):
+            if name in fields:
+                setattr(self, name, getattr(payload, name) or "")
+        source = OSINTSource.get(payload.osint_source_id) or OSINTSource.get_manual()
+        self.osint_source = source
+        if self.hash == old_identity:
+            self.hash = self.get_hash(self.title, self.link, self.content)
+        else:
+            self.hash = self.collection_hash(source.id, self.title, self.link, self.content)
+        if "content" in fields:
+            self.fuzzy_hash = self.get_fuzzy_hash(self.content)
+        if payload.published:
+            self.published = payload.published
+        if payload.collected:
+            self.collected = payload.collected
+        if "attributes" in fields:
+            self.replace_attribute_values(payload.attributes or [])
+        if "tags" in fields:
+            return self._update_tags(payload.tags or [], update_story=False, commit=False)
+        return {"id": self.id}, 200
+
     def update_item(self, data, actor: str | None = None) -> tuple[dict, int]:
         if not self.osint_source or self.osint_source.key != "manual":
             return {"error": "Only manual news items can be updated"}, 400
@@ -549,7 +585,7 @@ class NewsItem(BaseModel):
         self.hash = payload.hash or self.hash
 
         if "attributes" in data:
-            self.attributes = list(NewsItemAttribute.parse_attributes(payload.attributes or []).values())
+            self.replace_attribute_values(payload.attributes or [])
         self._update_status(actor or "internal")
 
         self.updated = self.utcnow()
@@ -625,6 +661,17 @@ class NewsItem(BaseModel):
         query = cls.get_filter_query(filter_args)
         rbac = RBACQuery(user=user, resource_type=ItemType.OSINT_SOURCE)
         return RoleBasedAccessService.filter_query_with_acl(query, rbac)
+
+    @classmethod
+    def delete_imported_items(cls, items: Sequence["NewsItem"]) -> None:
+        keys = {key for item in items for key in item.get_tag_summary_keys()}
+        for item in items:
+            item.delete_item()
+        db.session.flush()
+        if keys:
+            from core.model.news_item_tag import NewsItemTagCluster
+
+            NewsItemTagCluster.refresh_for_keys(keys)
 
     def delete_item(self):
         db.session.delete(self)

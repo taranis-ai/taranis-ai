@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 class StoryService:
     @staticmethod
     def order_news_items(story_id: str, news_item_ids: list[str], expected_news_item_ids: list[str], user: User) -> tuple[dict, int]:
-        story = db.session.execute(db.select(Story).where(Story.id == story_id).with_for_update()).scalar_one_or_none()
+        story = Story.lock_for_update([story_id]).get(story_id)
         if story is None:
             return {"error": "Story not found"}, 404
         if not story.allowed_to_update(user):

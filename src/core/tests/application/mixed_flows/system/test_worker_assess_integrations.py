@@ -79,10 +79,19 @@ class TestStoryAssessWorkerUpdates:
         assert response.get_json().get("news_items")[2].get("story_id") == misp_story_id, "The worker story should have the correct story_id"
         assert response.get_json().get("news_items")[3].get("story_id") == misp_story_id, "The worker story should have the correct story_id"
 
-        # Resolve the conflict successfully
-        response = client.put(
-            f"{self.base_uri_connectors}/conflicts/stories/{misp_story_id}", json=story_conflict_resolution_1, headers=auth_header
-        )
+        endpoint = f"{self.base_uri_connectors}/conflicts/stories/{misp_story_id}"
+        first_version = client.get(endpoint, headers=auth_header).json["version"]
+        newer = {**story_data, "summary": "New connector revision"}
+        assert client.post(f"{self.base_uri_worker}/misp/stories", json=[newer], headers=api_header).status_code == 409
+        response = client.put(endpoint, json={**story_conflict_resolution_1, "version": first_version}, headers=auth_header)
+        assert response.status_code == 409
+
+        current = client.get(endpoint, headers=auth_header).json
+        assert json.loads(current["incoming_story"])["summary"] == newer["summary"]
+        selected = copy.deepcopy(story_conflict_resolution_1["resolution"])
+        reviewed = next(article for article in selected["news_items"] if article["id"] in expected_ids)
+        reviewed["language"] = "fr"
+        response = client.put(endpoint, json={"resolution": selected, "version": current["version"]}, headers=auth_header)
         assert response.status_code == 200, "Conflict resolution should succeed"
 
         # Check if story is resolved correctly
@@ -90,7 +99,8 @@ class TestStoryAssessWorkerUpdates:
         response_data = response.get_json()
         assert response.status_code == 200
         assert response_data.get("id") == misp_story_id, "The worker story should remain unchanged after grouping"
-        resolved_ids = {item["id"] for item in story_conflict_resolution_1["resolution"]["news_items"]}
+        assert next(item for item in response_data["news_items"] if item["id"] == reviewed["id"])["language"] == "fr"
+        resolved_ids = {item["id"] for item in selected["news_items"]}
         expected_resolved_order = [item_id for item_id in expected_ids if item_id in resolved_ids] + sorted(resolved_ids - set(expected_ids))
         assert [item["id"] for item in response_data["news_items"]] == expected_resolved_order
         assert response_data.get("title") == story_conflict_resolution_1.get("resolution").get("title"), (
@@ -227,11 +237,13 @@ class TestNewsItemConflictStoreUpdates:
     # ---------- helpers (no test_ prefix) ----------
 
     def _flush_conflict_stores(self) -> None:
+        from core.managers.db_manager import db
         from core.model.news_item_conflict import NewsItemConflict
         from core.model.story_conflict import StoryConflict
 
-        NewsItemConflict.flush_store()
-        StoryConflict.flush_store()
+        db.session.execute(db.delete(NewsItemConflict))
+        db.session.execute(db.delete(StoryConflict))
+        db.session.commit()
 
     def _step_01_ungroup_and_assert_five_items(self, client, auth_header, context: dict) -> None:
         misp_story_id = context["misp_story_id"]
@@ -343,7 +355,8 @@ class TestNewsItemConflictStoreUpdates:
         body = response.get_json()
         assert "items" in body
         assert "conflicts" not in body
-        return body.get("items", [])
+        assert len(body["items"]) == len({group["incoming_story_id"] for group in body["items"]})
+        return [{**group, **match} for group in body["items"] for match in group["matches"]]
 
     def _group_conflicts_by_story(self, conflicts: list[dict]) -> dict[str, list[dict]]:
         conflicts_by_story = defaultdict(list)

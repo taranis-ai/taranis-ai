@@ -45,6 +45,20 @@ def _report_revision_notes(report_id: str) -> list[str | None]:
     return list(db.session.execute(query).scalars())
 
 
+def test_failed_bot_batch_restores_earlier_groups(stories, client, api_header):
+    target_id, source_id = stories[:2]
+    source_items = [item.id for item in Story.get(source_id).ordered_news_items]
+    target_revision = Story.get(target_id).revision
+
+    # The first group absorbs the story named as the second group's destination.
+    response = client.put("/api/bots/stories/group-multiple", headers=api_header, json=[[target_id, source_id], [source_id, target_id]])
+
+    assert response.status_code == 404
+    db.session.remove()
+    assert [item.id for item in Story.get(source_id).ordered_news_items] == source_items
+    assert Story.get(target_id).revision == target_revision
+
+
 @pytest.mark.usefixtures("app")
 def test_absorbed_report_story_is_replaced_by_surviving_story(
     session,

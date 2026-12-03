@@ -1,98 +1,88 @@
 import json
-from dataclasses import dataclass
-from typing import Any, ClassVar
+from typing import Any
 
+from models.assess import NEWS_ITEM_IMPORT_FIELDS
+from models.assess import Story as StoryPayload
 from models.dashboard import StoryConflict as StoryConflictModel
+from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.orm import Mapped
 
-from core.log import logger
-from core.model.news_item_conflict import NewsItemConflict
+from core.managers.db_manager import db
+from core.model.base_model import UUID_STR_LENGTH
+from core.model.pending_conflict import ConflictAccess, PendingConflict
 from core.model.settings import Settings
 from core.model.user import User
 
 
-STORY_CONFLICT_ALLOWED_KEYS: frozenset[str] = frozenset(
-    {
-        "attributes",
-        "description",
-        "id",
-        "news_items",
-        "summary",
-        "tags",
-        "title",
-        "author",
-        "content",
-        "hash",
-        "link",
-        "review",
-        "source",
-    }
-)
+EDITABLE_STORY_FIELDS = frozenset({"attributes", "description", "news_items", "summary", "title"})
+EDITABLE_ARTICLE_FIELDS = NEWS_ITEM_IMPORT_FIELDS - {"hash", "last_change", "story_id"}
 
 
-@dataclass
-class StoryConflict:
-    story_id: str
-    existing_story: str
-    incoming_story: str
-    has_proposals: str | None = None
-    conflict_store: ClassVar[dict[str, "StoryConflict"]] = {}
+class StoryConflict(PendingConflict):
+    __tablename__ = "story_conflict"
 
-    def to_dict(self) -> dict[str, Any]:
+    id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), db.ForeignKey("story.id", ondelete="CASCADE"), primary_key=True)
+    has_proposals: Mapped[str | None] = db.Column(db.String)
+
+    def editor_form(self, story) -> dict[str, Any]:
+        existing, incoming = self.normalize_data(story.to_worker_dict(), self.incoming_story)
         return StoryConflictModel(
-            story_id=self.story_id,
-            existing_story=self.existing_story,
-            incoming_story=self.incoming_story,
+            story_id=self.id,
+            version=f"{self.version}:{story.revision}",
+            existing_story=existing,
+            incoming_story=incoming,
             has_proposals=self.has_proposals,
         ).model_dump()
 
-    def resolve(self, resolution: dict[str, Any], user: User) -> tuple[dict[str, Any], int]:
+    @classmethod
+    def resolve(cls, story_id: str, version: str, resolution: dict[str, Any], user: User) -> tuple[dict[str, Any], int]:
         from core.model.story import Story
 
-        try:
-            updated_data: dict[str, Any] = json.loads(self.incoming_story)
-        except json.JSONDecodeError as e:
-            logger.error(f"Failed to parse updated data for story {self.story_id}: {e}")
-            return {"error": "Updated data is not valid JSON", "id": self.story_id}, 400
-
-        # @param: resolution - comes without certain Story keys (e.g. story ID), it needs to be merged back
-        updated_data |= resolution
-
-        story = Story.get(self.story_id)
+        if not isinstance(resolution, dict):
+            return {"error": "Invalid story resolution"}, 400
+        story = Story.lock_for_update([story_id]).get(story_id)
         if not story:
-            logger.error(f"Story with id {self.story_id} not found for resolution.")
-            return {"error": "Story not found", "id": self.story_id}, 404
-
-        response, code = story.add_or_update_for_misp([updated_data], force=True)
-
+            return {"error": "Story not found"}, 404
+        if not story.allowed_to_update(user):
+            return {"error": "User is not allowed to update story"}, 403
+        incoming_version, _, revision = version.partition(":")
+        conflict = cls.lock_version(story_id, incoming_version)
+        if conflict is None or revision != str(story.revision):
+            return {"error": "The conflict changed. Reload before resolving it."}, 409
+        access = ConflictAccess(user, write=True)
+        if not access.permits_articles(story) or not access.permits(conflict.incoming_story):
+            return {"error": "User is not allowed to update story"}, 403
+        if "tags" in resolution:
+            return {"error": "Edit tags on individual articles."}, 400
+        updated_data = {key: value for key, value in conflict.incoming_story.items() if key in EDITABLE_STORY_FIELDS}
+        updated_data.update({key: value for key, value in resolution.items() if key in EDITABLE_STORY_FIELDS})
+        try:
+            resolved = StoryPayload.model_validate(updated_data)
+        except ValidationError as exc:
+            return StoryPayload.validation_error_response(exc, prefix="Invalid story resolution"), 400
+        if not access.permits(updated_data):
+            return {"error": "User is not allowed to update story"}, 403
+        payload = resolved.model_dump(mode="json", include=EDITABLE_STORY_FIELDS - {"news_items"}, exclude_unset=True)
+        if resolved.news_items is not None:
+            payload["news_items"] = [
+                item.model_dump(mode="json", include=EDITABLE_ARTICLE_FIELDS, exclude_unset=True) for item in resolved.news_items
+            ]
+        response, code = Story.import_story(
+            {**payload, "id": story_id}, replace_membership=conflict.replace_membership, edit_articles=True, user=user
+        )
+        if code == 200 or isinstance(response.get("error"), dict) and response["error"].get("conflicts_number"):
+            db.session.delete(conflict)
+            db.session.commit()
+        else:
+            db.session.rollback()
         if code == 200:
-            StoryConflict.conflict_store.pop(self.story_id, None)
-            logger.debug(f"Removed conflict for story {self.story_id} after successful update.")
-        elif code == 409:
-            StoryConflict.conflict_store.pop(self.story_id, None)
-            NewsItemConflict.enforce_quota()
-            logger.warning(f"Conflict resolution for story {self.story_id}.")
-
-        return response, code
-
-    @classmethod
-    def flush_store(cls) -> None:
-        cls.conflict_store.clear()
-        logger.debug("Conflict store flushed")
+            return {"message": "Stories added or updated successfully", "details": {"story_ids": [story_id]}}, 200
+        return {"error": "Some stories could not be added", "details": {"errors": [{"error": response["error"]}], "story_ids": []}}, code
 
     @classmethod
     def get_proposal_count(cls) -> int:
-        logger.debug(f"with count {len(cls.conflict_store.values())}")
-        return sum(bool(conflict.has_proposals) for conflict in cls.conflict_store.values())
-
-    @classmethod
-    def keep_keys_deep(cls, obj: Any, allowed_keys: frozenset[str]) -> Any:
-        if isinstance(obj, list):
-            return [cls.keep_keys_deep(item, allowed_keys) for item in obj]
-
-        if isinstance(obj, dict):
-            return {key: cls.keep_keys_deep(value, allowed_keys) for key, value in obj.items() if key in allowed_keys}
-
-        return obj
+        return cls.get_filtered_count(select(cls.id).where(cls.has_proposals.is_not(None), cls.has_proposals != ""))
 
     @classmethod
     def stable_stringify(cls, obj: Any, indent: int = 2) -> str:
@@ -100,12 +90,17 @@ class StoryConflict:
 
     @classmethod
     def normalize_data(cls, current_data: dict[str, Any], new_data: dict[str, Any]) -> tuple[str, str]:
-        normalized_current = cls.keep_keys_deep(current_data, STORY_CONFLICT_ALLOWED_KEYS)
-        normalized_new = cls.keep_keys_deep(new_data, STORY_CONFLICT_ALLOWED_KEYS)
-        for data in (normalized_current, normalized_new):
-            if isinstance(data.get("news_items"), list) and all(isinstance(item, dict) for item in data["news_items"]):
-                data["news_items"] = sorted(data["news_items"], key=lambda item: item.get("id") or "")
-        return cls.stable_stringify(normalized_current), cls.stable_stringify(normalized_new)
+        def editor_document(story: dict[str, Any]) -> str:
+            data = {key: value for key, value in story.items() if key in EDITABLE_STORY_FIELDS or key == "id"}
+            items = data.get("news_items")
+            if isinstance(items, list) and all(isinstance(item, dict) for item in items):
+                data["news_items"] = [
+                    {key: value for key, value in item.items() if key in EDITABLE_ARTICLE_FIELDS}
+                    for item in sorted(items, key=lambda item: item.get("id") or "")
+                ]
+            return cls.stable_stringify(data)
+
+        return editor_document(current_data), editor_document(new_data)
 
     @classmethod
     def enforce_quota(cls) -> None:
@@ -113,12 +108,5 @@ class StoryConflict:
         settings = Settings.get_settings()
         max_items = int(settings.get("default_story_conflict_retention", "200"))
 
-        if len(cls.conflict_store) > max_items:
-            excess = len(cls.conflict_store) - max_items
-
-            # NOTE: dict insertion order == insertion order (Python 3.7+)
-            oldest_keys = list(cls.conflict_store.keys())[:excess]
-            for k in oldest_keys:
-                cls.conflict_store.pop(k, None)
-
-            logger.info(f"Trimmed {excess} oldest conflicts from Story conflicts store")
+        oldest = select(cls.id).order_by(cls.created.desc(), cls.id.desc()).offset(max_items)
+        db.session.execute(db.delete(cls).where(cls.id.in_(oldest)))

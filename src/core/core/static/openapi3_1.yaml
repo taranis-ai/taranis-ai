@@ -8737,14 +8737,8 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: clear conflicts
+      description: Clear all pending conflicts. Requires ADMIN_OPERATIONS.
       operationId: connectors.clear_conflicts.post
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
       responses:
         '200':
           description: success
@@ -8772,7 +8766,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: get conflicts news items
+      description: List visible incoming stories once each, with their matched local article IDs and current review version.
       operationId: connectors.news_item_conflicts.get
       responses:
         '200':
@@ -8781,6 +8775,34 @@ paths:
             application/json:
               schema:
                 type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [incoming_story_id, version, incoming_story, local_story_ids, matches]
+                      properties:
+                        incoming_story_id:
+                          type: string
+                        version:
+                          type: string
+                        incoming_story:
+                          type: object
+                        local_story_ids:
+                          type: array
+                          items:
+                            type: string
+                        matches:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              news_item_id:
+                                type: string
+                              incoming_news_item_id:
+                                type: [string, 'null']
+                              existing_story_id:
+                                type: string
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -8792,7 +8814,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: handle conflicts news items
+      description: Keep local stories and import the selected unique articles.
       operationId: connectors.news_item_conflicts.post
       requestBody:
         required: true
@@ -8800,6 +8822,16 @@ paths:
           application/json:
             schema:
               type: object
+              required: [incoming_story_id, version, news_items]
+              properties:
+                incoming_story_id:
+                  type: string
+                version:
+                  type: string
+                news_items:
+                  type: array
+                  items:
+                    type: object
       responses:
         '200':
           description: success
@@ -8813,6 +8845,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          description: The reviewed version changed or further conflict resolution is required.
         '400':
           description: invalid request
         '401':
@@ -8826,7 +8860,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: update conflicts news items
+      description: Resolve the reviewed incoming snapshot against the selected local owners.
       operationId: connectors.news_item_conflicts.put
       requestBody:
         required: true
@@ -8834,6 +8868,20 @@ paths:
           application/json:
             schema:
               type: object
+              required: [incoming_story, version, existing_story_ids, incoming_news_item_ids]
+              properties:
+                incoming_story:
+                  type: object
+                version:
+                  type: string
+                existing_story_ids:
+                  type: array
+                  items:
+                    type: string
+                incoming_news_item_ids:
+                  type: array
+                  items:
+                    type: string
       responses:
         '200':
           description: success
@@ -8841,6 +8889,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          description: The reviewed version changed or further conflict resolution is required.
         '400':
           description: invalid request
         '401':
@@ -8855,7 +8905,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: get conflicts stories
+      description: Read the current local and incoming editor documents and their shared review version.
       operationId: connectors.story_conflicts.get
       responses:
         '200':
@@ -8864,34 +8914,6 @@ paths:
             application/json:
               schema:
                 type: object
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
-        '403':
-          description: forbidden
-        '404':
-          $ref: '#/components/responses/404NotFound'
-    put:
-      security:
-      - UserAuth: []
-      tags:
-      - assess
-      description: update conflicts stories
-      operationId: connectors.story_conflicts.put
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-      responses:
-        '200':
-          description: success
-          content:
-            application/json:
-              schema:
-                type: object
-        '400':
-          description: invalid request
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -8910,7 +8932,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: get conflicts stories
+      description: Read the current local and incoming editor documents and their shared review version.
       operationId: connectors.story_conflict.get
       responses:
         '200':
@@ -8930,7 +8952,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: update conflicts stories
+      description: Apply the reviewed editor document. Edit tags on individual articles.
       operationId: connectors.story_conflict.put
       requestBody:
         required: true
@@ -8938,6 +8960,12 @@ paths:
           application/json:
             schema:
               type: object
+              required: [resolution, version]
+              properties:
+                resolution:
+                  type: object
+                version:
+                  type: string
       responses:
         '200':
           description: success
@@ -8945,6 +8973,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          description: The reviewed version changed or further conflict resolution is required.
         '400':
           description: invalid request
         '401':

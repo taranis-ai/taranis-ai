@@ -322,10 +322,11 @@ class Story(TaranisBaseModel):
             return value
 
         normalized = dict(value)
-        attributes = normalized.get("attributes") or []
+        attributes = normalized.get("attributes")
         if isinstance(attributes, dict):
-            attributes = list(attributes.values())
-            normalized["attributes"] = attributes
+            normalized["attributes"] = [
+                {"key": key, "value": value} if isinstance(value, str) else value for key, value in attributes.items()
+            ]
         tags = normalized.get("tags")
         if isinstance(tags, dict):
             normalized["tags"] = list(tags.values())

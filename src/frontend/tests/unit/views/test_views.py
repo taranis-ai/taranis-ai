@@ -60,6 +60,43 @@ def test_native_delete_rejects_create_id(authenticated_client):
     assert response.status_code == 405
 
 
+def test_conflict_form_uses_local_id_for_replacement_and_offers_only_new_items(authenticated_client, responses_mock, htmx_header):
+    incoming = {"id": "target", "news_items": [{"id": "upstream", "title": "Duplicate"}, {"id": "fresh", "title": "New"}]}
+    conflict = {
+        "incoming_story_id": "target",
+        "version": "reviewed-version",
+        "incoming_story": incoming,
+        "local_story_ids": ["owner"],
+        "matches": [{"existing_story_id": "owner", "news_item_id": "local", "incoming_news_item_id": "upstream"}],
+    }
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}/connectors/conflicts/news-items", json={"items": [conflict]})
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}/connectors/story-summary/owner", json={"id": "owner", "news_item_data": [{"id": "local"}]})
+
+    response = authenticated_client.get("/conflicts/news-items", headers=htmx_header)
+
+    assert response.status_code == 200
+    form = html.fromstring(response.text)
+    assert form.xpath('//input[@name="incoming_news_item_ids[]"]/@value') == ["local"]
+    assert json.loads(form.xpath('//input[@name="news_items"]/@value')[0]) == [incoming["news_items"][1]]
+
+
+@pytest.mark.parametrize(("error", "status"), [("Reload before resolving it.", 409), ({"conflicts_number": 1}, 200)])
+def test_resolving_story_conflict_keeps_stale_form_or_refreshes_list(authenticated_client, responses_mock, htmx_header, error, status):
+    put = responses_mock.put(
+        f"{Config.TARANIS_CORE_URL}/connectors/conflicts/stories/target", status=409, json={"details": {"errors": [{"error": error}]}}
+    )
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}/connectors/conflicts/stories", json={"conflicts": []})
+    response = authenticated_client.post(
+        "/conflicts/story/target/resolve", headers=htmx_header, data={"resolved_story": "{}", "version": "reviewed"}
+    )
+    assert _json_request_body(put.calls[0])["version"] == "reviewed"
+    assert response.status_code == status
+    if status == 409:
+        assert 'id="notification-bar"' in response.text and error in response.text
+    else:
+        assert 'id="story-conflicts-wrapper"' in response.text
+
+
 def _json_request_body(call: Any) -> dict[str, Any]:
     body = call.request.body
     if isinstance(body, bytes):
