@@ -1,0 +1,37 @@
+<asset-geography class="block space-y-2" data-boundaries="{{ url_for('static', filename='assets/austria-districts.geojson') }}">
+<div class="relative isolate h-[28rem] rounded-box border border-base-300" data-map aria-label="Map of Austrian districts"></div>
+<div class="flex flex-wrap gap-2">
+  <button class="btn btn-sm" type="button" data-fit disabled>Fit assets</button>
+  <button class="btn btn-sm" type="button" data-austria disabled>Show Austria</button>
+  {% if selected and "ASSETS_CREATE" in current_user.permissions %}
+    <button class="btn btn-sm btn-outline" type="button" data-pick disabled aria-pressed="false">Place {{ selected.name }} on map</button>
+  {% endif %}
+</div>
+<div class="terrain-legend flex flex-wrap items-center gap-3 text-xs" aria-label="Map legend">
+  {% for severity in ['critical','high','medium','low','none','unknown','zero','unassessed'] %}
+    <span><span class="terrain-swatch"
+                data-severity="{{ severity }}"></span> {{ 'Zero CVEs' if severity == 'zero' else severity | title }}</span>
+  {% endfor %}
+  <span>◆ Cyber key terrain</span>
+</div>
+<p role="status" class="text-sm" data-map-status></p>
+<noscript>Use the asset list and coordinate form below to view and edit locations.</noscript>
+{% if not sites %}<p>No placed assets match these filters.</p>{% endif %}
+<p class="text-xs">District boundaries, 1 January 2026, simplified · Datenquelle: <a class="link" href="https://data.statistik.gv.at/web/meta.jsp?dataset=OGDEXT_POLBEZ_1">Statistik Austria – data.statistik.gv.at</a> · <a class="link" href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></p>
+<script type="application/json" data-lines>{{ lines | tojson }}</script>
+{% for point, members in sites.items() %}
+  {% set marked = members | selectattr('key_terrain') | list | length %}
+  <template data-lat="{{ point[0] }}"
+            data-lon="{{ point[1] }}"
+            data-label="{{ '◆ ' if marked }}{{ members[0].name if members | length == 1 else members | length ~ ' assets' }} · {{ members[0].assessment_label }}"
+            data-marked="{{ 'true' if marked else 'false' }}"
+            data-badge="{{ '◆ ' if marked }}{{ members[0].severity | title if members[0].severity else '0 CVEs' if members[0].assessed else 'Unassessed' }}{{ ' × ' ~ members | length if members | length > 1 }}"
+            data-severity="{{ members[0].severity or ('zero' if members[0].assessed else 'unassessed') }}">
+    <ul>
+      {% for member in members %}
+        <li><a href="{{ asset_link(member) }}">{{ member.name }}</a> · {{ member.assessment_label }} {{ key_label(member) }}</li>
+      {% endfor %}
+    </ul>
+  </template>
+{% endfor %}
+</asset-geography>

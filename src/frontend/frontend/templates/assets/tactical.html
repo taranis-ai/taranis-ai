@@ -8,6 +8,7 @@
       <span>Tactical overview</span>
     </nav>
     <h1 class="text-3xl font-bold">Tactical overview</h1>
+    {% include "assets/tactical_navigation.html" %}
     {% if assets is none %}
       <div role="alert" class="alert alert-error">Unable to load the tactical overview.</div>
     {% elif assets %}

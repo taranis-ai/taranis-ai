@@ -443,3 +443,70 @@ class TestAssetSbomWorkflow(BaseE2ETest):
         expect(page.locator("article[data-story-id]")).to_have_count(1)
         with_htmx_wait(page, lambda: page.get_by_label("CVE match", exact=True).select_option("yes"))
         expect(page.get_by_text("No stories found.", exact=True)).to_be_visible()
+
+    def test_select_and_place_workload_on_tactical_maps(self, logged_in_page: Page, worker_process, created_sbom_assets):
+        allow_requests_passthru()
+        page = logged_in_page
+        host = f"terrain-{uuid4().hex[:8]}"
+        workload = f"{host}/docker/container/web"
+        scan = {
+            "schema_version": 2,
+            "collected_at": "2026-11-10T09:00:00Z",
+            "status": "complete",
+            "inventory": {"source": host},
+            "hosts": [{"id": "h", "alias": host, "collection": {"runtime": "complete"}}],
+            "containers": [{"id": "w", "identity": ["name", "web"], "host_id": "h"}],
+            "network_namespaces": [],
+            "processes": [],
+            "endpoints": [],
+        }
+        page.goto(url_for("assets.sbom_upload", _external=True))
+        page.locator("#sbom-file").set_input_files(
+            {"name": "terrain.json", "mimeType": "application/json", "buffer": json.dumps(scan).encode()}
+        )
+        page.get_by_role("button", name="Import", exact=True).click()
+        receipt = page.locator("#discovery-progress")
+        destination = receipt.get_by_label("Destination group")
+        expect(receipt.get_by_role("link", name=host, exact=True).or_(destination)).to_be_visible(timeout=60_000)
+        if destination.is_visible():
+            destination.select_option(label="Default")
+            receipt.get_by_role("button", name="Apply decision").click()
+        for name in (host, workload):
+            link = receipt.get_by_role("link", name=name, exact=True)
+            expect(link).to_be_visible()
+            created_sbom_assets[name] = urlparse(link.get_attribute("href")).path.split("/")[-1]
+
+        with page.context.browser.new_context(java_script_enabled=False, storage_state=page.context.storage_state()) as native:
+            tab = native.new_page()
+            tab.goto(url_for("assets.geography", search=host, _external=True))
+            tab.get_by_role("table").get_by_role("link", name=host, exact=True).click()
+            tab.get_by_label("Latitude", exact=True).fill("48.21")
+            tab.get_by_label("Longitude", exact=True).fill("16.37")
+            tab.get_by_role("button", name="Save location").click()
+            expect(tab.locator("#asset-inspector")).to_contain_text("Explicit location")
+            tab.get_by_role("link", name="Network topology", exact=True).click()
+            tab.get_by_role("table").get_by_role("link", name=workload, exact=True).click()
+            tab.get_by_role("button", name="Mark as cyber key terrain").click()
+            expect(tab.get_by_role("button", name="Remove from cyber key terrain")).to_be_visible()
+
+        page.goto(url_for("assets.topology", search=host, _external=True))
+        page.get_by_label("Terrain", exact=True).select_option(label="Key terrain only")
+        page.get_by_role("button", name="Apply filters").click()
+        expect(page.get_by_role("table").get_by_role("link", name=host, exact=True)).to_have_count(0)
+        origin = urlparse(page.url).netloc
+        page.route("**/*", lambda route: route.continue_() if urlparse(route.request.url).netloc == origin else route.abort())
+        page.get_by_role("link", name="Geographic map", exact=True).click()
+        expect(page.get_by_label("Terrain", exact=True)).to_have_value("true")
+        expect(page.locator("table")).to_contain_text(f"Inherited from {host}")
+        marker = page.locator(".leaflet-marker-icon")
+        expect(marker).to_have_count(1)
+        marker.click()
+        page.locator(".leaflet-popup").get_by_role("link", name=workload, exact=True).click()
+        page.get_by_role("button", name=f"Place {workload} on map").click()
+        page.locator("[data-map]").click(position={"x": 180, "y": 120})
+        page.get_by_role("button", name="Save location").click()
+        page.reload()
+        expect(page.locator("#asset-inspector")).to_contain_text("Explicit location")
+        page.get_by_role("button", name="Remove from cyber key terrain").click()
+        expect(page.get_by_text("No assets match these filters.")).to_be_visible()
+        expect(marker).to_have_count(0)

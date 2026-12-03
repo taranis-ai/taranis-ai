@@ -2,9 +2,9 @@
 
 from typing import Literal, get_args
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 
-from models.asset import AssetGroup, AssetPagination
+from models.asset import AssetFilters, AssetGroup
 from models.base import TaranisBaseModel
 
 
@@ -12,16 +12,8 @@ CveSeverity = Literal["critical", "high", "medium", "low", "none", "unknown"]
 CVE_SEVERITIES = get_args(CveSeverity)
 
 
-class AssetCveFilters(AssetPagination):
-    search: str = Field(default="", max_length=200)
-    group: str = ""
-    tag: str = Field(default="", max_length=200)
+class AssetCveFilters(AssetFilters):
     severity: Literal["", "critical", "high", "medium", "low", "none", "unknown"] = ""
-
-    @field_validator("search", "tag")
-    @classmethod
-    def trim_filter(cls, value: str) -> str:
-        return value.strip()
 
 
 class AssetCve(TaranisBaseModel):

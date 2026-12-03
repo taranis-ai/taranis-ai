@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from models.base import TaranisBaseModel
 from models.cti import CanonicalIOCType
@@ -50,15 +50,29 @@ class AssetPagination(BaseModel):
         return min(self.page, max(1, (total + self.limit - 1) // self.limit))
 
 
-class TacticalAsset(TaranisBaseModel):
+class AssetFilters(AssetPagination):
+    search: str = Field(default="", max_length=200)
+    group: str = ""
+    tag: str = Field(default="", max_length=200)
+
+    @field_validator("search", "tag")
+    @classmethod
+    def trim_filter(cls, value: str) -> str:
+        return value.strip()
+
+
+class ServiceSummary(TaranisBaseModel):
+    services: list[str] = Field(default_factory=list)
+    service_count: int = 0
+
+
+class TacticalAsset(ServiceSummary):
     id: str
     name: str
     host: str | None
     scope: str | None
     source: str | None
     has_sbom: bool
-    services: list[str] = Field(default_factory=list)
-    service_count: int = 0
 
 
 class TacticalOverview(BaseModel):

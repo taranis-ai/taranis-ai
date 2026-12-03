@@ -1,8 +1,8 @@
 from typing import Any
 
-from models.asset import normalize_asset_tags
+from models.asset import AssetFilters, normalize_asset_tags
 from models.cti import normalize_ioc_type, normalize_ioc_value
-from sqlalchemy import or_
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Mapped, relationship
 from sqlalchemy.sql import Select
 
@@ -140,6 +140,30 @@ class Asset(BaseModel):
         )
 
     @classmethod
+    def inventory_query(cls, organization: Organization, filters: AssetFilters) -> Select:
+        query = cls.accessible_query(organization)
+        if filters.search:
+            query = query.where(Asset.name.icontains(filters.search, autoescape=True))
+        if filters.group:
+            query = query.where(Asset.asset_group_id == filters.group)
+        if filters.tag:
+            query = query.where(Asset.asset_tags.any(AssetTag.name == filters.tag.lower()))
+        return query
+
+    @classmethod
+    def inventory_filter_choices(cls, organization: Organization) -> dict:
+        accessible = cls.accessible_query(organization)
+        groups = db.session.execute(
+            select(AssetGroup.id, AssetGroup.name)
+            .where(AssetGroup.id.in_(accessible.with_only_columns(Asset.asset_group_id)))
+            .order_by(AssetGroup.name, AssetGroup.id)
+        ).mappings()
+        tags = db.session.scalars(
+            select(AssetTag.name).where(AssetTag.asset_id.in_(accessible.with_only_columns(Asset.id))).distinct().order_by(AssetTag.name)
+        )
+        return {"groups": [dict(group) for group in groups], "tags": list(tags)}
+
+    @classmethod
     def get_filter_query(cls, filter_args: dict) -> Select:
         query = db.select(cls)
 
@@ -256,6 +280,14 @@ class AssetTag(BaseModel):
 
     def __init__(self, name: str):
         self.name = name
+
+
+class AssetLocation(BaseModel):
+    __tablename__ = "asset_location"
+
+    asset_id: Mapped[str] = db.Column(db.ForeignKey("asset.id", ondelete="CASCADE"), primary_key=True)
+    latitude: Mapped[float] = db.Column(db.Float, nullable=False)
+    longitude: Mapped[float] = db.Column(db.Float, nullable=False)
 
 
 class AssetVulnerability(BaseModel):

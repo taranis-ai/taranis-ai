@@ -1,0 +1,24 @@
+<div class="overflow-auto max-h-[34rem] rounded-box border border-base-300 bg-base-200 p-2" tabindex="0" aria-label="Scrollable topology">
+  <svg width="{{ layout.lanes | length * 350 }}" height="{{ layout.height }}" role="group" aria-label="Asset topology">
+    {% for lane in layout.lanes %}<text x="{{ 16 + loop.index0 * 350 }}" y="23" class="fill-current font-semibold">{{ lane }}</text>{% endfor %}
+    {% for item in data.assets.values() %}
+      {% for parent_id in item.parent_ids %}
+        {% set sx, sy = layout.positions[parent_id] %}
+        {% set tx, ty = layout.positions[item.id] %}
+        <line x1="{{ sx + 280 }}" y1="{{ sy + 29 }}" x2="{{ tx }}" y2="{{ ty + 29 }}" stroke="currentColor" stroke-dasharray="5 3"><title>{{ item.name }} runs on {{ data.assets[parent_id].name }}</title></line>
+      {% endfor %}
+    {% endfor %}
+    {% for item in data.assets.values() %}
+      {% set x, y = layout.positions[item.id] %}
+      <a href="{{ asset_link(item) }}"
+         aria-label="{{ item.name }} · {{ item.assessment_label }}{{ ' · Cyber key terrain' if item.key_terrain }}">
+        <title>{{ item.name }} · {{ item.assessment_label }}{{ ' · Cyber key terrain' if item.key_terrain }}</title>
+        <rect x="{{ x }}" y="{{ y }}" width="280" height="58" rx="8" class="fill-base-100 stroke-base-content" stroke-width="{{ 3 if selected and selected.id == item.id else 1 }}" />
+        <text x="{{ x + 8 }}" y="{{ y + 23 }}" class="fill-current text-sm font-semibold">{{ '◆ ' if item.key_terrain }}{{ item.name if item.name | length <= 32 else item.name[:13] ~ '…' ~ item.name[-17:] }}</text>
+        <circle cx="{{ x + 13 }}" cy="{{ y + 41 }}" r="5" class="terrain-severity" data-severity="{{ item.severity or ('zero' if item.assessed else 'unassessed') }}" />
+        <text x="{{ x + 24 }}" y="{{ y + 45 }}" class="fill-current text-xs">{{ item.assessment_label }}{{ ' · Context' if item.id not in data.page_ids }}</text>
+      </a>
+    {% endfor %}
+  </svg>
+</div>
+<p class="text-sm">Dashed line · Workload runs on host. ◆ Cyber key terrain.</p>

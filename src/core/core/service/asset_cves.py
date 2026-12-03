@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import joinedload, selectinload
 
 from core.managers.db_manager import db
-from core.model.asset import Asset, AssetGroup, AssetObservable, AssetTag
+from core.model.asset import Asset, AssetObservable
 from core.model.asset_sbom import AssetSbomFinding, AssetSbomImport
 from core.model.user import User
 from core.service.asset_findings import finding_revisions, valid_cvss_rating
@@ -75,14 +75,7 @@ def asset_cves(asset_ids: list[str]):
 
 
 def cve_overview(user: User, filters: AssetCveFilters) -> dict:
-    accessible = Asset.accessible_query(user.organization)
-    query = accessible
-    if filters.search:
-        query = query.where(Asset.name.icontains(filters.search, autoescape=True))
-    if filters.group:
-        query = query.where(Asset.asset_group_id == filters.group)
-    if filters.tag:
-        query = query.where(Asset.asset_tags.any(AssetTag.name == filters.tag.lower()))
+    query = Asset.inventory_query(user.organization, filters)
     total = Asset.get_filtered_count(query)
     page = filters.current_page(total)
     assets = db.session.scalars(
@@ -100,21 +93,12 @@ def cve_overview(user: User, filters: AssetCveFilters) -> dict:
     for asset_id, cve in asset_cves(list(summaries)):
         summaries[asset_id].counts[cve.severity] += 1
         summaries[asset_id].total += 1
-    groups = db.session.execute(
-        select(AssetGroup.id, AssetGroup.name)
-        .where(AssetGroup.id.in_(accessible.with_only_columns(Asset.asset_group_id)))
-        .order_by(AssetGroup.name, AssetGroup.id)
-    ).mappings()
-    tags = db.session.scalars(
-        select(AssetTag.name).where(AssetTag.asset_id.in_(accessible.with_only_columns(Asset.id))).distinct().order_by(AssetTag.name)
-    )
     return {
         "items": [summary.model_dump() for summary in summaries.values()],
         "total_count": total,
         "page": page,
         "limit": filters.limit,
-        "groups": [dict(group) for group in groups],
-        "tags": list(tags),
+        **Asset.inventory_filter_choices(user.organization),
     }
 
 

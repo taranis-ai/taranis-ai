@@ -1,0 +1,7 @@
+<nav aria-label="Tactical views" class="flex flex-wrap gap-2">
+  {% for endpoint, label in [('tactical', 'Overview'), ('topology', 'Network topology'), ('geography', 'Geographic map')] %}
+    <a class="btn btn-sm {{ 'btn-primary' if endpoint == view | default('tactical') else 'btn-outline' }}"
+       {% if endpoint == view | default('tactical') %}aria-current="page"{% endif %}
+       href="{{ url_for('assets.' ~ endpoint, **(query | default({}) if endpoint != 'tactical' else {})) }}">{{ label }}</a>
+  {% endfor %}
+</nav>

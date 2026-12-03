@@ -1402,6 +1402,14 @@ def test_discovery_links_exact_scopes_and_only_verified_findings(client, auth_he
     assert client.get(overview, headers=auth_header, query_string={"limit": 101}).status_code == 400
     workload = client.get(f"/api/assets/{second['inventory_asset_id']}/services", headers=auth_header).json
     assert workload["relationships"] == [{"type": "runs_on", "source": "testbed", "target_key": "web", "target_asset_id": asset_id}]
+    graph = client.get(
+        "/api/assets/topology", headers=auth_header, query_string={"search": "/docker/", "selected": second["inventory_asset_id"]}
+    ).json
+    assert graph["page_ids"] == [second["inventory_asset_id"]]
+    assert graph["assets"][second["inventory_asset_id"]]["parent_ids"] == [asset_id]
+    assert graph["assets"][asset_id]["severity"] == "unknown"
+    assert graph["service_summary"]["services"] == ["Web"]
+
     container_service = workload["services"][0]
     assert not container_service["providers"] and not container_service["findings"]
     assert container_service["provider_cve_count"] is None
@@ -1678,3 +1686,71 @@ def test_sidecar_can_resolve_a_preexisting_inventory_without_creating_a_second_a
     decision = client.post(f"/api/assets/discovery-imports/{receipt['id']}", headers=auth_header, json={"asset_id": existing.json["id"]})
     assert decision.json["inventory_asset_id"] == existing.json["id"]
     assert discovery_files(client, auth_header, json.dumps(sidecar).encode())["inventory_asset_id"] == existing.json["id"]
+
+
+def test_shared_key_terrain_and_placement_follow_live_asset_access(client, auth_header, auth_header_user_permissions, session):
+    from core.model.asset_sbom import DiscoveryAsset
+
+    session().join_transaction_mode = "create_savepoint"
+    organization = User.find_by_name("admin").organization
+    host = Asset("Terrain host", "", "")
+    workload = Asset("Terrain workload", "", "", tags=["production"])
+    other_org = Organization(name="Terrain private organization")
+    db.session.add_all([host, workload, other_org])
+    db.session.flush()
+    private_group = AssetGroup("Terrain private group", "", other_org)
+    db.session.add(private_group)
+    db.session.flush()
+    private = Asset("Hidden host", "", "", group=private_group)
+    db.session.add(private)
+    db.session.flush()
+    binding = {"organization_id": organization.id, "source": "site-a", "host": "node"}
+    db.session.add_all(
+        [
+            DiscoveryAsset(**binding, key="node", asset_id=host.id),
+            DiscoveryAsset(**binding, key="node/docker/container/web", asset_id=workload.id),
+        ]
+    )
+    User.find_by_name("user").organization = other_org
+    role = Role.filter_by_name("User")
+    role.permissions = Permission.get_bulk(["ASSETS_ACCESS"])
+    db.session.commit()
+    loc = f"/api/assets/{host.id}/location"
+    mark = f"/api/assets/{workload.id}/key-terrain"
+    child_loc = f"/api/assets/{workload.id}/location"
+    point = {"latitude": 48.21, "longitude": 16.37}
+    assert client.put(loc, headers=auth_header, json=point | {"latitude": 91}).status_code == 400
+    assert client.put(loc, headers=auth_header, json=point).status_code == 200
+    assert client.put(mark, headers=auth_header_user_permissions).status_code == 403
+    for _ in range(2):
+        assert client.put(mark, headers=auth_header).status_code == 200
+    assert Asset.get(workload.id).to_dict()["tags"] == ["cyber-key-terrain", "production"]
+    key_map = "/api/assets/geography?key_terrain=true&limit=1"
+    result = client.get(key_map, headers=auth_header).json
+    assert result["total_count"] == 1 and set(result["assets"]) == {workload.id}
+    placed = result["assets"][workload.id]
+    assert placed["location"] == point and placed["inherited_from"] == host.name
+    assert not placed["parent_ids"] and placed["severity"] is None and not placed["assessed"]
+    override = {"latitude": 47.8, "longitude": 13.04}
+    assert client.put(child_loc, headers=auth_header, json=override).status_code == 200
+    shared = client.get(key_map, headers=auth_header_user_permissions).json["assets"][workload.id]
+    assert shared["location"] == override and shared["inherited_from"] is None
+    assert client.delete(child_loc, headers=auth_header).status_code == 200
+    all_placed = client.get("/api/assets/geography?search=Terrain&limit=1", headers=auth_header).json
+    assert len(all_placed["page_ids"]) == 1 and set(all_placed["assets"]) == {host.id, workload.id}
+    assert all_placed["assets"][workload.id]["location"] == point
+    # Another source uses the same host key for an inaccessible asset.
+    db.session.add_all(
+        [
+            DiscoveryAsset(**(binding | {"source": "site-b"}), key="node", asset_id=private.id),
+            DiscoveryAsset(**(binding | {"source": "site-b"}), key="node/docker/container/web", asset_id=workload.id),
+        ]
+    )
+    db.session.commit()
+    ambiguous = client.get(key_map, headers=auth_header).json["assets"][workload.id]
+    assert ambiguous["location"] is None and ambiguous["inherited_from"] is None
+    assert client.put(f"/api/assets/{private.id}/location", headers=auth_header, json=point).status_code == 404
+    for _ in range(2):
+        assert client.delete(mark, headers=auth_header).status_code == 200
+    assert Asset.get(workload.id).to_dict()["tags"] == ["production"]
+    assert client.get(key_map, headers=auth_header).json["total_count"] == 0

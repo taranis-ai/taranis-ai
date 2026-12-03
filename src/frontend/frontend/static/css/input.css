@@ -221,3 +221,46 @@
 html[data-realtime-connected="true"] [data-realtime-fallback] {
   display: none;
 }
+
+@layer components {
+  :is(.terrain-pin, .terrain-swatch, .terrain-severity) {
+    --terrain-color: #475569;
+    &[data-severity="critical"] { --terrain-color: #9f1239; }
+    &[data-severity="high"] { --terrain-color: #c2410c; }
+    &[data-severity="medium"] { --terrain-color: #a16207; }
+    &[data-severity="low"] { --terrain-color: #047857; }
+    &[data-severity="none"] { --terrain-color: #0369a1; }
+    &[data-severity="zero"] { --terrain-color: #475569; }
+    &[data-severity="unknown"] { --terrain-color: #6b21a8; }
+    &[data-severity="unassessed"] { --terrain-color: #64748b; }
+  }
+
+  .terrain-severity { fill: var(--terrain-color); }
+  .terrain-pin, .terrain-swatch {
+    display: inline-block;
+    background: var(--terrain-color);
+    border: 1px solid white;
+    border-radius: 4px;
+  }
+  .terrain-pin {
+    padding: 0 4px;
+    color: white;
+    white-space: nowrap;
+    font-weight: bold;
+  }
+  .terrain-swatch, [data-compact] .terrain-pin {
+    width: 12px;
+    height: 12px;
+    padding: 0;
+    border-radius: 50%;
+  }
+  [data-compact] .terrain-pin {
+    font-size: 0;
+    vertical-align: top;
+  }
+  [data-compact] .terrain-pin[data-marked="true"] {
+    border-radius: 2px;
+    transform: rotate(45deg);
+  }
+  asset-geography:not([data-compact]) .terrain-legend { display: none; }
+}

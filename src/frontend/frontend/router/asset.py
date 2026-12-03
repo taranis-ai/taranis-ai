@@ -12,6 +12,7 @@ from frontend.views.asset_sbom_views import (
     upload_sbom,
 )
 from frontend.views.asset_tactical_views import tactical
+from frontend.views.asset_terrain_views import edit_terrain, terrain
 from frontend.views.asset_views import AssetView
 
 
@@ -22,6 +23,9 @@ def init(app: Flask):
     asset_bp.add_url_rule("/assets/cti", view_func=AssetView.all_cti_dialog, endpoint="assets_cti")
     asset_bp.add_url_rule("/assets/cves", view_func=asset_cves, endpoint="assets_cves")
     asset_bp.add_url_rule("/assets/tactical", view_func=tactical, endpoint="tactical")
+    for view in ("topology", "geography"):
+        asset_bp.add_url_rule(f"/assets/{view}", endpoint=view, view_func=terrain, defaults={"view": view})
+        asset_bp.add_url_rule(f"/assets/{view}", endpoint=f"edit_{view}", view_func=edit_terrain, defaults={"view": view}, methods=["POST"])
     asset_bp.add_url_rule("/assets/<string:asset_id>/cves", view_func=asset_cves, endpoint="asset_cves")
     asset_bp.add_url_rule("/assets/<string:asset_id>", view_func=AssetView.as_view("asset"))
     asset_bp.add_url_rule("/assets/<string:asset_id>/cti", view_func=AssetView.cti_dialog, endpoint="asset_cti")

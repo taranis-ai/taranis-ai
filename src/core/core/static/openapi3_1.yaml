@@ -7314,6 +7314,98 @@ paths:
         '400': {description: Invalid pagination.}
         '401': {$ref: '#/components/responses/401Unauthorized'}
         '403': {description: ASSETS_ACCESS is required.}
+  /assets/topology:
+    get:
+      security: [{UserAuth: []}]
+      tags: [assets]
+      operationId: assets_topology.get
+      description: Page accessible assets and their resolved hosts. Context hosts are excluded from page_ids and total_count.
+      parameters:
+      - {name: search, in: query, schema: {type: string, maxLength: 200}}
+      - {name: group, in: query, schema: {type: string}}
+      - {name: tag, in: query, schema: {type: string, maxLength: 200}}
+      - {name: key_terrain, in: query, schema: {type: boolean, default: false}}
+      - {name: selected, in: query, schema: {type: string, format: uuid}}
+      - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+      - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: Asset placement, highest current CVE severity, accessible filters and selected service summary.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TerrainOverview'}
+        '400': {description: Invalid filters.}
+        '403': {description: ASSETS_ACCESS is required.}
+  /assets/geography:
+    get:
+      security: [{UserAuth: []}]
+      tags: [assets]
+      operationId: assets_geography.get
+      description: Page accessible assets and include placements across all matching pages. Locations can be explicit or inherited from one visible host.
+      parameters:
+      - {name: search, in: query, schema: {type: string, maxLength: 200}}
+      - {name: group, in: query, schema: {type: string}}
+      - {name: tag, in: query, schema: {type: string, maxLength: 200}}
+      - {name: key_terrain, in: query, schema: {type: boolean, default: false}}
+      - {name: selected, in: query, schema: {type: string, format: uuid}}
+      - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+      - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: Asset placement, highest current CVE severity, accessible filters and selected service summary.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TerrainOverview'}
+        '400': {description: Invalid filters.}
+        '403': {description: ASSETS_ACCESS is required.}
+  /assets/{asset_id}/key-terrain:
+    parameters:
+    - {name: asset_id, in: path, required: true, schema: {type: string, format: uuid}}
+    put:
+      security: [{UserAuth: []}]
+      tags: [assets]
+      operationId: asset_key_terrain.put
+      description: Mark this asset as shared cyber key terrain.
+      responses:
+        '200': {description: Applied.}
+        '403': {description: ASSETS_CREATE is required.}
+        '404': {description: Asset unavailable.}
+    delete:
+      security: [{UserAuth: []}]
+      tags: [assets]
+      operationId: asset_key_terrain.delete
+      description: Remove the cyber-key-terrain asset tag.
+      responses:
+        '200': {description: Applied.}
+        '403': {description: ASSETS_CREATE is required.}
+        '404': {description: Asset unavailable.}
+  /assets/{asset_id}/location:
+    parameters:
+    - {name: asset_id, in: path, required: true, schema: {type: string, format: uuid}}
+    put:
+      security: [{UserAuth: []}]
+      tags: [assets]
+      operationId: asset_location.put
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AssetCoordinates'}
+      description: Set the shared explicit location.
+      responses:
+        '200': {description: Applied.}
+        '403': {description: ASSETS_CREATE is required.}
+        '404': {description: Asset unavailable.}
+        '400': {description: Invalid coordinate pair.}
+    delete:
+      security: [{UserAuth: []}]
+      tags: [assets]
+      operationId: asset_location.delete
+      description: Clear the explicit location and resume inheritance when available.
+      responses:
+        '200': {description: Applied.}
+        '403': {description: ASSETS_CREATE is required.}
+        '404': {description: Asset unavailable.}
   /assets/{asset_id}/services:
     parameters:
     - {name: asset_id, in: path, required: true, schema: {type: string}}
@@ -11489,6 +11581,44 @@ components:
                 type: array
                 items:
                   $ref: '#/components/schemas/AssetIntelligenceHost'
+    AssetCoordinates:
+      type: object
+      required: [latitude, longitude]
+      properties:
+        latitude: {type: number, minimum: -90, maximum: 90}
+        longitude: {type: number, minimum: -180, maximum: 180}
+    TerrainOverview:
+      type: object
+      required: [assets, page_ids, page, limit, total_count, groups, tags]
+      properties:
+        assets:
+          type: object
+          description: Visible assets keyed by asset ID.
+          additionalProperties:
+            type: object
+            properties:
+              id: {type: string}
+              name: {type: string}
+              key_terrain: {type: boolean}
+              has_sbom: {type: boolean}
+              assessed: {type: boolean}
+              severity: {enum: [critical, high, medium, low, none, unknown, null]}
+              host: {type: boolean}
+              workload: {type: boolean}
+              parent_ids: {type: array, items: {type: string}}
+              location: {anyOf: [{$ref: '#/components/schemas/AssetCoordinates'}, {type: 'null'}]}
+              inherited_from: {type: [string, 'null']}
+        page_ids: {type: array, items: {type: string}}
+        total_count: {type: integer}
+        page: {type: integer}
+        limit: {type: integer}
+        groups: {type: array, items: {type: object, properties: {id: {type: string}, name: {type: string}}}}
+        tags: {type: array, items: {type: string}}
+        service_summary:
+          type: [object, 'null']
+          properties:
+            service_count: {type: integer}
+            services: {type: array, items: {type: string}}
     AssetCveOverview:
       type: object
       required: [items, total_count, page, limit, groups, tags]

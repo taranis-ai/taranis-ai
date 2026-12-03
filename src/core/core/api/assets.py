@@ -5,7 +5,7 @@ from models.asset_cve import AssetCveFilters
 from pydantic import ValidationError
 from sqlalchemy import or_
 
-from core.api import asset_intelligence, asset_sbom
+from core.api import asset_intelligence, asset_sbom, asset_terrain
 from core.config import Config
 from core.managers.auth_manager import auth_required
 from core.managers.db_manager import db
@@ -148,6 +148,7 @@ def initialize(app: Flask):
     app.add_url_rule(f"{base_route}/assets/tags", view_func=AssetTags.as_view("asset_tags"))
     asset_sbom.initialize(app, base_route)
     asset_intelligence.initialize(app, base_route)
+    asset_terrain.initialize(app, base_route)
     app.add_url_rule(f"{base_route}/assets", view_func=Assets.as_view("assets"))
     app.add_url_rule(f"{base_route}/assets/cti", view_func=AssetsCTI.as_view("assets_cti"))
     app.add_url_rule(f"{base_route}/assets/cves", view_func=AssetCVEs.as_view("assets_cves"))

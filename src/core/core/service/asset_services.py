@@ -1,10 +1,10 @@
 """Project observed services against the current inventory and its source-specific findings."""
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from itertools import groupby
 
-from models.asset import AssetPagination, TacticalAsset, TacticalOverview
+from models.asset import AssetPagination, ServiceSummary, TacticalAsset, TacticalOverview
 from models.sbom import SBOM_PAGE_SIZE
 from packageurl import PackageURL
 from sqlalchemy import and_, func, or_, select, tuple_
@@ -135,49 +135,51 @@ def tactical_overview(user: User, paging: AssetPagination) -> TacticalOverview:
         TacticalAsset(id=asset_id, name=name, scope=scope, host=host, source=source, has_sbom=inventory_id is not None)
         for asset_id, name, source, scope, host, inventory_id in rows
     ]
-    observed = {item.id: item for item in items if item.source is not None}
-    if observed:
-        # Keep historical process payloads in the database once a complete capture supersedes them.
-        bindings = tuple_(DiscoveryObservation.asset_id, DiscoveryObservation.source)
-        visible_bindings = select(DiscoveryAsset.asset_id, DiscoveryAsset.source).where(
-            DiscoveryAsset.organization_id == user.organization.id, DiscoveryAsset.asset_id.in_(list(observed))
-        )
-        latest_complete = (
-            select(
-                DiscoveryObservation.asset_id, DiscoveryObservation.source, func.max(DiscoveryObservation.observed_at).label("observed_at")
-            )
-            .where(bindings.in_(visible_bindings), DiscoveryObservation.evidence["complete"].as_boolean())
-            .group_by(DiscoveryObservation.asset_id, DiscoveryObservation.source)
-            .subquery()
-        )
-        captures = db.session.scalars(
-            select(DiscoveryObservation)
-            .outerjoin(latest_complete, bindings == tuple_(latest_complete.c.asset_id, latest_complete.c.source))
-            .where(
-                bindings.in_(visible_bindings),
-                or_(latest_complete.c.observed_at.is_(None), DiscoveryObservation.observed_at >= latest_complete.c.observed_at),
-            )
-            .order_by(
-                DiscoveryObservation.asset_id,
-                DiscoveryObservation.source,
-                DiscoveryObservation.observed_at.desc(),
-                DiscoveryObservation.digest,
-            )
-            .execution_options(yield_per=10)
-        )
-        seen_by_asset = defaultdict(set)
-        for (asset_id, _), history in groupby(captures, key=lambda c: (c.asset_id, c.source)):
-            item = observed[asset_id]
-            seen = seen_by_asset[asset_id]
-            for capture, services in service_history(history):
-                services = [s for s in services if s["key"] not in seen]
-                seen.update(s["key"] for s in services)
-                item.service_count += len(services)
-                for service in services[: 5 - len(item.services)]:
-                    item.services.append(f"{service['name']} {service['version']}".rstrip())
-                if capture.evidence["complete"]:
-                    break
+    add_observed_services(user, {item.id: item for item in items if item.source is not None})
     return TacticalOverview(items=items, total_count=total, page=page, limit=paging.limit)
+
+
+def add_observed_services(user: User, observed: Mapping[str, ServiceSummary]):
+    if not observed:
+        return
+    # Keep historical process payloads in the database once a complete capture supersedes them.
+    bindings = tuple_(DiscoveryObservation.asset_id, DiscoveryObservation.source)
+    visible_bindings = select(DiscoveryAsset.asset_id, DiscoveryAsset.source).where(
+        DiscoveryAsset.organization_id == user.organization.id, DiscoveryAsset.asset_id.in_(list(observed))
+    )
+    latest_complete = (
+        select(DiscoveryObservation.asset_id, DiscoveryObservation.source, func.max(DiscoveryObservation.observed_at).label("observed_at"))
+        .where(bindings.in_(visible_bindings), DiscoveryObservation.evidence["complete"].as_boolean())
+        .group_by(DiscoveryObservation.asset_id, DiscoveryObservation.source)
+        .subquery()
+    )
+    captures = db.session.scalars(
+        select(DiscoveryObservation)
+        .outerjoin(latest_complete, bindings == tuple_(latest_complete.c.asset_id, latest_complete.c.source))
+        .where(
+            bindings.in_(visible_bindings),
+            or_(latest_complete.c.observed_at.is_(None), DiscoveryObservation.observed_at >= latest_complete.c.observed_at),
+        )
+        .order_by(
+            DiscoveryObservation.asset_id,
+            DiscoveryObservation.source,
+            DiscoveryObservation.observed_at.desc(),
+            DiscoveryObservation.digest,
+        )
+        .execution_options(yield_per=10)
+    )
+    seen_by_asset = defaultdict(set)
+    for (asset_id, _), history in groupby(captures, key=lambda c: (c.asset_id, c.source)):
+        item = observed[asset_id]
+        seen = seen_by_asset[asset_id]
+        for capture, services in service_history(history):
+            services = [s for s in services if s["key"] not in seen]
+            seen.update(s["key"] for s in services)
+            item.service_count += len(services)
+            for service in services[: 5 - len(item.services)]:
+                item.services.append(f"{service['name']} {service['version']}".rstrip())
+            if capture.evidence["complete"]:
+                break
 
 
 def provider_findings(import_id: str, provider_refs: dict[str, str]) -> list[dict]:
