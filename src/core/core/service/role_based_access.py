@@ -87,11 +87,9 @@ class RoleBasedAccessService:
 
     @classmethod
     def filter_query_with_tlp(cls, query: Select, user: User) -> Select:
-        from core.model.news_item_attribute import NewsItemAttribute
         from core.model.story import Story
 
-        accessible_tlps = user.get_highest_tlp().get_accessible_levels()
-        return query.where(Story.attributes.any(db.and_(NewsItemAttribute.key == "TLP", NewsItemAttribute.value.in_(accessible_tlps))))
+        return query.where(Story.within_tlp_limit(user.get_highest_tlp()))
 
     @classmethod
     def filter_story_query_with_acl(cls, query: Select, user: User) -> Select:

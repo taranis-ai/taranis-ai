@@ -212,16 +212,8 @@ class StoryService:
         story_ids = list(dict.fromkeys(story_ids))
         if not story_ids or not all(story_ids):
             return {"error": "Select at least one story to export"}, 400
-        stories = cls._load_export_stories(db.select(Story).where(Story.id.in_(story_ids)))
-        accessible_tlps = user.get_highest_tlp().get_accessible_levels()
-        if len(stories) != len(story_ids) or any(
-            story.tlp_level.value not in accessible_tlps
-            or any(
-                item.tlp_level.value not in accessible_tlps or not item.allowed_with_acl(user, require_write_access=False)
-                for item in story.news_items
-            )
-            for story in stories
-        ):
+        stories = cls._load_export_stories(Story.visible_query(user).where(Story.id.in_(story_ids)))
+        if len(stories) != len(story_ids):
             return {"error": "One or more selected stories are unavailable"}, 404
         stories_by_id = {story.id: story for story in stories}
         payload = [StoryPayload.model_validate(stories_by_id[story_id].to_export_dict()).to_core_dict() for story_id in story_ids]

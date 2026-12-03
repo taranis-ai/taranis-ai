@@ -78,10 +78,10 @@ class StoredImage(MethodView):
         limit = request.args.get("image_max_tlp", TLPLevel.GREEN)
         query = (
             select(NewsImageBlob.data, NewsImageBlob.mime_type)
-            .join(NewsItemImage, NewsItemImage.blob_digest == NewsImageBlob.digest)
+            .join(NewsItemImage, NewsItemImage.digest == NewsImageBlob.digest)
             .join(NewsItem, NewsItem.id == NewsItemImage.news_item_id)
             .join(Story, Story.id == NewsItem.story_id)
-            .where(NewsItemImage.id == image_id, Story.within_image_tlp_limit(limit))
+            .where(NewsItemImage.id == image_id, Story.within_tlp_limit(limit))
         )
         if image := db.session.execute(query).one_or_none():
             data, mime_type = image

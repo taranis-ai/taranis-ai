@@ -7,6 +7,8 @@ from collections.abc import Iterable
 from urllib.parse import urldefrag, urlencode, urljoin, urlsplit
 
 import niquests
+from aiodns import DNSResolver
+from aiodns.error import DNSError
 from bs4 import BeautifulSoup
 from models.news_image import MAX_IMAGE_BYTES, MAX_IMAGE_CANDIDATES, normalize_alt_text
 from niquests.utils import get_environ_proxies, select_proxy
@@ -68,8 +70,13 @@ async def download_image(url: str, proxy_server: str | None = None) -> bytes:
             if proxy_server or select_proxy(url, get_environ_proxies(url)):
                 # A remote proxy resolves the target independently of our validated addresses.
                 raise ImageProxyRequired("Image requests require direct public egress")
-            addresses = await asyncio.get_running_loop().getaddrinfo(host, parsed.port, type=socket.SOCK_STREAM)
-            ips = [ipaddress.ip_address(entry[4][0]) for entry in addresses]
+            # Closing the resolver cancels pending DNS queries when the image deadline expires.
+            async with DNSResolver() as dns:
+                try:
+                    addresses = await dns.getaddrinfo(host, port=parsed.port, type=socket.SOCK_STREAM)
+                except DNSError:
+                    raise ValueError("Image destination could not be resolved") from None
+            ips = [ipaddress.ip_address(node.addr[0].decode("ascii")) for node in addresses.nodes]
             if not ips or any(not ip.is_global or ip.is_multicast for ip in ips):
                 raise ValueError("Image destination is not public")
 

@@ -5,7 +5,7 @@ from typing import Any, Literal
 from pydantic import field_validator
 
 from models.base import TaranisBaseModel
-from models.news_image import ImageAltText, ImageMetadata
+from models.news_image import ImageMetadata
 from models.types import CONNECTOR_TYPES
 
 def validate_bcp47(value: str | None) -> str | None: ...
@@ -32,7 +32,7 @@ class NewsItem(TaranisBaseModel):
 
 class CollectedNewsItem(NewsItem):
     captured_images: list[Any] = ...
-    known_image_descriptions: dict[str, ImageAltText] = ...
+    known_image_descriptions: dict[str, Any] = ...
 
 class StoryTag(TaranisBaseModel):
     name: str

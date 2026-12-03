@@ -45,7 +45,7 @@ See [Background Jobs](07_background-jobs.md) for Redis/RQ architecture, health c
 
 ### LLM bot settings
 
-Workers bundle llm-bot and call providers configured in **Admin Settings > LLM Endpoints**. The Compose deployment includes private inference at `http://llm-inference:8000/v1`. Image descriptions require a vision-capable provider. Sentiment analysis requires a realtime Decisions provider. See [LLM-backed bots](08_llm-bot.md) for setup and upgrade steps.
+Workers bundle llm-bot and call providers configured in **Admin Settings > LLM Endpoints**. The Compose deployment includes private inference at `http://llm-inference:8000/v1`. Image2Text can use Media Miner or a vision-capable LLM provider. Sentiment analysis requires a realtime Decisions provider. See [LLM-backed bots](08_llm-bot.md) for setup and upgrade steps.
 
 ### Analyst Chat
 

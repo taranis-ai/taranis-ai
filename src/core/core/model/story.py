@@ -351,7 +351,7 @@ class Story(BaseModel):
         return db.session.execute(count_query).one()
 
     @classmethod
-    def within_image_tlp_limit(cls, level: str):
+    def within_tlp_limit(cls, level: str):
         maximum = TLPLevel.get_tlp_level(level)
         allowed = maximum.get_accessible_levels() if maximum else []
         tlp = NewsItemAttribute.key == "TLP"
@@ -383,7 +383,7 @@ class Story(BaseModel):
         query = db.select(cls)
 
         if "image_max_tlp" in filter_args:
-            query = query.where(cls.within_image_tlp_limit(filter_args["image_max_tlp"]))
+            query = query.where(cls.within_tlp_limit(filter_args["image_max_tlp"]))
         if str(filter_args.get("missing_image_description", "")).lower() == "true":
             query = query.where(cls.news_items.any(NewsItem.images.any(NewsItemImage.description.is_(None))))
 
@@ -783,7 +783,7 @@ class Story(BaseModel):
             story = cls.from_dict(data)
             if captured_images:
                 assert source is not None
-                NewsItemImage.share_blobs(captured_images, source.id)
+                NewsItemImage.share_blobs(captured_images)
                 story.news_items[0].images.extend(captured_images)
             for news_item in story.news_items:
                 source = news_item.osint_source or OSINTSource.get(news_item.osint_source_id)
@@ -949,11 +949,11 @@ class Story(BaseModel):
         return stories, missing
 
     def allowed_to_update(self, user: User, writable_sources: set[str | None] | None = None) -> bool:
-        accessible_tlps = user.get_highest_tlp().get_accessible_levels()
+        # The paged list has already checked visibility before loading writable sources.
         return (
             "ASSESS_UPDATE" in user.get_permissions()
             and not any(attribute.key == "rt_id" for attribute in self.attributes)
-            and self.tlp_level.value in accessible_tlps
+            and (writable_sources is not None or self.allowed_to_read(user))
             and all(
                 item.osint_source_id in writable_sources
                 if writable_sources is not None
@@ -1644,7 +1644,7 @@ class Story(BaseModel):
     def to_worker_dict(self) -> dict[str, Any]:
         data = super().to_dict()
         data.pop("news_item_order", None)
-        data["news_items"] = [news_item.to_dict() for news_item in self.news_items]
+        data["news_items"] = [news_item.to_dict(include_images=True) for news_item in self.news_items]
         # A later pipeline stage can group this story before Image2Text runs.
         try:
             levels = [TLPLevel(attribute.value) for attribute in self.attributes if attribute.key == "TLP"]

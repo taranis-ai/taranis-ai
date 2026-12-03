@@ -19,7 +19,7 @@ BEGIN
     PERFORM b.digest FROM news_image_blob b JOIN pg_temp.released_image_blobs r USING (digest)
         ORDER BY b.digest COLLATE "C" FOR UPDATE OF b;
     DELETE FROM news_image_blob b USING pg_temp.released_image_blobs r
-        WHERE b.digest = r.digest AND NOT EXISTS (SELECT FROM news_item_image i WHERE i.blob_digest = b.digest);
+        WHERE b.digest = r.digest AND NOT EXISTS (SELECT FROM news_item_image i WHERE i.digest = b.digest);
     TRUNCATE pg_temp.released_image_blobs;
     RETURN NULL;
 END;
@@ -29,4 +29,4 @@ $$;
 -- after all ORM statements and foreign-key cascades have supplied their digests.
 CREATE CONSTRAINT TRIGGER release_image_blobs AFTER DELETE ON news_item_image
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
-    WHEN (queue_released_image_blob(OLD.blob_digest)) EXECUTE FUNCTION release_image_blobs();
+    WHEN (queue_released_image_blob(OLD.digest)) EXECUTE FUNCTION release_image_blobs();

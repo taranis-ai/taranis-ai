@@ -10252,7 +10252,7 @@ paths:
                     type: object
                     maxProperties: 8
                     additionalProperties: {type: [string, "null"]}
-                    description: Source captions keyed by stored image ID. Fills empty descriptions on this item.
+                    description: Source captions keyed by stored image ID. Fills empty descriptions on this item. Invalid captions count as skipped images.
       responses:
         '200':
           description: success

@@ -27,23 +27,6 @@ def color_signature(image: Image.Image) -> bytes:
     return Image.alpha_composite(Image.new("RGBA", (8, 8), "white"), sample).convert("RGB").tobytes()
 
 
-def source_key(colors: bytes) -> int:
-    # A 49-bit difference hash plus coarse RGB means keeps flat graphics out of a single bucket.
-    gray = Image.frombytes("RGB", (8, 8), colors).convert("L").tobytes()
-    key = 0
-    for channel in range(3):
-        key = (key << 4) | (sum(colors[channel::3]) // (64 * 16))
-    for row in range(7):
-        for col in range(7):
-            i = 8 * row + col
-            key = (key << 1) | (gray[i] > gray[i + 1])
-    return key
-
-
-def close_colors(first: bytes, second: bytes) -> bool:
-    return all(abs(a - b) <= 8 for a, b in zip(first, second, strict=True))
-
-
 def possible_article_colors(first: bytes, second: bytes) -> bool:
     # Removing a quarter of a picture can shift a channel mean by 64 levels, plus codec noise.
     return all(abs(sum(first[c::3]) - sum(second[c::3])) <= 68 * 64 for c in range(3))
@@ -88,19 +71,19 @@ def _matches_thumbnail_crop(small: Image.Image, large: Image.Image) -> bool:
     return False
 
 
-def same_picture(first: bytes, second: bytes, colors: bytes, *, same_article: bool) -> bool:
+def same_picture(first: bytes, second: bytes, colors: bytes) -> bool:
     try:
         with (
             Image.open(BytesIO(first), formats=("JPEG", "PNG", "WEBP")) as left,
             Image.open(BytesIO(second), formats=("JPEG", "PNG", "WEBP")) as right,
         ):
-            return _compare_pixels(left, right, colors, same_article)
+            return _compare_pixels(left, right, colors)
     except (ValueError, OSError, EOFError, SyntaxError, IndexError, Image.DecompressionBombError):
         # A decoding failure cannot establish a visual match.
         return False
 
 
-def _compare_pixels(left: Image.Image, right: Image.Image, colors: bytes, same_article: bool) -> bool:
+def _compare_pixels(left: Image.Image, right: Image.Image, colors: bytes) -> bool:
     if any(image.mode not in {"1", "L", "LA", "P", "RGB", "RGBA"} for image in (left, right)):
         return False
     left.load()
@@ -108,28 +91,22 @@ def _compare_pixels(left: Image.Image, right: Image.Image, colors: bytes, same_a
     # Different color profiles or rendering metadata can change the displayed colors.
     if any(left.info.get(key) != right.info.get(key) for key in ("icc_profile", "gamma", "chromaticity", "srgb")):
         return False
-    # A reused source file must not introduce another article's embedded captions, EXIF or XMP.
-    if not same_article:
-        codec_fields = {"jfif", "jfif_version", "jfif_unit", "jfif_density", "dpi", "progressive", "progression", "background", "loop"}
-        if any(left.info.get(key) != value for key, value in right.info.items() if key not in codec_fields):
-            return False
     ImageOps.exif_transpose(left, in_place=True)
     ImageOps.exif_transpose(right, in_place=True)
     small, large = sorted((left, right), key=lambda image: image.width * image.height)
-    aspect_tolerance = 0.01 if same_article else 0.002
-    aspect_slack = aspect_tolerance * small.width * large.height
-    if same_article and min(small.size) >= 8:
+    aspect_slack = 0.01 * small.width * large.height
+    if min(small.size) >= 8:
         # A proportional thumbnail can round one dimension by half a pixel.
         aspect_slack = max(aspect_slack, 0.5 * max(large.size))
     if abs(small.width * large.height - large.width * small.height) > aspect_slack:
-        return same_article and _matches_thumbnail_crop(small, large)
+        return _matches_thumbnail_crop(small, large)
     resized = large.size != small.size
     lossy = left.format in {"JPEG", "WEBP"} or right.format in {"JPEG", "WEBP"}
     # Keep subtly different solid swatches distinct, even when one is a JPEG.
     has_contrast = any(max(colors[c::3]) - min(colors[c::3]) >= 24 for c in range(3))
-    min_side = 8 if same_article and resized else 32
+    min_side = 8 if resized else 32
     allow_noise = (resized or lossy) and min(small.size) >= min_side and has_contrast
-    if same_article and allow_noise:
+    if allow_noise:
         # Reduce JPEG edge ringing and differences between publishers' thumbnail resamplers.
         if small.mode not in {"RGB", "RGBA"} or "transparency" in small.info:
             small = small.convert("RGBA")
@@ -137,8 +114,8 @@ def _compare_pixels(left: Image.Image, right: Image.Image, colors: bytes, same_a
     if large.size != small.size:
         if large.mode not in {"RGB", "RGBA"} or "transparency" in large.info:
             large = large.convert("RGBA")
-        large = large.resize(small.size, Image.Resampling.LANCZOS, reducing_gap=None if same_article else 3)
-    if same_article and resized and allow_noise:
+        large = large.resize(small.size, Image.Resampling.LANCZOS, reducing_gap=None)
+    if resized and allow_noise:
         return _close_thumbnail_pixels(_thumbnail_pixels(small), _thumbnail_pixels(large))
     total_error = 0.0
     for y in range(0, small.height, 128):
@@ -150,7 +127,7 @@ def _compare_pixels(left: Image.Image, right: Image.Image, colors: bytes, same_a
         if not allow_noise:
             return False
         stats = ImageStat.Stat(difference)
-        if stats.extrema[3][1] > 0 or max(high for _, high in stats.extrema) > (48 if same_article else 24):
+        if stats.extrema[3][1] > 0 or max(high for _, high in stats.extrema) > 48:
             return False
         total_error += sum(stats.sum)
-    return total_error <= (3 if same_article else 1) * 3 * small.width * small.height
+    return total_error <= 9 * small.width * small.height

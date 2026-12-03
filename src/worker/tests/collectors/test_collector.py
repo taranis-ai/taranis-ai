@@ -785,12 +785,12 @@ def test_parse_parameters_error_cases(parameters, missing_field, expected_messag
 
 def test_article_capture_follows_selected_content_and_checks_redirects(rss_collector, monkeypatch, requests_mock):
     import base64
-    import socket
     from functools import partial
     from io import BytesIO
     from unittest.mock import AsyncMock, MagicMock
 
     import feedparser
+    from aiodns import DNSResolver
     from PIL import Image, ImageDraw
 
     from worker.collectors.news_images import download_image
@@ -816,11 +816,11 @@ def test_article_capture_follows_selected_content_and_checks_redirects(rss_colle
     chart_url = "https://feed.example/assets/chart.png"
     assert item.image_candidates == {cover_url: "Cover & key", chart_url: None}
     monkeypatch.setattr("worker.collectors.news_images.get_environ_proxies", lambda _: {})
-    original_resolve = socket.getaddrinfo
+    original_resolve = DNSResolver.getaddrinfo
     monkeypatch.setattr(
-        socket,
+        DNSResolver,
         "getaddrinfo",
-        lambda host, port, *args: original_resolve("1.1.1.1" if host == "feed.example" else "127.0.0.1", port, *args),
+        lambda dns, host, **kwargs: original_resolve(dns, "1.1.1.1" if host == "feed.example" else host, **kwargs),
     )
 
     picture = Image.linear_gradient("L").resize((500, 334)).convert("RGB")
@@ -897,3 +897,30 @@ def test_article_capture_follows_selected_content_and_checks_redirects(rss_colle
         "news_item_ids": ["item"],
     }
     send.assert_not_awaited()
+
+
+def test_publish_with_stalled_image_dns(rss_collector, monkeypatch, requests_mock):
+    import socket
+    from functools import partial
+    from time import monotonic
+
+    from aiodns import DNSResolver
+
+    from worker.collectors import news_images
+
+    item = news_items[0].model_copy(update={"image_candidates": {"https://stalled.example./image.png": None}})
+    source = {"id": item.osint_source_id, "parameters": {"COLLECT_IMAGES": True}}
+    requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items/known-images", json={"urls": {}, "at_capacity": False})
+    published = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"story_ids": ["story"]})
+    monkeypatch.setattr(news_images, "IMAGE_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(news_images, "get_environ_proxies", lambda _: {})
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as silent_dns:
+        silent_dns.bind(("127.0.0.1", 0))
+        silent_dns.setblocking(False)
+        monkeypatch.setattr(news_images, "DNSResolver", partial(DNSResolver, nameservers=["127.0.0.1"], udp_port=silent_dns.getsockname()[1]))
+
+        started = monotonic()
+        assert rss_collector.publish([item], source) == "Collected 1 stories. Skipped 1 images"
+        assert monotonic() - started < 1
+        assert silent_dns.recv(512)
+    assert published.last_request.json()[0]["captured_images"] == []

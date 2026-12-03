@@ -125,9 +125,7 @@ class BaseCollector:
                 self.skipped_images += 1
                 continue
             for stored, stored_colors, image in distinct:
-                if data == stored or (
-                    possible_article_colors(colors, stored_colors) and same_picture(data, stored, stored_colors, same_article=True)
-                ):
+                if data == stored or (possible_article_colors(colors, stored_colors) and same_picture(data, stored, stored_colors)):
                     image["aliases"].append(url)
                     image["alt_text"] = image["alt_text"] or alt
                     break

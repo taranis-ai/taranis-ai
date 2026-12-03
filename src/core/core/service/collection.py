@@ -7,9 +7,9 @@ from typing import Literal
 
 from models.assess import CollectedNewsItem
 from models.assess import NewsItem as AssessNewsItem
-from models.news_image import MAX_RETAINED_IMAGES, CapturedImage
+from models.news_image import MAX_IMAGE_ALIASES, MAX_RETAINED_IMAGES, CapturedImage, ImageAltText
 from PIL import Image
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from core.log import logger
 from core.managers.db_manager import db
@@ -19,6 +19,9 @@ from core.model.osint_source import OSINTSource
 from core.model.settings import Settings
 from core.model.story import Story
 from core.service.misp_auto_update import refresh_misp_auto_update_jobs
+
+
+image_alt_text = TypeAdapter(ImageAltText)
 
 
 class CollectionService:
@@ -44,6 +47,12 @@ class CollectionService:
                     try:
                         images.append(NewsItemImage.from_capture(CapturedImage.model_validate(capture)))
                     except (ValueError, OSError, EOFError, SyntaxError, IndexError, Image.DecompressionBombError):
+                        skipped_images += 1
+                for image_id, value in list(payload.known_image_descriptions.items()):
+                    try:
+                        payload.known_image_descriptions[image_id] = image_alt_text.validate_python(value)
+                    except ValidationError:
+                        del payload.known_image_descriptions[image_id]
                         skipped_images += 1
                 result, status = CollectionService.ingest_item(payload, images)
                 if status >= 300:
@@ -94,7 +103,9 @@ class CollectionService:
             if item := cls._find_existing_item(payload, collection_hash):
                 return cls._update_item(item, payload, now, images)
 
-        images, captions, at_capacity = cls._distinct_images(images, [])
+        images, captions, aliases, at_capacity = cls._distinct_images(images, [])
+        for image, urls in aliases.items():
+            image.aliases = urls
         for image, caption in captions.items():
             image.description = caption
         if source.key == "manual":
@@ -109,14 +120,15 @@ class CollectionService:
     @staticmethod
     def _distinct_images(
         captures: list[NewsItemImage], existing: list[NewsItemImage]
-    ) -> tuple[list[NewsItemImage], dict[NewsItemImage, str], int]:
+    ) -> tuple[list[NewsItemImage], dict[NewsItemImage, str], dict[NewsItemImage, list[str]], int]:
         if not captures:
-            return [], {}, 0
+            return [], {}, {}, 0
         limit = Settings.get_settings().get("news_item_image_limit", MAX_RETAINED_IMAGES)
         retained = existing.copy()
         at_capacity = 0
         by_digest = {image.digest: image for image in retained}
         captions = {}
+        aliases = {}
         for image in captures:
             match = by_digest.get(image.digest) or next((stored for stored in retained if stored.matches(image)), None)
             if match is None:
@@ -127,10 +139,12 @@ class CollectionService:
                 by_digest[image.digest] = image
             else:
                 by_digest[image.digest] = match
-                match.remember_urls(image)
+                urls = [*aliases.get(match, match.aliases), image.source_url, *image.aliases]
+                aliases[match] = list(dict.fromkeys(url for url in urls if url != match.source_url))[-MAX_IMAGE_ALIASES:]
                 if not match.description and image.description:
                     captions.setdefault(match, image.description)
-        return retained[len(existing) :], captions, at_capacity
+        changed_aliases = {image: urls for image, urls in aliases.items() if image.aliases != urls}
+        return retained[len(existing) :], captions, changed_aliases, at_capacity
 
     @staticmethod
     def _collection_hash(payload: AssessNewsItem) -> str:
@@ -189,25 +203,32 @@ class CollectionService:
         if changed or has_image_input:
             story = db.session.execute(db.select(Story).where(Story.id == item.story_id).with_for_update()).scalar_one_or_none()
         new_images = []
+        aliases = {}
         descriptions = {}
         at_capacity = 0
         if has_image_input:
             existing = item.images
-            new_images, descriptions, at_capacity = cls._distinct_images(images, existing)
+            new_images, descriptions, aliases, at_capacity = cls._distinct_images(images, existing)
             for image in existing:
                 if image.description is None and (alt := payload.known_image_descriptions.get(image.id)):
                     descriptions[image] = alt
 
-        if not changed and not new_images and not descriptions:
+        article_changed = bool(changed or new_images or descriptions)
+        if article_changed or aliases:
+            if story is None or story.find_attribute_by_key("rt_id"):
+                return {"error": "Collected article belongs to a story that cannot be updated"}, 409
+            for image, urls in aliases.items():
+                image.aliases = urls
+
+        if not article_changed:
             if published != item.published:
                 db.session.execute(db.update(NewsItem).where(NewsItem.id == item.id).values(published=published, updated=item.updated))
             return {"action": "unchanged", "images_at_capacity": at_capacity}, 200
 
-        if story is None or any(attribute.key == "rt_id" for attribute in story.attributes):
-            return {"error": "Collected article belongs to a story that cannot be updated"}, 409
+        assert story is not None
         # Preserve the actual pre-change state, including items moved into this story.
         story.record_revision(note="before_collection_update")
-        NewsItemImage.share_blobs(new_images, item.osint_source_id)
+        NewsItemImage.share_blobs(new_images)
         if new_images:
             item.images.extend(new_images)
         for stored, description in descriptions.items():
@@ -230,7 +251,7 @@ class CollectionService:
                 story = None
 
         order = [entry.id for entry in story.ordered_news_items] if story else []
-        NewsItemImage.share_blobs(images, payload.osint_source_id)
+        NewsItemImage.share_blobs(images)
         item = NewsItem.from_payload(payload)
         item.images.extend(images)
         item.hash = collection_hash

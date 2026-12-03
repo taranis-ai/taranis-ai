@@ -281,7 +281,7 @@ class NewsItem(BaseModel):
         if item := cls.get(item_id):
             if user and not item.allowed_to_read(user):
                 return {"error": "User does not have access to this news item"}, 403
-            return item.to_detail_dict(), 200
+            return item.to_detail_dict(include_images=item.story_id is not None), 200
         return {"error": f"{cls.__name__} not found"}, 404
 
     def allowed_to_read(self, user: User) -> bool:
@@ -299,7 +299,7 @@ class NewsItem(BaseModel):
             data["attributes"] = [attribute.to_small_dict() for attribute in attributes]
         return data
 
-    def to_dict(self, *, include_images: bool = True) -> dict[str, Any]:
+    def to_dict(self, *, include_images: bool = False) -> dict[str, Any]:
         data = super().to_dict()
         data.pop("fuzzy_hash", None)
         if include_images:

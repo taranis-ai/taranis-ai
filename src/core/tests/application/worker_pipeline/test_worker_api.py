@@ -1831,7 +1831,9 @@ def test_capture_retains_distinct_images_and_checks_access(client, session, api_
         "at_capacity": False,
     }
     descriptions = {known["urls"][captures[0]["source_url"]]: "Different caption", known["urls"][captures[1]["source_url"]]: "Second figure"}
-    assert ingest([], known_image_descriptions=descriptions)["counts"]["updated"] == 1
+    result = ingest([], known_image_descriptions=descriptions | {"bad-caption": ["invalid"]})
+    assert result["skipped_images"] == 1
+    assert result["counts"]["updated"] == 1
     assert ingest([], known_image_descriptions=descriptions)["counts"]["unchanged"] == 1
     assert len(item.images) == 2
     assert [image.description for image in item.images] == ["Source caption", "Second figure"]
@@ -1850,14 +1852,24 @@ def test_capture_retains_distinct_images_and_checks_access(client, session, api_
     story_filter = {"story_id": story.id, "image_max_tlp": "green"}
     assert client.get("/api/worker/stories", query_string=story_filter, headers=api_header).status_code == 404
     assert client.get(worker_url, headers=api_header).status_code == 404
+    role = Role.filter_by_name("User")
+    role.tlp_level = TLPLevel.CLEAR
+    acl = grant_acl(role, ItemType.OSINT_SOURCE, source.id, read_only=True)
+    detail_url = f"/api/assess/stories/{story.id}"
+    caption_search = {"search": "Second figure", "source": source.id}
+    assert client.get(detail_url, headers=auth_header_user_permissions).status_code == 404
+    assert client.get("/api/assess/stories", query_string=caption_search, headers=auth_header_user_permissions).json["items"] == []
+    news = client.get("/api/assess/news-items", query_string={"search": item.title}, headers=auth_header_user_permissions).json["items"]
+    assert news and all("images" not in entry for entry in news)
     item.attributes.append(NewsItemAttribute("TLP", "clear"))
     session.commit()
     assert client.get("/api/worker/stories", query_string=story_filter, headers=api_header).status_code == 200
     assert client.get(worker_url, headers=api_header).status_code == 200
-
-    role = Role.filter_by_name("User")
-    role.tlp_level = TLPLevel.CLEAR
-    acl = grant_acl(role, ItemType.OSINT_SOURCE, source.id, read_only=True)
+    assert client.get(detail_url, headers=auth_header_user_permissions).json["news_items"][0]["images"][1]["description"] == "Second figure"
+    assert (
+        client.get("/api/assess/stories", query_string=caption_search, headers=auth_header_user_permissions).json["items"][0]["id"]
+        == story.id
+    )
     overview = client.get("/api/assess/stories", query_string={"story_ids": story.id}, headers=auth_header_user_permissions).json["items"][0]
     assert overview["image_count"] == 2
     assert "images" not in overview["news_items"][0]
@@ -1874,6 +1886,7 @@ def test_capture_retains_distinct_images_and_checks_access(client, session, api_
     # Imported stories can carry conflicting TLP attributes.
     story.attributes.append(NewsItemAttribute("TLP", "clear"))
     session.commit()
+    assert client.get(url, headers=auth_header_user_permissions).status_code == 404
     assert story.to_worker_dict()["tlp_level"] == "red"
     assert client.get(worker_url, headers=api_header).status_code == 404
     assert client.get(worker_url, query_string={"image_max_tlp": "red"}, headers=api_header).mimetype == "image/png"
@@ -1893,9 +1906,10 @@ def test_capture_retains_distinct_images_and_checks_access(client, session, api_
     stored = client.post(lookup, json=another, headers=api_header).json
     assert stored["at_capacity"] and len(stored["urls"]) == 3
     retained_url = f"/api/worker/images/{item.images[-1].id}"
+    assert client.get(retained_url, query_string={"image_max_tlp": "red"}, headers=api_header).status_code == 200
     item.delete_item()
     session.commit()
-    assert client.get(retained_url, headers=api_header).status_code == 404
+    assert client.get(retained_url, query_string={"image_max_tlp": "red"}, headers=api_header).status_code == 404
 
 
 def test_visual_image_duplicates_keep_the_original_and_remember_alternate_urls(client, session, api_header):
@@ -1905,6 +1919,7 @@ def test_visual_image_duplicates_keep_the_original_and_remember_alternate_urls(c
     from PIL import Image, ImageDraw
 
     from core.model.news_image_blob import NewsImageBlob
+    from core.model.news_item_attribute import NewsItemAttribute
     from core.model.story import Story
     from tests.application.support.builders import build_news_item_payload, create_osint_source
 
@@ -1946,6 +1961,18 @@ def test_visual_image_duplicates_keep_the_original_and_remember_alternate_urls(c
     assert known["urls"] == dict.fromkeys([first_alias, alias, *(c["source_url"] for c in (original, thumbnail, reencoded, crop))], image.id)
     assert image.description == "Source figure"
 
+    story = Story.get(item.story_id)
+    guard = NewsItemAttribute("rt_id", "protected")
+    story.attributes.append(guard)
+    session.commit()
+    assert ingest(original)["counts"]["unchanged"] == 1
+    blocked_alias = "https://example.org/new-alias"
+    blocked = article | {"captured_images": [original | {"source_url": blocked_alias}]}
+    assert client.post("/api/worker/news-items", json=[blocked], headers=api_header).status_code == 409
+    assert blocked_alias not in client.post("/api/worker/news-items/known-images", json=article, headers=api_header).json["urls"]
+    story.attributes.remove(guard)
+    session.commit()
+
     # A one-pixel edit survives even though the two color signatures look alike.
     changed = picture.copy()
     changed.putpixel((128, 128), (255, 255, 255))
@@ -1971,15 +1998,18 @@ def test_visual_image_duplicates_keep_the_original_and_remember_alternate_urls(c
     brighter = capture(picture.point(lambda value: min(255, value + 2)), "brighter.jpg", "JPEG", quality=98)
     assert ingest(brighter)["counts"]["unchanged"] == 1
     _, separate = attach(source, brighter, "Different exposure")
-    assert separate.blob_digest != image.blob_digest
+    assert separate.digest != image.digest
     other_source = create_osint_source(rank=1)
     _, foreign = attach(other_source, thumbnail, "Other publisher")
     exact_item, exact = attach(other_source, original, "Syndicated figure")
     assert len({image.id, similar.id, foreign.id, exact.id}) == 4
-    shared_digest = image.blob_digest
-    assert similar.blob_digest == exact.blob_digest == shared_digest
-    assert foreign.blob_digest != shared_digest
-    for attachment, expected in ((similar, original), (exact, original), (foreign, thumbnail)):
+    shared_digest = image.digest
+    assert exact.digest == shared_digest
+    assert similar.digest == foreign.digest != shared_digest
+    item.attributes.append(NewsItemAttribute("TLP", "red"))
+    session.commit()
+    assert client.get(f"/api/worker/images/{image.id}", headers=api_header).status_code == 404
+    for attachment, expected in ((similar, thumbnail), (exact, original), (foreign, thumbnail)):
         response = client.get(f"/api/worker/images/{attachment.id}", headers=api_header)
         assert b64encode(response.data).decode() == expected["data"]
     for holder in (item, sibling):
