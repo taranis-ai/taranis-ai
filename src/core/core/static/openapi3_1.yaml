@@ -11602,6 +11602,7 @@ components:
               key_terrain: {type: boolean}
               has_sbom: {type: boolean}
               assessed: {type: boolean}
+              cve_count: {type: integer, minimum: 0, description: Distinct current asset CVEs.}
               severity: {enum: [critical, high, medium, low, none, unknown, null]}
               host: {type: boolean}
               workload: {type: boolean}

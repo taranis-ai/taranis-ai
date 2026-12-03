@@ -723,6 +723,8 @@ def test_cve_overview_combines_inventory_and_manual_entries_without_assess(
     overview = response.json
     assert overview["total_count"] == 2 and overview["page"] == 1
     summary = overview["items"][0]
+    terrain = client.get("/api/assets/topology", headers=auth_header_user_permissions, query_string=query).json["assets"][asset.id]
+    assert terrain["cve_count"] == summary["total"] and terrain["severity"] == "critical"
     assert summary["id"] == asset.id and summary["total"] == 9
     assert summary["counts"] == {"critical": 1, "high": 2, "medium": 1, "low": 1, "none": 1, "unknown": 3}
     assert private_group.id not in {group["id"] for group in overview["groups"]}

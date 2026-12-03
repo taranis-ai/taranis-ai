@@ -27,6 +27,7 @@ class TerrainAsset(TaranisBaseModel):
     has_sbom: bool
     assessed: bool
     severity: CveSeverity | None = None
+    cve_count: int = 0
     host: bool = False
     workload: bool = False
     parent_ids: list[str] = Field(default_factory=list)
@@ -49,7 +50,7 @@ class TerrainAsset(TaranisBaseModel):
     @property
     def assessment_label(self) -> str:
         if self.severity:
-            return f"CVE severity: {self.severity.title()}"
+            return f"{self.cve_count:,} {'CVE' if self.cve_count == 1 else 'CVEs'} · {self.severity.title()}"
         if self.assessed:
             return "Zero reported CVEs"
         return "SBOM has no vulnerability data" if self.has_sbom else "No assessment imported"

@@ -36,7 +36,7 @@
   {% set severity = members[0].severity or ('zero' if members[0].assessed else 'unassessed') %}
   <template data-lat="{{ point[0] }}"
             data-lon="{{ point[1] }}"
-            data-label="{{ primary.name }} · {{ members | length }} {{ 'asset' if members | length == 1 else 'assets' }} · {{ primary.location_label }} · {{ members[0].assessment_label }}{{ ' · Cyber key terrain' if marked }}">
+            data-label="{{ primary.name }} · {{ primary.location_label }} · {{ primary.assessment_label if members | length == 1 else members | length ~ ' assets' }}{{ ' · Cyber key terrain' if marked }}">
     <span class="terrain-pin" data-severity="{{ severity }}" data-marked="{{ 'true' if marked else 'false' }}">
       <b>{{ '◆' if marked else members | length }}</b><span>{{ primary.name }}</span>
     </span>

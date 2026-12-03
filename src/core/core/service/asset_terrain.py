@@ -130,6 +130,7 @@ def terrain_overview(user: User, filters: TerrainFilters, geography: bool) -> Te
         item.parent_ids = [parent for parent in item.parent_ids if parent in assets]
     for batch in batched(assets, 400):
         for asset_id, cve in asset_cves(list(batch)):
+            assets[asset_id].cve_count += 1
             current = assets[asset_id].severity
             if current is None or CVE_SEVERITIES.index(cve.severity) < CVE_SEVERITIES.index(current):
                 assets[asset_id].severity = cve.severity
