@@ -87,7 +87,10 @@ Browsers connect through the local NGINX ingress at `http://local.taranis.ai/sse
 Centrifugo reaches Core through `host.containers.internal`, explicitly mapped to the host gateway for Docker and Podman; set `TARANIS_CORE_PORT` when Core does not use port `5001`.
 When `/sse` is unavailable, the browser retries eight times with exponential backoff and then requires a page reload; an internal connect-proxy error does not display a data-change notice.
 
+The development stack starts without a model server. If you previously ran the bundled `llm-inference` service, check `docker ps --filter label=com.docker.compose.service=llm-inference` and stop the old **development** container by name to release port 8000. In **Admin Settings > LLM Endpoints**, disable the old `internal` endpoint if you had enabled it. Core preserves its saved state across restarts.
+
 To try LLM-backed features, follow [Run a local model with llama.cpp](../docs/user/getting-started/08_local-llm.md).
+If you previously ran the bundled dev model, stop its container to free port `8000` and disable its `internal` endpoint in **Admin Settings > LLM Endpoints**.
 
 To start the optional Grafana LGTM telemetry stack as well:
 
