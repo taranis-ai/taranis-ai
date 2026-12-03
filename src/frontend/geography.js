@@ -15,6 +15,24 @@ class AssetGeography extends HTMLElement {
     this.map = map;
     const status = this.querySelector("[data-map-status]");
     this.controller = new AbortController();
+    const fullscreen = this.querySelector("[data-fullscreen]");
+    if (document.fullscreenEnabled) {
+      fullscreen.hidden = false;
+      fullscreen.onclick = async () => {
+        try {
+          if (document.fullscreenElement === this) await document.exitFullscreen();
+          else await this.requestFullscreen();
+        } catch {
+          status.textContent = "The browser could not switch fullscreen mode.";
+        }
+      };
+      this.addEventListener("fullscreenchange", () => {
+        const active = document.fullscreenElement === this;
+        fullscreen.textContent = active ? "Exit fullscreen" : "Fullscreen map";
+        fullscreen.setAttribute("aria-pressed", String(active));
+        map.invalidateSize();
+      }, { signal: this.controller.signal });
+    }
     L.control.scale({ imperial: false }).addTo(map);
     map.createPane("cityBasemap").style.zIndex = 350;
     map.createPane("districtNames").style.zIndex = 450;
@@ -44,6 +62,11 @@ class AssetGeography extends HTMLElement {
 
     for (const line of JSON.parse(this.querySelector("[data-lines]").textContent)) {
       L.polyline(line, { color: "#6366f1", dashArray: "5 4", interactive: false }).addTo(map);
+    }
+    for (const path of this.querySelectorAll("template[data-terrain-path]")) {
+      const label = document.createElement("span");
+      label.textContent = path.content.textContent;
+      L.polyline(JSON.parse(path.dataset.terrainPath), { color: "#168676", weight: 4 }).bindTooltip(label).addTo(map);
     }
     const bounds = L.latLngBounds([]);
     const sites = this.querySelectorAll("template[data-lat]");

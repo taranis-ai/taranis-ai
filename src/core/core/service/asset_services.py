@@ -139,7 +139,7 @@ def tactical_overview(user: User, paging: AssetPagination) -> TacticalOverview:
     return TacticalOverview(items=items, total_count=total, page=page, limit=paging.limit)
 
 
-def add_observed_services(user: User, observed: Mapping[str, ServiceSummary]):
+def add_observed_services(user: User, observed: Mapping[str, ServiceSummary], *, published: set[str] | None = None):
     if not observed:
         return
     # Keep historical process payloads in the database once a complete capture supersedes them.
@@ -176,6 +176,15 @@ def add_observed_services(user: User, observed: Mapping[str, ServiceSummary]):
             services = [s for s in services if s["key"] not in seen]
             seen.update(s["key"] for s in services)
             item.service_count += len(services)
+            if published is not None:
+                for service in services:
+                    for endpoint in service["endpoints"]:
+                        if endpoint["kind"] == "published":
+                            address = endpoint.get("address") or "*"
+                            if ":" in address:
+                                address = f"[{address}]"
+                            target = f" → {endpoint['container_port']}" if endpoint.get("container_port") else ""
+                            published.add(f"{endpoint['protocol'].upper()} {address}:{endpoint['port']}{target}")
             for service in services[: 5 - len(item.services)]:
                 item.services.append(f"{service['name']} {service['version']}".rstrip())
             if capture.evidence["complete"]:

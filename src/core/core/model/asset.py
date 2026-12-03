@@ -282,6 +282,16 @@ class AssetTag(BaseModel):
         self.name = name
 
 
+class AssetServingLink(BaseModel):
+    """Analyst-confirmed ingress from an upstream asset to the asset it serves."""
+
+    __tablename__ = "asset_serving_link"
+    organization_id: Mapped[str] = db.Column(db.ForeignKey("organization.id", ondelete="CASCADE"), primary_key=True)
+    asset_id: Mapped[str] = db.Column(db.ForeignKey("asset.id", ondelete="CASCADE"), primary_key=True)
+    upstream_id: Mapped[str] = db.Column(db.ForeignKey("asset.id", ondelete="CASCADE"), primary_key=True)
+    public_entry: Mapped[bool] = db.Column(db.Boolean, nullable=False)
+
+
 class AssetLocation(BaseModel):
     __tablename__ = "asset_location"
 

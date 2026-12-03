@@ -6,15 +6,16 @@ from itertools import batched
 
 from models.asset import ServiceSummary
 from models.asset_cve import CVE_SEVERITIES
-from models.asset_terrain import KEY_TERRAIN_TAG, Coordinates, NetworkCapture, TerrainAsset, TerrainFilters, TerrainOverview
+from models.asset_terrain import Coordinates, NetworkCapture, TerrainAsset, TerrainFilters, TerrainOverview
 from sqlalchemy import and_, func, select, tuple_
 
 from core.managers.db_manager import db
-from core.model.asset import Asset, AssetLocation, AssetTag
+from core.model.asset import Asset, AssetLocation
 from core.model.asset_sbom import AssetSbomImport, DiscoveryAsset, DiscoveryNetworkFacts
 from core.model.user import User
 from core.service.asset_cves import asset_cve_counts
 from core.service.asset_services import add_observed_services
+from core.service.asset_terrain_paths import dependency_path, terrain_dependencies
 
 
 def inventory_assets(query):
@@ -24,7 +25,6 @@ def inventory_assets(query):
         .with_only_columns(
             Asset.id,
             Asset.name,
-            Asset.asset_tags.any(AssetTag.name == KEY_TERRAIN_TAG).label("key_terrain"),
             AssetSbomImport.id.is_not(None).label("has_sbom"),
             AssetSbomImport.summary["vulnerabilities_supplied"].as_boolean().label("assessed"),
             AssetLocation.latitude,
@@ -35,7 +35,7 @@ def inventory_assets(query):
         row["id"]: TerrainAsset(
             id=row["id"],
             name=row["name"],
-            key_terrain=row["key_terrain"],
+            key_terrain=False,
             has_sbom=row["has_sbom"],
             assessed=bool(row["assessed"]),
             location=Coordinates(latitude=row["latitude"], longitude=row["longitude"]) if row["latitude"] is not None else None,
@@ -143,9 +143,12 @@ def cve_assessments(asset_ids):
 def terrain_overview(user: User, filters: TerrainFilters, geography: bool) -> TerrainOverview:
     visible = Asset.accessible_query(user.organization)
     matching = Asset.inventory_query(user.organization, filters)
-    if filters.key_terrain:
-        matching = matching.where(Asset.asset_tags.any(AssetTag.name == KEY_TERRAIN_TAG))
     captures, subnets, network_members = visible_networks(user, visible, filters)
+    hosts = host_bindings(user, visible)
+    names, roots, links = terrain_dependencies(user.organization.id, visible, hosts, captures, filters.selected)
+    terrain_ids, terrain_links = dependency_path(roots, links)
+    if filters.key_terrain:
+        matching = matching.where(Asset.id.in_(terrain_ids))
     if filters.subnet:
         members = select(DiscoveryAsset.asset_id).where(
             DiscoveryAsset.organization_id == user.organization.id,
@@ -174,7 +177,6 @@ def terrain_overview(user: User, filters: TerrainFilters, geography: bool) -> Te
     page = filters.current_page(total)
     ordered_ids = matching.with_only_columns(Asset.id).order_by(func.lower(Asset.name), Asset.id)
     page_ids = list(db.session.scalars(ordered_ids.limit(filters.limit).offset((page - 1) * filters.limit)))
-    hosts = host_bindings(user, visible)
     wanted = set(db.session.scalars(matching.with_only_columns(Asset.id))) if geography else set(page_ids)
     if not geography and filters.selected and db.session.scalar(matching.where(Asset.id == filters.selected).with_only_columns(Asset.id)):
         wanted.add(filters.selected)
@@ -183,27 +185,36 @@ def terrain_overview(user: User, filters: TerrainFilters, geography: bool) -> Te
         items = inventory_assets(visible.where(Asset.id.in_(batch)))
         resolve_placement(user.organization.id, hosts, items, geography)
         assets.update(items)
+    focus = set(assets) & terrain_ids if not geography else set()
+    if filters.selected in assets:
+        focus.add(filters.selected)
+    context, _ = dependency_path(focus, links)
     if not geography:
-        context = {parent for item in assets.values() for parent in item.parent_ids} - assets.keys()
-        context_query = matching if filters.key_terrain else visible
-        for batch in batched(context, 400):
-            parents = inventory_assets(context_query.where(Asset.id.in_(batch)))
-            for parent in parents.values():
-                parent.host = True
-            assets.update(parents)
+        context.update(parent for item in assets.values() for parent in item.parent_ids)
+    for batch in batched(context - assets.keys(), 400):
+        upstream = inventory_assets(visible.where(Asset.id.in_(batch)))
+        resolve_placement(user.organization.id, hosts, upstream, geography)
+        assets.update(upstream)
     for item in assets.values():
         item.parent_ids = [parent for parent in item.parent_ids if parent in assets]
     extra_counts, extra_severities = cve_assessments(assets.keys() - evaluated)
     counts.update(extra_counts)
     highest.update(extra_severities)
     for asset in assets.values():
+        asset.key_terrain = asset.id in terrain_ids
+        asset.selected_key_terrain = asset.id in roots
         asset.network_captures = captures.get(asset.id, [])
         asset.cve_count = counts.get(asset.id, 0)
         asset.severity = highest.get(asset.id)
     summary = None
-    if (selected := assets.get(filters.selected)) and (selected.host or selected.workload):
+    published = set()
+    selected_path = []
+    selected = assets.get(filters.selected)
+    if selected:
+        _, selected_path = dependency_path([selected.id], links)
+    if selected and (selected.host or selected.workload):
         summary = ServiceSummary()
-        add_observed_services(user, {selected.id: summary})
+        add_observed_services(user, {selected.id: summary}, published=published)
     return TerrainOverview(
         assets=assets,
         page_ids=[asset_id for asset_id in page_ids if asset_id in assets],
@@ -211,6 +222,13 @@ def terrain_overview(user: User, filters: TerrainFilters, geography: bool) -> Te
         limit=filters.limit,
         total_count=total,
         service_summary=summary,
+        terrain_links=[link for link in terrain_links if link.asset_id in assets and link.upstream_id in assets],
+        selected_path=selected_path,
+        path_names={i: names[i] for link in selected_path for i in (link.asset_id, link.upstream_id)},
+        serving_choices={i: name for i, name in names.items() if i != selected.id}
+        if selected and "ASSETS_CREATE" in user.get_permissions()
+        else {},
+        published_bindings=sorted(published),
         subnets=subnets,
         **Asset.inventory_filter_choices(user.organization),
     )

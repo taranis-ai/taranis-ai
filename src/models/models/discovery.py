@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import quote
 
-from pydantic import AnyHttpUrl, AwareDatetime, BaseModel, Field, IPvAnyInterface, StrictBool, field_validator, model_validator
+from pydantic import AnyHttpUrl, AwareDatetime, BaseModel, Field, IPvAnyAddress, IPvAnyInterface, StrictBool, field_validator, model_validator
 
 from models.sbom_parser import SbomValidationError
 
@@ -106,9 +106,15 @@ class NetworkInterface(BaseModel):
         return f"{source}/{host if self.host_local else ''}/{self.address.network}"
 
 
+class DefaultRoute(BaseModel):
+    interface: Name
+    gateway: IPvAnyAddress
+
+
 class NetworkFacts(BaseModel):
     platform: str = Field(default="", max_length=255)
     interfaces: list[NetworkInterface] = Field(max_length=4096)
+    default_routes: list[DefaultRoute] | None = Field(default=None, max_length=2)
 
 
 class Scope(BaseModel):
@@ -190,12 +196,14 @@ def ansible_host_scope(raw: bytes, filename: str) -> Scope:
                 if not (address.ip.is_loopback or address.ip.is_link_local or address.ip.is_unspecified):
                     interfaces.append(NetworkInterface(name=name, address=address, host_local=host_local))
         platform = " ".join(facts[k] for k in ("distribution", "distribution_version") if facts.get(k))
+        defaults = [facts[k] for k in ("default_ipv4", "default_ipv6") if k in facts]
+        routes = [DefaultRoute(**route) for route in defaults if route.get("interface") and route.get("gateway")]
         return Scope(
             key=alias,
             host=alias,
             observed_at=facts["date_time"]["iso8601"],
             complete=True,
-            network_facts=NetworkFacts(platform=platform, interfaces=interfaces),
+            network_facts=NetworkFacts(platform=platform, interfaces=interfaces, default_routes=routes if defaults else None),
         )
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         raise SbomValidationError("Invalid Ansible host facts. Supply the inventory alias, interface list and capture time.") from None

@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from models.asset import AssetFilters, AssetGroup, ServiceSummary
 from models.asset_cve import CveSeverity
@@ -32,10 +32,22 @@ class NetworkCapture(NetworkFacts):
     observed_at: str
 
 
+class ServingLinkInput(BaseModel):
+    public_entry: StrictBool = False
+
+
+class TerrainLink(BaseModel):
+    asset_id: str
+    upstream_id: str
+    kind: Literal["Hosting machine", "Default gateway", "Confirmed serving hop", "Confirmed public entry"]
+    segment: str = ""
+
+
 class TerrainAsset(TaranisBaseModel):
     id: str
     name: str
     key_terrain: bool
+    selected_key_terrain: bool = False
     has_sbom: bool
     assessed: bool
     severity: CveSeverity | None = None
@@ -90,3 +102,8 @@ class TerrainOverview(BaseModel):
     tags: list[str]
     subnets: dict[str, str] = Field(default_factory=dict)
     service_summary: ServiceSummary | None = None
+    terrain_links: list[TerrainLink] = Field(default_factory=list)
+    selected_path: list[TerrainLink] = Field(default_factory=list)
+    path_names: dict[str, str] = Field(default_factory=dict)
+    serving_choices: dict[str, str] = Field(default_factory=dict)
+    published_bindings: list[str] = Field(default_factory=list)

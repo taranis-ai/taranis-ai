@@ -7,7 +7,7 @@
     <div class="flex flex-wrap items-center gap-4 text-xs text-base-content/70">
       <span><span class="terrain-line-key"></span> Subnet membership</span>
       <span><span class="terrain-line-key terrain-placement"></span> Runs on host</span>
-      <span>◇ Multi-network candidate</span><span>◆ Selected key terrain</span>
+      <span>◇ Multi-network candidate</span><span>◆ Key terrain</span>
     </div>
   </div>
   <div class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-xs" aria-label="Topology legend">{{ severity_legend() }}</div>
@@ -30,7 +30,7 @@
         {% for member in segment.members %}
           {% set ax, ay = layout.positions[member] %}
           {% set left, ly, right, ry = (ax + 288, ay + 29, nx, ny + 29) if ax < nx else (nx + 288, ny + 29, ax, ay + 29) %}
-          <path d="M {{ left }} {{ ly }} C {{ left + 35 }} {{ ly }}, {{ right - 35 }} {{ ry }}, {{ right }} {{ ry }}" class="terrain-membership">
+          <path d="M {{ left }} {{ ly }} C {{ left + 35 }} {{ ly }}, {{ right - 35 }} {{ ry }}, {{ right }} {{ ry }}" class="terrain-membership {{ 'terrain-path' if member in segment.terrain_members }}">
           <title>{{ data.assets[member].name }} · {{ data.subnets[key] }}</title>
           </path>
         {% endfor %}
@@ -40,7 +40,7 @@
         <a href="{{ subnet_link(key) }}" class="terrain-subnet" transform="translate({{ x }} {{ y }})">
           <title>Filter to {{ data.subnets[key] }}</title>
           <rect y="6" width="288" height="46" rx="8" />
-          <text x="12" y="26" class="fill-current font-mono text-sm">{{ segment.cidr }}</text>
+          <text x="12" y="26" class="fill-current font-mono text-sm">{{ '◆ ' if segment.terrain_members }}{{ segment.cidr }}</text>
           <text x="12" y="43" class="fill-current text-xs">{{ data.subnets[key].split(' · ', 1)[1] }} · {{ segment.members | length }} hosts in view</text>
         </a>
       {% endfor %}
@@ -48,10 +48,17 @@
         {% for parent_id in item.parent_ids %}
           {% set sx, sy = layout.positions[parent_id] %}
           {% set tx, ty = layout.positions[item.id] %}
-          <path d="M {{ sx + 288 }} {{ sy + 29 }} C {{ sx + 320 }} {{ sy + 29 }}, {{ tx - 30 }} {{ ty + 29 }}, {{ tx }} {{ ty + 29 }}" class="terrain-edge">
+          <path d="M {{ sx + 288 }} {{ sy + 29 }} C {{ sx + 320 }} {{ sy + 29 }}, {{ tx - 30 }} {{ ty + 29 }}, {{ tx }} {{ ty + 29 }}" class="terrain-edge {{ 'terrain-path' if (item.id, parent_id) in hosting_path }}">
           <title>{{ item.name }} runs on {{ data.assets[parent_id].name }}</title>
           </path>
         {% endfor %}
+      {% endfor %}
+      {% for hop in data.terrain_links if hop.kind in ('Confirmed serving hop', 'Confirmed public entry') %}
+        {% set sx, sy = layout.positions[hop.upstream_id] %}
+        {% set tx, ty = layout.positions[hop.asset_id] %}
+        <path class="terrain-path" d="M {{ sx + 144 }} {{ sy + 29 }} Q {{ (sx + tx) / 2 + 195 }} {{ (sy + ty) / 2 - 12 }} {{ tx + 144 }} {{ ty + 29 }}">
+        <title>{{ data.assets[hop.asset_id].name }} → {{ data.assets[hop.upstream_id].name }} · {{ hop.kind }}</title>
+        </path>
       {% endfor %}
       {% for item in data.assets.values() %}
         {% set x, y = layout.positions[item.id] %}

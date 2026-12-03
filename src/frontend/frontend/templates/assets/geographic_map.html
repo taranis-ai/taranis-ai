@@ -1,13 +1,14 @@
 {% set synthetic = data.assets.values() | selectattr('synthetic_location') | list | length %}
-<asset-geography class="terrain-panel block" data-boundaries="{{ url_for('static', filename='assets/austria-districts.geojson') }}" data-vienna="{{ url_for('static', filename='assets/vienna.geojson') }}">
+<asset-geography class="terrain-panel" data-boundaries="{{ url_for('static', filename='assets/austria-districts.geojson') }}" data-vienna="{{ url_for('static', filename='assets/vienna.geojson') }}">
 <div class="terrain-panel-heading">
   <div>
     <h2 class="font-semibold">{{ sites | length }} map {{ 'site' if sites | length == 1 else 'sites' }}</h2>
-    <p class="text-sm text-base-content/70">{{ data.total_count }} {{ 'asset' if data.total_count == 1 else 'assets' }}{% if synthetic %} · {{ synthetic }} with synthetic Vienna coordinates{% endif %} · {{ segments | length }} network segments · {{ link_count }} links</p>
+    <p class="text-sm text-base-content/70">{{ data.assets | length }} {{ 'asset' if data.assets | length == 1 else 'assets' }}{% if data.assets | length > data.total_count %} · {{ data.total_count }} matching filters{% endif %}{% if synthetic %} · {{ synthetic }} with synthetic Vienna coordinates{% endif %} · {{ segments | length }} network segments · {{ link_count }} links</p>
   </div>
   <div class="flex flex-wrap gap-2">
     <button class="btn btn-sm" type="button" data-fit disabled>Fit assets</button>
     <button class="btn btn-sm" type="button" data-austria disabled>Show Austria</button>
+    <button class="btn btn-sm" type="button" data-fullscreen aria-pressed="false" hidden>Fullscreen map</button>
     {% if selected and "ASSETS_CREATE" in current_user.permissions %}
       <button class="btn btn-sm btn-outline" type="button" data-pick disabled aria-pressed="false">Place {{ selected.name }} on map</button>
     {% endif %}
@@ -17,7 +18,7 @@
 <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs">
   <div class="flex flex-wrap items-center gap-x-3 gap-y-1" aria-label="Map legend">
     {{ severity_legend() }}
-    <span>◇ Multi-network candidate</span><span>◆ Selected key terrain</span>
+    <span>◇ Multi-network candidate</span><span>◆ Key terrain</span>
     <span><span class="terrain-line-key"></span> Subnet membership</span>
     <span><span class="terrain-line-key terrain-placement"></span> Runs on host</span>
   </div>
@@ -30,10 +31,16 @@
 <noscript>Use the asset list and coordinate form below to view and edit locations.</noscript>
 {% for key, segment in segments.items() %}
   <template data-segment data-members="{{ segment.points | sort | tojson | forceescape }}">
-    <a href="{{ subnet_link(key) }}" title="Filter to {{ data.subnets[key] }}">{{ segment.cidr }}</a>
+    <a href="{{ subnet_link(key) }}" title="Filter to {{ data.subnets[key] }}">{{ '◆ ' if segment.terrain_members }}{{ segment.cidr }}</a>
   </template>
 {% endfor %}
 <script type="application/json" data-lines>{{ lines | tojson }}</script>
+{% for link in data.terrain_links %}
+  {% set a, b = data.assets[link.asset_id], data.assets[link.upstream_id] %}
+  {% if a.map_location and b.map_location and a.map_location != b.map_location %}
+    <template data-terrain-path="{{ [[a.map_location.latitude, a.map_location.longitude], [b.map_location.latitude, b.map_location.longitude]] | tojson | forceescape }}">{{ a.name }} → {{ b.name }} · {{ link.kind }}</template>
+  {% endif %}
+{% endfor %}
 {% for point, members in sites.items() %}
   {% set marked = members | selectattr('key_terrain') | first %}
   {% set primary = members | selectattr('host') | first | default(members[0]) %}

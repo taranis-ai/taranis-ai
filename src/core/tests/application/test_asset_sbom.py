@@ -1745,18 +1745,24 @@ def test_shared_key_terrain_and_placement_follow_live_asset_access(client, auth_
     assert client.put(loc, headers=auth_header, json=point | {"latitude": 91}).status_code == 400
     assert client.put(loc, headers=auth_header, json=point).status_code == 200
     assert client.put(mark, headers=auth_header_user_permissions).status_code == 403
+    hidden_link = f"/api/assets/{workload.id}/serving-links/{private.id}"
+    assert client.put(hidden_link, headers=auth_header_user_permissions, json={}).status_code == 403
+    assert client.put(hidden_link, headers=auth_header, json={}).status_code == 404
     for _ in range(2):
         assert client.put(mark, headers=auth_header).status_code == 200
     assert Asset.get(workload.id).to_dict()["tags"] == ["cyber-key-terrain", "production"]
     key_map = "/api/assets/geography?key_terrain=true&limit=1"
     result = client.get(key_map, headers=auth_header).json
-    assert result["total_count"] == 1 and set(result["assets"]) == {workload.id}
+    assert result["total_count"] == 2 and set(result["assets"]) == {workload.id, host.id}
+    assert result["assets"][host.id]["key_terrain"] and not result["assets"][host.id]["selected_key_terrain"]
     placed = result["assets"][workload.id]
     assert placed["location"] == point and placed["inherited_from"] == host.name and placed["synthetic_location"] is None
-    assert not placed["parent_ids"] and placed["severity"] is None and not placed["assessed"]
+    assert placed["parent_ids"] == [host.id] and placed["severity"] is None and not placed["assessed"]
     override = {"latitude": 47.8, "longitude": 13.04}
     assert client.put(child_loc, headers=auth_header, json=override).status_code == 200
-    shared = client.get(key_map, headers=auth_header_user_permissions).json["assets"][workload.id]
+    other_terrain = client.get(key_map, headers=auth_header_user_permissions).json["assets"]
+    assert set(other_terrain) == {workload.id}
+    shared = other_terrain[workload.id]
     assert shared["location"] == override and shared["inherited_from"] is None
     assert client.delete(child_loc, headers=auth_header).status_code == 200
     all_placed = client.get(geography, headers=auth_header).json
@@ -1801,7 +1807,7 @@ def test_ansible_facts_update_host_membership_independently_of_services(client, 
     service_url = f"/api/assets/{host_id}/services"
     services = client.get(service_url, headers=auth_header).json
 
-    def facts(when, address):
+    def facts(when, address, alias="router", source="facts-site", gateway=None):
         data = {
             "ansible_interfaces": ["eth0", "br-test"],
             "ansible_date_time": {"iso8601": when},
@@ -1812,10 +1818,12 @@ def test_ansible_facts_update_host_membership_independently_of_services(client, 
             "ansible_br_test": {"type": "bridge", "ipv4": {"address": "172.20.1.1", "prefix": 24}},
             "ansible_env": {"UNRELATED": "omitted-from-inventory"},
         }
+        if gateway:
+            data["ansible_default_ipv4"] = {"interface": "eth0", "gateway": gateway}
         return client.post(
             "/api/assets/discovery-imports",
             headers={"Authorization": auth_header["Authorization"]},
-            data={"source": "facts-site", "format": "ansible-facts", "file": (io.BytesIO(json.dumps(data).encode()), "router.json")},
+            data={"source": source, "format": "ansible-facts", "file": (io.BytesIO(json.dumps(data).encode()), f"{alias}.json")},
         )
 
     current = facts("2026-11-12T10:00:00Z", "192.0.2.4")
@@ -1835,3 +1843,26 @@ def test_ansible_facts_update_host_membership_independently_of_services(client, 
     }
     assert "facts-site/router/172.20.1.0/24" in client.get(url + "?bridges=true", headers=auth_header).json["subnets"]
     assert client.get(service_url, headers=auth_header).json == services
+
+    when = "2026-11-12T10:00:00Z"
+    facts(when, "192.0.2.4", gateway="192.0.2.1")
+    edge = facts(when, "192.0.2.1", "firewall").json["assets"][0]["id"]
+    facts(when, "192.0.2.1", "other-edge", source="other-site")
+    entry = facts(when, "192.0.2.9", "proxy").json["assets"][0]["id"]
+    workload = next(a["id"] for a in receipt["assets"] if a["id"] != host_id)
+    mark = f"/api/assets/{workload}/key-terrain"
+    assert client.put(mark, headers=auth_header).status_code == 200
+    key_map = url + f"?key_terrain=true&selected={workload}"
+    path = client.get(key_map, headers=auth_header).json
+    assert set(path["assets"]) == {workload, host_id, edge}
+    assert [(hop["upstream_id"], hop["kind"]) for hop in path["selected_path"]] == [(host_id, "Hosting machine"), (edge, "Default gateway")]
+    assert path["assets"][edge]["key_terrain"] and not path["assets"][edge]["selected_key_terrain"]
+    link = f"/api/assets/{edge}/serving-links/{entry}"
+    assert client.put(link, headers=auth_header, json={"public_entry": True}).status_code == 200
+    assert client.get(key_map, headers=auth_header).json["selected_path"][-1]["kind"] == "Confirmed public entry"
+    assert client.delete(link, headers=auth_header).status_code == 200
+    facts(when, "192.0.2.1", "duplicate")
+    assert set(client.get(key_map, headers=auth_header).json["assets"]) == {workload, host_id}
+    client.put(f"/api/assets/{host_id}/key-terrain", headers=auth_header)
+    client.delete(mark, headers=auth_header)
+    assert set(client.get(key_map, headers=auth_header).json["assets"]) == {host_id}

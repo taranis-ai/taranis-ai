@@ -16,7 +16,7 @@ from frontend.core_api import CoreApi
 from frontend.log import logger
 
 
-def network_segments(data, selected_subnet):
+def network_segments(data, selected_subnet, key_only):
     segments = {}
     for asset in data.assets.values():
         for capture in asset.network_captures:
@@ -24,10 +24,17 @@ def network_segments(data, selected_subnet):
                 key = iface.segment_key(capture.source, capture.host)
                 if key not in data.subnets or (selected_subnet and key != selected_subnet):
                     continue
-                segment = segments.setdefault(key, {"cidr": str(iface.address.network), "members": set(), "points": set()})
+                segment = segments.setdefault(
+                    key, {"cidr": str(iface.address.network), "members": set(), "points": set(), "terrain_members": set()}
+                )
                 segment["members"].add(asset.id)
                 if point := asset.map_location:
                     segment["points"].add((point.latitude, point.longitude))
+    for link in data.terrain_links:
+        if link.segment in segments:
+            segments[link.segment]["terrain_members"].update((link.asset_id, link.upstream_id))
+    if key_only:
+        segments = {key: segment for key, segment in segments.items() if segment["terrain_members"]}
     return dict(sorted(segments.items()))
 
 
@@ -115,9 +122,13 @@ def render_terrain(view, *, error=None, status=200):
             pagination = CacheObject[TerrainAsset](
                 [data.assets[i] for i in data.page_ids], page=data.page, limit=data.limit, total_count=data.total_count
             )
-            segments = network_segments(data, query.get("subnet"))
-            link_count = sum(len(segment["members"]) for segment in segments.values()) + sum(
-                len(asset.parent_ids) for asset in data.assets.values()
+            segments = network_segments(
+                data, query.get("subnet"), query.get("key_terrain", "").lower() in ("true", "1", "yes", "on", "t", "y")
+            )
+            link_count = (
+                sum(len(segment["members"]) for segment in segments.values())
+                + sum(len(asset.parent_ids) for asset in data.assets.values())
+                + sum(link.kind in ("Confirmed serving hop", "Confirmed public entry") for link in data.terrain_links)
             )
             if view == "geography":
                 sites, lines = geographic_features(data.assets)
@@ -134,6 +145,7 @@ def render_terrain(view, *, error=None, status=200):
         data=data,
         pagination=pagination,
         layout=layout,
+        hosting_path={(link.asset_id, link.upstream_id) for link in data.terrain_links if link.kind == "Hosting machine"} if data else set(),
         sites=sites,
         segments=segments,
         link_count=link_count,
@@ -152,19 +164,24 @@ def terrain(view):
 def edit_terrain(view):
     asset_id = request.args.get("selected", "")
     action = request.form.get("action")
+    if action not in ("mark", "unmark", "place", "clear", "add-hop", "remove-hop"):
+        return render_terrain(view, error="Unknown asset action.", status=400)
     # Asset IDs enter a Core URL path. Only a canonical asset UUID belongs in that segment.
     try:
         asset_id = str(UUID(asset_id))
+        if action in ("add-hop", "remove-hop"):
+            path = f"serving-links/{UUID(request.form.get('upstream_id', ''))}"
+        else:
+            path = "key-terrain" if action in ("mark", "unmark") else "location"
     except ValueError:
-        return render_terrain(view, error="Select an asset first.", status=400)
-    if action not in ("mark", "unmark", "place", "clear"):
-        return render_terrain(view, error="Unknown asset action.", status=400)
-    path = "key-terrain" if action in ("mark", "unmark") else "location"
+        return render_terrain(view, error="Select a valid asset.", status=400)
     endpoint = f"/assets/{asset_id}/{path}"
     api = CoreApi()
     try:
-        if action in ("unmark", "clear"):
+        if action in ("unmark", "clear", "remove-hop"):
             response = api.api_delete(endpoint)
+        elif action == "add-hop":
+            response = api.api_put(endpoint, {"public_entry": request.form.get("public_entry") == "on"})
         elif action == "place":
             point = Coordinates.model_validate(request.form.to_dict(), strict=False)
             response = api.api_put(endpoint, point.model_dump())

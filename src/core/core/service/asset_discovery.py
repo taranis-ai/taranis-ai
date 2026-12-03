@@ -133,7 +133,11 @@ def record_observation(binding, scope, digest):
             capture = DiscoveryNetworkFacts()
             capture.organization_id, capture.source, capture.host = identity
             db.session.add(capture)
-        elif (observed_at, digest) <= (capture.observed_at, capture.digest):
+        elif (observed_at, scope.network_facts.default_routes is not None, digest) <= (
+            capture.observed_at,
+            capture.facts.get("default_routes") is not None,
+            capture.digest,
+        ):
             return
         capture.observed_at, capture.digest = observed_at, digest
         capture.facts = scope.network_facts.model_dump(mode="json")

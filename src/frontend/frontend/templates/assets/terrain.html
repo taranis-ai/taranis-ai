@@ -12,7 +12,7 @@
   {{ base_url }}{{ update_query_params({'subnet': key, 'page': 1, 'selected': ''}) | trim }}
 {%- endmacro %}
 {% macro key_label(asset) %}
-  {% if asset.key_terrain %}<span class="badge badge-sm badge-outline">◆ Cyber key terrain</span>{% endif %}
+  {% if asset.key_terrain %}<span class="badge badge-sm badge-outline">{{ '◆ Cyber key terrain' if asset.selected_key_terrain else '◆ Supporting key terrain' }}</span>{% endif %}
 {% endmacro %}
 {% macro severity_legend() %}
   <span class="font-semibold">CVE severity</span>
@@ -116,6 +116,20 @@
             {{ key_label(selected) }}
             {% if selected.shared_subnet_count > 1 and not selected.key_terrain %}<p class="text-sm">◇ Key terrain candidate · Interfaces on {{ selected.shared_subnet_count }} shared subnets</p>{% endif %}
             <p>{{ selected.assessment_label }}</p>
+            <h3 class="font-semibold">Path to ingress</h3>
+            {% if data.selected_path %}
+              <ul class="space-y-1 text-sm">
+                {% for hop in data.selected_path %}
+                  <li>{{ data.path_names[hop.asset_id] }} → {{ data.path_names[hop.upstream_id] }} · {{ hop.kind }}</li>
+                {% endfor %}
+              </ul>
+            {% else %}
+              <p class="text-sm">No upstream asset identified.</p>
+            {% endif %}
+            {% for binding in data.published_bindings %}<p class="text-sm">Published binding · {{ binding }}</p>{% endfor %}
+            {% if not data.selected_path | selectattr("kind", "equalto", "Confirmed public entry") | list %}
+              <p class="text-sm text-base-content/70">Public ingress is unconfirmed.</p>
+            {% endif %}
             {% if not selected.assessed and not selected.severity %}
               <p class="text-sm text-base-content/70">
                 {% if selected.has_sbom %}The imported SBOM lists software and omits the vulnerability section.{% else %}This asset has no linked software inventory.{% endif %}
@@ -132,6 +146,7 @@
                   <li><span class="font-mono">{{ iface.name }} · {{ iface.address }}</span>{{ ' · Host-local bridge' if iface.host_local }}</li>
             {% else %}<li>No routable interface addresses reported.</li>{% endfor %}
               </ul>
+              {% for route in capture.default_routes or [] %}<p class="text-sm">Default gateway · {{ route.gateway }} via {{ route.interface }}</p>{% endfor %}
             {% endfor %}
             {% if data.service_summary %}
               <p>{{ data.service_summary.service_count }} reported services{% if data.service_summary.services %} · {{ data.service_summary.services | join(", ") }}{% endif %}</p>
@@ -153,8 +168,8 @@
                         class="btn btn-outline btn-sm"
                         formnovalidate
                         name="action"
-                        value="{{ 'unmark' if selected.key_terrain else 'mark' }}">
-                  {{ 'Remove from cyber key terrain' if selected.key_terrain else 'Mark as cyber key terrain' }}
+                        value="{{ 'unmark' if selected.selected_key_terrain else 'mark' }}">
+                  {{ 'Remove from cyber key terrain' if selected.selected_key_terrain else 'Mark independently as cyber key terrain' if selected.key_terrain else 'Mark as cyber key terrain' }}
                 </button>
                 {% if geographic %}
                   <div class="flex flex-wrap items-end gap-3">
@@ -178,6 +193,32 @@
                   </div>
                 {% endif %}
               </form>
+              <details class="text-sm">
+                <summary class="cursor-pointer">Edit confirmed serving links</summary>
+                {% for hop in data.selected_path if hop.asset_id == selected.id and hop.kind in ('Confirmed serving hop', 'Confirmed public entry') %}
+                  <form method="post" class="my-2 flex items-center gap-2">
+                    <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
+                    <input type="hidden" name="upstream_id" value="{{ hop.upstream_id }}">
+                    {{ data.path_names[hop.upstream_id] }}
+                    <button class="btn btn-xs" name="action" value="remove-hop">Remove link</button>
+                  </form>
+                {% endfor %}
+                {% if data.serving_choices %}
+                  <form method="post" class="mt-2 grid gap-2">
+                    <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
+                    <label for="terrain-upstream">Served through</label>
+                    <select id="terrain-upstream" class="select w-full" name="upstream_id" required>
+                      <option value="">Choose an upstream asset</option>
+                      {% for id, name in data.serving_choices | dictsort(by='value') %}<option value="{{ id }}">{{ name }}</option>{% endfor %}
+                    </select>
+                    <label>
+                      <input class="checkbox checkbox-sm" type="checkbox" name="public_entry">
+                      Confirmed public entry for this connection
+                    </label>
+                    <button class="btn btn-outline btn-sm" name="action" value="add-hop">Save serving link</button>
+                  </form>
+                {% endif %}
+              </details>
             {% endif %}
           </section>
         {% endif %}

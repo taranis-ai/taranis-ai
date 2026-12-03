@@ -7373,7 +7373,7 @@ paths:
       security: [{UserAuth: []}]
       tags: [assets]
       operationId: asset_key_terrain.put
-      description: Mark this asset as shared cyber key terrain.
+      description: Select this asset as cyber key terrain. Its visible upstream dependencies become supporting terrain.
       responses:
         '200': {description: Applied.}
         '403': {description: ASSETS_CREATE is required.}
@@ -7383,6 +7383,34 @@ paths:
       tags: [assets]
       operationId: asset_key_terrain.delete
       description: Remove the cyber-key-terrain asset tag.
+      responses:
+        '200': {description: Applied.}
+        '403': {description: ASSETS_CREATE is required.}
+        '404': {description: Asset unavailable.}
+  /assets/{asset_id}/serving-links/{upstream_id}:
+    parameters:
+    - {name: asset_id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: upstream_id, in: path, required: true, schema: {type: string, format: uuid}}
+    put:
+      security: [{UserAuth: []}]
+      tags: [assets]
+      operationId: asset_serving_link.put
+      description: Confirm an upstream serving hop for the current organization.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, properties: {public_entry: {type: boolean, default: false}}}
+      responses:
+        '200': {description: Applied.}
+        '400': {description: Invalid link.}
+        '403': {description: ASSETS_CREATE is required.}
+        '404': {description: Asset unavailable.}
+    delete:
+      security: [{UserAuth: []}]
+      tags: [assets]
+      operationId: asset_serving_link.delete
+      description: Remove a confirmed serving hop.
       responses:
         '200': {description: Applied.}
         '403': {description: ASSETS_CREATE is required.}
@@ -11607,7 +11635,8 @@ components:
             properties:
               id: {type: string}
               name: {type: string}
-              key_terrain: {type: boolean}
+              key_terrain: {type: boolean, description: Explicitly selected or supporting a selected asset.}
+              selected_key_terrain: {type: boolean, description: Explicit selection.}
               has_sbom: {type: boolean}
               assessed: {type: boolean}
               cve_count: {type: integer, minimum: 0, description: Distinct current asset CVEs.}
@@ -11623,6 +11652,9 @@ components:
                     host: {type: string}
                     observed_at: {type: string, format: date-time}
                     platform: {type: string}
+                    default_routes:
+                      type: [array, 'null']
+                      items: {type: object, properties: {interface: {type: string}, gateway: {type: string}}}
                     interfaces:
                       type: array
                       items:
@@ -11637,6 +11669,11 @@ components:
                 description: Display-only coordinates in Vienna when no recorded location is available. A workload shares its unambiguous visible host's site.
                 anyOf: [{$ref: '#/components/schemas/AssetCoordinates'}, {type: 'null'}]
               inherited_from: {type: [string, 'null']}
+        terrain_links: {type: array, items: {$ref: '#/components/schemas/TerrainLink'}}
+        selected_path: {type: array, items: {$ref: '#/components/schemas/TerrainLink'}}
+        path_names: {type: object, additionalProperties: {type: string}}
+        serving_choices: {type: object, additionalProperties: {type: string}}
+        published_bindings: {type: array, items: {type: string}}
         subnets: {type: object, additionalProperties: {type: string}, description: Accessible network segment labels keyed by source and subnet.}
         page_ids: {type: array, items: {type: string}}
         total_count: {type: integer}
@@ -11649,6 +11686,13 @@ components:
           properties:
             service_count: {type: integer}
             services: {type: array, items: {type: string}}
+    TerrainLink:
+      type: object
+      properties:
+        asset_id: {type: string, format: uuid}
+        upstream_id: {type: string, format: uuid}
+        kind: {enum: [Hosting machine, Default gateway, Confirmed serving hop, Confirmed public entry]}
+        segment: {type: string}
     AssetCveOverview:
       type: object
       required: [items, total_count, page, limit, groups, tags]

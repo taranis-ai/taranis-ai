@@ -290,6 +290,10 @@ html[data-realtime-connected="true"] [data-realtime-fallback] {
 
   .terrain-severity { fill: var(--terrain-color); }
   .terrain-map.leaflet-container { height: clamp(24rem, 49vh, 37rem); background: light-dark(#eaf0e9, #1d2c35); }
+  .terrain-graph .terrain-path { stroke: light-dark(#08796b, #5eead4); stroke-width: 3; fill: none; }
+  asset-geography { display: block; }
+  asset-geography:fullscreen { display: flex; flex-direction: column; border-radius: 0; overflow: auto; }
+  asset-geography:fullscreen .terrain-map { flex: 1; min-height: 8rem; }
   .terrain-pin {
     display: inline-flex;
     align-items: center;
