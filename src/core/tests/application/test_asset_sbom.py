@@ -1691,6 +1691,7 @@ def test_sidecar_can_resolve_a_preexisting_inventory_without_creating_a_second_a
 def test_shared_key_terrain_and_placement_follow_live_asset_access(client, auth_header, auth_header_user_permissions, session):
     from core.model.asset_sbom import DiscoveryAsset
 
+    session.connection().exec_driver_sql("BEGIN")
     session().join_transaction_mode = "create_savepoint"
     organization = User.find_by_name("admin").organization
     host = Asset("Terrain host", "", "")
