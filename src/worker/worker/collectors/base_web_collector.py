@@ -97,7 +97,7 @@ class BaseWebCollector(BaseCollector):
             response = http_request(
                 "GET", url, external=True, headers=self._request_headers(url, modified_since), proxies=self.proxies, timeout=self.timeout
             )
-        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
             logger.error(f"Collector HTTP request failed ({type(exc).__name__})")
             raise requests.exceptions.RequestException(
                 "The request to the source or proxy failed or timed out. "
