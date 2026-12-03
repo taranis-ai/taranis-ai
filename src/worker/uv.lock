@@ -847,14 +847,14 @@ html-clean = [
 
 [[package]]
 name = "lxml-html-clean"
-version = "0.4.6"
+version = "0.4.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "lxml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ac/7e/2b7118b28d5bb69dfc4f349e1ca92334cf986601d3c809caa62cfa3bfab6/lxml_html_clean-0.4.6.tar.gz", hash = "sha256:ea9db067c3053854fd87f8d5a1cf01221dc893b54dbf6019c689052e05c64f22", size = 26385, upload-time = "2026-10-26T11:14:45.978Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a4/3f/0472a5f672dd958fce055a0344f7f89df930f18eb92344429e5b94e6e968/lxml_html_clean-0.4.7.tar.gz", hash = "sha256:840112c2c8a5698adf61adddc84dc978a882f4e0eb2e5639811559f9a96073e6", size = 30484, upload-time = "2026-11-26T10:31:45.298Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f5/36/4898b5e3951635846ed0e445e042fadf02b7c5e811a9e43da5b3557bc8d2/lxml_html_clean-0.4.6-py3-none-any.whl", hash = "sha256:cc037270ba500a65e7235409dcddcae8ef37300f26dea826b61d917bf0236880", size = 14952, upload-time = "2026-10-26T11:14:44.73Z" },
+    { url = "https://files.pythonhosted.org/packages/b4/7d/48981b2d515ee26a484a505b7478ac0b03ef1084f560e752f37cc35a7452/lxml_html_clean-0.4.7-py3-none-any.whl", hash = "sha256:f93785f536c0a3fd595dabf9fc00aea2d1538ca7953227933576a3586f6f77e5", size = 16520, upload-time = "2026-11-26T10:31:44.342Z" },
 ]
 
 [[package]]
@@ -978,7 +978,7 @@ wheels = [
 
 [[package]]
 name = "misp-stix"
-version = "2026.10.12"
+version = "2026.11.12"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cybox" },
@@ -991,9 +991,9 @@ dependencies = [
     { name = "stix-edh" },
     { name = "stix2" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ed/2a/5d0e2f8e7227efd36b5332d0b5a0de849a52096ab9508b2f7719c9b07df3/misp_stix-2026.10.12.tar.gz", hash = "sha256:6e4ae8071f6e8421945a4e5aba3156f25f6f48b10a75f28b688f43fc9fbb8f23", size = 553710, upload-time = "2026-10-12T18:36:33.172Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/25/f1/156a641155d0311b6c558c57267c597ebcb94e740565a6fbb3a9f45c45e7/misp_stix-2026.11.12.tar.gz", hash = "sha256:d544851a6c6487702ecaae372f0d2faa4b2bed3ba76f4a0d58dccb4cf087ec9c", size = 573417, upload-time = "2026-11-13T09:36:21.23Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/45/56/290891d971359bb233fb6cfa3768ba5b0cfab315e502c4f62acc711d00ba/misp_stix-2026.10.12-py3-none-any.whl", hash = "sha256:b1813623f0ae261ffa3f217e84a52c34e1c74f6b32352ca89b323cc8e59c09dd", size = 591620, upload-time = "2026-10-12T18:36:35.034Z" },
+    { url = "https://files.pythonhosted.org/packages/ff/1d/9b5cc2f7ed9167cd7057e2b05973227ded7dae277bf71ec22bb0410382fd/misp_stix-2026.11.12-py3-none-any.whl", hash = "sha256:08950ca0af16dbb6874106eda1a27da8137d2277bda1622730829bdd6fa822d8", size = 614192, upload-time = "2026-11-13T09:36:22.73Z" },
 ]
 
 [[package]]
@@ -1259,11 +1259,11 @@ wheels = [
 
 [[package]]
 name = "pycountry"
-version = "24.6.1"
+version = "26.2.16"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/76/57/c389fa68c50590881a75b7883eeb3dc15e9e73a0fdc001cdd45c13290c92/pycountry-24.6.1.tar.gz", hash = "sha256:b61b3faccea67f87d10c1f2b0fc0be714409e8fcdcc1315613174f6466c10221", size = 6043910, upload-time = "2024-06-01T04:12:15.05Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/de/1d/061b9e7a48b85cfd69f33c33d2ef784a531c359399ad764243399673c8f5/pycountry-26.2.16.tar.gz", hash = "sha256:5b6027d453fcd6060112b951dd010f01f168b51b4bf8a1f1fc8c95c8d94a0801", size = 7711342, upload-time = "2026-02-17T03:42:52.367Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b1/ec/1fb891d8a2660716aadb2143235481d15ed1cbfe3ad669194690b0604492/pycountry-24.6.1-py3-none-any.whl", hash = "sha256:f1a4fb391cd7214f8eefd39556d740adcc233c778a27f8942c8dca351d6ce06f", size = 6335189, upload-time = "2024-06-01T04:11:49.711Z" },
+    { url = "https://files.pythonhosted.org/packages/9c/42/7703bd45b62fecd44cd7d3495423097e2f7d28bc2e99e7c1af68892ab157/pycountry-26.2.16-py3-none-any.whl", hash = "sha256:115c4baf7cceaa30f59a4694d79483c9167dbce7a9de4d3d571c5f3ea77c305a", size = 8044600, upload-time = "2026-02-17T03:42:49.777Z" },
 ]
 
 [[package]]
@@ -1400,16 +1400,16 @@ wheels = [
 
 [[package]]
 name = "pymisp"
-version = "2.5.34.4"
+version = "3.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "deprecated" },
     { name = "python-dateutil" },
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b5/3b/cee216b3a44dcdec03e1b9f1219e88967290f3ef0011f5b81bdaeebe3e25/pymisp-2.5.34.4.tar.gz", hash = "sha256:0e5563d4fb1d5850f808c4e53d0ea8cd4e2c7877453034d966e7b2b70c32cdd9", size = 2091657, upload-time = "2026-09-17T22:37:58.143Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/81/32/c9724bf4c45a45cca0bdf167796215d8ee2ee628b7efa83b6b8ff7402446/pymisp-3.0.0.tar.gz", hash = "sha256:cae124f52d897aeb15d4f9483ef4e4a3ba47c7086e370b34cc31b144f85b38e5", size = 2094309, upload-time = "2026-11-06T15:11:46.76Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d4/d8/a5669d4a02b5611602e916cf2ca3b1ecc1eb19394f0a3d72a3da2ca6c978/pymisp-2.5.34.4-py3-none-any.whl", hash = "sha256:4bb3e22a9db99093da96de9bcd286769aabba721a3e720ce7c34ddad471bc0ed", size = 574331, upload-time = "2026-09-17T22:37:56.059Z" },
+    { url = "https://files.pythonhosted.org/packages/64/35/961c12d76625406eb619ec68cea76ff2e59c43d353f8bd69cfb126d5e618/pymisp-3.0.0-py3-none-any.whl", hash = "sha256:0c6175b5a91e22a0693f0b83eec5ed98cedae3387031c9b25f21a3c29fa88f1e", size = 573398, upload-time = "2026-11-06T15:11:44.756Z" },
 ]
 
 [[package]]

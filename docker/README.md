@@ -96,12 +96,20 @@ and `core_data` remain persistent.
 Core rebuilds source, bot, and housekeeping schedules from PostgreSQL at startup.
 With matching Core and worker images, cron also requests a rebuild when Redis is
 empty, retries through Redis/Core outages, and resumes from the next scheduled
-run. Endpoint checks and empty word-list downloads are refreshed. Frontend caches
+run. If Redis retains its data through a connection outage, unchanged schedules
+keep their saved run times and cron can process jobs that became due. Endpoint
+checks and empty word-list downloads are refreshed. Frontend caches
 refill on demand; completed task results and token revocations remain in PostgreSQL.
+
+After a collector stop, Resume checks that Redis confirms the stop and that active
+runs have ended. If Redis lost its data, verify all earlier collector workers have
+finished or restarted, then select **Confirm interruption** before Resume. Waiting jobs may stay queued and will skip collection. See the
+[collector controls](../docs/user/admin/osint-sources.md#stop-or-resume-collection).
 
 Pending one-off jobs, delayed MISP pushes, retries, and unfinished bot chains are
 disposable and lost when Redis restarts. Let important work finish before an
-upgrade; rerun interrupted actions afterward. Missed cron runs are not replayed.
+upgrade and rerun interrupted actions afterward. After an empty Redis restart,
+cron resumes at the next scheduled occurrence.
 
 Apply the updated Compose file and matching published Core/worker images:
 
@@ -380,7 +388,7 @@ All other Centrifugo server behavior is configured through native `CENTRIFUGO_*`
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP/HTTP base URL for job traces and metrics | `''`                  |
 | `OTEL_EXPORTER_OTLP_HEADERS` | Optional OTLP exporter headers           | `''`                        |
 | `OTEL_METRIC_EXPORT_INTERVAL` | Metric export interval in milliseconds   | `60000`                     |
-| `DISABLE_HTTP3`         | Disable HTTP/3 for web-based collectors    | `False`                     |
+| `DISABLE_HTTP3`         | Disable HTTP/3 for web-based collectors. With HTTP/3 enabled, an external GET that encounters a “Message too long” socket error retries once over TCP. | `False` |
 | `DEBUG`                 | Debug logging                              | `False`                     |
 
 
