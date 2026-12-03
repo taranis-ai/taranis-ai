@@ -6,7 +6,7 @@ Deployment options:
 - [`helm/`](./helm): Helm chart
 - [`argocd/`](./argocd): ArgoCD example using the Helm chart
 
-For an existing deployment, pin the application images to the highest patch of the installed minor version, then roll out the highest patch of each successive minor version in order. Verify Core and the database at every step. See the [upgrade and rollback procedure](../docs/user/getting-started/10_maintainance.md#standard-image-upgrade).
+For existing deployments, follow the [upgrade and recovery procedure](../docs/user/getting-started/10_maintainance.md#standard-image-upgrade).
 
 ## What You Must Configure
 

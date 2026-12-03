@@ -23,7 +23,7 @@ Core Taranis AI services follow a **stable and tested** release process:
 
 ## Upgrade support
 
-Upgrade to the highest published patch of your current minor version, then to the highest patch of each successive minor version. Pin an exact release tag and verify each step before continuing. Follow the [maintenance procedure](10_maintainance.md#standard-image-upgrade) for an example, health checks, and rollback.
+Pin each release tag in the [required upgrade sequence](10_maintainance.md#standard-image-upgrade).
 
 ### For Bots
 
