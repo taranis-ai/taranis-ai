@@ -41,15 +41,15 @@ Run one backup at a time. Save `.env`, Compose files, and exact image tags along
 
 ### Restore
 
-Stop the failed deployment. Restore its last pre-upgrade backup with the saved configuration, credentials, and image tags. Use an unused `COMPOSE_PROJECT_NAME` and fresh storage for all volumes and bind mounts. Keep writes and scheduling paused until you [verify recovery](#verify-recovery).
+Stop the failed deployment. Restore its last pre-upgrade backup with the saved configuration, credentials, and image tags. Use an unused `COMPOSE_PROJECT_NAME` and fresh storage for all volumes and bind mounts. If either restore fails, leave the deployment stopped and retry both archives on fresh storage. Keep writes and scheduling paused until you [verify recovery](#verify-recovery).
 
 **Bundled PostgreSQL 18 Alpine.** Let the restore script create both volumes. Their names must be unused and the database mount must be `/var/lib/postgresql`.
 
 ```bash
-cd /path/to/recovery/taranis-ai/docker
-docker compose pull
-bash database/restore.sh "/secure/backups/<timestamp>"
-docker compose up -d --wait
+cd /path/to/recovery/taranis-ai/docker &&
+  docker compose pull &&
+  bash database/restore.sh "/secure/backups/<timestamp>" &&
+  docker compose up -d --wait
 ```
 
 Use `--database` or `--core` before the backup directory to restore only that component. Custom volume names and bind mounts require a manual restore.
@@ -58,10 +58,14 @@ Use `--database` or `--core` before the backup directory to restore only that co
 
 ```bash
 BACKUP_DIR="/secure/backups/<timestamp>"
-docker compose up -d --wait database
-docker compose exec -T database sh -c 'pg_restore --exit-on-error --clean --if-exists -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$BACKUP_DIR/database_backup.tar"
-docker compose run --rm -T --no-deps --user 0:0 core tar -xzf - -C /app/data < "$BACKUP_DIR/core_data.tar.gz"
-docker compose up -d --wait
+if docker compose up -d --wait database &&
+   docker compose exec -T database sh -c 'pg_restore --exit-on-error --clean --if-exists -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$BACKUP_DIR/database_backup.tar" &&
+   docker compose run --rm -T --no-deps --user 0:0 core tar -xzf - -C /app/data < "$BACKUP_DIR/core_data.tar.gz"; then
+  docker compose up -d --wait
+else
+  docker compose stop database
+  false # Return the restore failure even if the database stopped successfully.
+fi
 ```
 
 For the physical archive from `upgrade-database.sh`, follow [PostgreSQL volume recovery](https://github.com/taranis-ai/taranis-ai/blob/master/docker/README.md#upgrade-the-bundled-postgresql-database-to-18).
@@ -122,12 +126,12 @@ Prepare a recovery namespace with an empty `core` PVC, a fresh external database
 ```bash
 BACKUP_DIR="/secure/backups/<timestamp>"
 # PGDATABASE must name the recovery database.
-pg_restore --exit-on-error --dbname="$PGDATABASE" "$BACKUP_DIR/database_backup.tar"
-kubectl -n "$NS" exec -i core-data-maintenance -- \
-  tar -xzf - -C /data < "$BACKUP_DIR/core_data.tar.gz"
+pg_restore --exit-on-error --dbname="$PGDATABASE" "$BACKUP_DIR/database_backup.tar" &&
+  kubectl -n "$NS" exec -i core-data-maintenance -- \
+    tar -xzf - -C /data < "$BACKUP_DIR/core_data.tar.gz"
 ```
 
-Preserve Core file ownership and use compatible PostgreSQL versions; see [`pg_restore`](https://www.postgresql.org/docs/current/app-pgrestore.html) for ownership mapping.
+If either restore fails, keep replicas at zero and retry both archives with a fresh database and PVC. Preserve Core file ownership and use compatible PostgreSQL versions; see [`pg_restore`](https://www.postgresql.org/docs/current/app-pgrestore.html) for ownership mapping.
 
 ### Resume
 
