@@ -1543,7 +1543,7 @@ class Story(BaseModel):
             NewsItemAttribute(key="sentiment", value=self.get_story_sentiment()),
         ]
         for attribute in attributes:
-            if attribute.value != "none" or (attribute.key == "classification" and self.find_attribute_by_key("classification")):
+            if attribute.value != "none" or self.find_attribute_by_key(attribute.key):
                 self.upsert_attribute(attribute)
 
     @staticmethod

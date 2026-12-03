@@ -779,7 +779,9 @@ class TestWorkerApi:
         from tests.application.support.builders import build_news_item_payload, create_story
 
         retained, removed = build_news_item_payload(), build_news_item_payload()
+        removed["attributes"] = [{"key": "sentiment_category", "value": "positive"}]
         story = create_story(news_items=[retained, removed])
+        assert story.find_attribute_by_key("sentiment").value == "positive"
         story.last_change = "connector_misp"
         session.commit()
         story_id = story.id
@@ -792,7 +794,9 @@ class TestWorkerApi:
 
         assert response.status_code == 200
         session.expire_all()
-        assert [item.id for item in Story.get(story_id).news_items] == [retained["id"]]
+        updated = Story.get(story_id)
+        assert [item.id for item in updated.news_items] == [retained["id"]]
+        assert updated.find_attribute_by_key("sentiment").value == "none"
 
     def test_misp_batch_reports_and_announces_only_committed_stories(self, session, client, api_header, monkeypatch):
         from tests.application.support.builders import build_news_item_payload, build_story_payload, create_story

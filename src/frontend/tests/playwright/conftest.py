@@ -140,17 +140,15 @@ def docker_compose_file():
 
 
 @pytest.fixture(scope="session")
-def e2e_stack(request) -> str:
-    selected_full_stack_test = any(
-        item.get_closest_marker("e2e_full_stack") is not None and item.get_closest_marker("skip") is None for item in request.session.items
-    )
-    return "full" if selected_full_stack_test else "core"
+def e2e_profiles(request) -> list[str]:
+    selected = [item for item in request.session.items if item.get_closest_marker("skip") is None]
+    profiles = {"e2e_full_stack": "rq", "e2e_postgres": "postgres"}
+    return [profile for marker, profile in profiles.items() if any(item.get_closest_marker(marker) for item in selected)]
 
 
 @pytest.fixture(scope="session")
-def docker_compose_command(e2e_stack: str) -> str:
-    command = require_docker_compose_command()
-    return f"{command} --profile rq" if e2e_stack == "full" else command
+def docker_compose_command(e2e_profiles) -> str:
+    return require_docker_compose_command() + "".join(f" --profile {profile}" for profile in e2e_profiles)
 
 
 @pytest.fixture(scope="session")
@@ -162,9 +160,8 @@ def docker_compose_project_name() -> str:
 
 
 @pytest.fixture(scope="session")
-def docker_setup(docker_compose_command: str, e2e_stack: str):
-    services = () if e2e_stack == "full" else ("core",)
-    return docker_setup_commands(docker_compose_command, *services)
+def docker_setup(docker_compose_command: str):
+    return docker_setup_commands(docker_compose_command)
 
 
 @pytest.fixture(scope="session")
@@ -189,7 +186,7 @@ def run_core_external():
 
 
 @pytest.fixture(scope="session")
-def run_core_local(docker_services, e2e_stack: str):
+def run_core_local(docker_services, e2e_profiles):
     from frontend.config import Config
 
     taranis_core_start_timeout = int(os.getenv("TARANIS_CORE_START_TIMEOUT", "180"))
@@ -203,7 +200,7 @@ def run_core_local(docker_services, e2e_stack: str):
         print("Starting Taranis Core Docker service for E2E tests (pytest-docker)")
         print(f"Waiting for Taranis Core to be alive at: {core_url}/isalive")
         wait_for_server_to_be_alive(f"{core_url}/isalive", taranis_core_start_timeout)
-        if e2e_stack == "full":
+        if "rq" in e2e_profiles:
             from tests.playwright.rq_e2e_fixtures import _wait_for_worker_registration
 
             # Configured bot services may be down while Core and RQ are ready.
