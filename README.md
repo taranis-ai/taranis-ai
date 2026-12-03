@@ -33,6 +33,10 @@ For maintainer release steps, see [docs/releasing.md](docs/releasing.md).
 
 For container and Python dependency SBOM scope and attestations, see [docs/sbom.md](docs/sbom.md).
 
+### Importing asset collections
+
+Until collection uploads are automated through the API, import all three results for each host or workload in **Assets → Import SBOM**. Use the same inventory source for the CycloneDX software inventory, Grype vulnerability findings and ScanMate service discovery. Grype findings can be embedded in the inventory or supplied later as a CycloneDX supplement referencing the original SBOM’s SHA-256. After import, check **Software inventory**, **Asset CVEs** and **Service evidence** for the same asset. Record which input is missing when a collection is incomplete.
+
 ## Services
 
 | Type       | Name      | Description                           |

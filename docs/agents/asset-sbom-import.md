@@ -66,7 +66,7 @@ The overview and asset detail share the same service selection. A partial captur
 
 The topology and geographic views include accessible manual and imported assets. Workload placement is resolved by organization, inventory source and stable host key across all discovery bindings. A workload inherits coordinates only from one unambiguous visible host. An explicit asset location and the `cyber-key-terrain` classification are shared with everyone who can access that asset, including the default group. Only the location is inherited. Marking or unmarking changes a single asset tag. Both views use current asset CVE severity. The geographic asset list is paged, while pins cover all placed matches.
 
-The offline basemap contains the [Statistik Austria political districts of 1 January 2026](https://data.statistik.gv.at/web/meta.jsp?dataset=OGDEXT_POLBEZ_1), served as WGS84 GeoJSON and simplified with Mapshaper at 180 m with shared boundaries and retained shapes. The map displays the source and CC BY 4.0 attribution.
+The map gives assets without recorded coordinates stable, display-only sites in Vienna. Workloads share their single visible host’s fallback site. The API returns these in `synthetic_location`, separately from `location`. The offline basemap combines simplified [Statistik Austria political districts](https://data.statistik.gv.at/web/meta.jsp?dataset=OGDEXT_POLBEZ_1) with districts, parks, water and streets from [Stadt Wien](https://data.wien.gv.at/), via the triad-glue asset-hmi prototype. Both datasets are CC BY 4.0.
 
 ## Future Dependency-Track Connector Contract (Deferred)
 

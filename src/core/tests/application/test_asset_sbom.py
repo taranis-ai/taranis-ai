@@ -1719,6 +1719,12 @@ def test_shared_key_terrain_and_placement_follow_live_asset_access(client, auth_
     loc = f"/api/assets/{host.id}/location"
     mark = f"/api/assets/{workload.id}/key-terrain"
     child_loc = f"/api/assets/{workload.id}/location"
+    geography = "/api/assets/geography?search=Terrain&limit=1"
+    initial = client.get(geography, headers=auth_header).json
+    synthetic = initial["assets"][host.id]["synthetic_location"]
+    assert 48.179 <= synthetic["latitude"] <= 48.236 and 16.311 <= synthetic["longitude"] <= 16.421
+    assert len(initial["page_ids"]) == 1 and initial["assets"][workload.id]["synthetic_location"] == synthetic
+    assert initial["assets"][host.id]["location"] is None
     point = {"latitude": 48.21, "longitude": 16.37}
     assert client.put(loc, headers=auth_header, json=point | {"latitude": 91}).status_code == 400
     assert client.put(loc, headers=auth_header, json=point).status_code == 200
@@ -1730,14 +1736,14 @@ def test_shared_key_terrain_and_placement_follow_live_asset_access(client, auth_
     result = client.get(key_map, headers=auth_header).json
     assert result["total_count"] == 1 and set(result["assets"]) == {workload.id}
     placed = result["assets"][workload.id]
-    assert placed["location"] == point and placed["inherited_from"] == host.name
+    assert placed["location"] == point and placed["inherited_from"] == host.name and placed["synthetic_location"] is None
     assert not placed["parent_ids"] and placed["severity"] is None and not placed["assessed"]
     override = {"latitude": 47.8, "longitude": 13.04}
     assert client.put(child_loc, headers=auth_header, json=override).status_code == 200
     shared = client.get(key_map, headers=auth_header_user_permissions).json["assets"][workload.id]
     assert shared["location"] == override and shared["inherited_from"] is None
     assert client.delete(child_loc, headers=auth_header).status_code == 200
-    all_placed = client.get("/api/assets/geography?search=Terrain&limit=1", headers=auth_header).json
+    all_placed = client.get(geography, headers=auth_header).json
     assert len(all_placed["page_ids"]) == 1 and set(all_placed["assets"]) == {host.id, workload.id}
     assert all_placed["assets"][workload.id]["location"] == point
     # Another source uses the same host key for an inaccessible asset.
@@ -1750,6 +1756,9 @@ def test_shared_key_terrain_and_placement_follow_live_asset_access(client, auth_
     db.session.commit()
     ambiguous = client.get(key_map, headers=auth_header).json["assets"][workload.id]
     assert ambiguous["location"] is None and ambiguous["inherited_from"] is None
+    assert ambiguous["synthetic_location"] and ambiguous["synthetic_location"] != synthetic
+    assert client.delete(loc, headers=auth_header).status_code == 200
+    assert client.get(geography, headers=auth_header).json["assets"][host.id]["synthetic_location"] == synthetic
     assert client.put(f"/api/assets/{private.id}/location", headers=auth_header, json=point).status_code == 404
     for _ in range(2):
         assert client.delete(mark, headers=auth_header).status_code == 200

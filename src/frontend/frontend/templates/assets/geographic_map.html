@@ -1,35 +1,51 @@
-<asset-geography class="block space-y-2" data-boundaries="{{ url_for('static', filename='assets/austria-districts.geojson') }}">
-<div class="relative isolate h-[28rem] rounded-box border border-base-300" data-map aria-label="Map of Austrian districts"></div>
-<div class="flex flex-wrap gap-2">
-  <button class="btn btn-sm" type="button" data-fit disabled>Fit assets</button>
-  <button class="btn btn-sm" type="button" data-austria disabled>Show Austria</button>
-  {% if selected and "ASSETS_CREATE" in current_user.permissions %}
-    <button class="btn btn-sm btn-outline" type="button" data-pick disabled aria-pressed="false">Place {{ selected.name }} on map</button>
-  {% endif %}
+{% set synthetic = data.assets.values() | selectattr('synthetic_location') | list | length %}
+<asset-geography class="terrain-panel block" data-boundaries="{{ url_for('static', filename='assets/austria-districts.geojson') }}" data-vienna="{{ url_for('static', filename='assets/vienna.geojson') }}">
+<div class="terrain-panel-heading">
+  <div>
+    <h2 class="font-semibold">{{ sites | length }} map {{ 'site' if sites | length == 1 else 'sites' }}</h2>
+    <p class="text-sm text-base-content/70">{{ data.total_count }} {{ 'asset' if data.total_count == 1 else 'assets' }}{% if synthetic %} · {{ synthetic }} with synthetic Vienna coordinates{% endif %}</p>
+  </div>
+  <div class="flex flex-wrap gap-2">
+    <button class="btn btn-sm" type="button" data-fit disabled>Fit assets</button>
+    <button class="btn btn-sm" type="button" data-austria disabled>Show Austria</button>
+    {% if selected and "ASSETS_CREATE" in current_user.permissions %}
+      <button class="btn btn-sm btn-outline" type="button" data-pick disabled aria-pressed="false">Place {{ selected.name }} on map</button>
+    {% endif %}
+  </div>
 </div>
-<div class="terrain-legend flex flex-wrap items-center gap-3 text-xs" aria-label="Map legend">
-  {% for severity in ['critical','high','medium','low','none','unknown','zero','unassessed'] %}
-    <span><span class="terrain-swatch"
-                data-severity="{{ severity }}"></span> {{ 'Zero CVEs' if severity == 'zero' else severity | title }}</span>
-  {% endfor %}
-  <span>◆ Cyber key terrain</span>
+<div class="terrain-map relative isolate" data-map aria-label="Asset locations in Austria"></div>
+<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs">
+  <div class="flex flex-wrap items-center gap-x-3 gap-y-1" aria-label="Map legend">
+    <span class="font-semibold">CVE severity</span>
+    {% for severity, label in [('critical','Critical'),('high','High'),('medium','Medium'),('low','Low'),('none','None'),('unknown','Unscored'),('zero','Zero CVEs'),('unassessed','Unassessed')] %}
+      <span><span class="terrain-swatch" data-severity="{{ severity }}"></span> {{ label }}</span>
+    {% endfor %}
+    <span>◆ Key terrain</span>
+  </div>
+  <details class="text-base-content/70">
+    <summary class="cursor-pointer">Map credits</summary>
+    <p class="mt-1">Datenquellen: <a class="link" href="https://data.wien.gv.at/">Stadt Wien</a> (districts, green spaces, water, streets) · <a class="link" href="https://data.statistik.gv.at/web/meta.jsp?dataset=OGDEXT_POLBEZ_1">Statistik Austria</a> (districts, 1 January 2026). Simplified · <a class="link" href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></p>
+  </details>
 </div>
-<p role="status" class="text-sm" data-map-status></p>
+<p role="status" class="px-4 pb-2 text-sm empty:hidden" data-map-status></p>
 <noscript>Use the asset list and coordinate form below to view and edit locations.</noscript>
-{% if not sites %}<p>No placed assets match these filters.</p>{% endif %}
-<p class="text-xs">District boundaries, 1 January 2026, simplified · Datenquelle: <a class="link" href="https://data.statistik.gv.at/web/meta.jsp?dataset=OGDEXT_POLBEZ_1">Statistik Austria – data.statistik.gv.at</a> · <a class="link" href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></p>
 <script type="application/json" data-lines>{{ lines | tojson }}</script>
 {% for point, members in sites.items() %}
-  {% set marked = members | selectattr('key_terrain') | list | length %}
+  {% set marked = members | selectattr('key_terrain') | first %}
+  {% set primary = members | selectattr('host') | first | default(members[0]) %}
+  {% set severity = members[0].severity or ('zero' if members[0].assessed else 'unassessed') %}
   <template data-lat="{{ point[0] }}"
             data-lon="{{ point[1] }}"
-            data-label="{{ '◆ ' if marked }}{{ members[0].name if members | length == 1 else members | length ~ ' assets' }} · {{ members[0].assessment_label }}"
-            data-marked="{{ 'true' if marked else 'false' }}"
-            data-badge="{{ '◆ ' if marked }}{{ members[0].severity | title if members[0].severity else '0 CVEs' if members[0].assessed else 'Unassessed' }}{{ ' × ' ~ members | length if members | length > 1 }}"
-            data-severity="{{ members[0].severity or ('zero' if members[0].assessed else 'unassessed') }}">
-    <ul>
+            data-label="{{ primary.name }} · {{ members | length }} {{ 'asset' if members | length == 1 else 'assets' }} · {{ primary.location_label }} · {{ members[0].assessment_label }}{{ ' · Cyber key terrain' if marked }}">
+    <span class="terrain-pin" data-severity="{{ severity }}" data-marked="{{ 'true' if marked else 'false' }}">
+      <b>{{ '◆' if marked else members | length }}</b><span>{{ primary.name }}</span>
+    </span>
+    <ul class="terrain-popup">
       {% for member in members %}
-        <li><a href="{{ asset_link(member) }}">{{ member.name }}</a> · {{ member.assessment_label }} {{ key_label(member) }}</li>
+        <li>
+          <a href="{{ asset_link(member) }}">{{ member.name }}</a> {{ key_label(member) }}
+          <small>{{ member.location_label }} · {{ member.assessment_label }}</small>
+        </li>
       {% endfor %}
     </ul>
   </template>

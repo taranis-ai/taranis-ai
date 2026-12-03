@@ -1,6 +1,7 @@
 """Resolve Tactical placement from the reader's inventory sources and visible hosts."""
 
 from collections import defaultdict
+from hashlib import sha256
 from itertools import batched
 
 from models.asset import ServiceSummary
@@ -57,7 +58,16 @@ def host_bindings(user: User, visible):
     )
 
 
-def resolve_placement(organization_id: str, hosts, assets: dict[str, TerrainAsset]):
+def synthetic_vienna_location(asset_id: str) -> Coordinates:
+    # This rectangle lies inside Vienna. Independent hash slices keep each site stable across inventory changes.
+    digest = sha256(asset_id.encode()).digest()
+    return Coordinates(
+        latitude=round(48.179 + 0.057 * int.from_bytes(digest[:4]) / 2**32, 6),
+        longitude=round(16.311 + 0.110 * int.from_bytes(digest[4:8]) / 2**32, 6),
+    )
+
+
+def resolve_placement(organization_id: str, hosts, assets: dict[str, TerrainAsset], geography: bool):
     rows = db.session.execute(
         select(
             DiscoveryAsset.asset_id, DiscoveryAsset.key, DiscoveryAsset.host, hosts.c.id, hosts.c.name, hosts.c.latitude, hosts.c.longitude
@@ -82,6 +92,12 @@ def resolve_placement(organization_id: str, hosts, assets: dict[str, TerrainAsse
             if lat is not None:
                 asset.location = Coordinates(latitude=lat, longitude=lon)
                 asset.inherited_from = name
+            elif geography:
+                asset.synthetic_location = synthetic_vienna_location(asset.parent_ids[0])
+    if geography:
+        for asset in assets.values():
+            if not asset.map_location:
+                asset.synthetic_location = synthetic_vienna_location(asset.id)
 
 
 def terrain_overview(user: User, filters: TerrainFilters, geography: bool) -> TerrainOverview:
@@ -94,22 +110,13 @@ def terrain_overview(user: User, filters: TerrainFilters, geography: bool) -> Te
     ordered_ids = matching.with_only_columns(Asset.id).order_by(func.lower(Asset.name), Asset.id)
     page_ids = list(db.session.scalars(ordered_ids.limit(filters.limit).offset((page - 1) * filters.limit)))
     hosts = host_bindings(user, visible)
-    wanted = set(page_ids)
-    if filters.selected and db.session.scalar(matching.where(Asset.id == filters.selected).with_only_columns(Asset.id)):
+    wanted = set(db.session.scalars(matching.with_only_columns(Asset.id))) if geography else set(page_ids)
+    if not geography and filters.selected and db.session.scalar(matching.where(Asset.id == filters.selected).with_only_columns(Asset.id)):
         wanted.add(filters.selected)
-    if geography:
-        # The map spans all filtered pages. Only explicit placements and children of placed hosts can add pins.
-        placed_children = (
-            select(DiscoveryAsset.asset_id)
-            .join(hosts, and_(hosts.c.source == DiscoveryAsset.source, hosts.c.key == DiscoveryAsset.host))
-            .where(DiscoveryAsset.organization_id == user.organization.id, hosts.c.latitude.is_not(None))
-        )
-        placed = select(AssetLocation.asset_id).union(placed_children)
-        wanted.update(db.session.scalars(matching.where(Asset.id.in_(placed)).with_only_columns(Asset.id)))
     assets: dict[str, TerrainAsset] = {}
     for batch in batched(wanted, 400):
         items = inventory_assets(visible.where(Asset.id.in_(batch)))
-        resolve_placement(user.organization.id, hosts, items)
+        resolve_placement(user.organization.id, hosts, items, geography)
         assets.update(items)
     if not geography:
         context = {parent for item in assets.values() for parent in item.parent_ids} - assets.keys()

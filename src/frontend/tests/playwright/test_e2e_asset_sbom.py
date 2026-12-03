@@ -480,6 +480,8 @@ class TestAssetSbomWorkflow(BaseE2ETest):
             tab = native.new_page()
             tab.goto(url_for("assets.geography", search=host, _external=True))
             tab.get_by_role("table").get_by_role("link", name=host, exact=True).click()
+            expect(tab.locator("#asset-inspector")).to_contain_text("Synthetic · Vienna")
+            expect(tab.get_by_label("Latitude", exact=True)).to_be_empty()
             tab.get_by_label("Latitude", exact=True).fill("48.21")
             tab.get_by_label("Longitude", exact=True).fill("16.37")
             tab.get_by_role("button", name="Save location").click()

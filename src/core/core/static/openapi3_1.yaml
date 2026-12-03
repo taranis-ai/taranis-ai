@@ -7341,7 +7341,7 @@ paths:
       security: [{UserAuth: []}]
       tags: [assets]
       operationId: assets_geography.get
-      description: Page accessible assets and include placements across all matching pages. Locations can be explicit or inherited from one visible host.
+      description: Page accessible assets and map all matches. Assets without explicit or inherited coordinates receive a separate synthetic Vienna location for display.
       parameters:
       - {name: search, in: query, schema: {type: string, maxLength: 200}}
       - {name: group, in: query, schema: {type: string}}
@@ -11607,6 +11607,9 @@ components:
               workload: {type: boolean}
               parent_ids: {type: array, items: {type: string}}
               location: {anyOf: [{$ref: '#/components/schemas/AssetCoordinates'}, {type: 'null'}]}
+              synthetic_location:
+                description: Display-only coordinates in Vienna when no recorded location is available. A workload shares its unambiguous visible host's site.
+                anyOf: [{$ref: '#/components/schemas/AssetCoordinates'}, {type: 'null'}]
               inherited_from: {type: [string, 'null']}
         page_ids: {type: array, items: {type: string}}
         total_count: {type: integer}

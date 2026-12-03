@@ -22,19 +22,25 @@ def topology_layout(assets):
         column = "Workloads" if asset.workload else "Hosts" if asset.host else "No placement reported"
         columns[column].append(asset)
     lanes = [name for name in ("Hosts", "Workloads", "No placement reported") if columns[name]]
-    columns["Workloads"].sort(key=lambda asset: min((assets[p].name.casefold() for p in asset.parent_ids), default=""))
-    first_child_row = {}
-    for row, child in enumerate(columns["Workloads"]):
-        for parent_id in child.parent_ids:
-            first_child_row.setdefault(parent_id, row)
-    positions = {}
-    for column, lane in enumerate(lanes):
-        row = 0
-        for asset in columns[lane]:
-            if lane == "Hosts":
-                row = max(row, first_child_row.get(asset.id, row))
-            positions[asset.id] = (16 + 350 * column, 38 + 72 * row)
-            row += 1
+    children = defaultdict(list)
+    for asset in columns["Workloads"]:
+        parent = next((p for p in asset.parent_ids if not assets[p].workload), None)
+        children[parent].append(asset)
+    rows = {}
+    row = 0
+    columns["Hosts"].sort(key=lambda host: not children[host.id])
+    for host in columns["Hosts"]:
+        rows[host.id] = row
+        for offset, child in enumerate(children[host.id]):
+            rows[child.id] = row + offset
+        row += max(1, len(children[host.id]))
+    grouped_workloads = sum(len(children[host.id]) for host in columns["Hosts"])
+    rows.update((asset.id, grouped_workloads + offset) for offset, asset in enumerate(children[None]))
+    positions = {
+        asset.id: (20 + 350 * column, 46 + 72 * rows.get(asset.id, index))
+        for column, lane in enumerate(lanes)
+        for index, asset in enumerate(columns[lane])
+    }
     height = max((y + 72 for x, y in positions.values()), default=38)
     return {"lanes": lanes, "positions": positions, "height": height}
 
@@ -43,11 +49,11 @@ def geographic_features(assets):
     sites = defaultdict(list)
     lines = set()
     for asset in assets.values():
-        if point := asset.location:
+        if point := asset.map_location:
             site = (point.latitude, point.longitude)
             sites[site].append(asset)
             for parent_id in asset.parent_ids:
-                if parent := assets[parent_id].location:
+                if parent := assets[parent_id].map_location:
                     target = (parent.latitude, parent.longitude)
                     if site != target:
                         lines.add(tuple(sorted((site, target))))

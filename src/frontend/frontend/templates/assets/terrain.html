@@ -9,7 +9,7 @@
   {{ base_url }}{{ update_query_params({'selected': asset.id}) | trim }}#asset-inspector
 {%- endmacro %}
 {% macro key_label(asset) %}
-  {% if asset.key_terrain %}<span class="badge badge-outline">◆ Cyber key terrain</span>{% endif %}
+  {% if asset.key_terrain %}<span class="badge badge-sm badge-outline">◆ Cyber key terrain</span>{% endif %}
 {% endmacro %}
 {% block head %}
   {% if geographic %}
@@ -23,11 +23,15 @@
       <a class="link" href="{{ url_for('assets.assets') }}">Assets</a> /
       <a class="link" href="{{ url_for('assets.tactical') }}">Tactical</a> / {{ title }}
     </nav>
-    <h1 class="text-3xl font-bold">{{ title }}</h1>
-    {% include "assets/tactical_navigation.html" %}
+    <header class="flex flex-wrap items-center justify-between gap-3">
+      <h1 class="flex items-center gap-3 text-3xl font-bold tracking-tight">
+        <span class="terrain-heading-icon">{{ heroicon_outline("map" if geographic else "share", class="h-6 w-6") }}</span>{{ title }}
+      </h1>
+      {% include "assets/tactical_navigation.html" %}
+    </header>
     {% if error %}<p role="alert" class="alert alert-error">{{ error }}</p>{% endif %}
     {% if data %}
-      <form method="get" action="{{ base_url }}" class="flex flex-wrap gap-3 items-end">
+      <form method="get" action="{{ base_url }}" class="terrain-filters">
         <label class="grid gap-1">
           Asset name
           <input class="input" type="search" name="search" value="{{ query.get('search', '') }}">
@@ -64,9 +68,17 @@
       {% endif %}
       {% if selected %}
         <section id="asset-inspector" class="space-y-2 rounded-box border border-base-300 p-4 scroll-mt-20">
-          <h2 class="text-xl font-semibold">{{ selected.name }}</h2>
+          <h2 class="break-all text-xl font-semibold">{{ selected.name }}</h2>
           {{ key_label(selected) }}
           <p>{{ selected.assessment_label }}</p>
+          {% if not selected.assessed and not selected.severity %}
+            <p class="text-sm text-base-content/70">
+              {% if selected.has_sbom %}The imported SBOM lists software and omits the vulnerability section.{% else %}This asset has no linked software inventory.{% endif %}
+              A CycloneDX vulnerability report can supply CVE findings.
+              {% if "ASSETS_CREATE" in current_user.permissions %}<a class="link"
+                                                                     href="{{ url_for('assets.sbom_upload') }}">Import report</a>{% endif %}
+            </p>
+          {% endif %}
           {% if data.service_summary %}
             <p>{{ data.service_summary.service_count }} reported services{% if data.service_summary.services %} · {{ data.service_summary.services | join(", ") }}{% endif %}</p>
           {% endif %}
@@ -78,7 +90,7 @@
             <a class="link" href="{{ url_for('assets.asset_cves', asset_id=selected.id) }}">Asset CVEs</a>
           </div>
           {% if geographic %}
-            <p>{% if selected.location %}{{ selected.location.latitude }}, {{ selected.location.longitude }} · {{ 'Inherited from ' ~ selected.inherited_from if selected.inherited_from else 'Explicit location' }}{% else %}Unplaced{% endif %}</p>
+            <p>{{ selected.location_label }}{% if selected.map_location %} · <span class="font-mono text-sm">{{ selected.map_location.latitude }}, {{ selected.map_location.longitude }}</span>{% endif %}</p>
           {% endif %}
           {% if "ASSETS_CREATE" in current_user.permissions %}
             <form method="post" class="space-y-3">
@@ -118,7 +130,7 @@
       <h2 class="text-xl font-semibold">Assets <span class="text-sm font-normal">({{ data.total_count }})</span></h2>
       {% if pagination %}
         <p>Showing {{ pagination.current_range }} of {{ data.total_count }}</p>
-        <div class="overflow-x-auto">
+        <div class="terrain-panel overflow-x-auto">
           <table class="table table-zebra">
             <thead>
               <tr>
@@ -133,7 +145,7 @@
                   <th scope="row"><a class="link" href="{{ asset_link(item) }}">{{ item.name }}</a> {{ key_label(item) }}</th>
                   <td>
                     {% if geographic %}
-                      {{ 'Inherited from ' ~ item.inherited_from if item.inherited_from else 'Explicit location' if item.location else 'Unplaced' }}
+                      {{ item.location_label }}
                     {% elif item.workload %}
                       Workload{% for parent in item.parent_ids %} · Runs on {{ data.assets[parent].name }}{% endfor %}
               {% elif item.host %}Host{% else %}No placement reported{% endif %}</td>

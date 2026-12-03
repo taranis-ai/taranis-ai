@@ -31,13 +31,28 @@ class TerrainAsset(TaranisBaseModel):
     workload: bool = False
     parent_ids: list[str] = Field(default_factory=list)
     location: Coordinates | None = None
+    synthetic_location: Coordinates | None = None
     inherited_from: str | None = None
+
+    @property
+    def map_location(self) -> Coordinates | None:
+        return self.location or self.synthetic_location
+
+    @property
+    def location_label(self) -> str:
+        if self.synthetic_location:
+            return "Synthetic · Vienna"
+        if self.inherited_from:
+            return f"Inherited from {self.inherited_from}"
+        return "Explicit location" if self.location else "Unplaced"
 
     @property
     def assessment_label(self) -> str:
         if self.severity:
             return f"CVE severity: {self.severity.title()}"
-        return "Zero reported CVEs" if self.assessed else "Assessment unavailable"
+        if self.assessed:
+            return "Zero reported CVEs"
+        return "SBOM has no vulnerability data" if self.has_sbom else "No assessment imported"
 
 
 class TerrainOverview(BaseModel):

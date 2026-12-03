@@ -9,6 +9,7 @@ Agent name: jipitiii. taranis.ai is an OSINT application; see [README.md](README
 - **Never migrate SQLite.** Follow the [database migration policy](docs/agents/architecture-and-boundaries.md#database-migrations) when planning or reviewing schema changes and data backfills.
 - Before any `src/frontend` edit: [Frontend Development](docs/agents/frontend-development.md).
 - Before planning or editing application behavior: inspect [Agent Memory](docs/agents/README.md) and read every matching memory. Code remains authoritative; update memories when contracts, paths, caching, or validation change. Add and index substantial recurring workflows.
+- For each manual asset refresh, import the SBOM, Grype findings and ScanMate results under the same inventory source until API automation takes over. Verify all three against the intended asset and report any missing input. See [Importing asset collections](README.md#importing-asset-collections).
 
 ## Security and Git
 
