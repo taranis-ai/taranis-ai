@@ -19,7 +19,6 @@ class RSSCollectorError(Exception):
 
     def __init__(self, message: str = "Error parsing RSS feed"):
         super().__init__(message)
-        logger.info(message)
 
 
 class EmptyRSSFeedError(RSSCollectorError):
@@ -205,7 +204,7 @@ class RSSCollector(BaseWebCollector):
             published = published or web_content.get("published_date")
 
         else:
-            logger.warning(f"No content could be extracted for RSS entry {feed_entry.get('id', link or title)}")
+            logger.warning("No content could be extracted for the RSS entry")
 
         validator_date = self.http_validators.get("last_modified") if self.http_validators else None
         published = published or feed_updated or (parse_datetime(validator_date) if validator_date else None)
@@ -226,7 +225,7 @@ class RSSCollector(BaseWebCollector):
         )
 
     def update_favicon_from_feed(self, feed: feedparser.FeedParserDict, source_id: str):
-        logger.info(f"RSS-Feed {self.feed_url} initial gather, get meta info about source like image icon and language")
+        logger.info(f"Gathering feed metadata for source {source_id}")
         feed_url = self.final_feed_url
         icon_urls: list[str] = []
         for key in ("icon", "image", "logo"):
@@ -280,7 +279,7 @@ class RSSCollector(BaseWebCollector):
         feed_updated: datetime.datetime | None = None,
     ) -> list[NewsItem]:
         self.split_digest_urls = self.get_digest_url_list(feed_entries)
-        logger.info(f"RSS-Feed {self.feed_url} returned {len(self.split_digest_urls)} available URLs")
+        logger.info(f"RSS feed returned {len(self.split_digest_urls)} digest URLs")
 
         validator_date = self.http_validators.get("last_modified") if self.http_validators else None
         published_fallback = feed_updated or (parse_datetime(validator_date) if validator_date else None)
@@ -301,7 +300,7 @@ class RSSCollector(BaseWebCollector):
         feed_content = self.feed_content.content
         feed = feedparser.parse(feed_content)
         if not feed.get("version"):
-            logger.info(f"Could not parse RSS or Atom feed: {feed.get('bozo_exception')}")
+            logger.info("Could not parse RSS or Atom feed")
             suggestion = ""
             if feed_content and "html" in self.feed_content.headers.get("content-type", "").lower():
                 html = BeautifulSoup(feed_content, "html.parser")
@@ -340,7 +339,7 @@ class RSSCollector(BaseWebCollector):
         if not self.last_attempted and not source.get("http_validators"):
             self.update_favicon_from_feed(feed.feed, source["id"])  # type: ignore
 
-        logger.info(f"RSS-Feed {self.feed_url} returned feed with {len(feed['entries'])} entries")
+        logger.info(f"RSS feed returned {len(feed['entries'])} entries")
 
         if not feed["entries"]:
             raise EmptyRSSFeedError(self.feed_url)

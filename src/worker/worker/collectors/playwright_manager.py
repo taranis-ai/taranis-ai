@@ -37,7 +37,6 @@ class PlaywrightManager:
         parsed_url = urlparse(http_proxy)
         username = parsed_url.username or ""
         password = parsed_url.password or ""
-        logger.debug(f"Setting up proxy with user: {username}")
         return {"server": parsed_url.geturl(), "username": username, "password": password}
 
     def stop_playwright_if_needed(self) -> None:
@@ -60,7 +59,6 @@ class PlaywrightManager:
             logger.debug("No Playwright to stop")
 
     def fetch_content_with_js(self, url: str, xpath: str = "") -> tuple[str, str | None]:
-        logger.debug(f"Getting web content with JS for {url} - {xpath=}")
         self._ensure_started()
         page = self.page
         if page is None:
@@ -77,10 +75,8 @@ class PlaywrightManager:
                 return page.content() or "", last_modified
 
             page.wait_for_load_state("networkidle")
-        except TimeoutError as e:
-            logger.error(
-                f"Fetching content with JS for {url} with {xpath=} has timed out, invalid XPath could be the reason, check for details. \nDetails: \n{e!s}"
-            )
-        except Error as e:
-            logger.error(f"Error fetching content with JS: {e!s}")
+        except TimeoutError:
+            logger.error("Browser fetch timed out. Check the source and configured XPath.")
+        except Error as exc:
+            logger.error(f"Browser fetch failed ({type(exc).__name__})")
         return page.content() or "", last_modified

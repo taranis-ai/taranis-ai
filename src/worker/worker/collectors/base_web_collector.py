@@ -98,8 +98,7 @@ class BaseWebCollector(BaseCollector):
                 "GET", url, external=True, headers=self._request_headers(url, modified_since), proxies=self.proxies, timeout=self.timeout
             )
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
-            logger.error(f"Collector HTTP request failed: {exc}")
-            logger.exception("Collector HTTP request failed")
+            logger.error(f"Collector HTTP request failed ({type(exc).__name__})")
             raise requests.exceptions.RequestException(
                 "The request to the source or proxy failed or timed out. "
                 "Check DNS resolution and network access from the worker container, "
@@ -109,7 +108,7 @@ class BaseWebCollector(BaseCollector):
             http_validators["etag"] = response.headers.get("ETag")
             http_validators["last_modified"] = response.headers.get("Last-Modified")
         if response.status_code == 200 and not response.content:
-            logger.info(f"Request to {url} got Response 200 OK, but returned no content")
+            logger.info("Collector HTTP request returned 200 with no content")
         if response.status_code == 304:
             raise HTTPNotModifiedError(url, primary_resource=primary_request)
         if response.status_code == 429:
@@ -352,10 +351,10 @@ class BaseWebCollector(BaseCollector):
             try:
                 news_items.append(self.news_item_from_article(split_digest_url, published_fallback=published_fallback))
             except ValueError as e:
-                logger.warning(f"Failed to parse the digest with error: {e!s}")
+                logger.warning(f"Failed to parse digest ({type(e).__name__})")
                 continue
             except Exception as e:
-                logger.error(f"Failed digest splitting with error: {e!s}")
+                logger.error(f"Failed digest splitting ({type(e).__name__})")
                 raise
 
         return news_items
