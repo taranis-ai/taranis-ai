@@ -1,6 +1,7 @@
 import base64
 import hashlib
 from datetime import datetime
+from pathlib import Path
 
 from models.image_match import close_colors, possible_article_colors, same_picture
 from models.news_image import MAX_IMAGE_ALIASES, CapturedImage
@@ -89,30 +90,18 @@ class NewsItemImage(BaseModel):
         return {"id": self.id, "mime_type": self.blob.mime_type, "description": self.description}
 
 
-# Cascades from item/source deletion can bypass the ORM. Serialize last-reference checks with collector inserts.
-_delete_orphan = """
-    DELETE FROM news_image_blob WHERE digest = OLD.blob_digest
-    AND NOT EXISTS (SELECT 1 FROM news_item_image WHERE blob_digest = OLD.blob_digest);
-"""
-event.listen(
-    db.metadata.tables["news_item_image"],
-    "after_create",
-    DDL(f"""CREATE TRIGGER release_image_blob AFTER DELETE ON news_item_image
-        BEGIN {_delete_orphan} END""").execute_if(dialect="sqlite"),
-)
-event.listen(
-    db.metadata.tables["news_item_image"],
-    "after_create",
-    DDL(f"""CREATE OR REPLACE FUNCTION release_image_blob() RETURNS trigger LANGUAGE plpgsql AS $$
-        BEGIN
-            PERFORM digest FROM news_image_blob WHERE digest = OLD.blob_digest FOR UPDATE;
-            {_delete_orphan}
-            RETURN NULL;
-        END; $$""").execute_if(dialect="postgresql"),
-)
+# Cascades from item/source deletion can bypass the ORM.
 event.listen(
     db.metadata.tables["news_item_image"],
     "after_create",
     DDL("""CREATE TRIGGER release_image_blob AFTER DELETE ON news_item_image
-        FOR EACH ROW EXECUTE FUNCTION release_image_blob()""").execute_if(dialect="postgresql"),
+        BEGIN
+            DELETE FROM news_image_blob WHERE digest = OLD.blob_digest
+            AND NOT EXISTS (SELECT 1 FROM news_item_image WHERE blob_digest = OLD.blob_digest);
+        END""").execute_if(dialect="sqlite"),
+)
+event.listen(
+    db.metadata.tables["news_item_image"],
+    "after_create",
+    DDL((Path(__file__).parents[1] / "sql/news_image_blob_cleanup.sql").read_text(encoding="utf-8")).execute_if(dialect="postgresql"),
 )
