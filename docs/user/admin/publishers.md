@@ -64,6 +64,8 @@ The Kafka Publisher sends each rendered Product as a JSON message to the configu
 
 The TAXII Publisher pushes STIX bundle objects to a TAXII 2.1 collection. The rendered Product must be valid JSON with `type: bundle` and a non-empty `objects` list.
 
+The STIX presenter exports each report field group as a `misp-object` named `taranis-report-group`. Follow the report’s `object_refs` and read each group’s `attributes`. Older bundles used `x-misp-object`, `x_misp_name`, and `x_misp_attributes`.
+
 Set `AUTH_TYPE` to `basic` with `USERNAME` and `PASSWORD`, or to `bearer` with `API_TOKEN`. Configure either `TAXII_API_ROOT_URL` directly or `TAXII_DISCOVERY_URL` so Taranis AI can discover the API root.
 
 ## S3 Publisher

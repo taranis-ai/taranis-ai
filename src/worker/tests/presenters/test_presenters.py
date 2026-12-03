@@ -176,16 +176,16 @@ def test_stix_bundle_exports_report_groups_as_objects(stix_presenter):
     result = stix_presenter.generate(test_stix_product, None)
     bundle = json.loads(result)
 
-    report_group_objects = [
-        obj for obj in bundle["objects"] if obj.get("type") == "x-misp-object" and obj.get("x_misp_name") == "taranis-report-group"
-    ]
+    report_group_objects = [obj for obj in bundle["objects"] if obj["type"] == "misp-object" and obj["name"] == "taranis-report-group"]
     assert len(report_group_objects) == 2
+    report = next(obj for obj in bundle["objects"] if obj["type"] == "report")
+    assert {obj["id"] for obj in report_group_objects} <= set(report["object_refs"])
 
     grouped_fields = {}
     for obj in report_group_objects:
         group_name = None
         fields = []
-        for attribute in obj.get("x_misp_attributes", []):
+        for attribute in obj["attributes"]:
             if attribute.get("object_relation") == "group_name":
                 group_name = attribute.get("value")
             if attribute.get("object_relation") == "field":
@@ -202,7 +202,9 @@ def test_stix_bundle_exports_report_groups_as_objects(stix_presenter):
 def test_stix_bundle_contains_product_grouping_context(stix_presenter):
     from presenters_test_data import test_stix_product
 
-    result = stix_presenter.generate(test_stix_product, None)
+    report = test_stix_product["report_items"][0]
+    second_report = {**report, "id": "516a08c0-7953-47dc-9daa-c12648cb240c", "stories": []}
+    result = stix_presenter.generate({**test_stix_product, "report_items": [report, second_report]}, None)
     bundle = json.loads(result)
 
     grouping_objects = [obj for obj in bundle["objects"] if obj.get("type") == "grouping"]
@@ -210,6 +212,9 @@ def test_stix_bundle_contains_product_grouping_context(stix_presenter):
 
     grouping_object = grouping_objects[0]
     report_ids = {obj["id"] for obj in bundle["objects"] if obj.get("type") == "report"}
+    assert len(report_ids) == 2
+    extension_ids = [obj["id"] for obj in bundle["objects"] if obj["type"] == "extension-definition"]
+    assert extension_ids and len(extension_ids) == len(set(extension_ids))
 
     assert grouping_object["context"] == "unspecified"
     assert set(grouping_object["object_refs"]) == report_ids
