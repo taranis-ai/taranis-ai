@@ -48,6 +48,27 @@ def test_ioc_bot(stories, story_get_mock, requests_mock):
     assert {item["id"]: result[item["id"]]} in [request.json() for request in uploads.request_history]
 
 
+def test_story_bot_summary_uses_earliest_item_and_source_fallback():
+    from worker.bots.story_bot import cluster_summary
+
+    story = {
+        "title": "Story title",
+        "news_items": [
+            {"title": "Undated", "published": "not a date", "link": "https://undated.example"},
+            {"title": "Same minute, later", "published": "2023-08-01T21:30:59+00:00", "link": "https://later.example"},
+            {
+                "title": "Same minute, earlier",
+                "published": "2023-08-01T21:30:01+00:00",
+                "link": "",
+                "source": "https://www.Feed.example/rss",
+                "content": "Lead text",
+            },
+        ],
+    }
+
+    assert cluster_summary(story) == ("Title: Same minute, earlier\nPublished: 2023-08-01 21:30\nSource: feed.example\nLead: Lead text")
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 def test_story_bot_clusters_via_library(stories, requests_mock, monkeypatch, enabled):
     from worker import bots

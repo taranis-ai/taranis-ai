@@ -19,26 +19,33 @@ def _host(url: str | None) -> str:
     return urlsplit(url or "").netloc.lower().removeprefix("www.")
 
 
-def _published(value: str | None) -> str:
+def _published(value: str | None) -> datetime | None:
     if not value:
-        return ""
+        return None
     try:
         published = datetime.fromisoformat(value)
     except ValueError:
-        return ""
+        return None
     if published.tzinfo is None:
         published = published.replace(tzinfo=UTC)
-    return published.astimezone(UTC).strftime("%Y-%m-%d %H:%M")
+    return published.astimezone(UTC)
+
+
+def _earliest_first(news_item: dict) -> tuple[bool, datetime]:
+    published = _published(news_item.get("published"))
+    # Items without a valid publication date sort last.
+    return published is None, published or datetime.max.replace(tzinfo=UTC)
 
 
 def cluster_summary(story: dict) -> str:
     """Describe a story by its earliest news item: title, publication time, source host, and text lead."""
     items = [item for item in story.get("news_items") or [] if isinstance(item, dict)]
-    item = min(items, key=lambda news_item: _published(news_item.get("published")) or "9999", default={})
+    item = min(items, key=_earliest_first, default={})
     title = item.get("title") or story.get("title") or ""
+    published = _published(item.get("published"))
     host = _host(item.get("link")) or _host(item.get("source"))
     lead = (item.get("content") or "")[:CLUSTER_LEAD_CHARS]
-    return f"Title: {title}\nPublished: {_published(item.get('published'))}\nSource: {host}\nLead: {lead}"
+    return f"Title: {title}\nPublished: {published.strftime('%Y-%m-%d %H:%M') if published else ''}\nSource: {host}\nLead: {lead}"
 
 
 class StoryBot(BaseBot):
