@@ -47,7 +47,8 @@ def test_base_web_collector_conditional_request(base_web_collector_mock, base_we
         )
         assert failure.value.__suppress_context__ is True
         assert failure.value.__cause__ is None
-        assert any(record.levelname == "ERROR" and "technical-network-details" in record.message for record in caplog.records)
+        assert any(record.levelname == "ERROR" and error_type.__name__ in record.message for record in caplog.records)
+        assert "technical-network-details" not in caplog.text
 
 
 @pytest.mark.parametrize("disable_http3", [False, True])

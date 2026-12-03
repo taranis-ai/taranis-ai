@@ -11,6 +11,7 @@ from mastodon.errors import (
     MastodonUnauthorizedError,
 )
 from models.assess import NewsItem
+from models.task import FAILURE_MESSAGES
 
 from worker.collectors.base_collector import BaseCollector, NoChangeError
 from worker.log import logger
@@ -21,9 +22,9 @@ MASTODON_SKIP_MESSAGE = "Mastodon latest mode skipped older statuses to stay cur
 
 
 class MastodonCollectorError(Exception):
-    def __init__(self, public_message: str, reason: str):
-        super().__init__(public_message)
-        self.public_message = public_message
+    def __init__(self, reason: str):
+        self.public_message = FAILURE_MESSAGES[reason]
+        super().__init__(self.public_message)
         self.reason = reason
 
 
@@ -61,21 +62,18 @@ class MastodonCollector(BaseCollector):
             and len(exc.args) > 1
             and exc.args[1] in {401, 422}
         ):
-            return MastodonCollectorError(
-                "This Mastodon instance requires an access token to collect hashtags",
-                "mastodon_access_token_required",
-            )
+            return MastodonCollectorError("mastodon_access_token_required")
         if isinstance(exc, MastodonUnauthorizedError):
-            return MastodonCollectorError("Mastodon authentication failed or access was denied", "mastodon_authentication_failed")
+            return MastodonCollectorError("mastodon_authentication_failed")
         if isinstance(exc, MastodonNotFoundError):
-            return MastodonCollectorError("The configured Mastodon timeline or account was not found", "mastodon_not_found")
+            return MastodonCollectorError("mastodon_not_found")
         if isinstance(exc, MastodonRatelimitError):
-            return MastodonCollectorError("Mastodon rate limit exceeded; increase the refresh interval", "mastodon_rate_limited")
+            return MastodonCollectorError("mastodon_rate_limited")
         if isinstance(exc, MastodonNetworkError):
-            return MastodonCollectorError("The Mastodon instance could not be reached", "mastodon_unavailable")
+            return MastodonCollectorError("mastodon_unavailable")
         if isinstance(exc, MastodonAPIError):
-            return MastodonCollectorError("The Mastodon instance rejected the collection request", "mastodon_api_error")
-        return MastodonCollectorError("Mastodon collection failed", "mastodon_collection_failed")
+            return MastodonCollectorError("mastodon_api_error")
+        return MastodonCollectorError("mastodon_collection_failed")
 
     def _setup(self, source: dict[str, Any]) -> None:
         parameters = source["parameters"]
@@ -87,10 +85,7 @@ class MastodonCollector(BaseCollector):
         self.mastodon_cursor = source.get("mastodon_cursor") if isinstance(source.get("mastodon_cursor"), dict) else None
         self.skipped_statuses = False
         if self.has_access_token and not self.instance_url.startswith("https://"):
-            raise MastodonCollectorError(
-                "Mastodon access tokens require an HTTPS instance URL",
-                "mastodon_https_required",
-            )
+            raise MastodonCollectorError("mastodon_https_required")
 
         self.client = Mastodon(
             access_token=access_token or None,
@@ -203,7 +198,7 @@ class MastodonCollector(BaseCollector):
             raise self._public_error(exc) from exc
         except (KeyError, TypeError, ValueError) as exc:
             logger.error("Mastodon returned an invalid response")
-            raise MastodonCollectorError("Mastodon returned an invalid response", "mastodon_invalid_response") from exc
+            raise MastodonCollectorError("mastodon_invalid_response") from exc
 
     def collect(self, source: dict[str, Any], manual: bool = False):
         statuses, news_items = self._gather(source, use_cursor=True)
@@ -222,10 +217,7 @@ class MastodonCollector(BaseCollector):
         except Exception as exc:
             self.mastodon_cursor = previous_cursor
             logger.exception("Publishing Mastodon statuses failed")
-            raise MastodonCollectorError(
-                "Collected Mastodon statuses could not be published",
-                "mastodon_publish_failed",
-            ) from exc
+            raise MastodonCollectorError("mastodon_publish_failed") from exc
         self.mastodon_cursor = next_cursor
         if self.skipped_statuses:
             return f"{result}; {MASTODON_SKIP_MESSAGE}"
