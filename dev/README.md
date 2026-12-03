@@ -81,11 +81,15 @@ docker compose -f dev/compose.yml up -d
 ```
 
 This starts local Redis without authentication and a pinned Centrifugo instance. Its client and authenticated admin UI port is available at `http://localhost:8001` and binds to all host interfaces, while its API and health port `9000` remains loopback-only. The development admin password defaults to `admin`; override `CENTRIFUGO_ADMIN_PASSWORD` and `CENTRIFUGO_ADMIN_SECRET` as needed.
-Centrifugo uses host port `8001` to leave `8000` available for local LLM inference. If you override `TARANIS_CENTRIFUGO_PORT`, update the realtime upstream in your installed Nginx configuration too. Existing setups must recopy `dev/nginx.conf`, validate with `nginx -t`, and reload Nginx after updating the Compose service.
+If you override `TARANIS_CENTRIFUGO_PORT`, update the realtime upstream in your installed Nginx configuration too. Existing setups must recopy `dev/nginx.conf`, validate with `nginx -t`, and reload Nginx after updating the Compose service.
 Queue state is not persisted across local Redis restarts in this dev setup.
 Browsers connect through the local NGINX ingress at `http://local.taranis.ai/sse`.
 Centrifugo reaches Core through `host.containers.internal`, explicitly mapped to the host gateway for Docker and Podman; set `TARANIS_CORE_PORT` when Core does not use port `5001`.
 When `/sse` is unavailable, the browser retries eight times with exponential backoff and then requires a page reload; an internal connect-proxy error does not display a data-change notice.
+
+The development stack starts without a model server. To try LLM-backed features, follow [Run a local model with llama.cpp](../docs/user/getting-started/08_local-llm.md).
+
+If you previously ran the bundled dev model, use `docker ps --filter label=com.docker.compose.service=llm-inference` to identify its development container and stop it by name to free port `8000`. Disable its `internal` endpoint in **Admin Settings > LLM Endpoints** if you had enabled it. Core preserves its saved state across restarts.
 
 To start the optional Grafana LGTM telemetry stack as well:
 
@@ -370,7 +374,7 @@ The frontend is served by the [Flask & HTMX REST frontend](../src/frontend/READM
 * Sentry: For error monitoring.
 * CI/CD: GitHub Actions
 
-## Local LLM inference
+## Bot execution and troubleshooting
 
 NER uploads each completed item's tags through the existing worker tag update API, preserving existing tags and earlier results if a later item fails. Task errors distinguish execution deadlines (`EXECUTION_TIMEOUT`), provider request timeouts (`REQUESTS_TIMEOUT`), invalid output, and failed uploads.
 
@@ -380,8 +384,4 @@ Open **Scheduler > Completed Runs** for individual terminal outcomes across manu
 
 For failed jobs, open **Scheduler > Queue Failures > View Error**. The dialog distinguishes execution deadlines from LLM request failures, shows the actual job budget and attempt count, and includes checkpointed bot/progress information when available. Older runs explicitly report missing checkpoints. Use the displayed job ID to find technical diagnostics in worker logs; raw exception messages and private provider/configuration data are not shown in the browser.
 
-`dev/compose.yml` runs CPU inference at `127.0.0.1:8000`. Add `127.0.0.1 llm-inference` to your hosts file so host-based Core and workers can reach the endpoint Core registers automatically. Allow several minutes for model loading and sufficient RAM; see [inference configuration](../docker/README.md#bundled-llm-inference).
-
-Set the same `LLM_INFERENCE_API_KEY` in Core's private environment and the environment used to launch Compose. Restart both after changing it. Configure providers and assignments in **Admin Settings > LLM Endpoints**.
-
-With `DEBUG=true`, newly created endpoints and saved endpoints without an explicit state default to **Disabled**, including the bundled internal endpoint. Enable an endpoint using **Endpoint state** when you want inference. Disabled endpoints skip health checks and pause Chat and bot scheduling (cron, collector chains, dependent pipelines, and manual runs). Saved states survive restarts. Production defaults to enabled. Jobs already running keep their starting configuration.
+With `DEBUG=true`, newly created endpoints and saved endpoints without an explicit state default to **Disabled**. Disabled endpoints skip health checks and pause Chat and bot scheduling (cron, collector chains, dependent pipelines, and manual runs). Saved states survive restarts. Production defaults to enabled. Jobs already running keep their starting configuration.
