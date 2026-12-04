@@ -36,6 +36,11 @@ class ProductService:
         if render_error and render_error.status == "FAILURE":
             logger.error(f"Failed to render product {product_id}: {render_error.to_dict()}")
             return {"error": render_error.result}, 200
+        if not render_result and render_error and render_error.status in Task.SUCCESS_STATUSES:
+            # The presenter may have stored the render after the first read.
+            render_result, restriction = product.get_visible_render(user)
+            if restriction:
+                return {"error": Product.RESTRICTED_RENDER_MESSAGE}, 403
         if render_result:
             return Response(
                 b64decode(render_result),
