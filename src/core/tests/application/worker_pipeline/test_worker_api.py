@@ -61,6 +61,8 @@ class TestWorkerApi:
         assert client.post(path, json=payload, headers=api_header).status_code == 200
 
     def test_restore_queue_state_after_redis_loss(self, client, api_header, session, redis_client, monkeypatch):
+        from models.queue_suspension import read_queue_state, suspension_key
+
         from core.config import Config
         from core.managers.queue_manager import CRON_DEFS_KEY, CRON_NEXT_KEY
         from tests.application.support.builders import create_osint_source
@@ -93,7 +95,20 @@ class TestWorkerApi:
         assert job.id in manager.get_queue("misc").job_ids
         restored_ids = {job_id.decode() for job_id in redis_client.hkeys(CRON_DEFS_KEY)}
         assert {f"osint_source_{source_id}", "cleanup_token_blacklist", "cleanup_task_history"} <= restored_ids
-        assert redis_client.zscore(CRON_NEXT_KEY, f"osint_source_{source_id}") is not None
+        assert redis_client.zscore(CRON_NEXT_KEY, spec.job_id) is not None
+
+        # A reconnect must restore the gate without skipping a run that fell due during the outage.
+        gate = read_queue_state(redis_client, "collectors")
+        assert gate is not None
+        redis_client.delete(suspension_key("collectors"))
+        redis_client.zadd(CRON_NEXT_KEY, {spec.job_id: 1000, "cleanup_token_blacklist": 1000})
+        redis_client.hset(CRON_DEFS_KEY, "cleanup_token_blacklist", '{"cron":"0 1 * * *"}')
+        redis_client.zrem(CRON_NEXT_KEY, "cleanup_task_history")
+        assert client.post(f"{self.base_uri}/cron-jobs", headers=api_header).status_code == 200
+        assert read_queue_state(redis_client, "collectors") == gate
+        assert redis_client.zscore(CRON_NEXT_KEY, spec.job_id) == 1000
+        assert redis_client.zscore(CRON_NEXT_KEY, "cleanup_token_blacklist") > 1000
+        assert redis_client.zscore(CRON_NEXT_KEY, "cleanup_task_history") is not None
 
         monkeypatch.setattr(Config, "QUEUE_ENABLED", False)
         response = client.post(f"{self.base_uri}/cron-jobs", headers=api_header)
@@ -572,10 +587,10 @@ class TestWorkerApi:
                     Task.delete(task_id)
 
     @pytest.mark.parametrize("status", ["PREVIEW", "FAILURE"])
-    def test_worker_preview_terminal_result_publishes_realtime_event(self, client, api_header, app, monkeypatch, status):
+    def test_worker_preview_terminal_result_publishes_realtime_event(self, client, api_header, app, fake_source, monkeypatch, status):
         from core.model.task import Task
 
-        source_id = uuid.uuid4().hex
+        source_id = fake_source
         user_id = str(uuid.uuid4())
         task_id = f"source_preview_{source_id}"
         publish = Mock(return_value=True)

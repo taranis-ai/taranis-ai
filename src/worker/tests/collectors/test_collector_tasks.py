@@ -1,7 +1,9 @@
 from copy import deepcopy
 from unittest.mock import MagicMock
 
+import fakeredis
 import pytest
+from models.queue_suspension import QueueState, suspension_key, write_queue_state
 
 from worker.collectors import collector_tasks
 from worker.config import Config
@@ -9,10 +11,26 @@ from worker.config import Config
 
 @pytest.fixture
 def current_job(monkeypatch, mock_job):
+    mock_job.connection = fakeredis.FakeRedis()
+    write_queue_state(mock_job.connection, "collectors", QueueState(stopped=False, resumed_at=0))
     mock_job.meta = {}
     mock_job.save_meta = lambda: None
     monkeypatch.setattr(collector_tasks, "get_current_job", lambda: mock_job)
     return mock_job
+
+
+@pytest.mark.parametrize("state", [QueueState(stopped=True, resumed_at=0), QueueState(stopped=False, resumed_at=1), None])
+def test_url_fetch_checks_collector_stop_before_contacting_source(current_job, requests_mock, state):
+    if state is None:
+        current_job.connection.delete(suspension_key("collectors"))
+    else:
+        write_queue_state(current_job.connection, "collectors", state)
+    url = "https://example.com/article"
+    article = requests_mock.get(url, text="Article")
+    error, status = collector_tasks.fetch_single_news_item({"parameters": {"WEB_URL": url}})
+    assert status == (503 if state is None else 409)
+    assert error["error"]
+    assert not article.called
 
 
 def test_collector_task_missing_source_is_recorded_as_failure(current_job, requests_mock):
@@ -71,6 +89,11 @@ def test_mastodon_failure_result_uses_curated_message_and_recovers(current_job, 
     )
     requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
 
+    write_queue_state(current_job.connection, "collectors", QueueState(stopped=False, resumed_at=1))
+    for run in (collector_tasks.collector_task, collector_tasks.collector_preview):
+        assert run("source-1")[1] == 409
+    assert not requests_mock.called
+    current_job.meta["collector_resumed_at"] = 1.0
     with pytest.raises(RuntimeError, match="Mastodon authentication failed or access was denied"):
         collector_tasks.collector_task("source-1", False)
 
@@ -89,6 +112,7 @@ def test_mastodon_failure_result_uses_curated_message_and_recovers(current_job, 
     assert payloads[-1]["status"] == "NOT_MODIFIED"
     assert payloads[-1]["result"]["reason"] == "collector_not_modified"
     assert payloads[-1]["result"]["data"]["mastodon_cursor"] == cursor
+    assert collector_tasks.collector_preview("source-1") == []
 
 
 def test_collector_task_no_change_persists_not_modified_status(current_job, requests_mock, monkeypatch):
@@ -483,6 +507,7 @@ def test_collector_preview_persists_with_preview_status(current_job, requests_mo
     assert post_calls[0].json() == {
         "id": "test-job-123",
         "task": "collector_preview",
+        "worker_id": "source-1",
         "result": {
             "message": "Preview for source source-1 collected",
             "reason": None,
@@ -519,7 +544,7 @@ def test_collector_preview_persists_failure_on_exception(current_job, requests_m
     assert post_calls[0].json()["status"] == "FAILURE"
     assert post_calls[0].json()["task"] == "collector_preview"
     assert post_calls[0].json()["result"] == {
-        "message": "connection refused",
+        "message": "Source preview failed. Check source configuration and connectivity.",
         "reason": "preview_failed",
         "retryable": False,
         "data": {"source_id": "source-1"},

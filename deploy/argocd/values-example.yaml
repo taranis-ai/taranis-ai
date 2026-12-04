@@ -48,7 +48,7 @@ images:
     tag: latest
   centrifugo:
     repository: centrifugo/centrifugo
-    tag: v6.9
+    tag: v6.10
   ingress:
     tag: latest
   worker:
