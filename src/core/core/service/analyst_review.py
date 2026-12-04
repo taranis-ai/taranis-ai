@@ -30,6 +30,7 @@ class AnalystReviewService:
 
         try:
             if report and story not in report.stories:
+                ReportStorySyncService.lock_reports([report.id])
                 report.stories.append(story)
                 ReportStorySyncService.sync_report_membership(report, [story], "attach")
                 story_attached = True

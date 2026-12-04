@@ -571,6 +571,8 @@ class ReportItem(BaseModel):
         stories, missing_story_ids = report_item._resolve_stories_to_attach(normalized_ids, user)
         if missing_story_ids:
             return cls._stories_not_found_error(missing_story_ids)
+        # Membership inserts share-lock the Report; take its row lock first so concurrent attaches queue instead of deadlocking.
+        ReportStorySyncService.lock_reports([report_item.id])
         report_item.stories.extend(stories)
         ReportStorySyncService.sync_report_membership(report_item, stories, "attach")
         report_item.record_revision(user, note="add_stories")
@@ -631,6 +633,8 @@ class ReportItem(BaseModel):
         logger.debug(f"Updating Report Item {report_id} with data: {data}")
         if err or not report_item:
             return err, status
+        # Lock before the story membership changes below, like the other Report write paths.
+        ReportStorySyncService.lock_reports([report_item.id])
         affected_stories = list(report_item.stories)
 
         # Validate stories before mutating anything, so a rejected request leaves the report untouched.
