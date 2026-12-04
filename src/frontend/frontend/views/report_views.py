@@ -336,7 +336,12 @@ class ReportItemView(BaseView):
     def handle_submit_error(cls, object_id: str, error: str | None = None, resp_obj: dict[str, Any] | None = None) -> tuple[str, int]:
         if cls.is_create_object_id(object_id):
             return cls.render_submitted_form_error(object_id, error=error, resp_obj=resp_obj)
+        # The reloaded editor supplies story cards and attribute fields; get_extra_context applies the submitted values to it.
         context = cls.get_item_context(object_id)
+        if context.get(cls.model_name()) is None:
+            # Without the editor, keep the submitted fields instead of rendering an empty form.
+            context[cls.model_name()] = cls._submitted_form_model(object_id)
+            context = cls.get_extra_context(context)
         context["error"] = error
         return render_template(cls.get_edit_template(), **context), 400
 
