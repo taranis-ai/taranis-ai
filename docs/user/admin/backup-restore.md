@@ -16,7 +16,7 @@ Use the scripts in [`docker/database/`](https://github.com/taranis-ai/taranis-ai
 
 ### Backup
 
-Block external writes and pause scheduling for the installed release.
+Block external writes and record the current scheduler setting before pausing scheduling.
 
 - On `1.3.x`, set `DISABLE_SCHEDULER=true` in Core’s service environment and apply it with `docker compose up -d --no-deps core`.
 - If `docker compose config --services` lists `cron`, run `docker compose stop cron` and set `services.cron.deploy.replicas` to `0` in the maintenance override.
@@ -37,7 +37,9 @@ The script creates `backups/<timestamp>/` containing:
 | `database_backup.tar` | PostgreSQL logical dump (`pg_dump --format=tar`). |
 | `core_data.tar.gz` | Core's `/app/data` files. |
 
-Run one backup at a time. Save `.env`, Compose files, and exact image tags alongside the archives. Resume services after a routine backup. For upgrades, stay in maintenance through [verification](../getting-started/10_maintainance.md#standard-image-upgrade).
+Run one backup at a time. Save `.env`, Compose files, and exact image tags alongside the archives.
+
+After a successful routine backup, restore Core’s previous `DISABLE_SCHEDULER` setting on `1.3.x` (remove it if it was unset). On releases with a `cron` service, revert the temporary replica override to restore the previous count. Then run `docker compose up -d` to apply the restored configuration and resume services. For upgrades, stay in maintenance through [verification](../getting-started/10_maintainance.md#standard-image-upgrade).
 
 ### Restore
 
