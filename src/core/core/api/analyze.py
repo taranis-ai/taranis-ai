@@ -120,7 +120,7 @@ class ReportItem(MethodView):
         if publish_error and publish_error[0].get("error") == Product.AUTO_PUBLISH_RESTRICTED_MESSAGE:
             response["warning"] = (
                 "Report saved. Automatic publishing was turned off for a linked product because you can't read all of its linked content. "
-                "A user with access to all linked content must publish it manually."
+                "A user with access to all linked content can turn automatic publishing back on or publish it manually."
             )
         elif publish_error:
             response["warning"] = "Report saved. Automatic publishing could not be scheduled for all linked products."
