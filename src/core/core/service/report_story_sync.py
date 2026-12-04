@@ -80,6 +80,8 @@ class ReportStorySyncService:
         if action == "attach":
             for story in stories:
                 StoryService.add_report_attribute(story, report)
+            # Stored renders lack the new stories, so manual publishing must not reuse them.
+            cls.clear_product_renders([report])
             cls.update_affected_stories(stories)
             return stories
 

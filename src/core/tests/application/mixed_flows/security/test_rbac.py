@@ -1044,8 +1044,13 @@ class TestRBACAclBehavior:
         cleared = client.put(product_url, headers=auth_header_user_permissions, json={"title": "Renamed", "auto_publish": True})
         assert cleared.status_code == 200
         assert cleared.json["product"]["auto_publish_restricted"] is False
-        # A linked story the user can't read can still be selected by ID.
+        # Attaching a story also clears the stored render, which lacks it.
+        hidden_product.render_result = "ZXhpc3RpbmcgcmVuZGVy"
+        session.commit()
         ReportItem.add_stories(shared_report.id, [hidden_story.id], None)
+        db.session.refresh(hidden_product)
+        assert hidden_product.render_result is None
+        # A linked story the user can't read can still be selected by ID.
         response = client.put(report_url, headers=auth_header_user_permissions, json={"attributes": {story_attribute.id: hidden_story.id}})
         assert response.status_code == 200
         db.session.refresh(story_attribute)
