@@ -1044,6 +1044,14 @@ class TestRBACAclBehavior:
         cleared = client.put(product_url, headers=auth_header_user_permissions, json={"title": "Renamed", "auto_publish": True})
         assert cleared.status_code == 200
         assert cleared.json["product"]["auto_publish_restricted"] is False
+        # A report save warns about a visible auto-publishing product without a default publisher; explicit auto-render skips it.
+        publisher_id, hidden_product.default_publisher = hidden_product.default_publisher, None
+        session.commit()
+        unpublished = client.put(report_url, headers=auth_header_user_permissions, json={"completed": False})
+        assert "Automatic publishing could not be scheduled" in unpublished.json["warning"]
+        assert client.get(auto_render_url, headers=auth_header_user_permissions).status_code == 200
+        hidden_product.default_publisher = publisher_id
+        session.commit()
         # Attaching a story also clears the stored render, which lacks it.
         hidden_product.render_result = "ZXhpc3RpbmcgcmVuZGVy"
         session.commit()

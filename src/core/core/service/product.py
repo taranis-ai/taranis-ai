@@ -95,25 +95,30 @@ class ProductService:
         products = cls.get_products_for_auto_render(report_item_id)
         first_error = None
         for product in products:
-            if not product.default_publisher:
-                logger.warning("Product %s is set to auto publish but has no default publisher", product.id)
-                continue
-            result, status = queue_manager.queue_manager.autopublish_product(product.id, product.default_publisher, user_id=user.id)
-            if status != 200:
+            if product.default_publisher:
+                result, status = queue_manager.queue_manager.autopublish_product(product.id, product.default_publisher, user_id=user.id)
+                if status == 200:
+                    continue
                 logger.error(
                     "Failed to schedule autopublish jobs for product %s: %s",
                     product.id,
                     result.get("error", "unknown error"),
                 )
-                if from_report_save and (
-                    "PUBLISH_ACCESS" not in user.get_permissions()
-                    or not product.product_type
-                    or not product.product_type.allowed_with_acl(user, require_write_access=False)
-                ):
+            else:
+                logger.warning("Product %s is set to auto publish but has no default publisher", product.id)
+                # Explicit auto-render skips it; a report save warns the saver, since its content edit may have cleared the render.
+                if not from_report_save:
                     continue
-                # Report the turned-off auto-publish first: unlike scheduling failures, retrying won't help.
-                if first_error is None or result.get("error") == Product.AUTO_PUBLISH_RESTRICTED_MESSAGE:
-                    first_error = result, status
+                result, status = {"error": "Product is missing a default publisher"}, 400
+            if from_report_save and (
+                "PUBLISH_ACCESS" not in user.get_permissions()
+                or not product.product_type
+                or not product.product_type.allowed_with_acl(user, require_write_access=False)
+            ):
+                continue
+            # Report the turned-off auto-publish first: unlike scheduling failures, retrying won't help.
+            if first_error is None or result.get("error") == Product.AUTO_PUBLISH_RESTRICTED_MESSAGE:
+                first_error = result, status
         return products, first_error
 
     @classmethod
