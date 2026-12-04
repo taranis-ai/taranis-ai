@@ -35,6 +35,7 @@ run_core_db_setup() {
   local core_dir="$1"
   local database_url="$2"
   local label="$3"
+  local sample_action="$4"
 
   run_step "$label"
   (
@@ -44,17 +45,7 @@ run_core_db_setup() {
       DEBUG=true \
       DISABLE_SCHEDULER=true \
       TARANIS_CORE_SENTRY_DSN= \
-      uv run --frozen python - <<'PY'
-from flask import Flask
-
-from core.managers import db_manager
-
-
-app = Flask(__name__)
-app.config.from_object("core.config.Config")
-with app.app_context():
-    db_manager.initialize(app, initial_setup=True)
-PY
+      uv run --frozen python "$ROOT_DIR/dev/migration_samples.py" "$sample_action" "$TMP_DIR/samples.json"
   )
 }
 
@@ -182,7 +173,7 @@ echo "Current branch: $CURRENT_REF"
 echo "Master database: $(masked_url "$MASTER_DATABASE_URL")"
 echo "Branch database: $(masked_url "$BRANCH_DATABASE_URL")"
 
-run_core_db_setup "$MASTER_WORKTREE/src/core" "$MASTER_DATABASE_URL" "Create and seed database using $BASE_REF"
+run_core_db_setup "$MASTER_WORKTREE/src/core" "$MASTER_DATABASE_URL" "Create and seed database using $BASE_REF" seed
 
 run_step "Copy master database into branch database"
 "$CONTAINER_CLI" exec "$PG_CONTAINER" pg_dump --no-owner --no-privileges -U "$PG_USER" -d "$MASTER_DB" >"$DUMP_FILE"
@@ -197,7 +188,7 @@ ALTER SCHEMA public RENAME TO :"migration_schema";
 ALTER DATABASE :"branch_db" SET search_path TO :"migration_schema";
 SQL
 
-run_core_db_setup "$ROOT_DIR/src/core" "$BRANCH_DATABASE_URL" "Apply current branch migrations to copied master database"
+run_core_db_setup "$ROOT_DIR/src/core" "$BRANCH_DATABASE_URL" "Apply current branch migrations and verify sample data" verify
 run_pytest_validation "$ROOT_DIR/src/core" "$BRANCH_DATABASE_URL" "$PYTEST_TARGET"
 
 run_step "Migration test completed"

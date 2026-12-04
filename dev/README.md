@@ -276,18 +276,18 @@ If Pango is not installed, run `brew install pango` first (the automated setup i
 
 ### Migration Test Harness
 
-Use the migration harness to reproduce production-like upgrades from the current master schema to the current branch:
+Run the harness with Podman or set `CONTAINER_CLI=docker`.
 
 ```bash
 ./dev/test_master_to_branch_migration.sh
-./dev/test_master_to_branch_migration.sh 1.4.0
+./dev/test_master_to_branch_migration.sh 1.5.3
 ```
 
-This harness requires Podman, or Docker with `CONTAINER_CLI=docker`.
+The [harness](test_master_to_branch_migration.sh) seeds a disposable PostgreSQL 18 database from the base ref (default `origin/master`). It restores the data into a renamed schema, sets `search_path`, and applies the current branch’s migrations there.
 
-The script creates a temporary git worktree from `origin/master`, or from the release ref passed as its first argument, starts a disposable PostgreSQL container, initializes and seeds a fresh base database, and copies it. It renames the copy's `public` schema to a unique test schema and sets the database's `search_path` before starting the current branch so pending yoyo migrations are applied. Hard-coded application schema references therefore fail during the upgrade. It finally runs a configurable pytest target, defaulting to `tests/unit`. The PostgreSQL single-source paging test uses the migrated database. Tests using the standard Core app fixture use isolated SQLite.
+The [sample checks](migration_samples.py) compare IDs, titles, product/report type eligibility, and shared links to stories and news items against the pre-upgrade snapshot. Only nonblank legacy comments should reach the original story’s discussion.
 
-The development Compose database and this migration harness default to PostgreSQL 18.
+Pytest then runs `tests/unit` by default. The single-source paging test uses the migrated database. Standard Core fixtures use isolated SQLite.
 
 Useful options:
 
@@ -295,12 +295,12 @@ Useful options:
 BASE_REF=master ./dev/test_master_to_branch_migration.sh
 KEEP_MIGRATION_TEST_DB=1 ./dev/test_master_to_branch_migration.sh
 PYTEST_TARGET=tests ./dev/test_master_to_branch_migration.sh
-CONTAINER_CLI=docker BASE_REF=1.4.1 ./dev/test_master_to_branch_migration.sh
+CONTAINER_CLI=docker BASE_REF=1.5.3 ./dev/test_master_to_branch_migration.sh
 ```
 
 `KEEP_MIGRATION_TEST_DB=1` leaves the temporary worktree and PostgreSQL container running for inspection. Do not point this harness at shared or production databases.
 
-After a schema-related PR is approved, CI uses this harness with the latest stable Git release tag as `BASE_REF` and the approved PR checkout as the migration target.
+CI tests approved schema changes against the latest stable release. For production, follow the [upgrade sequence](../docs/user/getting-started/10_maintainance.md#standard-image-upgrade).
 
 ### RQ Cron Scheduler
 

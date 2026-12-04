@@ -36,6 +36,9 @@ jobs:
             "${{ github.event.pull_request.base.sha }}" \
             "${{ github.event.pull_request.head.sha }}" -- \
             dev/test_master_to_branch_migration.sh \
+            dev/migration_samples.py \
+            src/core/core/managers/db_manager.py \
+            src/core/core/managers/db_migration_manager.py \
             src/core/core/model \
             src/core/migrations \
             src/models; then

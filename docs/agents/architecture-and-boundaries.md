@@ -36,5 +36,6 @@ Read before component, API, workflow, background-job, persistence, migration, or
 
 - **Never migrate SQLite.** Schema upgrades and legacy data backfills apply only to PostgreSQL. This rule includes one-off scripts and startup code. Core's [migration manager](../../src/core/core/managers/db_migration_manager.py) skips SQLite for both marking and applying Yoyo migrations.
 - New tables are created from metadata by `src/core/core/managers/db_manager.py`; do not add migrations for them.
+- Follow the [release upgrade sequence](../user/getting-started/10_maintainance.md#standard-image-upgrade).
 - For existing-table changes/deletion, compare with `master`; do not migrate temporary unmerged changes.
 - Launch core once to bootstrap the current database before a migration. If the latest migration is only marked applied, undo/unmark it before reapplying.
