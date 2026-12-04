@@ -2745,11 +2745,17 @@ paths:
               $ref: '#/components/schemas/task_submission'
       responses:
         '200':
-          description: task result saved
+          description: Task result saved, or superseded source preview acknowledged
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/task'
+                oneOf:
+                - $ref: '#/components/schemas/task'
+                - type: object
+                  required: [message]
+                  properties:
+                    message:
+                      const: Preview superseded.
         '400':
           description: invalid payload
         '409':
@@ -4924,6 +4930,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          description: Collection is stopped
         '401':
           $ref: '#/components/responses/401Unauthorized'
   /config/osint-sources/collect:
@@ -4951,6 +4959,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          description: Collection is stopped
         '401':
           $ref: '#/components/responses/401Unauthorized'
   /config/curated-osint-source-lists:
@@ -6450,6 +6460,8 @@ paths:
                 type: object
         '400':
           description: invalid request
+        '409':
+          description: Collection is stopped
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -7980,6 +7992,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          description: Collection is stopped and no saved preview is available
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -8014,6 +8028,8 @@ paths:
                 type: object
         '400':
           description: invalid request
+        '409':
+          description: Collection is stopped
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -9244,6 +9260,61 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+  /settings/collectors:
+    get:
+      tags: [config]
+      security:
+      - UserAuth: []
+      operationId: settings.collector_control.get
+      description: Read the instance-wide collector stop.
+      parameters:
+      - name: progress
+        in: query
+        schema:
+          type: boolean
+        description: Include the number of active collector executions while stopped.
+      responses:
+        '200':
+          description: Current collector state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CollectorState'
+                properties:
+                  job_count:
+                    type: [integer, 'null']
+                    description: Active collector executions, or null if Redis cannot confirm the stop.
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '503':
+          description: The collector settings row is unavailable
+  /settings/collectors/{action}:
+    parameters:
+    - name: action
+      in: path
+      required: true
+      schema:
+        type: string
+        enum: [stop, resume, confirm-interruption]
+    post:
+      tags: [config]
+      security:
+      - UserAuth: []
+      operationId: settings.collector_control.post
+      description: Stop or resume collection. After Redis data loss, confirm-interruption attests that all earlier collector workers have finished or restarted. Requires ADMIN_OPERATIONS.
+      responses:
+        '200':
+          description: Requested state confirmed
+        '202':
+          description: The requested change was saved and queue synchronization or interruption is pending
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Administrator operations permission required
+        '409':
+          description: Resume requires a confirmed suspension and zero active collector executions
+        '503':
+          description: The requested change could not be saved or Resume could not close admission
   /settings/clear-queues:
     post:
       security:
@@ -10459,6 +10530,15 @@ paths:
           $ref: '#/components/responses/404NotFound'
 components:
   schemas:
+    CollectorState:
+      type: object
+      required: [stopped, resumed_at]
+      properties:
+        stopped:
+          type: boolean
+        resumed_at:
+          type: number
+          description: Unix timestamp of the last explicit resume, or zero before the first resume.
     discussion_kind:
       type: string
       enum: [story, report, product]

@@ -6,10 +6,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 from croniter import croniter
+from models.queue_suspension import suspension_key, watch_queue_state
 from models.task import CronTaskSpec
 from pydantic import ValidationError
 from redis import Redis
-from redis.exceptions import RedisError
+from redis.exceptions import RedisError, WatchError
 from rq import Queue
 
 from worker import get_redis_connection
@@ -139,24 +140,24 @@ def _enqueue_due_job(
     if spec.get("meta") and "meta" not in job_options:
         job_options["meta"] = spec["meta"]
 
-    # Deterministic enough for queue dedupe while still carrying the logical cron job id.
-    due_slot = int(due_ts)
-    rq_job_id = f"cron_{job_id}_{due_slot}"
-
-    queue.enqueue(
-        task,
-        *spec.get("args", []),
-        job_id=rq_job_id,
-        **kwargs,
-        **job_options,
-    )
-
-    next_ts = compute_next(spec, due_ts)
-    with redis.pipeline() as pipeline:
-        pipeline.zadd(NEXT_KEY, {job_id: next_ts})
-        pipeline.rpush(_enqueue_key(job_id), rq_job_id)
-        pipeline.expire(_enqueue_key(job_id), ENQUEUE_KEY_TTL_SECONDS)
-        pipeline.execute()
+    rq_job_id = f"cron_{job_id}_{int(due_ts)}"
+    with redis.pipeline() as pipe:
+        if queue_name == "collectors":
+            state = watch_queue_state(pipe, queue_name, NEXT_KEY)
+            if state is None or pipe.zscore(NEXT_KEY, job_id) != due_ts:
+                return None  # Leave recovery or a concurrent schedule edit to the next poll.
+            pipe.multi()
+            if state.stopped or due_ts < state.resumed_at:
+                base = time.time() if state.stopped else state.resumed_at
+                pipe.zadd(NEXT_KEY, {job_id: compute_next(spec, base)})
+                pipe.execute()
+                return None
+            job_options["meta"] = {**job_options.get("meta", {}), "collector_resumed_at": state.resumed_at}
+        queue.enqueue(task, *spec.get("args", []), job_id=rq_job_id, pipeline=pipe, **kwargs, **job_options)
+        pipe.zadd(NEXT_KEY, {job_id: compute_next(spec, due_ts)})
+        pipe.rpush(_enqueue_key(job_id), rq_job_id)
+        pipe.expire(_enqueue_key(job_id), ENQUEUE_KEY_TTL_SECONDS)
+        pipe.execute()
     return rq_job_id
 
 
@@ -190,43 +191,50 @@ def run_scheduler(
                 time.sleep(poll_interval_seconds)
                 continue
 
-            restore_pending = restore_pending or not redis.exists(DEFS_KEY)
-            if restore_pending:
-                if not CoreApi().restore_queue_state():
-                    time.sleep(poll_interval_seconds)
-                    continue
-                restore_pending = False
+            if restore_pending or redis.exists(DEFS_KEY, suspension_key("collectors")) != 2:
+                restore_pending = not CoreApi().restore_queue_state()
 
             now_ts = time.time()
             specs = _sync_next_index(redis, now_ts)
-            due_ids = _sync_response(redis.zrangebyscore(NEXT_KEY, min=0, max=now_ts, start=0, num=100), "redis.zrangebyscore")
-            changed = False
+            due_ids = _sync_response(redis.zrangebyscore(NEXT_KEY, min=0, max=now_ts), "redis.zrangebyscore")
+            enqueued = 0
             user_ids: set[str] = set()
-            for raw_job_id in due_ids:
+            for raw_id in due_ids:
+                job_id = _decode(raw_id, "redis.zrangebyscore item")
+                spec = specs.get(job_id) or _load_spec(redis, job_id)
+                if restore_pending and spec and spec["queue_name"] == "collectors":
+                    continue
                 if not renew_leader(redis, node_id, ttl_seconds=ttl_seconds):
                     break
-                job_id = _decode(raw_job_id, "redis.zrangebyscore item")
-
-                spec = specs.get(job_id) or _load_spec(redis, job_id)
                 if not spec:
                     # Spec was removed; drop stale timing entry.
                     redis.zrem(NEXT_KEY, job_id)
                     continue
 
                 try:
-                    due_ts = float(redis.zscore(NEXT_KEY, job_id) or now_ts)
-                    if due_ts <= now_ts and _enqueue_due_job(redis, queues, job_id, spec, due_ts):
-                        changed = True
+                    due_ts = redis.zscore(NEXT_KEY, job_id)
+                    if due_ts is None or due_ts > now_ts:
+                        continue
+                    if _enqueue_due_job(redis, queues, job_id, spec, due_ts):
+                        enqueued += 1
                         meta = (spec.get("job_options") or {}).get("meta", spec.get("meta")) or {}
                         if user_id := meta.get("user_id"):
                             user_ids.add(user_id)
+                        # Skipped collectors do not consume another queue's place in the batch.
+                        if enqueued == 100:
+                            break
+                except WatchError:
+                    continue  # Stop, resume, or a schedule edit won the race.
+                except RedisError:
+                    raise
                 except Exception:
                     # Keep the job alive and retry on next poll cycle.
                     redis.zadd(NEXT_KEY, {job_id: now_ts + poll_interval_seconds})
                     logger.exception(f"Failed processing scheduled job {job_id}")
-            if changed:
+            if enqueued:
                 CoreApi().notify_task_change(list(user_ids))
         except RedisError:
+            restore_pending = True
             logger.exception("Cron scheduler could not reach Redis; retrying")
 
         time.sleep(poll_interval_seconds)

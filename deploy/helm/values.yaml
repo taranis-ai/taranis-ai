@@ -79,7 +79,7 @@ images:
     tag: latest
   centrifugo:
     repository: centrifugo/centrifugo
-    tag: v6.9
+    tag: v6.10
   ingress:
     repository: ghcr.io/taranis-ai/taranis-ingress
     tag: latest
