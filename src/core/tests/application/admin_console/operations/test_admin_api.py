@@ -429,27 +429,19 @@ class TestAdminApi(BaseTest):
         self.assert_post_ok(client, f"llm-endpoints/{endpoint_id}/delete", {}, auth_header)
         self.assert_post_ok(client, f"llm-endpoints/{incompatible_id}/delete", {}, auth_header)
 
-    def test_settings_rejects_negative_bot_lookback(self, client, auth_header):
-        response = client.put(
-            self.concat_url("settings"),
-            json={"settings": {"default_bot_lookback_days": -1}},
-            headers=auth_header,
-        )
-
-        assert response.status_code == 400
-        assert response.get_json()["error"] == "Invalid bot lookback setting"
-
     @pytest.mark.parametrize(
         ("key", "value"),
         [("rss_collector_max_entries", value) for value in (0, -1, "invalid")]
         + [("collection_group_threshold", value) for value in (0, 101, True)]
         + [("collection_lookback_days", value) for value in (0, 36501, "invalid")]
-        + [("news_item_image_limit", value) for value in (0, 9)],
+        + [("news_item_image_limit", value) for value in (0, 9)]
+        + [("default_bot_lookback_days", -1)],
     )
-    def test_settings_rejects_invalid_collection_limits(self, client, auth_header, key, value):
+    def test_settings_rejects_invalid_limits(self, client, auth_header, session, key, value):
         response = client.put(self.concat_url("settings"), json={"settings": {key: value}}, headers=auth_header)
         assert response.status_code == 400
         messages = {
+            "default_bot_lookback_days": "Invalid bot lookback setting",
             "rss_collector_max_entries": "Invalid RSS collector entry limit",
             "news_item_image_limit": "Images per news item must be between 1 and 8",
         }
