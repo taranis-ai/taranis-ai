@@ -59,8 +59,8 @@ def test_story_bot_summary_uses_earliest_item_and_source_fallback():
             {
                 "title": "Same minute, earlier",
                 "published": "2023-08-01T21:30:01+00:00",
-                "link": "",
-                "source": "https://www.Feed.example/rss",
+                "link": "https://[malformed.example",
+                "source": "https://reader:secret@www.Feed.example:8443/rss",
                 "content": "Lead text",
             },
         ],
