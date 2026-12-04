@@ -379,6 +379,9 @@ class Product(BaseModel):
 
         # Lock Reports before the first Product write, the order every Report write uses.
         ReportStorySyncService.lock_reports([report.id for report in product.report_items] + list(data.get("report_items") or []))
+        # A relink may have committed while we waited; check access against the current links.
+        db.session.expire(product, ["report_items"])
+        ReportStorySyncService.lock_reports(report.id for report in product.report_items)
 
         if restriction := product.get_access_restriction(user):
             locked_values = {
