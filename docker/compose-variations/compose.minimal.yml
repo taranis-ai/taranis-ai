@@ -97,7 +97,7 @@ services:
     volumes: &core-volumes
       - "core_data:/app/data"
     healthcheck: &core-healthcheck
-      test: ["CMD-SHELL", 'curl -fsS --max-time 5 "http://127.0.0.1:$${GRANIAN_PORT}$${APPLICATION_ROOT}api/ready"']
+      test: ["CMD", "compose-core-healthcheck"]
       interval: 15s
       timeout: 10s
       retries: 3
@@ -124,7 +124,11 @@ services:
       SQLALCHEMY_MAX_OVERFLOW: "0"
       OTEL_SERVICE_NAME: taranis-core-background
     volumes: *core-volumes
-    healthcheck: *core-healthcheck
+    tmpfs:
+      - /run/core-healthcheck:mode=1777,size=64k
+    healthcheck:
+      <<: *core-healthcheck
+      test: ["CMD", "compose-core-healthcheck", "--background"]
     logging: *core-logging
 
   database:

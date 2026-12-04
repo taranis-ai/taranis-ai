@@ -22,7 +22,9 @@ Always required:
 
 Use the same Core image tag for `core` and `core-background`. Allow another 100m CPU and 256 MiB of requested memory on the Core node and two PostgreSQL connections. Both pods need the same Core PVC because workers publish files and read presenter templates. With the default ReadWriteOnce claim, background Core runs on the same node as interactive Core. A custom ReadWriteOncePod volume requires storage that supports both pods before upgrading.
 
-For a schema-changing upgrade or a move to another node with an attachable ReadWriteOnce volume, drain the workers, scale background Core to zero and finish the interactive Core rollout before restarting background Core and the workers. For a raw-manifest rollback, restore the previous worker URLs and wait for their rollouts before removing the private `core-background` Service and Deployment. Keep the shared PVC.
+For a schema-changing upgrade or a move to another node with an attachable ReadWriteOnce volume, drain the workers, scale background Core to zero and finish the interactive Core rollout before restarting background Core and the workers.
+
+For a raw-manifest rollback, reapply the previous `collector`, `worker` and `cron` Deployment manifests. This restores their interactive Core URLs and removes the `wait-for-core-background` init containers. Wait for all three rollouts to finish before removing the `core-background` Service and Deployment. Keep the shared PVC.
 
 ## Shared LLM endpoint upgrade
 

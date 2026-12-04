@@ -70,7 +70,7 @@ Keep a database backup and previous images/configuration for rollback. See [depl
 
 Ingress, frontend and realtime authentication use `core`. Collectors, workers and cron use the private `core-background` service. Both run the same Core image and share PostgreSQL, Redis and `core_data`, including presenter templates and published files. Only `core` runs startup migrations, seeding and schedule restoration. Background Core starts after that bootstrap and handles one WSGI request at a time with two database connections, zero overflow and a default CPU limit of 0.5. Both roles still compete for PostgreSQL CPU and disk.
 
-Apply matching images and configuration with `docker compose pull` and `docker compose up -d --wait`. Check `docker compose ps` for both Core services, open Assess and run one collector. Use the `taranis-core-background` telemetry service to identify worker callbacks. For a custom worker destination set `TARANIS_BACKGROUND_CORE_URL` to the private API URL, including the deployment base path and `api`. To roll back routing alone, set it to the interactive Core API URL and recreate the collector, workers and cron. The split requires no database migration.
+Apply matching images and configuration with `docker compose pull` and `docker compose up -d --wait`. Check `docker compose ps` for both Core services, open Assess and run one collector. Use the `taranis-core-background` telemetry service to identify worker callbacks. When Compose builds client URLs for a subpath, include the trailing slash in `TARANIS_BASE_PATH` (for example, `/q/`). For a custom worker destination set `TARANIS_BACKGROUND_CORE_URL` to the private API URL, including the deployment base path and `api`. To roll back routing alone, set it to the interactive Core API URL and recreate the collector, workers and cron. The split requires no database migration.
 
 ### Redis without persistence
 
@@ -121,7 +121,7 @@ For an existing PostgreSQL 14–17 installation, follow the [database upgrade pr
 docker compose up -d
 ```
 
-Both Core container probes require PostgreSQL, seed data and the configured broker to be ready. Compose checks `/api/ready` every 15 seconds. The operational `/api/health` endpoint also reports worker and endpoint availability. Worker-related services (`collector`, `workers`, `cron`) use the packaged `taranis-worker-healthcheck` command for container health probes.
+Both Core roles must serve `/api/ready` before their dependents start. This checks seed data in PostgreSQL and the configured broker. Compose continues to check HTTP readiness on interactive Core every 15 seconds. After its first successful readiness check, background Core uses a TCP probe so long-running callbacks can occupy its single request thread. The operational `/api/health` endpoint also reports worker and endpoint availability. Worker-related services (`collector`, `workers`, `cron`) use the packaged `taranis-worker-healthcheck` command for container health probes.
 
 **Note:** If you have development environment variables set (e.g., from sourcing `dev/env.dev`), unset `TARANIS_CORE_URL` for the Docker command to avoid configuration conflicts:
 

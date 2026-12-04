@@ -96,7 +96,7 @@ jobs:
         working-directory: docker
         run: |
           for service in collector workers cron; do
-            docker compose exec -T "$service" python - <<'PYTHON'
+            docker compose exec -T -e PYTHONOPTIMIZE=0 "$service" python - <<'PYTHON'
           import os
           from urllib.parse import urlsplit
           from urllib.request import Request, urlopen
@@ -112,7 +112,7 @@ jobs:
           background_id="$(docker compose ps -q core-background)"
           docker pause "$background_id"
           trap 'docker unpause "$background_id"' EXIT
-          docker compose exec -T frontend python - <<'PYTHON'
+          docker compose exec -T -e PYTHONOPTIMIZE=0 frontend python - <<'PYTHON'
           import os
           from urllib.parse import urlsplit
           import requests
