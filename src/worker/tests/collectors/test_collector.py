@@ -1,12 +1,14 @@
 import asyncio
 import errno
 from unittest.mock import Mock
+from urllib.parse import quote
 
 import niquests as requests
 import pytest
 from models.worker_parameters import effective_parameter_values
 
 from tests.testdata import news_items
+from worker.collectors.playwright_manager import PlaywrightManager
 from worker.config import Config
 from worker.http_client import http_request, http_session_scope
 
@@ -416,7 +418,7 @@ def test_simple_web_collector_basic(simple_web_collector_mock, simple_web_collec
 def test_gather_news_items_uses_playwright(browser_web_collector_mock, browser_web_collector_instance):
     from models.assess import NewsItem
 
-    from tests.testdata import web_collector_result_content, web_collector_result_title
+    from tests.testdata import web_collector_result_content, web_collector_result_title, web_collector_source_xpath
 
     browser_web_collector_instance.web_url = "https://raw.example.com/testweb.html"
     last_modified = "Tue, 11 Aug 2026 09:07:03 GMT"
@@ -431,9 +433,11 @@ def test_gather_news_items_uses_playwright(browser_web_collector_mock, browser_w
         browser_web_collector_instance.web_url,
         manual=False,
     )
-    browser_web_collector_instance.xpath = ""
+    browser_web_collector_instance.xpath = web_collector_source_xpath
     items = browser_web_collector_instance.gather_news_items()
-    browser_web_collector_mock.fetch_content_with_js.assert_called_once_with(browser_web_collector_instance.web_url, "")
+    browser_web_collector_mock.fetch_content_with_js.assert_called_once_with(
+        browser_web_collector_instance.web_url, web_collector_source_xpath
+    )
     browser_web_collector_mock.stop_playwright_if_needed.assert_called_once()
     assert "If-Modified-Since" not in browser_web_collector_mock.request_headers
 
@@ -442,7 +446,7 @@ def test_gather_news_items_uses_playwright(browser_web_collector_mock, browser_w
     assert len(items) == 1
     assert isinstance(items[0], NewsItem)
     assert story.title == web_collector_result_title
-    assert story.content.startswith(web_collector_result_content)
+    assert story.content.lstrip().startswith(web_collector_result_content)
     assert story.link == browser_web_collector_instance.web_url
     assert story.source == browser_web_collector_instance.web_url
     assert story.published.isoformat() == "2026-08-11T09:07:03"
@@ -455,6 +459,58 @@ def test_simple_web_collector_xpath(simple_web_collector_mock, simple_web_collec
     result = simple_web_collector.collect(web_collector_source_data)
 
     assert result is None
+
+
+@pytest.mark.parametrize("xpath", ["//article[1]", "//article"], ids=["single-match", "multiple-matches"])
+def test_browser_xpath_collects_first_match(simple_web_collector, xpath):
+    html = """
+        <article style="display: none">Loading...</article><article>Second article</article>
+        <script>
+          setTimeout(() => { document.querySelector('article').textContent = 'First article'; }, 250);
+        </script>
+    """
+    source = {
+        "id": "test_source",
+        "parameters": {
+            "WEB_URL": f"data:text/html,{quote(html)}",
+            "BROWSER_MODE": True,
+            "XPATH": xpath,
+        },
+    }
+
+    [item] = simple_web_collector.preview_collector(source)
+
+    assert item["content"] == "First article"
+
+
+def test_browser_fetch_returns_loaded_article_when_network_stays_busy(caplog):
+    url = "https://example.test/article"
+    pending_url = "https://example.test/pending"
+    last_modified = "Tue, 11 Aug 2026 09:07:03 GMT"
+    manager = PlaywrightManager()
+    try:
+        manager._ensure_started()
+        page = manager.page
+        assert page is not None
+        page.set_default_timeout(2_000)
+        page.route(
+            url,
+            lambda route: route.fulfill(
+                content_type="text/html",
+                headers={"Last-Modified": last_modified},
+                body="<article>Loaded article</article><script>fetch('/pending');</script>",
+            ),
+        )
+        page.route(pending_url, lambda route: None)
+
+        with caplog.at_level("DEBUG"), page.expect_request(pending_url):
+            html, modified = manager.fetch_content_with_js(url)
+
+        assert "<article>Loaded article</article>" in html
+        assert modified == last_modified
+        assert "Browser did not reach network idle" in caplog.text
+    finally:
+        manager.stop_playwright_if_needed()
 
 
 def test_simple_web_collector_with_additional_headers(simple_web_collector_mock, simple_web_collector):

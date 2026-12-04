@@ -36,6 +36,31 @@ class HTTPNotModifiedError(NoChangeError):
         self.primary_resource = primary_resource
 
 
+class CollectorRequestError(requests.exceptions.RequestException):
+    public_message = (
+        "The request to the source or proxy failed or timed out. "
+        "Check DNS resolution and network access from the worker container, "
+        "and verify the source's PROXY_SERVER setting if a proxy is required. See worker logs for technical details."
+    )
+
+    def __init__(self):
+        super().__init__(self.public_message)
+
+
+class CollectorRateLimitError(CollectorRequestError, requests.exceptions.HTTPError):
+    public_message = "Got Response 429 Too Many Requests. Try decreasing REFRESH_INTERVAL."
+
+
+class LinkedArticleFetchError(Exception):
+    reason = "digest_article_fetch_failed"
+
+    def __init__(self, failed_articles: int, entry_limit_warning: str | None = None, *, message: str = "Could not fetch any linked articles"):
+        self.public_message = f"{message} ({failed_articles} failed)."
+        if entry_limit_warning:
+            self.public_message = f"{self.public_message} {entry_limit_warning}"
+        super().__init__(self.public_message)
+
+
 class BaseWebCollector(BaseCollector):
     def __init__(self):
         super().__init__()
@@ -52,6 +77,7 @@ class BaseWebCollector(BaseCollector):
         self.digest_splitting_limit: int
         self.digest_splitting = False
         self.split_digest_urls: list = []
+        self.failed_articles = 0
 
         self.playwright_manager: PlaywrightManager | None = None
         self.browser_mode = False
@@ -96,11 +122,7 @@ class BaseWebCollector(BaseCollector):
             )
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
             logger.error(f"Collector HTTP request failed ({type(exc).__name__})")
-            raise requests.exceptions.RequestException(
-                "The request to the source or proxy failed or timed out. "
-                "Check DNS resolution and network access from the worker container, "
-                "and verify the source's PROXY_SERVER setting if a proxy is required. See worker logs for technical details."
-            ) from None
+            raise CollectorRequestError() from None
         if http_validators is not None and primary_request and response.status_code == 200:
             http_validators["etag"] = response.headers.get("ETag")
             http_validators["last_modified"] = response.headers.get("Last-Modified")
@@ -109,12 +131,13 @@ class BaseWebCollector(BaseCollector):
         if response.status_code == 304:
             raise HTTPNotModifiedError(url, primary_resource=primary_request)
         if response.status_code == 429:
-            raise requests.exceptions.HTTPError("Got Response 429 Too Many Requests. Try decreasing REFRESH_INTERVAL.")
+            raise CollectorRateLimitError()
         response.raise_for_status()
 
         return response
 
     def parse_source(self, source: dict):
+        self.failed_articles = 0
         self.digest_splitting = source["parameters"].get("DIGEST_SPLITTING", False)
         self.digest_splitting_limit = source["parameters"].get("DIGEST_SPLITTING_LIMIT", 30)
         self.xpath = source["parameters"].get("XPATH", "")
@@ -126,6 +149,12 @@ class BaseWebCollector(BaseCollector):
         self.browser_mode = source["parameters"].get("BROWSER_MODE", False)
 
         self.osint_source_id = str(source["id"])
+
+    @property
+    def collection_warning(self) -> tuple[str, str] | None:
+        if self.failed_articles:
+            return LinkedArticleFetchError.reason, f"Some linked articles could not be fetched ({self.failed_articles} skipped)."
+        return None
 
     def set_proxies(self, proxy_server: str | None):
         self.proxies = {"http": proxy_server, "https": proxy_server, "ftp": proxy_server} if proxy_server else None
@@ -299,7 +328,7 @@ class BaseWebCollector(BaseCollector):
         )
 
     def extract_web_content(self, web_url: str, xpath: str = "") -> dict[str, Any]:
-        web_content, published_date = self.fetch_article_content(web_url)
+        web_content, published_date = self.fetch_article_content(web_url, xpath)
         content = ""
         if xpath and web_content:
             content = self.xpath_extraction(web_content, xpath)
@@ -317,17 +346,34 @@ class BaseWebCollector(BaseCollector):
         urls = [a["href"] for a in soup.find_all("a", href=True) if isinstance(a, Tag) and a.has_attr("href")]
         return [urljoin(collector_url, url) for url in urls if isinstance(url, str)]
 
-    def parse_digests(self, published_fallback: datetime.datetime | None = None) -> list[NewsItem]:
+    def parse_digests(
+        self,
+        published_fallback: datetime.datetime | None = None,
+        *,
+        entry_limit_warning: str | None = None,
+        count_unusable: bool = False,
+    ) -> list[NewsItem]:
         news_items = []
         max_elements = min(len(self.split_digest_urls), self.digest_splitting_limit)
         for split_digest_url in self.split_digest_urls[:max_elements]:
             try:
-                news_items.append(self.news_item_from_article(split_digest_url, published_fallback=published_fallback))
+                item = self.news_item_from_article(split_digest_url, published_fallback=published_fallback)
+                if count_unusable and not ((item.title or "").strip() or (item.content or "").strip()):
+                    raise ValueError("No title or usable content could be extracted")
+                news_items.append(item)
+            except (requests.exceptions.RequestException, HTTPNotModifiedError) as e:
+                self.failed_articles += 1
+                logger.warning(f"Failed to fetch linked digest article ({type(e).__name__})")
             except ValueError as e:
+                if count_unusable:
+                    self.failed_articles += 1
                 logger.warning(f"Failed to parse digest ({type(e).__name__})")
-                continue
             except Exception as e:
                 logger.error(f"Failed digest splitting ({type(e).__name__})")
                 raise
 
+        if self.failed_articles and not news_items:
+            if count_unusable:
+                raise LinkedArticleFetchError(self.failed_articles, entry_limit_warning, message="No usable articles remained in the digest")
+            raise LinkedArticleFetchError(self.failed_articles, entry_limit_warning)
         return news_items

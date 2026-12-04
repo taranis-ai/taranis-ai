@@ -8,7 +8,7 @@ import niquests as requests
 from bs4 import BeautifulSoup
 from models.assess import NewsItem
 
-from worker.collectors.base_web_collector import BaseWebCollector, parse_datetime
+from worker.collectors.base_web_collector import BaseWebCollector, HTTPNotModifiedError, LinkedArticleFetchError, parse_datetime
 from worker.collectors.playwright_manager import PlaywrightManager
 from worker.log import logger
 
@@ -17,6 +17,7 @@ class RSSCollectorError(Exception):
     """Custom exception for RSSCollector errors."""
 
     def __init__(self, message: str = "Error parsing RSS feed"):
+        self.public_message = message
         super().__init__(message)
 
 
@@ -24,6 +25,10 @@ class EmptyRSSFeedError(RSSCollectorError):
     def __init__(self, feed_url: str):
         self.feed_url = feed_url
         super().__init__(f"RSS feed {feed_url} returned no news items")
+
+
+class RSSArticleFetchError(LinkedArticleFetchError):
+    reason = "rss_article_fetch_failed"
 
 
 class RSSCollector(BaseWebCollector):
@@ -48,6 +53,7 @@ class RSSCollector(BaseWebCollector):
         return params.get("USE_FEED_CONTENT", False)
 
     def parse_source(self, source: dict):
+        self.news_items = []
         self.skipped_entries = None
         super().parse_source(source)
         params = source.get("parameters", {})
@@ -66,6 +72,20 @@ class RSSCollector(BaseWebCollector):
                 f"Only {self.max_entries} entries were considered, in the order provided by the feed (starting at the top). "
                 f"{self.skipped_entries} additional entries were skipped."
             )
+        return None
+
+    @property
+    def collection_warning(self) -> tuple[str, str] | None:
+        entry_limit = self.entry_limit_warning
+        if warning := super().collection_warning:
+            reason, message = warning
+            if self.digest_splitting:
+                message = f"Some RSS digest entries or linked articles could not be collected ({self.failed_articles} skipped)."
+            if entry_limit:
+                message = f"{message} {entry_limit}"
+            return reason if self.digest_splitting else RSSArticleFetchError.reason, message
+        if entry_limit:
+            return "rss_entry_limit", entry_limit
         return None
 
     def collect(self, source: dict, manual: bool = False):
@@ -225,7 +245,13 @@ class RSSCollector(BaseWebCollector):
         feed_updated: datetime.datetime | None = None,
     ) -> list[NewsItem]:
         for feed_entry in feed_entries:
-            self.news_items.append(self.parse_feed_entry(feed_entry, source, feed_updated))
+            try:
+                self.news_items.append(self.parse_feed_entry(feed_entry, source, feed_updated))
+            except (requests.exceptions.RequestException, HTTPNotModifiedError) as exc:
+                self.failed_articles += 1
+                logger.warning(f"Failed to fetch linked RSS article ({type(exc).__name__})")
+        if self.failed_articles and not self.news_items:
+            raise RSSArticleFetchError(self.failed_articles, self.entry_limit_warning)
         return self.news_items
 
     def gather_news_items(self, feed: feedparser.FeedParserDict, source: dict) -> list[NewsItem]:
@@ -260,14 +286,18 @@ class RSSCollector(BaseWebCollector):
 
         validator_date = self.http_validators.get("last_modified") if self.http_validators else None
         published_fallback = feed_updated or (parse_datetime(validator_date) if validator_date else None)
-        return self.parse_digests(published_fallback)
+        return self.parse_digests(published_fallback, entry_limit_warning=self.entry_limit_warning, count_unusable=True)
 
-    def get_digest_url_list(self, feed_entries: list[feedparser.FeedParserDict]) -> list:
-        return [
-            result
-            for feed_entry in feed_entries
-            for result in self.get_urls(self.feed_url, feed_entry.get("summary"))  # type: ignore
-        ]  # Flat list of URLs
+    def get_digest_url_list(self, feed_entries: list[feedparser.FeedParserDict]) -> list[str]:
+        urls = []
+        for entry in feed_entries:
+            summary = entry.get("summary")
+            if isinstance(summary, str) and summary.strip():
+                urls.extend(self.get_urls(self.feed_url, summary))
+            else:
+                self.failed_articles += 1
+                logger.warning("Skipping RSS digest entry with a missing or blank summary")
+        return urls
 
     def get_feed(self) -> feedparser.FeedParserDict:
         """Send GET request to URL of RSS feed."""

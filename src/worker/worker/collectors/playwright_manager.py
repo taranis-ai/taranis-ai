@@ -1,5 +1,6 @@
 from urllib.parse import urlparse
 
+from niquests.exceptions import HTTPError, RequestException, Timeout
 from playwright.sync_api import Browser, BrowserContext, Error, Page, Playwright, TimeoutError, sync_playwright
 
 from worker.log import logger
@@ -67,16 +68,21 @@ class PlaywrightManager:
         try:
             response = page.goto(url)
             if response:
+                if response.status == 304 or response.status >= 400:
+                    raise HTTPError(f"Browser navigation returned HTTP {response.status}")
                 last_modified = response.header_value("Last-Modified")
 
             if xpath:
-                locator = page.locator(f"xpath={xpath}")
-                locator.wait_for(state="visible")
-                return page.content() or "", last_modified
-
-            page.wait_for_load_state("networkidle")
+                page.locator(f"xpath={xpath}").first.wait_for(state="attached")
+            # shortcut: network idle is best-effort for busy pages, use a source-specific readiness signal if needed
+            try:
+                page.wait_for_load_state("networkidle", timeout=5_000 if xpath else None)
+            except TimeoutError:
+                logger.debug("Browser did not reach network idle before content extraction")
+            return page.content() or "", last_modified
         except TimeoutError:
             logger.error("Browser fetch timed out. Check the source and configured XPath.")
+            raise Timeout("The browser request timed out. See worker logs for details.") from None
         except Error as exc:
             logger.error(f"Browser fetch failed ({type(exc).__name__})")
-        return page.content() or "", last_modified
+            raise RequestException("The browser could not load the page. See worker logs for details.") from None
