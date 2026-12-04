@@ -183,12 +183,9 @@ class CollectionService:
         published = payload.published or now
         if item.published and published < item.published:
             return {"action": "stale"}, 200
-        if not payload.content and item.content:
-            return {"error": "Collected article content is empty; existing content was preserved"}, 400
-
         incoming = {
-            "content": payload.content or "",
-            "title": payload.title or item.title,
+            "content": payload.content or item.content,
+            "title": payload.title or (item.title if item.title.strip() else cls._fallback_title(payload.content or "")),
             "author": payload.author or item.author,
             "language": payload.language or item.language,
         }
@@ -248,17 +245,23 @@ class CollectionService:
         item = NewsItem.from_payload(payload)
         item.images.extend(images)
         item.hash = collection_hash
+        if not item.title:
+            item.title = cls._fallback_title(item.content)
         if story:
             story.news_items.append(item)
             db.session.flush()
             story.news_item_order = [*order, item.id]
             action = "grouped"
         else:
-            story = Story(title=payload.title or "", news_items=[])
+            story = Story(title=item.title, news_items=[])
             story.news_items.append(item)
             db.session.add(story)
             action = "created"
         return cls._record_change(item, story, action)
+
+    @staticmethod
+    def _fallback_title(content: str) -> str:
+        return " ".join(content.split())[:20].rstrip()
 
     @staticmethod
     def _record_change(

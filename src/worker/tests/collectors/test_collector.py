@@ -349,18 +349,31 @@ def test_rss_discovers_apple_touch_icon_when_feed_image_fails(rss_collector, req
 
 
 @pytest.mark.parametrize("entry_limit", [1, 3, 42])
-def test_rss_collector_digest_splitting(rss_collector_mock, rss_collector, entry_limit):
+def test_rss_collector_digest_splitting(rss_collector_mock, rss_collector, requests_mock, entry_limit):
     from copy import deepcopy
 
-    from tests.testdata import rss_collector_source_data
+    from tests.testdata import rss_collector_source_data, rss_collector_targets, rss_collector_url
 
+    body = "The research team published its findings after reviewing the data collected throughout the year."
+    article_url = rss_collector_targets[0]
+    feed = (
+        "<rss version='2.0'><channel><title>Digest feed</title><link>https://cert.at/</link>"
+        f"<item><description><![CDATA[<a href='{article_url}'>Article</a>]]></description></item>"
+        "<item><description>Second digest</description></item>"
+        "<item><description>Third digest</description></item></channel></rss>"
+    )
+    requests_mock.get(rss_collector_url, text=feed)
+    requests_mock.get(article_url, text=f"<html><body><article><p>{body}</p></article></body></html>")
+    published = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"message": "News items added"})
     rss_collector_source_data = deepcopy(rss_collector_source_data)
     rss_collector_source_data["rss_collector_max_entries"] = entry_limit
     rss_collector_source_data["parameters"]["DIGEST_SPLITTING"] = True
     rss_collector_source_data["parameters"]["DIGEST_SPLITTING_LIMIT"] = 2
     result = rss_collector.collect(rss_collector_source_data)
 
-    assert result is None
+    assert result == "News items added"
+    assert published.call_count == 1
+    assert [(item["title"], item["content"]) for item in published.last_request.json()] == [("", body)]
     assert rss_collector.skipped_entries == max(0, 3 - entry_limit)
     assert bool(rss_collector.entry_limit_warning) == (entry_limit < 3)
 

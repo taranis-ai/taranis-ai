@@ -8,6 +8,7 @@ from urllib.parse import quote, unquote
 import language_tags
 from bs4 import BeautifulSoup
 from pydantic import BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationInfo, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 from models.base import TaranisBaseModel
 from models.classification import Classification
@@ -179,6 +180,9 @@ class SimpleWebCollectorFetchParameters(TaranisBaseModel):
     ADDITIONAL_HEADERS: str | None = None
 
 
+NEWS_ITEM_MISSING_TEXT = "news_item_missing_text"
+
+
 class NewsItem(TaranisBaseModel):
     _core_endpoint = "/assess/news-items"
     _model_name = "news_item"
@@ -238,7 +242,7 @@ class NewsItem(TaranisBaseModel):
     @model_validator(mode="after")
     def check_required_fields(self) -> Self:
         if not self.title and not self.content:
-            raise ValueError("Either title or content must be provided.")
+            raise PydanticCustomError(NEWS_ITEM_MISSING_TEXT, "Either title or content must be provided.")
         return self
 
     @field_validator("title", "content", mode="before")
@@ -247,7 +251,8 @@ class NewsItem(TaranisBaseModel):
         if not value:
             return ""
         html = re.sub(r"(?i)(&nbsp;|\xa0)", " ", value)
-        return BeautifulSoup(html, "lxml").text
+        text = BeautifulSoup(html, "lxml").text
+        return text if text.strip() else ""
 
     @field_validator("link", mode="before")
     @classmethod

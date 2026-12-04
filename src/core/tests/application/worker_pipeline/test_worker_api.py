@@ -244,6 +244,46 @@ class TestWorkerApi:
         assert response.status_code == 200
         assert response.json["counts"]["created"] == 1
 
+    def test_collection_fills_missing_title_and_preserves_partial_refreshes(self, client, api_header, auth_header, session):
+        from core.model.news_item import NewsItem
+        from tests.application.support.builders import build_news_item_payload, create_osint_source
+
+        source = create_osint_source(rank=0)
+        endpoint = f"{self.base_uri}/news-items"
+        original = build_news_item_payload(source.id, content="<p>Opening,  lines.\nNow extra text</p>") | {"title": " \t "}
+        response = client.post(endpoint, json=[original], headers=api_header)
+        assert response.status_code == 200
+        item = NewsItem.get(original["id"])
+        story = item.story
+        assert item.title == story.title == "Opening, lines. Now"
+
+        manual_endpoint = "/api/assess/news-items"
+        response = client.post(manual_endpoint, json={"content": original["content"], "link": original["link"]}, headers=auth_header)
+        assert response.status_code == 409
+        assert response.json["skipped_news_item_story_id"] == story.id
+
+        body_only = original | {"content": "A completely different body arrives on the second collection."}
+        response = client.post(endpoint, json=[body_only], headers=api_header)
+        assert response.status_code == 200
+        assert response.json["news_item_ids"] == [item.id]
+        assert item.title == story.title == "Opening, lines. Now"
+
+        title_only = original | {"title": "Extracted headline", "content": "<p>&nbsp;</p>"}
+        without_url = build_news_item_payload(source.id, content="Another body-only article") | {"title": "", "link": ""}
+        response = client.post(endpoint, json=[title_only, without_url, without_url], headers=api_header)
+        assert response.status_code == 200
+        assert response.json["counts"] == {"created": 1, "updated": 1, "grouped": 0, "unchanged": 1, "stale": 0}
+        assert response.json["news_item_ids"] == [item.id, without_url["id"]]
+        assert item.content == body_only["content"]
+        assert item.title == title_only["title"]
+        assert item.story_id == story.id
+        assert story.title == "Opening, lines. Now"
+
+        unlinked_item = NewsItem.get(without_url["id"])
+        response = client.post(manual_endpoint, json={"content": without_url["content"]}, headers=auth_header)
+        assert response.status_code == 409
+        assert response.json["skipped_news_item_story_id"] == unlinked_item.story_id
+
     def test_collection_invalid_batch_is_not_unchanged(self, client, api_header, savepoint_session, monkeypatch):
         from core.model.news_item import NewsItem
         from tests.application.support.builders import build_news_item_payload, create_osint_source
