@@ -23,7 +23,6 @@ dependencies = [
     "taranis-models[images]",
     "opentelemetry-exporter-otlp-proto-http",
     # Collector
-    "aiodns>=4.0.4",
     "beautifulsoup4",
     "trafilatura",
     "feedparser",

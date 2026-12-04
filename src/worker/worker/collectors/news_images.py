@@ -1,25 +1,15 @@
 """Fetch article-controlled image URLs without forwarding source credentials."""
 
-import asyncio
-import ipaddress
-import socket
 from collections.abc import Iterable
-from urllib.parse import urldefrag, urlencode, urljoin, urlsplit
+from time import monotonic
+from urllib.parse import urldefrag, urljoin, urlsplit
 
-import niquests
-from aiodns import DNSResolver
-from aiodns.error import DNSError
 from bs4 import BeautifulSoup
 from models.news_image import MAX_IMAGE_BYTES, MAX_IMAGE_CANDIDATES, normalize_alt_text
-from niquests.utils import get_environ_proxies, select_proxy
 from pydantic import HttpUrl
 
 
 IMAGE_TIMEOUT_SECONDS = 15
-
-
-class ImageProxyRequired(ValueError):
-    """The configured proxy prevents direct validation of this image destination."""
 
 
 def document_base_url(markup: str, page_url: str) -> str:
@@ -46,10 +36,10 @@ def resolve_candidates(base: str, candidates: Iterable[tuple[str, str | None]]) 
     for value, alt_text in candidates:
         try:
             url = urldefrag(urljoin(base, value.strip())).url
-            if urlsplit(url).scheme not in {"http", "https"}:
+            parsed = HttpUrl(url)
+            if parsed.username is not None or parsed.password is not None:
                 continue
-            # Compare the same URL representation that Core stores for a capture.
-            url = str(HttpUrl(url))
+            url = str(parsed)
         except ValueError:
             continue
         if url in result or len(result) < MAX_IMAGE_CANDIDATES:
@@ -57,44 +47,25 @@ def resolve_candidates(base: str, candidates: Iterable[tuple[str, str | None]]) 
     return result
 
 
-async def download_image(url: str, proxy_server: str | None = None) -> bytes:
-    async with asyncio.timeout(IMAGE_TIMEOUT_SECONDS):
-        for _ in range(4):
-            # Use the transport's canonical URL for both validation and the request.
-            prepared = niquests.Request("GET", url, headers={"Accept-Encoding": "identity"}).prepare()
-            url = prepared.url or ""
-            parsed = urlsplit(url)
-            host = parsed.hostname
-            if parsed.scheme not in {"http", "https"} or not host or parsed.username is not None or parsed.password is not None:
-                raise ValueError("Invalid image URL")
-            if proxy_server or select_proxy(url, get_environ_proxies(url)):
-                # A remote proxy resolves the target independently of our validated addresses.
-                raise ImageProxyRequired("Image requests require direct public egress")
-            # Closing the resolver cancels pending DNS queries when the image deadline expires.
-            async with DNSResolver() as dns:
-                try:
-                    addresses = await dns.getaddrinfo(host, port=parsed.port, type=socket.SOCK_STREAM)
-                except DNSError:
-                    raise ValueError("Image destination could not be resolved") from None
-            ips = [ipaddress.ip_address(node.addr[0].decode("ascii")) for node in addresses.nodes]
-            if not ips or any(not ip.is_global or ip.is_multicast for ip in ips):
-                raise ValueError("Image destination is not public")
+def _close_redirect(response, **kwargs):
+    if response.is_redirect:
+        response.close()  # The client otherwise buffers the redirect body before following Location.
+        destination = urlsplit(urljoin(response.url, response.headers["Location"]))
+        if destination.scheme not in {"http", "https"} or destination.username is not None:
+            raise ValueError("Invalid image URL")
 
-            # Pin the validated address while keeping the original hostname for TLS and Host.
-            resolver = "in-memory://default?" + urlencode({"hosts": f"{host}:{ips[0]}"})
-            async with niquests.AsyncSession(resolver=resolver, retries=0, disable_http3=True) as session:
-                # Send one hop directly: Session.get otherwise consumes redirect bodies to prepare Response.next.
-                response = await session.get_adapter(url).send(prepared, timeout=5, stream=True)
-                async with response:
-                    if response.is_redirect:
-                        url = urljoin(url, str(response.headers["Location"]))
-                        continue
-                    if response.status_code != 200 or response.headers.get("Content-Encoding", "identity") != "identity":
-                        raise ValueError("Image download failed")
-                    data = bytearray()
-                    async for chunk in await response.iter_content(64 * 1024):
-                        if len(data) + len(chunk) > MAX_IMAGE_BYTES:
-                            raise ValueError("Image download exceeded its limit")
-                        data.extend(chunk)
-                    return bytes(data)
-        raise ValueError("Too many image redirects")
+
+def read_http_image(session, url: str, *, proxies=None, user_agent: str | None = None) -> bytes | None:
+    headers = {"Accept-Encoding": "identity"}
+    if user_agent:
+        headers["User-Agent"] = user_agent
+    deadline = monotonic() + IMAGE_TIMEOUT_SECONDS
+    with session.get(url, headers=headers, proxies=proxies, stream=True, timeout=5, hooks={"response": _close_redirect}) as response:
+        if response.status_code != 200 or response.headers.get("Content-Encoding", "identity") != "identity":
+            return None
+        data = bytearray()
+        for chunk in response.iter_content(64 * 1024):
+            if len(data) + len(chunk) > MAX_IMAGE_BYTES or monotonic() >= deadline:
+                return None
+            data.extend(chunk)
+        return bytes(data)

@@ -306,7 +306,7 @@ def test_rss_parse_failure_cleans_up_persists_failure_and_skips_bots(
     source |= {"name": "Source 1", "type": "rss_collector", "rss_collector_max_entries": 1}
     source["parameters"] |= {"BROWSER_MODE": "true", "DIGEST_SPLITTING": "false"}
     playwright_manager = MagicMock()
-    monkeypatch.setattr("worker.collectors.rss_collector.PlaywrightManager", lambda *_: playwright_manager)
+    monkeypatch.setattr("worker.collectors.base_web_collector.PlaywrightManager", lambda *_: playwright_manager)
     monkeypatch.setattr(rss_collector, "parse_feed_entry", MagicMock(side_effect=ValueError("RSS parsing failed")))
     monkeypatch.setattr(collector_tasks.Collector, "get_source", lambda self, osint_source_id: source)
     monkeypatch.setattr(collector_tasks.Collector, "get_collector", lambda self, source_data: rss_collector)

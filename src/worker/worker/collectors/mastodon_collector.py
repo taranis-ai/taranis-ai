@@ -14,7 +14,7 @@ from models.assess import NewsItem
 from models.task import FAILURE_MESSAGES
 
 from worker.collectors.base_collector import BaseCollector, NoChangeError
-from worker.collectors.news_images import resolve_candidates
+from worker.collectors.news_images import read_http_image, resolve_candidates
 from worker.log import logger
 
 
@@ -107,6 +107,10 @@ class MastodonCollector(BaseCollector):
         else:
             account = str(parameters["ACCOUNT"]).lstrip("@").strip()
             self.target = str(self.client.account_lookup(account)["id"])
+
+    def fetch_image(self, url: str) -> bytes | None:
+        assert self.client is not None
+        return read_http_image(self.client.session, url, proxies=self.client.session.proxies, user_agent=self.client.user_agent)
 
     def _timeline_key(self) -> str:
         target = self.target.casefold() if self.timeline == "hashtag" else self.target

@@ -1,5 +1,7 @@
 import asyncio
 import datetime
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from typing import Any, Literal
 from urllib.parse import urldefrag, urljoin, urlparse
 
@@ -11,7 +13,7 @@ from models.assess import NewsItem
 from trafilatura import extract, extract_metadata
 
 from worker.collectors.base_collector import BaseCollector, NoChangeError
-from worker.collectors.news_images import document_base_url, markup_images, resolve_candidates
+from worker.collectors.news_images import document_base_url, markup_images, read_http_image, resolve_candidates
 from worker.collectors.playwright_manager import PlaywrightManager
 from worker.config import Config
 from worker.core_api import IconFile
@@ -54,6 +56,7 @@ class BaseWebCollector(BaseCollector):
         self.digest_splitting = False
         self.split_digest_urls: list = []
 
+        self.source_session: requests.Session | None = None
         self.playwright_manager: PlaywrightManager | None = None
         self.collect_images = False
         self.article_base_url = ""
@@ -61,6 +64,26 @@ class BaseWebCollector(BaseCollector):
         self.web_url: str = ""
         self.http_validators: dict[str, str | None] | None = None
         self.use_conditional_requests = False
+
+    @contextmanager
+    def open_source(self, source: dict):
+        self.parse_source(source)
+        with ExitStack() as stack:
+            if self.collect_images:
+                self.source_session = stack.enter_context(requests.Session(retries=0, disable_http3=Config.DISABLE_HTTP3))
+            if self.browser_mode:
+                self.playwright_manager = PlaywrightManager(self.proxies, self._request_headers(""))
+                stack.callback(self.playwright_manager.stop_playwright_if_needed)
+            try:
+                yield
+            finally:
+                self.source_session = self.playwright_manager = None
+
+    def fetch_image(self, url: str) -> bytes | None:
+        if self.playwright_manager and self.playwright_manager.page:
+            return self.playwright_manager.image_bytes(url)
+        assert self.source_session is not None
+        return read_http_image(self.source_session, url, proxies=self.proxies, user_agent=self.headers.get("User-Agent"))
 
     def configure_primary_http_resource(self, source: dict, url: str, *, manual: bool) -> None:
         self.http_validators = {"url": url, "etag": None, "last_modified": None}
@@ -94,9 +117,11 @@ class BaseWebCollector(BaseCollector):
         primary_request = http_validators is not None and http_validators["url"] == url
 
         try:
-            response = http_request(
-                "GET", url, external=True, headers=self._request_headers(url, modified_since), proxies=self.proxies, timeout=self.timeout
-            )
+            headers = self._request_headers(url, modified_since)
+            if self.source_session is not None:
+                response = self.source_session.get(url, headers=headers, proxies=self.proxies, timeout=(min(10, self.timeout), self.timeout))
+            else:
+                response = http_request("GET", url, external=True, headers=headers, proxies=self.proxies, timeout=self.timeout)
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
             logger.error(f"Collector HTTP request failed ({type(exc).__name__})")
             raise requests.exceptions.RequestException(
@@ -344,17 +369,14 @@ class BaseWebCollector(BaseCollector):
         urls = [a["href"] for a in soup.find_all("a", href=True) if isinstance(a, Tag) and a.has_attr("href")]
         return [urljoin(collector_url, url) for url in urls if isinstance(url, str)]
 
-    def parse_digests(self, published_fallback: datetime.datetime | None = None) -> list[NewsItem]:
-        news_items = []
+    def parse_digests(self, published_fallback: datetime.datetime | None = None) -> Iterator[NewsItem]:
         max_elements = min(len(self.split_digest_urls), self.digest_splitting_limit)
         for split_digest_url in self.split_digest_urls[:max_elements]:
             try:
-                news_items.append(self.news_item_from_article(split_digest_url, published_fallback=published_fallback))
+                yield self.news_item_from_article(split_digest_url, published_fallback=published_fallback)
             except ValueError as e:
                 logger.warning(f"Failed to parse digest ({type(e).__name__})")
                 continue
             except Exception as e:
                 logger.error(f"Failed digest splitting ({type(e).__name__})")
                 raise
-
-        return news_items

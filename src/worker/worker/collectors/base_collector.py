@@ -1,15 +1,13 @@
-import asyncio
 import base64
 import json
 import re
+from collections.abc import Iterable
 from typing import Any
 
 from models.assess import NewsItem
 from models.image_match import inspect_capture, possible_article_colors, same_picture
-from niquests.exceptions import RequestException
 from PIL import Image
 
-from worker.collectors.news_images import ImageProxyRequired, download_image
 from worker.core_api import CoreApi
 from worker.log import logger
 
@@ -33,10 +31,9 @@ class BaseCollector:
 
         self.core_api = CoreApi()
         self.skipped_images = 0
-        self.images_skipped_for_proxy = 0
         self.affected_story_ids: set[str] = set()
 
-    def filter_by_word_list(self, news_items: list[NewsItem], word_lists: list) -> list[NewsItem]:
+    def filter_by_word_list(self, news_items: Iterable[NewsItem], word_lists: list) -> Iterable[NewsItem]:
         if not word_lists:
             return news_items
 
@@ -61,16 +58,8 @@ class BaseCollector:
                     not exclude_patterns or all(not pattern.search(searchable_text) for pattern in exclude_patterns)
                 )
 
-            return [item for item in news_items if matches_filters(item)]
+            return filter(matches_filters, news_items)
 
-        return news_items
-
-    def add_tlp(self, news_items: list[NewsItem], tlp_level: str) -> list[NewsItem]:
-        for item in news_items:
-            if item.attributes is None:
-                item.attributes = [{"key": "TLP", "value": tlp_level}]
-            else:
-                item.attributes.append({"key": "TLP", "value": tlp_level})
         return news_items
 
     def collect(self, source: dict, manual: bool = False) -> Any:
@@ -79,43 +68,31 @@ class BaseCollector:
     def preview_collector(self, source: dict) -> list[dict]:
         raise NotImplementedError
 
-    def preview(self, news_items: list[NewsItem], source: dict) -> list[dict]:
-        news_items = self.process_news_items(news_items, source)
-        logger.info(f"Previewing {len(news_items)} news items")
-        return [n.model_dump(mode="json") for n in news_items]
-
-    def process_news_items(self, news_items: list[NewsItem], source: dict) -> list[NewsItem]:
-        if word_lists := source.get("word_lists"):
-            news_items = self.filter_by_word_list(news_items, word_lists)
-
-        return news_items
+    def preview(self, news_items: Iterable[NewsItem], source: dict) -> list[dict]:
+        items = [item.model_dump(mode="json") for item in self.filter_by_word_list(news_items, source.get("word_lists") or [])]
+        logger.info(f"Previewing {len(items)} news items")
+        return items
 
     def process_news_items_in_stories(self, stories: list[dict], source: dict, story_attribute_key: str | None = None) -> list[dict]:
         processed_stories = []
         for story in stories:
             new_story = story.copy()
             if news_items := new_story.get("news_items"):
-                processed_news_items = self.process_news_items(news_items, source)
+                processed_news_items = self.filter_by_word_list(news_items, source.get("word_lists") or [])
                 new_story["news_items"] = [item.model_dump(mode="json") for item in processed_news_items]
             processed_stories.append(new_story)
         return processed_stories
 
-    async def _capture_images(self, candidates: dict[str, str | None], proxy_server: str | None, remaining: int) -> list[dict]:
-        slots = asyncio.Semaphore(3)
+    def fetch_image(self, url: str) -> bytes | None:
+        raise NotImplementedError
 
-        async def download(url: str) -> bytes | None:
-            async with slots:
-                try:
-                    return await download_image(url, proxy_server=proxy_server)
-                except ImageProxyRequired:
-                    self.images_skipped_for_proxy += 1
-                    return None
-                except (OSError, ValueError, RequestException):
-                    return None
-
-        downloads = await asyncio.gather(*(download(url) for url in candidates))
+    def _capture_images(self, candidates: dict[str, str | None], remaining: int) -> list[dict]:
         distinct: list[tuple[bytes, bytes, dict]] = []
-        for (url, alt), data in zip(candidates.items(), downloads, strict=True):
+        for url, alt in candidates.items():
+            try:
+                data = self.fetch_image(url)
+            except (OSError, ValueError):
+                data = None
             if data is None:
                 self.skipped_images += 1
                 continue
@@ -143,12 +120,14 @@ class BaseCollector:
             captures.append(image)
         return captures
 
-    def publish_with_images(self, items: list[NewsItem], source: dict) -> dict:
+    def publish_with_images(self, items: Iterable[NewsItem], source: dict, tlp: str | None = None) -> dict:
         news_item_ids = []
         skipped_items = 0
         images_at_capacity = 0
         try:
-            for item in self.process_news_items(items, source):
+            for item in self.filter_by_word_list(items, source.get("word_lists") or []):
+                if tlp:
+                    item.attributes = [*(item.attributes or []), {"key": "TLP", "value": tlp}]
                 payload = item.model_dump(mode="json")
                 candidates = item.image_candidates
                 if candidates:
@@ -167,9 +146,7 @@ class BaseCollector:
                         candidates = {}
                 # Leave room for the JSON envelope within Core's 50 MiB request limit.
                 remaining = 49 * 1024 * 1024 - len(json.dumps(payload).encode())
-                payload["captured_images"] = asyncio.run(
-                    self._capture_images(candidates, source["parameters"].get("PROXY_SERVER"), remaining)
-                )
+                payload["captured_images"] = self._capture_images(candidates, remaining)
                 result = self.core_api.add_news_items([payload])
                 if result:
                     self.affected_story_ids.update(result.get("story_ids", []))
@@ -187,8 +164,6 @@ class BaseCollector:
         message = f"Collected {len(self.affected_story_ids)} stories" if self.affected_story_ids else "All news items were skipped"
         if self.skipped_images:
             message += f". Skipped {self.skipped_images} images"
-            if self.images_skipped_for_proxy:
-                message += f" ({self.images_skipped_for_proxy} required a proxy)"
         if images_at_capacity:
             message += f". Skipped {images_at_capacity} at the per-item image limit"
         result = {"message": message, "story_ids": sorted(self.affected_story_ids), "news_item_ids": news_item_ids}
@@ -196,15 +171,15 @@ class BaseCollector:
             result["warning"] = f"{skipped_items} items were skipped"
         return result
 
-    def publish(self, news_items: list[NewsItem], source: dict):
+    def publish(self, news_items: Iterable[NewsItem], source: dict):
         if source.get("parameters", {}).get("COLLECT_IMAGES"):
             result = self.publish_with_images(news_items, source)
             if not self.affected_story_ids:
                 raise NoChangeError(result["message"])
             return result["message"]
-        news_items = self.process_news_items(news_items, source)
-        logger.info(f"Publishing {len(news_items)} news items to core api")
-        news_items_dicts = [item.model_dump(mode="json") for item in news_items]
+        filtered = self.filter_by_word_list(news_items, source.get("word_lists") or [])
+        news_items_dicts = [item.model_dump(mode="json") for item in filtered]
+        logger.info(f"Publishing {len(news_items_dicts)} news items to core api")
         if not news_items_dicts:
             return None
         if core_response := self.core_api.add_news_items(news_items_dicts):

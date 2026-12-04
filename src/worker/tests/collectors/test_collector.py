@@ -190,7 +190,6 @@ def test_rss_last_modified_published_fallback_applies_across_content_modes(rss_c
 
 
 def test_rss_publish_error_propagates(rss_collector, requests_mock, monkeypatch):
-    from unittest.mock import AsyncMock
 
     from models.assess import NewsItem
     from rq.timeouts import JobTimeoutException
@@ -214,7 +213,7 @@ def test_rss_publish_error_propagates(rss_collector, requests_mock, monkeypatch)
 
     rss_collector.affected_story_ids.clear()
     saved = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"story_ids": ["first-story"]})
-    monkeypatch.setattr(rss_collector, "_capture_images", AsyncMock(side_effect=[[], JobTimeoutException()]))
+    monkeypatch.setattr(rss_collector, "_capture_images", Mock(side_effect=[[], JobTimeoutException()]))
     items = [NewsItem(osint_source_id="source-1", title=title) for title in ("First", "Second")]
     with pytest.raises(RuntimeError, match="Cannot add news items"):
         rss_collector.publish(items, {"id": "source-1", "parameters": {"COLLECT_IMAGES": True}})
@@ -444,8 +443,9 @@ def test_gather_news_items_uses_playwright(browser_web_collector_mock, browser_w
         browser_web_collector_instance.web_url,
         manual=False,
     )
-    browser_web_collector_instance.xpath = ""
-    items = browser_web_collector_instance.gather_news_items()
+    source = {"id": "browser", "parameters": {"WEB_URL": browser_web_collector_instance.web_url, "BROWSER_MODE": True}}
+    with browser_web_collector_instance.open_source(source):
+        items = list(browser_web_collector_instance.collect_news())
     browser_web_collector_mock.fetch_content_with_js.assert_called_once_with(browser_web_collector_instance.web_url, "")
     browser_web_collector_mock.stop_playwright_if_needed.assert_called_once()
     assert "If-Modified-Since" not in browser_web_collector_mock.request_headers
@@ -579,7 +579,7 @@ def test_misp_collector_collect(misp_collector_mock, misp_collector):
 
 @pytest.mark.parametrize("input_news_items", [news_items, news_items[2:], news_items[:: len(news_items) - 1], [news_items[-1]]])
 def test_filter_by_word_list_empty_wordlist(rss_collector, input_news_items):
-    emptylist_results = rss_collector.filter_by_word_list(input_news_items, [])
+    emptylist_results = list(rss_collector.filter_by_word_list(input_news_items, []))
 
     assert emptylist_results == input_news_items
 
@@ -590,7 +590,7 @@ def test_filter_by_word_list_matches_title_content_boundary(rss_collector):
     item = NewsItem(osint_source_id="source-1", title="foo", content="bar")
     word_lists = [{"usage": ["COLLECTOR_INCLUDELIST"], "entries": [{"value": "bar"}]}]
 
-    assert rss_collector.filter_by_word_list([item], word_lists) == [item]
+    assert list(rss_collector.filter_by_word_list([item], word_lists)) == [item]
 
 
 @pytest.mark.parametrize(
@@ -600,7 +600,7 @@ def test_filter_by_word_list_matches_title_content_boundary(rss_collector):
 def test_filter_by_word_list_include_list(rss_collector, input_news_items, expected_news_items):
     from tests.testdata import include_list
 
-    include_list_results = rss_collector.filter_by_word_list(input_news_items, include_list)
+    include_list_results = list(rss_collector.filter_by_word_list(input_news_items, include_list))
 
     assert include_list_results == expected_news_items
 
@@ -617,7 +617,7 @@ def test_filter_by_word_list_include_list(rss_collector, input_news_items, expec
 def test_filter_by_word_list_exclude_list(rss_collector, input_news_items, expected_news_items):
     from tests.testdata import exclude_list
 
-    exclude_list_results = rss_collector.filter_by_word_list(input_news_items, exclude_list)
+    exclude_list_results = list(rss_collector.filter_by_word_list(input_news_items, exclude_list))
 
     assert exclude_list_results == expected_news_items
 
@@ -629,7 +629,7 @@ def test_filter_by_word_list_exclude_list(rss_collector, input_news_items, expec
 def test_filter_by_word_list_include_multiple_list(rss_collector, input_news_items, expected_news_items):
     from tests.testdata import include_multiple_list
 
-    include_list_results = rss_collector.filter_by_word_list(input_news_items, include_multiple_list)
+    include_list_results = list(rss_collector.filter_by_word_list(input_news_items, include_multiple_list))
 
     assert include_list_results == expected_news_items
 
@@ -646,7 +646,7 @@ def test_filter_by_word_list_include_multiple_list(rss_collector, input_news_ite
 def test_filter_by_word_list_exclude_multiple_list(rss_collector, input_news_items, expected_news_items):
     from tests.testdata import exclude_multiple_list
 
-    exclude_list_results = rss_collector.filter_by_word_list(input_news_items, exclude_multiple_list)
+    exclude_list_results = list(rss_collector.filter_by_word_list(input_news_items, exclude_multiple_list))
 
     assert exclude_list_results == expected_news_items
 
@@ -658,7 +658,7 @@ def test_filter_by_word_list_exclude_multiple_list(rss_collector, input_news_ite
 def test_filter_by_word_list_include_exclude_list(rss_collector, input_news_items, expected_news_items):
     from tests.testdata import include_exclude_list
 
-    include_exclude_list_results = rss_collector.filter_by_word_list(input_news_items, include_exclude_list)
+    include_exclude_list_results = list(rss_collector.filter_by_word_list(input_news_items, include_exclude_list))
 
     assert include_exclude_list_results == expected_news_items
 
@@ -670,7 +670,7 @@ def test_filter_by_word_list_include_exclude_list(rss_collector, input_news_item
 def test_filter_by_word_list_include_exclude_multiple_lists(rss_collector, input_news_items, expected_news_items):
     from tests.testdata import multiple_include_exclude_list
 
-    include_exclude_list_results = rss_collector.filter_by_word_list(input_news_items, multiple_include_exclude_list)
+    include_exclude_list_results = list(rss_collector.filter_by_word_list(input_news_items, multiple_include_exclude_list))
 
     assert include_exclude_list_results == expected_news_items
 
@@ -783,17 +783,12 @@ def test_parse_parameters_error_cases(parameters, missing_field, expected_messag
     assert expected_message in str(excinfo.value)
 
 
-def test_article_capture_follows_selected_content_and_checks_redirects(rss_collector, monkeypatch, requests_mock):
+def test_article_capture_follows_selected_content(rss_collector, requests_mock):
     import base64
-    from functools import partial
     from io import BytesIO
-    from unittest.mock import AsyncMock, MagicMock
 
     import feedparser
-    from aiodns import DNSResolver
     from PIL import Image, ImageDraw
-
-    from worker.collectors.news_images import download_image
 
     url = "https://feed.example/articles/1"
     entry = feedparser.FeedParserDict(
@@ -815,112 +810,88 @@ def test_article_capture_follows_selected_content_and_checks_redirects(rss_colle
     cover_url = "https://feed.example/v2/cover.png"
     chart_url = "https://feed.example/assets/chart.png"
     assert item.image_candidates == {cover_url: "Cover & key", chart_url: None}
-    monkeypatch.setattr("worker.collectors.news_images.get_environ_proxies", lambda _: {})
-    original_resolve = DNSResolver.getaddrinfo
-    monkeypatch.setattr(
-        DNSResolver,
-        "getaddrinfo",
-        lambda dns, host, **kwargs: original_resolve(dns, "1.1.1.1" if host == "feed.example" else host, **kwargs),
-    )
-
     picture = Image.linear_gradient("L").resize((500, 334)).convert("RGB")
     ImageDraw.Draw(picture).ellipse((50, 75, 310, 210), fill="navy")
     thumbnail = picture.resize((154, 87), Image.Resampling.LANCZOS, box=(0, 0, 500, 282))
 
-    async def chunks(data, _size):
-        yield data
-
     files = {}
-    responses = {}
     for image_url, image, quality in ((cover_url, picture, 88), (chart_url, thumbnail, 50)):
         buffer = BytesIO()
         image.save(buffer, format="JPEG", quality=quality)
         files[image_url] = buffer.getvalue()
-        response = MagicMock(spec=requests.AsyncResponse)
-        response.status_code = 200
-        response.headers = {}
-        response.is_redirect = False
-        response.iter_content.side_effect = partial(chunks, files[image_url])
-        responses[image_url] = response
-    send = AsyncMock(side_effect=lambda request, **kwargs: responses[request.url])
-    monkeypatch.setattr(requests.adapters.AsyncHTTPAdapter, "send", send)
+        requests_mock.get(image_url, content=files[image_url])
     lookup = f"{Config.TARANIS_CORE_URL}/worker/news-items/known-images"
     requests_mock.post(lookup, json={"urls": {}, "at_capacity": False})
     published = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"story_ids": ["story"]})
-    assert rss_collector.publish([item], source) == "Collected 1 stories"
-    (captured,) = published.last_request.json()[0]["captured_images"]
-    assert (captured["source_url"], captured["aliases"], captured["alt_text"]) == (cover_url, [chart_url], "Cover & key")
-    assert base64.b64decode(captured["data"]) == files[cover_url]
-    response = responses[chart_url]
-    response.is_redirect = True
-    response.headers = {"Location": "http://localhost/private"}
-    with pytest.raises(ValueError, match="not public"):
-        asyncio.run(download_image(chart_url))
-    assert send.await_count == 3
+    with rss_collector.open_source(source):
+        assert rss_collector.publish([item], source) == "Collected 1 stories"
+        (captured,) = published.last_request.json()[0]["captured_images"]
+        assert (captured["source_url"], captured["aliases"], captured["alt_text"]) == (cover_url, [chart_url], "Cover & key")
+        assert base64.b64decode(captured["data"]) == files[cover_url]
 
-    async def stalled_chunks(_size):
-        yield b"incomplete"
-        await asyncio.Event().wait()
-
-    response.is_redirect = False
-    response.iter_content.side_effect = stalled_chunks
-    response.__aexit__.reset_mock()
-    monkeypatch.setattr("worker.collectors.news_images.IMAGE_TIMEOUT_SECONDS", 0.1)
-    assert asyncio.run(rss_collector._capture_images({chart_url: None}, None, 1024)) == []
-    assert rss_collector.skipped_images == 1
-    response.__aexit__.assert_awaited_once()
-
-    stored = requests_mock.post(lookup, json={"urls": {cover_url: "stored-id"}, "at_capacity": False})
-    rss_collector.skipped_images = 0
-    send.reset_mock()
-    assert rss_collector.publish([item], source) == "Collected 1 stories. Skipped 1 images"
-    assert stored.called and send.await_count == 1
-    assert send.await_args.args[0].url == chart_url
-    assert published.last_request.json()[0]["known_image_descriptions"] == {"stored-id": "Cover & key"}
-    assert published.last_request.json()[0]["captured_images"] == []
-    requests_mock.post(lookup, json={"urls": {cover_url: "stored-id"}, "at_capacity": True})
-    rss_collector.skipped_images = 0
-    send.reset_mock()
-    assert rss_collector.publish([item], source) == "Collected 1 stories. Skipped 1 at the per-item image limit"
-    send.assert_not_awaited()
-    assert published.last_request.json()[0]["known_image_descriptions"] == {"stored-id": "Cover & key"}
-    requests_mock.post(lookup, json={"urls": {cover_url: "stored-id"}, "at_capacity": False})
-
-    requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"story_ids": ["story"], "news_item_ids": ["item"]})
-    rss_collector.skipped_images = 0
-    source["parameters"]["PROXY_SERVER"] = "http://proxy.example"
-    send.reset_mock()
-    result = rss_collector.publish_with_images([item], source)
-    assert result == {
-        "message": "Collected 1 stories. Skipped 1 images (1 required a proxy)",
-        "story_ids": ["story"],
-        "news_item_ids": ["item"],
-    }
-    send.assert_not_awaited()
-
-
-def test_publish_with_stalled_image_dns(rss_collector, monkeypatch, requests_mock):
-    import socket
-    from functools import partial
-    from time import monotonic
-
-    from aiodns import DNSResolver
-
-    from worker.collectors import news_images
-
-    item = news_items[0].model_copy(update={"image_candidates": {"https://stalled.example./image.png": None}})
-    source = {"id": item.osint_source_id, "parameters": {"COLLECT_IMAGES": True}}
-    requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items/known-images", json={"urls": {}, "at_capacity": False})
-    published = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"story_ids": ["story"]})
-    monkeypatch.setattr(news_images, "IMAGE_TIMEOUT_SECONDS", 0.1)
-    monkeypatch.setattr(news_images, "get_environ_proxies", lambda _: {})
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as silent_dns:
-        silent_dns.bind(("127.0.0.1", 0))
-        silent_dns.setblocking(False)
-        monkeypatch.setattr(news_images, "DNSResolver", partial(DNSResolver, nameservers=["127.0.0.1"], udp_port=silent_dns.getsockname()[1]))
-
-        started = monotonic()
+        stored = requests_mock.post(lookup, json={"urls": {cover_url: "stored-id"}, "at_capacity": False})
+        failed = requests_mock.get(chart_url, status_code=503)
         assert rss_collector.publish([item], source) == "Collected 1 stories. Skipped 1 images"
-        assert monotonic() - started < 1
-        assert silent_dns.recv(512)
-    assert published.last_request.json()[0]["captured_images"] == []
+        assert stored.called and failed.call_count == 1
+        assert published.last_request.json()[0]["known_image_descriptions"] == {"stored-id": "Cover & key"}
+        assert published.last_request.json()[0]["captured_images"] == []
+
+        requests_mock.post(lookup, json={"urls": {cover_url: "stored-id"}, "at_capacity": True})
+        rss_collector.skipped_images = 0
+        assert rss_collector.publish([item], source) == "Collected 1 stories. Skipped 1 at the per-item image limit"
+        assert failed.call_count == 1
+
+
+@pytest.mark.parametrize("browser", [False, True])
+def test_article_and_image_share_cookies(simple_web_collector, monkeypatch, browser):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from io import BytesIO
+    from threading import Thread
+
+    from PIL import Image
+
+    picture = BytesIO()
+    Image.new("RGB", (32, 32)).save(picture, "PNG")
+    image = picture.getvalue()
+
+    class Article(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/article":
+                self.send_response(200)
+                self.send_header("Set-Cookie", "article=read; Path=/")
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(b'<article><p>Article body</p><img src="/chart"></article>')
+            elif self.path == "/enclosure" and self.headers.get("X-Article-Only"):
+                self.send_error(403)
+            elif self.path in {"/chart", "/enclosure"} and self.headers.get("Cookie") == "article=read":
+                self.send_response(302)
+                self.send_header("Location", "/image.png")
+                self.end_headers()
+            elif self.path == "/image.png" and self.headers.get("Cookie") == "article=read":
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.end_headers()
+                self.wfile.write(image)
+            else:
+                self.send_error(404)
+
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    with ThreadingHTTPServer(("127.0.0.1", 0), Article) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            origin = f"http://127.0.0.1:{server.server_port}"
+            source = {
+                "id": "source",
+                "parameters": {"WEB_URL": f"{origin}/article", "COLLECT_IMAGES": True, "BROWSER_MODE": browser, "XPATH": "//article"},
+            }
+            source["parameters"]["ADDITIONAL_HEADERS"] = {"X-Article-Only": "article header"}
+            with simple_web_collector.open_source(source):
+                (item,) = simple_web_collector.collect_news()
+                assert list(item.image_candidates) == [f"{origin}/chart"]
+                assert simple_web_collector.fetch_image(f"{origin}/chart") == image
+                assert simple_web_collector.fetch_image(f"{origin}/enclosure") == image
+        finally:
+            server.shutdown()
+            thread.join()
