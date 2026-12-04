@@ -394,6 +394,14 @@ class TestRBACAclBehavior:
         rejected = client.put(f"/api/publish/products/{product.id}", headers=auth_header_user_permissions, json={**payload, **locked_change})
         assert rejected.status_code == 403
         assert rejected.json == {"error": Product.RESTRICTED_REPORTS_MESSAGE}
+        if locked_change == {"default_publisher": None}:
+            # The editor submits "" for no publisher; that matches a stored None, while a real change is rejected above.
+            product.auto_publish, product.default_publisher = False, None
+            session.commit()
+            unchanged = {**payload, "auto_publish": False, "default_publisher": ""}
+            assert client.put(f"/api/publish/products/{product.id}", headers=auth_header_user_permissions, json=unchanged).status_code == 200
+            product.auto_publish, product.default_publisher = True, publisher.id
+            session.commit()
 
         rendered = client.post(f"/api/publish/products/{product.id}/render", headers=auth_header_user_permissions)
         assert rendered.status_code == 403

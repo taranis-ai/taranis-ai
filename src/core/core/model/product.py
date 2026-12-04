@@ -357,8 +357,12 @@ class Product(BaseModel):
                 "auto_publish": product.auto_publish,
                 "default_publisher": product.default_publisher,
             }
+            submitted = dict(data)
+            if "default_publisher" in submitted:
+                # The editor submits "" for no publisher; compare it as None.
+                submitted["default_publisher"] = submitted["default_publisher"] or None
             changed_reports = "report_items" in data and set(data["report_items"] or []) != {report.id for report in product.report_items}
-            if changed_reports or any(key in data and data[key] != value for key, value in locked_values.items()):
+            if changed_reports or any(key in submitted and submitted[key] != value for key, value in locked_values.items()):
                 return {"error": restriction}, 403
             if title := data.get("title"):
                 product.title = title
