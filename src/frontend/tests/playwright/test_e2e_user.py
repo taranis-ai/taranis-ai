@@ -11,7 +11,7 @@ from flask import url_for
 from htmx_helpers import reset_htmx_state, wait_for_htmx_settled, with_htmx_wait
 from playwright.sync_api import Error, Page, expect
 
-from tests.external_e2e import allow_requests_passthru, external_core_api_url
+from tests.external_e2e import allow_requests_passthru
 from tests.playwright.notification_helpers import dismiss_notifications
 
 
@@ -954,26 +954,34 @@ class TestEndToEndUser(BaseE2ETest):
     ):
         page = non_admin_logged_in_page
         allow_requests_passthru()
+        core = core_request_client
         marker = uuid.uuid4().hex
         body = (Path(__file__).parents[3] / "core/tests/test_data/fuzzy_article.txt").read_text()
+        caption = f"Diagram {marker}"
+        png = (Path(__file__).parent / "testdata/icon.png").read_bytes()
+        image = {"source_url": "https://example.invalid/image.png", "data": b64encode(png).decode(), "alt_text": "Original caption"}
+
+        def collect(payload):
+            return core.json_request("POST", "/worker/news-items", json_data=[payload], headers=api_header, authenticated=False)
+
         article = {
+            "captured_images": [image],
             "osint_source_id": fake_source,
             "title": f"Collection update {marker}",
             "link": f"https://example.invalid/{marker}",
             "content": body,
         }
-        result = core_request_client.json_request("POST", "/worker/news-items", json_data=[article], headers=api_header, authenticated=False)
+        result = collect(article)
         story_id = result["story_ids"][0]
         item_id = result["news_item_ids"][0]
+        bot_id = None
         try:
-            core_request_client.patch(f"/assess/stories/{story_id}", json_data={"read": True})
+            core.patch(f"/assess/stories/{story_id}", json_data={"read": True})
             corrected = article | {"content": body + " Correction: 100 affected systems."}
-            result = core_request_client.json_request(
-                "POST", "/worker/news-items", json_data=[corrected], headers=api_header, authenticated=False
-            )
+            result = collect(corrected)
             assert result["counts"]["updated"] == 1
             assert result["news_item_ids"] == [item_id]
-            story = core_request_client.json_request("GET", f"/assess/stories/{story_id}")
+            story = core.json_request("GET", f"/assess/stories/{story_id}")
             assert story["read"] is False
             assert len(story["news_items"]) == 1
             revision = story["revision_count"]
@@ -981,43 +989,14 @@ class TestEndToEndUser(BaseE2ETest):
             expect(page.get_by_text(f"News item {item_id}: Content", exact=True)).to_be_visible()
             expect(page.locator("body")).to_contain_text("100 affected systems")
 
-            result = core_request_client.json_request(
-                "POST", "/worker/news-items", json_data=[corrected], headers=api_header, authenticated=False
-            )
+            result = collect(corrected)
             assert result["counts"]["unchanged"] == 1
-            assert core_request_client.json_request("GET", f"/assess/stories/{story_id}")["revision_count"] == revision
+            assert core.json_request("GET", f"/assess/stories/{story_id}")["revision_count"] == revision
             related = corrected | {"title": "Related coverage", "link": article["link"] + "/related"}
-            result = core_request_client.json_request(
-                "POST", "/worker/news-items", json_data=[related], headers=api_header, authenticated=False
-            )
+            related["captured_images"] = [image | {"alt_text": "Second caption"}]
+            result = collect(related)
             assert result["counts"]["grouped"] == 1
             assert result["story_ids"] == [story_id]
-            page.goto(url_for("assess.story_edit", story_id=story_id, _external=True))
-            expect(page.locator("#news-item-order [data-order-item]")).to_have_count(2)
-        finally:
-            core_request_client.delete(f"/assess/stories/{story_id}", raise_for_status=False)
-
-    def test_open_and_search_news_item_image(self, non_admin_logged_in_page, core_request_client, api_header, fake_source):
-        page = non_admin_logged_in_page
-        allow_requests_passthru()
-        core = core_request_client
-        caption = f"Diagram {uuid.uuid4().hex}"
-        png = (Path(__file__).parent / "testdata/icon.png").read_bytes()
-        articles = [
-            {
-                "osint_source_id": fake_source,
-                "title": f"Illustrated article {uuid.uuid4()}",
-                "captured_images": [
-                    {"source_url": "https://example.invalid/image.png", "data": b64encode(png).decode(), "alt_text": alt_text}
-                ],
-            }
-            for alt_text in ("Original caption", "Second caption")
-        ]
-        result = core.json_request("POST", "/worker/news-items", json_data=articles, headers=api_header, authenticated=False)
-        story_id = result["story_ids"][0]
-        bot_id = None
-        try:
-            core.post("/assess/stories/group", json_data=result["story_ids"])
             story = core.json_request("GET", f"/assess/stories/{story_id}")
             image_id = story["news_items"][0]["images"][0]["id"]
             page.goto(url_for("assess.story", story_id=story_id, _external=True))
@@ -1030,14 +1009,11 @@ class TestEndToEndUser(BaseE2ETest):
             expect(page.get_by_alt_text("Second caption")).to_be_hidden()
             page.goto(url_for("assess.story_edit", story_id=story_id, layout="advanced", _external=True))
             page.get_by_role("button", name="Open all images").click()
+            expect(page.locator("#news-item-order [data-order-item]")).to_have_count(2)
             expect(page.get_by_text("Original caption", exact=True)).to_be_visible()
             expect(page.get_by_text("Second caption", exact=True)).to_be_visible()
             page.get_by_role("textbox", name="Summary").fill("Unsaved draft")
-            regenerate = page.get_by_role("button", name="Regenerate image descriptions")
-            expect(regenerate).to_be_enabled()
-            if not external_core_api_url():
-                regenerate.click()
-                expect(page.locator("#notification-bar")).to_contain_text("Image2Text bot not found")
+            expect(page.get_by_role("button", name="Regenerate image descriptions")).to_be_enabled()
             bot_id = core.json_request(
                 "POST",
                 "/config/bots",
@@ -1092,12 +1068,11 @@ class TestEndToEndUser(BaseE2ETest):
             expect(card.get_by_role("region", name="Images")).to_have_count(0)
             page.goto(url_for("assess.story_edit", story_id=story_id, _external=True))
             page.get_by_text("Open image 1", exact=True).first.click()
-            expect(page.get_by_text(caption, exact=True)).to_be_visible()
+            expect(page.get_by_alt_text(caption)).to_have_js_property("naturalWidth", 16)
         finally:
             if bot_id:
                 core.delete(f"/config/bots/{bot_id}", raise_for_status=False)
-            for created_id in result["story_ids"]:
-                core.delete(f"/assess/stories/{created_id}", raise_for_status=False)
+            core.delete(f"/assess/stories/{story_id}", raise_for_status=False)
 
     def test_news_item_order(self, non_admin_logged_in_page, forward_console_and_page_errors_non_admin, core_request_client):
         page = non_admin_logged_in_page

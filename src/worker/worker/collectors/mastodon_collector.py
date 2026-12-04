@@ -110,7 +110,7 @@ class MastodonCollector(BaseCollector):
 
     def fetch_image(self, url: str) -> bytes | None:
         assert self.client is not None
-        return read_http_image(self.client.session, url, proxies=self.client.session.proxies, user_agent=self.client.user_agent)
+        return read_http_image(self.client.session.get, url, user_agent=self.client.user_agent)
 
     def _timeline_key(self) -> str:
         target = self.target.casefold() if self.timeline == "hashtag" else self.target

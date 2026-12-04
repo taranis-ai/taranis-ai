@@ -162,10 +162,7 @@ class CollectionService:
             item = cls._find_existing_item(payload, cls._collection_hash(payload))
         if item is None or item.osint_source_id != source.id:
             return {"urls": {}, "at_capacity": False}
-        known = {}
-        for image in item.images:
-            known.update(dict.fromkeys(image.aliases, image.id))
-            known[image.source_url] = image.id
+        known = {url: image.id for image in item.images for url in (*image.aliases, image.source_url)}
         limit = Settings.get_settings().get("news_item_image_limit", MAX_RETAINED_IMAGES)
         return {"urls": known, "at_capacity": len(item.images) >= limit}
 
@@ -199,21 +196,16 @@ class CollectionService:
             NewsItem.normalized_content(getattr(item, field)) != NewsItem.normalized_content(value) for field, value in incoming.items()
         )
         story = None
-        has_image_input = bool(images or payload.known_image_descriptions)
+        has_image_input = images or payload.known_image_descriptions
         if changed or has_image_input:
-            story = db.session.execute(db.select(Story).where(Story.id == item.story_id).with_for_update()).scalar_one_or_none()
-        new_images = []
-        aliases = {}
-        descriptions = {}
-        at_capacity = 0
-        if has_image_input:
-            existing = item.images
-            new_images, descriptions, aliases, at_capacity = cls._distinct_images(images, existing)
-            for image in existing:
-                if image.description is None and (alt := payload.known_image_descriptions.get(image.id)):
-                    descriptions[image] = alt
+            story = db.session.scalar(db.select(Story).where(Story.id == item.story_id).with_for_update())
+        existing = item.images if has_image_input else []
+        new_images, descriptions, aliases, at_capacity = cls._distinct_images(images, existing)
+        for image in existing:
+            if image.description is None and (alt := payload.known_image_descriptions.get(image.id)):
+                descriptions[image] = alt
 
-        article_changed = bool(changed or new_images or descriptions)
+        article_changed = changed or new_images or descriptions
         if article_changed or aliases:
             if story is None or story.find_attribute_by_key("rt_id"):
                 return {"error": "Collected article belongs to a story that cannot be updated"}, 409
@@ -228,14 +220,15 @@ class CollectionService:
         assert story is not None
         # Preserve the actual pre-change state, including items moved into this story.
         story.record_revision(note="before_collection_update")
-        NewsItemImage.share_blobs(new_images)
         if new_images:
+            NewsItemImage.share_blobs(new_images)
             item.images.extend(new_images)
         for stored, description in descriptions.items():
             stored.description = description
-        for field, value in incoming.items():
-            setattr(item, field, value)
-        item.fuzzy_hash = NewsItem.get_fuzzy_hash(item.content)
+        if changed:
+            for field, value in incoming.items():
+                setattr(item, field, value)
+            item.fuzzy_hash = NewsItem.get_fuzzy_hash(item.content)
         item.published = published
         item.updated = now
         result, status = cls._record_change(item, story, "updated", images_only=not changed)
@@ -275,11 +268,12 @@ class CollectionService:
         item.last_change = actor or "external"
         if images_only:
             story.remove_attributes(["IMAGE2TEXT_BOT"])
+            story.updated = item.updated
         else:
             story.read = False
             story.clear_bot_execution_attributes()
         db.session.flush()
         Story.refresh_tag_summaries_for_news_items([item])
-        story.update_status(change=actor)
+        story.update_status(change=actor, refresh_timestamps=not images_only)
         story.record_revision(note=f"collection_{action}")
         return {"action": action, "story_id": story.id, "news_item_ids": [item.id]}, 200

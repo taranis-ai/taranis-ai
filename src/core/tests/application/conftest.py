@@ -14,6 +14,15 @@ def _load_story_list() -> list[dict]:
     return json.loads(_STORY_LIST_PATH.read_text(encoding="utf-8"))
 
 
+@pytest.fixture
+def savepoint_session(session):
+    """Keep application commits and rollbacks inside the test transaction."""
+    if session.get_bind().dialect.name == "sqlite":
+        session.get_bind().exec_driver_sql("BEGIN")
+    session().join_transaction_mode = "create_savepoint"
+    return session
+
+
 @pytest.fixture(scope="class")
 def fake_source(app):
     with app.app_context():

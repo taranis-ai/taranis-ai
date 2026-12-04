@@ -14,12 +14,10 @@ IMAGE_TIMEOUT_SECONDS = 15
 
 def document_base_url(markup: str, page_url: str) -> str:
     base = BeautifulSoup(markup, "lxml").select_one("base[href]")
-    if base is not None:
-        try:
-            return urljoin(page_url, str(base["href"]))
-        except ValueError:
-            pass
-    return page_url
+    try:
+        return urljoin(page_url, str(base["href"])) if base else page_url
+    except ValueError:
+        return page_url
 
 
 def markup_images(markup: str, *, article_only: bool = False) -> list[tuple[str, str | None]]:
@@ -28,15 +26,17 @@ def markup_images(markup: str, *, article_only: bool = False) -> list[tuple[str,
         for element in soup.select("nav, aside, footer, body > header"):
             element.decompose()
     root = (soup.select_one("article") or soup.select_one("main") or soup) if article_only else soup
-    return [(str(node["src"]), str(node.get("alt") or "")) for node in root.select("img[src], graphic[src]", limit=MAX_IMAGE_CANDIDATES)]
+    nodes = root.find_all(["img", "graphic"], src=lambda value: bool(value and value.strip()), limit=MAX_IMAGE_CANDIDATES)
+    return [(str(node["src"]), str(node.get("alt") or "")) for node in nodes]
 
 
 def resolve_candidates(base: str, candidates: Iterable[tuple[str, str | None]]) -> dict[str, str | None]:
     result: dict[str, str | None] = {}
     for value, alt_text in candidates:
+        if not (value := value.strip()):
+            continue
         try:
-            url = urldefrag(urljoin(base, value.strip())).url
-            parsed = HttpUrl(url)
+            parsed = HttpUrl(urldefrag(urljoin(base, value)).url)
             if parsed.username is not None or parsed.password is not None:
                 continue
             url = str(parsed)
@@ -55,12 +55,12 @@ def _close_redirect(response, **kwargs):
             raise ValueError("Invalid image URL")
 
 
-def read_http_image(session, url: str, *, proxies=None, user_agent: str | None = None) -> bytes | None:
+def read_http_image(get, url: str, *, user_agent: str | None = None) -> bytes | None:
     headers = {"Accept-Encoding": "identity"}
     if user_agent:
         headers["User-Agent"] = user_agent
     deadline = monotonic() + IMAGE_TIMEOUT_SECONDS
-    with session.get(url, headers=headers, proxies=proxies, stream=True, timeout=5, hooks={"response": _close_redirect}) as response:
+    with get(url, headers=headers, stream=True, timeout=5, hooks={"response": _close_redirect}) as response:
         if response.status_code != 200 or response.headers.get("Content-Encoding", "identity") != "identity":
             return None
         data = bytearray()

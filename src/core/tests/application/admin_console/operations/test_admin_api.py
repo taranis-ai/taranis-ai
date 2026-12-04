@@ -50,12 +50,6 @@ class TestAdminApi(BaseTest):
         }
         for key, value in expected_settings.items():
             assert response_settings["settings"][key] == value
-        for invalid_limit in (0, 9):
-            response = client.patch(
-                self.concat_url("settings"), json={"settings": {"news_item_image_limit": invalid_limit}}, headers=auth_header
-            )
-            assert response.status_code == 400
-            assert response.json["error"] == "Images per news item must be between 1 and 8"
 
     def test_settings_patch_updates_single_field(self, client, auth_header):
         initial_settings = {
@@ -449,21 +443,17 @@ class TestAdminApi(BaseTest):
         ("key", "value"),
         [("rss_collector_max_entries", value) for value in (0, -1, "invalid")]
         + [("collection_group_threshold", value) for value in (0, 101, True)]
-        + [("collection_lookback_days", value) for value in (0, 36501, "invalid")],
+        + [("collection_lookback_days", value) for value in (0, 36501, "invalid")]
+        + [("news_item_image_limit", value) for value in (0, 9)],
     )
     def test_settings_rejects_invalid_collection_limits(self, client, auth_header, key, value):
-        response = client.put(
-            self.concat_url("settings"),
-            json={"settings": {key: value}},
-            headers=auth_header,
-        )
-
+        response = client.put(self.concat_url("settings"), json={"settings": {key: value}}, headers=auth_header)
         assert response.status_code == 400
-        assert response.get_json()["error"] == (
-            "Invalid RSS collector entry limit"
-            if key == "rss_collector_max_entries"
-            else "Collection threshold must be 1–100 and lookback days must be 1–36500"
-        )
+        messages = {
+            "rss_collector_max_entries": "Invalid RSS collector entry limit",
+            "news_item_image_limit": "Images per news item must be between 1 and 8",
+        }
+        assert response.json["error"] == messages.get(key, "Collection threshold must be 1–100 and lookback days must be 1–36500")
 
     def test_settings_rejects_invalid_default_timezone(self, client, auth_header):
         response = client.put(

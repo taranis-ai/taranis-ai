@@ -242,9 +242,9 @@ def _cancel_deleted_misp_story_jobs(story_ids: set[str]) -> None:
 
 
 class Stories(MethodView):
-    @api_key_required
-    def get(self):
-        filter_keys = [
+    @staticmethod
+    def supported_filters(values) -> dict:
+        filter_keys = {
             "search",
             "source",
             "in_report",
@@ -260,10 +260,14 @@ class Stories(MethodView):
             "story_id",
             "story_ids",
             "classification",
-        ]
-        filter_args: dict[str, str | int | list] = {k: v for k, v in request.args.items() if k in filter_keys}
-        filter_list_keys = ["source", "group", "story_ids"]
-        for key in filter_list_keys:
+            "group",
+        }
+        return {key: value for key, value in values.items() if key in filter_keys}
+
+    @api_key_required
+    def get(self):
+        filter_args: dict[str, str | int | list] = self.supported_filters(request.args)
+        for key in ("source", "group", "story_ids"):
             filter_args[key] = request.args.getlist(key)
 
         is_bot_query = str(filter_args.get("worker", "")).lower() == "true"
@@ -293,30 +297,12 @@ class BotPipelineStories(MethodView):
         if not isinstance(filters, dict) or not filters or any(not isinstance(item, dict) for item in filters.values()):
             return {"error": "Invalid bot pipeline filters"}, 400
 
-        allowed = {
-            "search",
-            "source",
-            "in_report",
-            "timefrom",
-            "sort",
-            "range",
-            "limit",
-            "worker",
-            "exclude_attr",
-            "missing_image_description",
-            "image_max_tlp",
-            "include_attr",
-            "story_id",
-            "story_ids",
-            "classification",
-            "group",
-        }
         selected: dict[str, list[str]] = {}
         try:
             for bot_id, raw_filter in filters.items():
                 if not isinstance(bot_id, str):
                     return {"error": "Invalid bot pipeline filters"}, 400
-                filter_args = {key: value for key, value in raw_filter.items() if key in allowed}
+                filter_args = Stories.supported_filters(raw_filter)
                 for key in ("source", "group", "story_ids"):
                     if key in filter_args and not isinstance(filter_args[key], list):
                         filter_args[key] = [filter_args[key]]

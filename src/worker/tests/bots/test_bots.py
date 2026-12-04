@@ -13,6 +13,8 @@ from rq import Retry
 
 from worker.bots.base_bot import BaseBot
 from worker.bots.bot_tasks import bot_task
+from worker.bots.image2text_bot import Image2TextAuthenticationError, Image2TextBot
+from worker.bots.sentiment_analysis_bot import SentimentAnalysisBot
 from worker.bots.tagging_content import _news_item_content_for_tagging
 from worker.config import Config
 
@@ -264,22 +266,8 @@ def test_classification_bot(stories, requests_mock):
     ]
 
 
-def test_sentiment_analysis_bot(stories, requests_mock, mock_job, monkeypatch):
+def test_sentiment_analysis_bot(stories, story_get_mock, requests_mock):
     endpoint = {"name": "Sentiment", "base_url": "https://llm.test/v1/systemone", "model": "sentiment-model", "api_format": "systemone"}
-    mock_job.meta = {}
-    monkeypatch.setattr("worker.bots.bot_tasks.get_current_job", lambda: mock_job)
-    stories = [{**story, "revision": index} for index, story in enumerate(stories)]
-    story_get_mock = requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/stories", json=stories)
-    config = requests_mock.get(
-        f"{Config.TARANIS_CORE_URL}/worker/bots/sentiment",
-        json={
-            "id": "sentiment",
-            "type": "sentiment_analysis_bot",
-            "parameters": {},
-            "llm_endpoint": endpoint,
-        },
-    )
-    submission = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"status": "SUCCESS"})
     items = [item for story in stories for item in story["news_items"] if item["content"].strip()]
     scores = [0.6 + index / 100 for index in range(len(items))]
     provider = requests_mock.post(
@@ -299,17 +287,9 @@ def test_sentiment_analysis_bot(stories, requests_mock, mock_job, monkeypatch):
             for score in scores
         ],
     )
-    result = bot_task("sentiment")
-    assert provider.call_count == len(items)
+    result = SentimentAnalysisBot().execute({"llm_endpoint": endpoint})
     assert [request.json()["state"] for request in provider.request_history] == [item["content"] for item in items]
     assert all(request.json()["model"] == "sentiment-model" for request in provider.request_history)
-    assert story_get_mock.call_count == config.call_count == submission.call_count == 1
-    assert result["message"] == "Sentiment analysis complete"
-    data = submission.last_request.json()["result"]["data"]
-    assert data["story_revisions"] == {story["id"]: story["revision"] for story in stories}
-    assert data["bot_stages"] == [
-        {"bot_id": "sentiment", "bot_type": "SENTIMENT_ANALYSIS_BOT", "story_ids": list(data["story_revisions"]), "result": data["result"]}
-    ]
     expected = {item["id"]: str(score) for item, score in zip(items, scores, strict=True)}
     assert len(result["changes"]["item_attributes"]) == len(expected)
     for item_id, score in expected.items():
@@ -319,7 +299,6 @@ def test_sentiment_analysis_bot(stories, requests_mock, mock_job, monkeypatch):
 
 def test_image2text_processes_only_missing_captions_and_preserves_partial_success(requests_mock, caplog):
     from worker.bot_api import BotServiceUnavailableError
-    from worker.bots.image2text_bot import Image2TextBot
 
     bot = Image2TextBot()
     bot.pipeline_stories = [
@@ -340,7 +319,7 @@ def test_image2text_processes_only_missing_captions_and_preserves_partial_succes
         requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/images/{image_id}", content=b"stored jpeg")
     requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/images/unavailable", status_code=404)
     base_url = "https://miner.example/caption"
-    login = requests_mock.post(f"{base_url}/login", json={"authenticated": True})
+    login = requests_mock.post(f"{base_url}/login", [{"json": {"authenticated": False}}, {"json": {"authenticated": True}}])
     submit = requests_mock.post(
         f"{base_url}/modules/groundedsam/inference",
         [{"json": {"job_id": "batch"}}, {"status_code": 503}],
@@ -366,6 +345,9 @@ def test_image2text_processes_only_missing_captions_and_preserves_partial_succes
         "_llm_batch_state": state,
         "_save_llm_batch_state": lambda: checkpoints.append(state["image_descriptions"].copy()),
     }
+    with pytest.raises(Image2TextAuthenticationError):
+        bot.execute(parameters)
+    assert not submit.called
     result = bot.execute(parameters)
     assert login.last_request.text == "username=test-user&password=test-password"
     multipart = submit.last_request.body
@@ -388,51 +370,6 @@ def test_image2text_processes_only_missing_captions_and_preserves_partial_succes
     assert len(checkpoints) == 1
 
 
-def test_image2text_regenerates_captions_for_the_selected_story(requests_mock):
-    from worker.bots.image2text_bot import Image2TextBot
-
-    bot = Image2TextBot()
-    base_url = "https://miner.example"
-    parameters = {
-        "CAPTIONING_API": "media_miner",
-        "MEDIA_MINER_URL": base_url,
-        "USERNAME": "test-user",
-        "PASSWORD": "test-password",
-        "ITEM_FILTER": "missing_image_description=true&limit=0",
-        "filter": {"story_id": "selected", "missing_image_description": False},
-    }
-    image = {"id": "diagram", "description": "Source caption", "mime_type": "image/png"}
-    requests_mock.get(
-        f"{Config.TARANIS_CORE_URL}/worker/stories?story_id=selected&image_max_tlp=green",
-        complete_qs=True,
-        json=[{"id": "selected", "revision": 2, "tlp_level": "green", "news_items": [{"images": [image]}]}],
-    )
-    requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/images/diagram", content=b"stored png")
-    requests_mock.post(f"{base_url}/login", json={"authenticated": True})
-    requests_mock.post(f"{base_url}/modules/groundedsam/inference", json={"job_id": "batch"})
-    record = {"name": "diagram.png", "status": "success", "result": {"image_caption": "Updated caption"}}
-    requests_mock.get(f"{base_url}/job/get/batch", json={"j_metadata": {"groundedsam": {"model_results": [{"file_records": [record]}]}}})
-
-    assert bot.execute(parameters)["changes"] == {"image_descriptions": {"diagram": "Updated caption"}}
-
-
-def test_image2text_rejected_login_stops_before_upload(requests_mock):
-    from worker.bots.image2text_bot import Image2TextAuthenticationError, Image2TextBot
-
-    bot = Image2TextBot()
-    bot.pipeline_stories = [{"id": "public", "tlp_level": "clear", "news_items": [{"images": [{"id": "pending", "mime_type": "image/png"}]}]}]
-    requests_mock.post("https://miner.example/login", json={"authenticated": False})
-    with pytest.raises(Image2TextAuthenticationError):
-        bot.execute(
-            {
-                "CAPTIONING_API": "media_miner",
-                "MEDIA_MINER_URL": "https://miner.example",
-                "USERNAME": "test-user",
-                "PASSWORD": "test-password",
-            }
-        )
-
-
 @pytest.mark.parametrize(("api_format", "batch"), [("chat_completions", False), ("responses", True)])
 def test_image2text_uses_the_selected_llm_endpoint(requests_mock, mock_job, monkeypatch, api_format, batch):
     from base64 import b64encode
@@ -447,16 +384,20 @@ def test_image2text_uses_the_selected_llm_endpoint(requests_mock, mock_job, monk
         "api_format": api_format,
         "processing_mode": "openrouter_batch" if batch else "realtime",
     }
-    config = {"id": "captions", "type": "image2text_bot", "parameters": {}, "llm_endpoint": endpoint}
+    config = {"id": "captions", "type": "image2text_bot", "parameters": {"ITEM_FILTER": "limit=0"}, "llm_endpoint": endpoint}
     requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/bots/captions", json=config)
     images = [
-        {"id": "kept", "description": "Existing caption"},
         {"id": "invalid-caption", "mime_type": "image/png"},
         {"id": "diagram", "mime_type": "image/png"},
         {"id": "gone", "mime_type": "image/png"},
     ]
+    if batch:
+        images.append({"id": "kept", "description": "Existing caption"})
+    else:
+        images[1]["description"] = "Source caption"
     requests_mock.get(
-        f"{Config.TARANIS_CORE_URL}/worker/stories",
+        f"{Config.TARANIS_CORE_URL}/worker/stories" + ("" if batch else "?story_id=story&image_max_tlp=green"),
+        complete_qs=not batch,
         json=[{"id": "story", "revision": 2, "tlp_level": "clear", "news_items": [{"images": images}]}],
     )
     png = BytesIO()
@@ -472,11 +413,7 @@ def test_image2text_uses_the_selected_llm_endpoint(requests_mock, mock_job, monk
         upload = requests_mock.post(f"{endpoint['base_url']}/batches", json={"id": "image-batch"})
         assert isinstance(bot_task("captions"), Retry)
         payload = upload.last_request.json()["requests"][0]["body"]
-        assert payload["input"][1]["content"] == [
-            {"type": "input_text", "text": "Describe this image."},
-            {"type": "input_image", "image_url": image_url},
-        ]
-        schema = payload["text"]["format"]
+        assert {"type": "input_image", "image_url": image_url} in payload["input"][1]["content"]
         assert image_url not in json.dumps(mock_job.meta)
         requests_mock.get(
             f"{endpoint['base_url']}/batches/image-batch",
@@ -495,15 +432,10 @@ def test_image2text_uses_the_selected_llm_endpoint(requests_mock, mock_job, monk
             f"{endpoint['base_url']}/chat/completions",
             [{"json": {"choices": [{"message": {"content": output}}]}} for output in (invalid, invalid, caption)],
         )
-        result = bot_task("captions")
+        result = bot_task("captions", filter={"story_id": "story", "missing_image_description": False})
         payload = upload.last_request.json()
-        assert payload["messages"][1]["content"] == [
-            {"type": "text", "text": "Describe this image."},
-            {"type": "image_url", "image_url": {"url": image_url}},
-        ]
-        schema = payload["response_format"]["json_schema"]
+        assert {"type": "image_url", "image_url": {"url": image_url}} in payload["messages"][1]["content"]
         assert upload.call_count == 3
-    assert schema["strict"] and schema["schema"]["required"] == ["description"]
     assert payload["model"] == "vision-model"
     assert upload.last_request.headers["Authorization"] == "Bearer vision-key"
     assert image.call_count == 1

@@ -10,6 +10,7 @@ import lxml.html
 import niquests as requests
 from bs4 import BeautifulSoup, Tag
 from models.assess import NewsItem
+from niquests.cookies import RequestsCookieJar
 from trafilatura import extract, extract_metadata
 
 from worker.collectors.base_collector import BaseCollector, NoChangeError
@@ -17,7 +18,7 @@ from worker.collectors.news_images import document_base_url, markup_images, read
 from worker.collectors.playwright_manager import PlaywrightManager
 from worker.config import Config
 from worker.core_api import IconFile
-from worker.http_client import http_request
+from worker.http_client import http_request, http_session_scope
 from worker.log import logger
 
 
@@ -56,7 +57,7 @@ class BaseWebCollector(BaseCollector):
         self.digest_splitting = False
         self.split_digest_urls: list = []
 
-        self.source_session: requests.Session | None = None
+        self.source_cookies: RequestsCookieJar | None = None
         self.playwright_manager: PlaywrightManager | None = None
         self.collect_images = False
         self.article_base_url = ""
@@ -68,22 +69,23 @@ class BaseWebCollector(BaseCollector):
     @contextmanager
     def open_source(self, source: dict):
         self.parse_source(source)
-        with ExitStack() as stack:
-            if self.collect_images:
-                self.source_session = stack.enter_context(requests.Session(retries=0, disable_http3=Config.DISABLE_HTTP3))
+        with http_session_scope(), ExitStack() as stack:
+            self.source_cookies = RequestsCookieJar() if self.collect_images else None
             if self.browser_mode:
                 self.playwright_manager = PlaywrightManager(self.proxies, self._request_headers(""))
                 stack.callback(self.playwright_manager.stop_playwright_if_needed)
             try:
                 yield
             finally:
-                self.source_session = self.playwright_manager = None
+                self.source_cookies = self.playwright_manager = None
 
     def fetch_image(self, url: str) -> bytes | None:
         if self.playwright_manager and self.playwright_manager.page:
             return self.playwright_manager.image_bytes(url)
-        assert self.source_session is not None
-        return read_http_image(self.source_session, url, proxies=self.proxies, user_agent=self.headers.get("User-Agent"))
+        return read_http_image(self._source_get, url, user_agent=self.headers.get("User-Agent"))
+
+    def _source_get(self, url: str, **kwargs) -> requests.Response:
+        return http_request("GET", url, external=True, proxies=self.proxies, source_cookies=self.source_cookies, **kwargs)
 
     def configure_primary_http_resource(self, source: dict, url: str, *, manual: bool) -> None:
         self.http_validators = {"url": url, "etag": None, "last_modified": None}
@@ -108,20 +110,11 @@ class BaseWebCollector(BaseCollector):
         return request_headers
 
     def send_get_request(self, url: str, modified_since: datetime.datetime | None = None) -> requests.Response:
-        """Send a GET request to url with self.headers using self.proxies.
-        If modified_since is given, make request conditional with If-Modified-Since
-        Check for specific status codes and raise rest of errors
-        """
-
         http_validators = self.http_validators
         primary_request = http_validators is not None and http_validators["url"] == url
 
         try:
-            headers = self._request_headers(url, modified_since)
-            if self.source_session is not None:
-                response = self.source_session.get(url, headers=headers, proxies=self.proxies, timeout=(min(10, self.timeout), self.timeout))
-            else:
-                response = http_request("GET", url, external=True, headers=headers, proxies=self.proxies, timeout=self.timeout)
+            response = self._source_get(url, headers=self._request_headers(url, modified_since), timeout=self.timeout)
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
             logger.error(f"Collector HTTP request failed ({type(exc).__name__})")
             raise requests.exceptions.RequestException(

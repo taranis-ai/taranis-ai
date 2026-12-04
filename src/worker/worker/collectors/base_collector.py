@@ -91,12 +91,9 @@ class BaseCollector:
         for url, alt in candidates.items():
             try:
                 data = self.fetch_image(url)
-            except (OSError, ValueError):
-                data = None
-            if data is None:
-                self.skipped_images += 1
-                continue
-            try:
+                if data is None:
+                    self.skipped_images += 1
+                    continue
                 _, colors = inspect_capture(data)
             except (ValueError, OSError, EOFError, SyntaxError, IndexError, Image.DecompressionBombError):
                 self.skipped_images += 1
@@ -169,6 +166,7 @@ class BaseCollector:
         result = {"message": message, "story_ids": sorted(self.affected_story_ids), "news_item_ids": news_item_ids}
         if skipped_items and news_item_ids:
             result["warning"] = f"{skipped_items} items were skipped"
+            result["message"] += f". {result['warning']}"
         return result
 
     def publish(self, news_items: Iterable[NewsItem], source: dict):

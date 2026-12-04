@@ -7,7 +7,7 @@ from flask import Response, abort, jsonify
 from flask_jwt_extended import current_user
 from models.assess import Story as StoryPayload
 from sqlalchemy import Row, bindparam, func
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 from sqlalchemy.sql import Select
 
 from core.log import logger
@@ -186,7 +186,7 @@ class StoryService:
 
     @classmethod
     def export_with_metadata(cls, time_from: datetime | None, time_to: datetime | None) -> bytes:
-        query = db.select(Story).join(NewsItem, NewsItem.story_id == Story.id)
+        query = db.select(Story).where(Story.news_items.any())
 
         if time_from is not None:
             query = query.where(Story.created >= time_from)
@@ -197,14 +197,10 @@ class StoryService:
 
     @staticmethod
     def _load_export_stories(query: Select) -> list[Story]:
+        items = joinedload(Story.news_items)
         query = query.options(
-            selectinload(Story.attributes),
-            selectinload(Story.misp_auto_update),
-            selectinload(Story.news_items).selectinload(NewsItem.attributes),
-            selectinload(Story.news_items).selectinload(NewsItem.tags),
-            selectinload(Story.news_items).selectinload(NewsItem.images),
-            selectinload(Story.news_items).selectinload(NewsItem.osint_source),
-        )
+            selectinload(Story.attributes), selectinload(Story.misp_auto_update), items.joinedload(NewsItem.osint_source)
+        ).options(items.selectinload(NewsItem.attributes), items.selectinload(NewsItem.tags), items.selectinload(NewsItem.images))
         return list(db.session.scalars(query).unique().all())
 
     @classmethod
@@ -212,10 +208,10 @@ class StoryService:
         story_ids = list(dict.fromkeys(story_ids))
         if not story_ids or not all(story_ids):
             return {"error": "Select at least one story to export"}, 400
-        stories = cls._load_export_stories(Story.visible_query(user).where(Story.id.in_(story_ids)))
-        if len(stories) != len(story_ids):
+        query = Story.visible_query(user).where(Story.id.in_(story_ids)).execution_options(populate_existing=True)
+        stories_by_id = {story.id: story for story in cls._load_export_stories(query)}
+        if len(stories_by_id) != len(story_ids):
             return {"error": "One or more selected stories are unavailable"}, 404
-        stories_by_id = {story.id: story for story in stories}
         payload = [StoryPayload.model_validate(stories_by_id[story_id].to_export_dict()).to_core_dict() for story_id in story_ids]
         response = jsonify({"total_count": len(payload), "items": payload})
         timestamp = Story.utcnow().strftime("%Y%m%d_%H%M%S")

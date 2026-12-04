@@ -331,18 +331,18 @@ class Bot(BaseModel):
         candidate_id = candidate.get("id") or None
         stored_bot = next((bot for bot in bots if bot.id == candidate_id), None)
         index = candidate.get("index")
-        candidate_bot = cls.from_dict(
-            {
-                "id": stored_bot.id if stored_bot else candidate_id,
-                "name": stored_bot.name if stored_bot else "Unsaved bot",
-                "description": stored_bot.description if stored_bot else "",
-                "type": bot_type.value,
-                "index": int(index) if index not in ("", None) else stored_bot.index if stored_bot else cls.get_highest_index() + 1,
-                # Previews validate scheduling fields without requiring execution parameters.
-                "enabled": False,
-                "parameters": parameters,
-            }
+        candidate_bot = cls(
+            id=candidate_id,
+            name=stored_bot.name if stored_bot else "Unsaved bot",
+            type=bot_type,
+            index=int(index) if index not in ("", None) else stored_bot.index if stored_bot else None,
+            enabled=False,
+            parameters=parameters,
         )
+        if stored_bot and stored_bot.type == bot_type:
+            for field in ("CAPTIONING_API", "LLM_ENDPOINT"):
+                if field in stored_bot.parameters:
+                    candidate_bot.parameters[field] = stored_bot.parameters[field]
         candidate_bot.enabled = str(candidate.get("enabled", stored_bot.enabled if stored_bot else True)).lower() == "true"
         bots = [bot for bot in bots if bot.id != candidate_bot.id]
         bots.append(candidate_bot)
@@ -350,6 +350,7 @@ class Bot(BaseModel):
 
         warnings_by_id: list[tuple[str, str]] = []
         bots_by_id = {bot.id: bot for bot in bots}
+        enabled_by_id = {bot_id: bot for bot_id, bot in bots_by_id.items() if bot.enabled and bot.is_llm_endpoint_enabled(settings)}
         dependencies: dict[str, set[str]] = {bot.id: set() for bot in bots}
         edges: list[dict[str, Any]] = []
         for bot_id, bot in bots_by_id.items():
@@ -367,7 +368,7 @@ class Bot(BaseModel):
                 if not parent_bot:
                     warnings_by_id.append((bot_id, f"{bot.name} waits for missing bot {parent_id}"))
                     continue
-                if not parent_bot.enabled or not parent_bot.is_llm_endpoint_enabled(settings):
+                if parent_id not in enabled_by_id:
                     warnings_by_id.append((bot_id, f"{bot.name} waits for disabled bot {parent_bot.name}"))
                 edges.append(
                     {
@@ -377,12 +378,7 @@ class Bot(BaseModel):
                         "to_id": bot_id,
                         "to_type": bot.type.name,
                         "to_name": bot.name,
-                        "disabled": not (
-                            parent_bot.enabled
-                            and parent_bot.is_llm_endpoint_enabled(settings)
-                            and bot.enabled
-                            and bot.is_llm_endpoint_enabled(settings)
-                        ),
+                        "disabled": parent_id not in enabled_by_id or bot_id not in enabled_by_id,
                     }
                 )
 
@@ -398,7 +394,6 @@ class Bot(BaseModel):
 
         edges = [edge for edge in edges if edge["from_id"] in related_ids and edge["to_id"] in related_ids]
         warnings = [warning for bot_id, warning in warnings_by_id if bot_id in related_ids]
-        enabled_by_id = {bot_id: bot for bot_id, bot in bots_by_id.items() if bot.enabled and bot.is_llm_endpoint_enabled(settings)}
         try:
             cls._topological_order(
                 {bot_id: tuple(parent_ids & related_ids) for bot_id, parent_ids in dependencies.items() if bot_id in related_ids}

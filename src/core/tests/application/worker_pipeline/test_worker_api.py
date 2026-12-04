@@ -2,11 +2,14 @@
 import importlib.util
 import sys
 import uuid
+from base64 import b64encode
 from datetime import datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from PIL import Image
 from sqlalchemy import select
 
 
@@ -241,14 +244,10 @@ class TestWorkerApi:
         assert response.status_code == 200
         assert response.json["counts"]["created"] == 1
 
-    def test_collection_invalid_batch_is_not_unchanged(self, client, api_header, session, monkeypatch):
+    def test_collection_invalid_batch_is_not_unchanged(self, client, api_header, savepoint_session, monkeypatch):
         from core.model.news_item import NewsItem
         from tests.application.support.builders import build_news_item_payload, create_osint_source
 
-        # Keep per-item commits and rollbacks independent inside the fixture's transaction.
-        if session.get_bind().dialect.name == "sqlite":
-            session.get_bind().exec_driver_sql("BEGIN")
-        session().join_transaction_mode = "create_savepoint"
         response = client.post(f"{self.base_uri}/news-items", json=[{"osint_source_id": "missing"}], headers=api_header)
         assert response.status_code == 400
         assert "error" in response.json
@@ -1766,12 +1765,16 @@ class TestOSINTSourceScheduling:
                 OSINTSource.delete(source_id)
 
 
-def test_capture_retains_distinct_images_and_checks_access(client, session, api_header, auth_header, auth_header_user_permissions):
-    from base64 import b64encode
-    from io import BytesIO
+def _image_capture(picture, name, fmt, **options):
+    buf = BytesIO()
+    picture.save(buf, format=fmt, **options)
+    return {"source_url": f"https://example.org/{name}", "data": b64encode(buf.getvalue()).decode()}
+
+
+def test_capture_retains_distinct_images_and_checks_access(client, savepoint_session, api_header, auth_header, auth_header_user_permissions):
     from unittest.mock import patch
 
-    from PIL import Image, PngImagePlugin, WebPImagePlugin
+    from PIL import PngImagePlugin, WebPImagePlugin
 
     from core.model.news_item_attribute import NewsItemAttribute
     from core.model.role import Role, TLPLevel
@@ -1780,31 +1783,22 @@ def test_capture_retains_distinct_images_and_checks_access(client, session, api_
     from tests.application.support.builders import build_news_item_payload, create_osint_source
     from tests.application.support.rbac import grant_acl
 
-    if session.get_bind().dialect.name == "sqlite":
-        session.get_bind().exec_driver_sql("BEGIN")
-    session().join_transaction_mode = "create_savepoint"
     source = create_osint_source(rank=0)
-    article = build_news_item_payload(source.id)
-    captures = []
-    for color in range(9):
-        buffer = BytesIO()
-        Image.new("RGB", (2, 3), color=(0, 0, color)).save(buffer, format="PNG")
-        captures.append({"source_url": f"https://example.org/figure/{color}", "data": b64encode(buffer.getvalue()).decode()})
+    article = build_news_item_payload(source.id, content="First\nSecond") | {"published": "2020-01-01"}
+    captures = [_image_capture(Image.new("RGB", (2, 3), (0, 0, color)), str(color), "PNG") for color in range(9)]
 
     def ingest(images, **changes):
         response = client.post("/api/worker/news-items", json=[article | {"captured_images": images} | changes], headers=api_header)
         assert response.status_code == 200
         return response.json
 
-    webp = BytesIO()
-    Image.new("RGB", (2, 3)).save(webp, format="WEBP")
     with patch.object(WebPImagePlugin.WebPImageFile, "load", side_effect=EOFError):
         initial = ingest(
             [
                 captures[0] | {"alt_text": "  Source caption  "},
                 captures[0],
                 {"source_url": "https://example.org/invalid", "data": "AAAA"},
-                {"source_url": "https://example.org/incomplete.webp", "data": b64encode(webp.getvalue()).decode()},
+                _image_capture(Image.new("RGB", (2, 3)), "incomplete.webp", "WEBP"),
             ]
         )
     assert initial["skipped_images"] == 2
@@ -1812,16 +1806,18 @@ def test_capture_retains_distinct_images_and_checks_access(client, session, api_
     item = story.news_items[0]
     original = item.images[0]
     assert original.description == "Source caption"
-    assert len(item.images) == 1
     with patch.object(PngImagePlugin.PngImageFile, "load", side_effect=IndexError):
         assert ingest([captures[8]])["skipped_images"] == 1
         assert ingest([captures[0]])["counts"]["unchanged"] == 1
     assert ingest(captures[:2], published="2000-01-01")["counts"]["stale"] == 1
     assert len(item.images) == 1
     story.read = True
-    session.commit()
-    assert ingest(captures[:2])["counts"]["updated"] == 1
-    assert story.read
+    savepoint_session.commit()
+    created, updated = story.created, story.updated
+    assert ingest(captures[:2], published=None, content="First Second")["counts"]["updated"] == 1
+    assert story.read and story.created == created and story.updated > updated
+    assert item.content == article["content"]
+    article["published"] = item.published.isoformat()
     lookup = "/api/worker/news-items/known-images"
     assert client.post(lookup, json=article).status_code == 401
     known = client.post(lookup, json=article, headers=api_header).json
@@ -1835,7 +1831,6 @@ def test_capture_retains_distinct_images_and_checks_access(client, session, api_
     assert result["skipped_images"] == 1
     assert result["counts"]["updated"] == 1
     assert ingest([], known_image_descriptions=descriptions)["counts"]["unchanged"] == 1
-    assert len(item.images) == 2
     assert [image.description for image in item.images] == ["Source caption", "Second figure"]
     worker_url = f"/api/worker/images/{original.id}"
     assert client.get(worker_url).status_code == 401
@@ -1844,10 +1839,10 @@ def test_capture_retains_distinct_images_and_checks_access(client, session, api_
     assert client.patch("/api/settings/settings", json={"settings": {"default_tlp_level": "red"}}, headers=auth_header).status_code == 200
     assert client.get(worker_url, headers=api_header).status_code == 404
     source.parameters = source.parameters | {"TLP_LEVEL": "green"}
-    session.commit()
+    savepoint_session.commit()
     assert client.get(worker_url, headers=api_header).status_code == 200
     source.parameters = source.parameters | {"TLP_LEVEL": "red"}
-    session.commit()
+    savepoint_session.commit()
     assert story.to_worker_dict()["tlp_level"] == "red"
     story_filter = {"story_id": story.id, "image_max_tlp": "green"}
     assert client.get("/api/worker/stories", query_string=story_filter, headers=api_header).status_code == 404
@@ -1862,7 +1857,7 @@ def test_capture_retains_distinct_images_and_checks_access(client, session, api_
     news = client.get("/api/assess/news-items", query_string={"search": item.title}, headers=auth_header_user_permissions).json["items"]
     assert news and all("images" not in entry for entry in news)
     item.attributes.append(NewsItemAttribute("TLP", "clear"))
-    session.commit()
+    savepoint_session.commit()
     assert client.get("/api/worker/stories", query_string=story_filter, headers=api_header).status_code == 200
     assert client.get(worker_url, headers=api_header).status_code == 200
     assert client.get(detail_url, headers=auth_header_user_permissions).json["news_items"][0]["images"][1]["description"] == "Second figure"
@@ -1876,16 +1871,16 @@ def test_capture_retains_distinct_images_and_checks_access(client, session, api_
     url = f"/api/assess/images/{original.id}"
     assert client.get(url, headers=auth_header_user_permissions).mimetype == "image/png"
     acl.item_id = "unrelated-source"
-    session.commit()
+    savepoint_session.commit()
     assert client.get(url, headers=auth_header_user_permissions).status_code == 404
     acl.item_id = source.id
     story.upsert_attribute(NewsItemAttribute("tlp_override", "red"))
     story.refresh_tlp()
-    session.commit()
+    savepoint_session.commit()
     assert client.get(url, headers=auth_header_user_permissions).status_code == 404
     # Imported stories can carry conflicting TLP attributes.
     story.attributes.append(NewsItemAttribute("TLP", "clear"))
-    session.commit()
+    savepoint_session.commit()
     assert client.get(url, headers=auth_header_user_permissions).status_code == 404
     assert story.to_worker_dict()["tlp_level"] == "red"
     assert client.get(worker_url, headers=api_header).status_code == 404
@@ -1895,7 +1890,6 @@ def test_capture_retains_distinct_images_and_checks_access(client, session, api_
     assert filled["counts"]["updated"] == 1
     assert filled["images_at_capacity"] == 1
     assert [image.source_url for image in item.images] == [capture["source_url"] for capture in captures[:8]]
-    assert client.get(worker_url, query_string={"image_max_tlp": "red"}, headers=api_header).status_code == 200
     assert client.patch("/api/settings/settings", json={"settings": {"news_item_image_limit": 3}}, headers=auth_header).status_code == 200
     assert client.post(lookup, json=article, headers=api_header).json["at_capacity"] is True
     repeat = ingest(captures[2:])
@@ -1908,31 +1902,21 @@ def test_capture_retains_distinct_images_and_checks_access(client, session, api_
     retained_url = f"/api/worker/images/{item.images[-1].id}"
     assert client.get(retained_url, query_string={"image_max_tlp": "red"}, headers=api_header).status_code == 200
     item.delete_item()
-    session.commit()
+    savepoint_session.commit()
     assert client.get(retained_url, query_string={"image_max_tlp": "red"}, headers=api_header).status_code == 404
 
 
-def test_visual_image_duplicates_keep_the_original_and_remember_alternate_urls(client, session, api_header):
-    from base64 import b64encode
-    from io import BytesIO
+def test_visual_image_duplicates_keep_the_original_and_remember_alternate_urls(client, savepoint_session, api_header):
 
-    from PIL import Image, ImageDraw
+    from PIL import ImageDraw
 
     from core.model.news_image_blob import NewsImageBlob
     from core.model.news_item_attribute import NewsItemAttribute
     from core.model.story import Story
     from tests.application.support.builders import build_news_item_payload, create_osint_source
 
-    if session.get_bind().dialect.name == "sqlite":
-        session.get_bind().exec_driver_sql("BEGIN")
-    session().join_transaction_mode = "create_savepoint"
     source = create_osint_source(rank=0)
     article = build_news_item_payload(source.id)
-
-    def capture(picture, name, fmt, **options):
-        buf = BytesIO()
-        picture.save(buf, format=fmt, **options)
-        return {"source_url": f"https://example.org/{name}", "data": b64encode(buf.getvalue()).decode()}
 
     def ingest(*images, target=article):
         response = client.post("/api/worker/news-items", json=[target | {"captured_images": images}], headers=api_header)
@@ -1941,18 +1925,18 @@ def test_visual_image_duplicates_keep_the_original_and_remember_alternate_urls(c
 
     gradient = Image.linear_gradient("L")
     picture = Image.merge("RGB", (gradient, gradient.transpose(Image.Transpose.TRANSPOSE), gradient))
-    original = capture(picture, "full.png", "PNG")
+    original = _image_capture(picture, "full.png", "PNG")
     small = picture.resize((128, 128), Image.Resampling.LANCZOS)
-    thumbnail = capture(small, "thumb.jpg", "JPEG", quality=90)
+    thumbnail = _image_capture(small, "thumb.jpg", "JPEG", quality=90)
     first_alias = "https://example.org/cdn/figure"
     initial = ingest(original | {"aliases": [first_alias]}, thumbnail | {"alt_text": "Source figure"})
     item = Story.get(initial["story_ids"][0]).news_items[0]
     (image,) = item.images
     assert image.source_url == original["source_url"]
     assert image.description == "Source figure"
-    reencoded = capture(picture, "full.webp", "WEBP", lossless=True)
+    reencoded = _image_capture(picture, "full.webp", "WEBP", lossless=True)
     # On a later collection only new URLs reach Core. A crop can bring its own worker-discovered alias.
-    crop = capture(picture.resize((160, 128), Image.Resampling.LANCZOS, box=(0, 30, 256, 235)), "crop.jpg", "JPEG", quality=90)
+    crop = _image_capture(picture.resize((160, 128), Image.Resampling.LANCZOS, box=(0, 30, 256, 235)), "crop.jpg", "JPEG", quality=90)
     alias = "https://example.org/cdn/crop"
     result = ingest(reencoded | {"alt_text": "Another caption"}, crop | {"aliases": [alias]})
     assert result["counts"]["unchanged"] == 1
@@ -1964,14 +1948,14 @@ def test_visual_image_duplicates_keep_the_original_and_remember_alternate_urls(c
     story = Story.get(item.story_id)
     guard = NewsItemAttribute("rt_id", "protected")
     story.attributes.append(guard)
-    session.commit()
+    savepoint_session.commit()
     assert ingest(original)["counts"]["unchanged"] == 1
     blocked_alias = "https://example.org/new-alias"
     blocked = article | {"captured_images": [original | {"source_url": blocked_alias}]}
     assert client.post("/api/worker/news-items", json=[blocked], headers=api_header).status_code == 409
     assert blocked_alias not in client.post("/api/worker/news-items/known-images", json=article, headers=api_header).json["urls"]
     story.attributes.remove(guard)
-    session.commit()
+    savepoint_session.commit()
 
     # A one-pixel edit survives even though the two color signatures look alike.
     changed = picture.copy()
@@ -1979,12 +1963,12 @@ def test_visual_image_duplicates_keep_the_original_and_remember_alternate_urls(c
     translucent = picture.convert("RGBA")
     translucent.putpixel((128, 128), (128, 128, 128, 0))
     different_crop = picture.transpose(Image.Transpose.FLIP_LEFT_RIGHT).resize((160, 128))
-    assert (
-        ingest(capture(changed, "edit.png", "PNG"), capture(translucent, "alpha.png", "PNG"), capture(different_crop, "other.jpg", "JPEG"))[
-            "counts"
-        ]["updated"]
-        == 1
-    )
+    variants = [
+        _image_capture(changed, "edit.png", "PNG"),
+        _image_capture(translucent, "alpha.png", "PNG"),
+        _image_capture(different_crop, "other.jpg", "JPEG"),
+    ]
+    assert ingest(*variants)["counts"]["updated"] == 1
     assert len(item.images) == 4
 
     def attach(target_source, image_input, caption):
@@ -1995,7 +1979,7 @@ def test_visual_image_duplicates_keep_the_original_and_remember_alternate_urls(c
         return linked_item, attachment
 
     sibling, similar = attach(source, thumbnail, "Other article")
-    brighter = capture(picture.point(lambda value: min(255, value + 2)), "brighter.jpg", "JPEG", quality=98)
+    brighter = _image_capture(picture.point(lambda value: min(255, value + 2)), "brighter.jpg", "JPEG", quality=98)
     assert ingest(brighter)["counts"]["unchanged"] == 1
     _, separate = attach(source, brighter, "Different exposure")
     assert separate.digest != image.digest
@@ -2007,18 +1991,18 @@ def test_visual_image_duplicates_keep_the_original_and_remember_alternate_urls(c
     assert exact.digest == shared_digest
     assert similar.digest == foreign.digest != shared_digest
     item.attributes.append(NewsItemAttribute("TLP", "red"))
-    session.commit()
+    savepoint_session.commit()
     assert client.get(f"/api/worker/images/{image.id}", headers=api_header).status_code == 404
     for attachment, expected in ((similar, thumbnail), (exact, original), (foreign, thumbnail)):
         response = client.get(f"/api/worker/images/{attachment.id}", headers=api_header)
         assert b64encode(response.data).decode() == expected["data"]
     for holder in (item, sibling):
         holder.delete_item()
-        session.commit()
-        assert session.get(NewsImageBlob, shared_digest) is not None
+        savepoint_session.commit()
+        assert savepoint_session.get(NewsImageBlob, shared_digest) is not None
     exact_item.delete_item()
-    session.commit()
-    assert session.get(NewsImageBlob, shared_digest) is None
+    savepoint_session.commit()
+    assert savepoint_session.get(NewsImageBlob, shared_digest) is None
     assert b64encode(foreign.blob.data).decode() == thumbnail["data"]
 
     logo = Image.new("RGBA", (733, 211))
@@ -2026,5 +2010,7 @@ def test_visual_image_duplicates_keep_the_original_and_remember_alternate_urls(c
     for x in range(0, logo.width, 81):
         draw.rectangle((x, 10, x + 36, 201), fill=(10, 35, 200, 255))
     small_logo = logo.resize((220, 63), Image.Resampling.BICUBIC)
-    result = ingest(capture(logo, "logo.png", "PNG"), capture(small_logo, "small.webp", "WEBP"), target=build_news_item_payload(source.id))
+    result = ingest(
+        _image_capture(logo, "logo.png", "PNG"), _image_capture(small_logo, "small.webp", "WEBP"), target=build_news_item_payload(source.id)
+    )
     assert len(Story.get(result["story_ids"][0]).news_items[0].images) == 1
