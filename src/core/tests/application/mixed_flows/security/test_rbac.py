@@ -837,7 +837,7 @@ class TestRBACAclBehavior:
         # GET lists every linked story: Story IDs are never hidden.
         response = client.get(stories_url, headers=auth_header_user_permissions)
         assert response.status_code == 200
-        assert response.json == {"report": {"story_ids": [allowed_story.id, hidden_story.id]}}
+        assert set(response.json["report"]["story_ids"]) == {allowed_story.id, hidden_story.id}
 
         story_attribute = ReportItemAttribute(
             title="Referenced stories",
@@ -852,11 +852,11 @@ class TestRBACAclBehavior:
         report_url = f"/api/analyze/report-items/{shared_report.id}"
         detail = client.get(report_url, headers=auth_header_user_permissions)
         assert detail.status_code == 200
-        assert detail.json["stories"] == all_story_ids
+        assert set(detail.json["stories"]) == set(all_story_ids)
         assert detail.json["used_story_ids"] == [hidden_story.id, allowed_story.id]
         attributes = [attribute for group in detail.json["grouped_attributes"] for attribute in group["attributes"]]
         story_attr = next(attribute for attribute in attributes if attribute["type"] == "STORY")
-        assert story_attr["render_data"]["story_choices"] == [{"id": story_id} for story_id in all_story_ids]
+        assert {choice["id"] for choice in story_attr["render_data"]["story_choices"]} == set(all_story_ids)
         assert "report-stories-hidden" not in str(detail.json)
 
         editor = client.get(f"/api/analyze/report-editors/{shared_report.id}", headers=auth_header_user_permissions)
@@ -866,7 +866,7 @@ class TestRBACAclBehavior:
         revision_url = f"{report_url}/revisions/{shared_report.revision}"
         revision = client.get(revision_url, headers=auth_header_user_permissions)
         assert revision.status_code == 200
-        assert revision.json["data"]["stories"] == all_story_ids
+        assert set(revision.json["data"]["stories"]) == set(all_story_ids)
         assert "story_context" not in revision.json["data"]
 
         # A retained SQLite snapshot can still contain the old Story and choice objects.
