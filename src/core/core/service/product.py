@@ -90,6 +90,9 @@ class ProductService:
         products = cls.get_products_for_auto_render(report_item_id)
         first_error = None
         for product in products:
+            if not product.default_publisher:
+                logger.warning("Product %s is set to auto publish but has no default publisher", product.id)
+                continue
             result, status = queue_manager.queue_manager.autopublish_product(
                 product.id, product.default_publisher, user_id=user.id, from_report_save=from_report_save
             )
