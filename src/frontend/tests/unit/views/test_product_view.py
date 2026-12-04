@@ -276,7 +276,7 @@ def test_product_with_restricted_reports_opens_saves_and_explains_locked_actions
     assert tree.xpath('//fieldset[@disabled]//button[contains(., "Publish")]')
     assert tree.xpath('//button[@id="render_button"][@disabled]')
     assert tree.xpath('//button[@disabled][contains(., "Create copy")]')
-    assert "must publish this product manually" in tree.xpath('string(//*[@data-test-id="product-auto-publish-restricted"])')
+    assert "can turn Autopublish back on" in tree.xpath('string(//*[@data-test-id="product-auto-publish-restricted"])')
     assert not tree.xpath("//*[@data-product-report-items-enhanced]")
     rows = tree.xpath('//*[@data-testid="locked-report-item"]')
     assert [row.xpath("string(td[1])").strip() for row in rows] == product["report_items"]
