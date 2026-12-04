@@ -6,14 +6,18 @@ Functions for collecting news from OSINT sources.
 from contextlib import contextmanager
 from typing import Any
 
+from models.queue_suspension import read_queue_state
+from models.task import COLLECTION_STOPPED_MESSAGE, FAILURE_MESSAGES
 from models.worker_parameters import effective_parameter_values
-from rq import get_current_job
+from redis.exceptions import RedisError
+from rq import Retry, get_current_job
+from rq.job import Job
 
 import worker.collectors
 from worker.collectors.base_collector import BaseCollector, NoChangeError
-from worker.collectors.base_web_collector import BaseWebCollector, HTTPNotModifiedError, LinkedArticleFetchError
+from worker.collectors.base_web_collector import BaseWebCollector, CollectorRequestError, HTTPNotModifiedError, LinkedArticleFetchError
 from worker.collectors.mastodon_collector import MastodonCollectorError
-from worker.collectors.rss_collector import EmptyRSSFeedError, RSSArticleFetchError
+from worker.collectors.rss_collector import EmptyRSSFeedError, RSSArticleFetchError, RSSCollectorError
 from worker.core_api import CoreApi, build_failure_task_result, build_success_task_result, build_task_result
 from worker.http_client import http_session_scope
 from worker.log import TaranisLogFormatter, TaranisLogger, logger
@@ -34,6 +38,21 @@ def collector_log_fmt(logger: TaranisLogger, collector_formatter: TaranisLogForm
         yield
     finally:
         stream_handler.setFormatter(old_fmt)
+
+
+def collection_skip(job: Job | None) -> tuple[dict[str, str], int] | None:
+    try:
+        state = read_queue_state(job.connection, "collectors") if job else None
+    except (RedisError, ValueError):
+        logger.warning("Collector queue state could not be read")
+        state = None
+    if state is None or job is None:
+        return {"error": "Collector queue unavailable. Collection was skipped."}, 503
+    if state.stopped:
+        return {"error": COLLECTION_STOPPED_MESSAGE}, 409
+    if state.resumed_at != job.meta.get("collector_resumed_at", 0):
+        return {"error": "Collector job predates the last resume and was skipped."}, 409
+    return None
 
 
 class Collector:
@@ -124,14 +143,19 @@ def collector_task(osint_source_id: str, manual: bool = False):
         RuntimeError: If collection fails
     """
     job = get_current_job()
+    if skipped := collection_skip(job):
+        if not manual and job is not None and skipped[1] == 503:
+            # The delayed-job scheduler checks the original resume generation before promotion.
+            return Retry(max=(job.number_of_retries or 0) + 1, interval=15)
+        return skipped
     core_api = CoreApi()
     collector = Collector()
 
     try:
         source = collector.get_source(osint_source_id)
         source["parameters"] = effective_parameter_values(source["type"], source.get("parameters", {}))
-    except LookupError as exc:
-        result_message = f"Error: {exc}"
+    except LookupError:
+        result_message = f"Error: Source with id {osint_source_id} not found"
         logger.error(result_message)
         return _persist_and_return_result(
             job,
@@ -227,8 +251,16 @@ def collector_task(osint_source_id: str, manual: bool = False):
                 reason="collector_not_modified",
                 data=_collector_result_data(osint_source_id, manual, collector_impl),
             )
-        except (MastodonCollectorError, LinkedArticleFetchError) as e:
-            logger.error(f"Collector task failed: {task_description}")
+        except Exception as exc:
+            logger.error(f"Collector task failed ({type(exc).__name__}): {task_description}")
+            reason = exc.reason if isinstance(exc, (MastodonCollectorError, LinkedArticleFetchError)) else "collection_failed"
+            message = (
+                exc.public_message
+                if isinstance(exc, (MastodonCollectorError, LinkedArticleFetchError, RSSCollectorError, CollectorRequestError))
+                else FAILURE_MESSAGES[reason]
+            )
+
+            # Save failure to database
             if job:
                 core_api.save_task_result(
                     job.id,
@@ -237,33 +269,13 @@ def collector_task(osint_source_id: str, manual: bool = False):
                     worker_id=osint_source_id,
                     worker_type=worker_type,
                     result=build_failure_task_result(
-                        e.public_message,
-                        reason=e.reason,
-                        data=_collector_result_data(osint_source_id, manual, collector_impl),
-                    ),
-                )
-            raise RuntimeError(e.public_message) from e
-        except Exception as e:
-            logger.error(f"Collector task failed: {task_description}")
-            task_status = "FAILURE"
-            result_message = f"Error: {e!s}"
-
-            # Save failure to database
-            if job:
-                core_api.save_task_result(
-                    job.id,
-                    "collector_task",
-                    task_status,
-                    worker_id=osint_source_id,
-                    worker_type=worker_type,
-                    result=build_failure_task_result(
-                        result_message,
-                        reason="collection_failed",
+                        message,
+                        reason=reason,
                         data=_collector_result_data(osint_source_id, manual, collector_impl),
                     ),
                 )
 
-            raise RuntimeError(e) from e
+            raise RuntimeError(message) from None
 
     # Run post-collection bots
     if collector_impl.affected_story_ids:
@@ -310,57 +322,41 @@ def collector_preview(osint_source_id: str):
         Preview data from the collector
     """
     job = get_current_job()
+    if skipped := collection_skip(job):
+        return skipped
     collector = Collector()
-    source = collector.get_source(osint_source_id)
-    source["parameters"] = effective_parameter_values(source["type"], source.get("parameters", {}))
-    collector_impl = collector.get_collector(source)
-    formatter = TaranisLogFormatter(logger.module, custom_prefix=f"{collector_impl.name} {job.id if job else 'preview'}")
-    task_description = (
-        f"Preview: source '{source.get('name')}' with id {source.get('id')} using collector: '{collector_impl.name}' "
-        f"with job id {job.id if job else 'preview'}"
-    )
-
-    logger.info(f"Starting preview task: {task_description}")
-    with collector_log_fmt(logger, formatter):
-        try:
+    task_description = f"source {osint_source_id}, job {job.id if job else 'preview'}"
+    try:
+        source = collector.get_source(osint_source_id)
+        source["parameters"] = effective_parameter_values(source["type"], source.get("parameters", {}))
+        collector_impl = collector.get_collector(source)
+        formatter = TaranisLogFormatter(logger.module, custom_prefix=f"{collector_impl.name} preview")
+        with collector_log_fmt(logger, formatter):
+            logger.info(f"Starting preview for {task_description}")
             preview_result = collector_impl.preview_collector(source)
-        except NoChangeError as e:
-            logger.info(f"No changes detected: {e}")
-            preview_result = []
-        except (MastodonCollectorError, LinkedArticleFetchError) as e:
-            logger.error(f"Collector preview failed: {task_description}")
-            if job:
-                collector.core_api.save_task_result(
-                    job.id,
-                    "collector_preview",
-                    "FAILURE",
-                    result=build_failure_task_result(
-                        e.public_message,
-                        reason=e.reason,
-                        data={"source_id": osint_source_id},
-                    ),
-                )
-            raise RuntimeError(e.public_message) from e
-        except Exception as e:
-            logger.error(f"Collector preview task failed: {task_description}")
-            if job:
-                collector.core_api.save_task_result(
-                    job.id,
-                    "collector_preview",
-                    "FAILURE",
-                    result=build_failure_task_result(
-                        str(e),
-                        reason="preview_failed",
-                        data={"source_id": osint_source_id},
-                    ),
-                )
-            raise RuntimeError(e) from e
+    except NoChangeError:
+        logger.info("No changes detected during preview")
+        preview_result = []
+    except Exception as exc:
+        reason = exc.reason if isinstance(exc, (MastodonCollectorError, LinkedArticleFetchError)) else "preview_failed"
+        message = FAILURE_MESSAGES[reason]
+        logger.error(f"Collector preview failed for {task_description} ({type(exc).__name__})")
+        if job:
+            collector.core_api.save_task_result(
+                job.id,
+                "collector_preview",
+                "FAILURE",
+                worker_id=osint_source_id,
+                result=build_failure_task_result(message, reason=reason, data={"source_id": osint_source_id}),
+            )
+        raise RuntimeError(message) from None
 
     if job:
         collector.core_api.save_task_result(
             job.id,
             "collector_preview",
             "PREVIEW",
+            worker_id=osint_source_id,
             result=build_success_task_result(
                 default_message=f"Preview for source {osint_source_id} collected",
                 data=preview_result,
@@ -375,6 +371,8 @@ def collector_preview(osint_source_id: str):
 @task_started
 def fetch_single_news_item(parameters: dict[str, Any]):
     job = get_current_job()
+    if skipped := collection_skip(job):
+        return skipped
     collector = worker.collectors.SimpleWebCollector()
     worker_type = "simple_web_collector"
     collector_parameters = parameters["parameters"]

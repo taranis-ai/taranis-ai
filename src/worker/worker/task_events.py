@@ -3,7 +3,9 @@
 from collections.abc import Callable
 from functools import wraps
 
+from models.queue_suspension import watch_queue_state
 from models.task import TASK_CHANGE_MAX_USERS
+from redis.exceptions import WatchError
 from rq import Queue, SpawnWorker, Worker, get_current_job
 from rq.defaults import DEFAULT_LOGGING_DATE_FORMAT, DEFAULT_LOGGING_FORMAT
 from rq.job import Job
@@ -33,20 +35,31 @@ class TaskEventScheduler(RQScheduler):
         if not self._scheduled_job_registries and self._acquired_locks:
             self.prepare_registries()
         for registry in self._scheduled_job_registries:
-            due_ids = registry.get_jobs_to_schedule(current_timestamp())
-            if not due_ids:
-                continue
-            queue = Queue(registry.name, connection=self.connection, serializer=self.serializer)
-            jobs = Job.fetch_many(due_ids, connection=self.connection, serializer=self.serializer)
-            # Publish from the same due-job snapshot that is promoted. A second
-            # scan could cross a due time and miss that job's notification.
-            with self.connection.pipeline() as pipeline:
-                for job in jobs:
-                    if job is not None:
-                        queue._enqueue_job(job, pipeline=pipeline, at_front=job.should_enqueue_at_front())
-                for job_id in due_ids:
-                    registry.remove(job_id, pipeline=pipeline)
-                pipeline.execute()
+            try:
+                with self.connection.pipeline() as pipeline:
+                    state = None
+                    if registry.name == "collectors":
+                        state = watch_queue_state(pipeline, registry.name, registry.key)
+                        if state is None or state.stopped:
+                            continue
+                        pipeline.multi()
+                    due_ids = registry.get_jobs_to_schedule(current_timestamp())
+                    if not due_ids:
+                        continue
+                    queue = Queue(registry.name, connection=self.connection, serializer=self.serializer)
+                    jobs = Job.fetch_many(due_ids, connection=self.connection, serializer=self.serializer)
+                    for job in jobs:
+                        if job is None:
+                            continue
+                        if state and job.meta.get("collector_resumed_at", 0) != state.resumed_at:
+                            job.cancel(pipeline=pipeline)
+                        else:
+                            queue._enqueue_job(job, pipeline=pipeline, at_front=job.should_enqueue_at_front())
+                    for job_id in due_ids:
+                        registry.remove(job_id, pipeline=pipeline)
+                    pipeline.execute()
+            except WatchError:
+                continue  # The next scheduler pass reads the current gate and jobs.
             user_ids = list(dict.fromkeys(job.meta.get("user_id") for job in jobs if job and job.meta.get("user_id")))
             api = CoreApi()
             # The internal notice accepts bounded batches, including background-only work.

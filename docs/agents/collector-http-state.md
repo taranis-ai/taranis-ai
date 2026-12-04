@@ -14,7 +14,9 @@ Load for: RSS/Simple Web conditional requests, ETag/Last-Modified, 304 results, 
 
 Direct requests and icons share the task's external Niquests pool; cookies persist only within a redirect chain. Session ownership and connect/read timeout policy are defined in [HTTP Client Lifetimes](http-clients.md). HTTP validators remain request-local and retain the contracts above.
 
-Connection failures/timeouts in `send_get_request` return static DNS/network/`PROXY_SERVER` guidance without claiming a definite cause or retrying. Log details at ERROR and tracebacks at DEBUG; suppress displayed exception chains. Preserve HTTP request exception types for RT’s per-item fallback. Shared collector tests cover diagnostics/logging; RT tests cover continued collection.
+Connection failures, timeouts, and interrupted response bodies in `send_get_request` return static DNS/network/`PROXY_SERVER` guidance after the HTTP client's transport handling. Log the exception type at ERROR. Suppress raw transport exceptions and tracebacks that can include signed request URLs. Preserve HTTP request exception types for RT’s per-item fallback. Shared collector tests cover diagnostics/logging; RT tests cover continued collection.
+
+Collection failures preserve the curated transport and HTTP 429 messages in the stored result. Unexpected HTTP errors use the generic collection failure message.
 
 Browser fetches also raise on HTTP errors, unexpected 304s, network navigation failures, and navigation or XPath timeouts. With an extraction XPath, wait for the first match to be attached, including hidden elements, then give network activity up to five seconds to settle before reading the DOM. If the network stays busy, extract from the attached match. Primary-page failures reach the task failure path. RSS entries and digest links use their existing per-article handling.
 

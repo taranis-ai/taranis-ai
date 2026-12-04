@@ -36,6 +36,21 @@ class HTTPNotModifiedError(NoChangeError):
         self.primary_resource = primary_resource
 
 
+class CollectorRequestError(requests.exceptions.RequestException):
+    public_message = (
+        "The request to the source or proxy failed or timed out. "
+        "Check DNS resolution and network access from the worker container, "
+        "and verify the source's PROXY_SERVER setting if a proxy is required. See worker logs for technical details."
+    )
+
+    def __init__(self):
+        super().__init__(self.public_message)
+
+
+class CollectorRateLimitError(CollectorRequestError, requests.exceptions.HTTPError):
+    public_message = "Got Response 429 Too Many Requests. Try decreasing REFRESH_INTERVAL."
+
+
 class LinkedArticleFetchError(Exception):
     reason = "digest_article_fetch_failed"
 
@@ -105,23 +120,18 @@ class BaseWebCollector(BaseCollector):
             response = http_request(
                 "GET", url, external=True, headers=self._request_headers(url, modified_since), proxies=self.proxies, timeout=self.timeout
             )
-        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
-            logger.error(f"Collector HTTP request failed: {exc}")
-            logger.exception("Collector HTTP request failed")
-            raise requests.exceptions.RequestException(
-                "The request to the source or proxy failed or timed out. "
-                "Check DNS resolution and network access from the worker container, "
-                "and verify the source's PROXY_SERVER setting if a proxy is required. See worker logs for technical details."
-            ) from None
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
+            logger.error(f"Collector HTTP request failed ({type(exc).__name__})")
+            raise CollectorRequestError() from None
         if http_validators is not None and primary_request and response.status_code == 200:
             http_validators["etag"] = response.headers.get("ETag")
             http_validators["last_modified"] = response.headers.get("Last-Modified")
         if response.status_code == 200 and not response.content:
-            logger.info(f"Request to {url} got Response 200 OK, but returned no content")
+            logger.info("Collector HTTP request returned 200 with no content")
         if response.status_code == 304:
             raise HTTPNotModifiedError(url, primary_resource=primary_request)
         if response.status_code == 429:
-            raise requests.exceptions.HTTPError("Got Response 429 Too Many Requests. Try decreasing REFRESH_INTERVAL.")
+            raise CollectorRateLimitError()
         response.raise_for_status()
 
         return response
@@ -353,13 +363,13 @@ class BaseWebCollector(BaseCollector):
                 news_items.append(item)
             except (requests.exceptions.RequestException, HTTPNotModifiedError) as e:
                 self.failed_articles += 1
-                logger.warning(f"Failed to fetch linked digest article {split_digest_url}: {e}")
+                logger.warning(f"Failed to fetch linked digest article ({type(e).__name__})")
             except ValueError as e:
                 if count_unusable:
                     self.failed_articles += 1
-                logger.warning(f"Failed to parse linked digest article {split_digest_url}: {e!s}")
+                logger.warning(f"Failed to parse digest ({type(e).__name__})")
             except Exception as e:
-                logger.error(f"Failed digest splitting with error: {e!s}")
+                logger.error(f"Failed digest splitting ({type(e).__name__})")
                 raise
 
         if self.failed_articles and not news_items:
