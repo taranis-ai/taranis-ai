@@ -9,6 +9,7 @@ from core.managers import asset_manager, queue_manager
 from core.managers.auth_manager import auth_required
 from core.managers.realtime_publisher import realtime_publisher
 from core.model import report_item, report_item_type
+from core.model.product import Product
 from core.model.revision import ReportRevision
 from core.service.cache_invalidation import SCOPE_PUBLISH_VIEWS, SCOPE_REPORT_VIEWS, invalidate_frontend_cache_on_success
 from core.service.cti import CTIService
@@ -116,7 +117,12 @@ class ReportItem(MethodView):
         )
 
         response = {"message": "Report item updated", "id": updated_report.get("id"), "report": updated_report}
-        if publish_error:
+        if publish_error and publish_error[0].get("error") == Product.AUTO_PUBLISH_RESTRICTED_MESSAGE:
+            response["warning"] = (
+                "Report saved. Automatic publishing was turned off for a linked product because you can't read all of its linked content. "
+                "A user with access to all linked content must publish it manually."
+            )
+        elif publish_error:
             response["warning"] = "Report saved. Automatic publishing could not be scheduled for all linked products."
         return response, status
 

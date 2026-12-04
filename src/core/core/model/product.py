@@ -6,7 +6,7 @@ from base64 import b64decode
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import String, case, cast, func, null
+from sqlalchemy import String, case, cast, false, func, null
 from sqlalchemy.orm import Mapped, contains_eager, deferred, joinedload, lazyload, load_only, relationship, selectinload
 from sqlalchemy.sql import Select
 
@@ -29,6 +29,11 @@ class Product(BaseModel):
     RESTRICTED_REPORTS_MESSAGE = "Some linked reports are restricted; only title and description can be edited."
     RESTRICTED_STORIES_MESSAGE = "Some linked reports contain stories you are not allowed to read; only title and description can be edited."
     RESTRICTED_RENDER_MESSAGE = "Some linked reports or stories are restricted, so the render can't be shown or downloaded."
+    NO_ACCESS_MESSAGE = "User is not allowed to access product"
+    AUTO_PUBLISH_RESTRICTED_MESSAGE = (
+        "Automatic publishing was turned off because the user who triggered it can't read all linked reports or stories. "
+        "A user with access to all linked content must publish this product manually."
+    )
 
     id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), primary_key=True, default=BaseModel.uuid7_str)
     title: Mapped[str] = db.Column(db.String(), nullable=False)
@@ -36,6 +41,8 @@ class Product(BaseModel):
 
     created: Mapped[datetime] = db.Column(db.DateTime, default=BaseModel.utcnow)
     auto_publish: Mapped[bool] = db.Column(db.Boolean, default=False)
+    # Set when auto-publish was turned off because the acting user couldn't read all linked content.
+    auto_publish_restricted: Mapped[bool] = db.Column(db.Boolean, default=False, nullable=False, server_default=false())
 
     product_type_id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), db.ForeignKey("product_type.id"))
     product_type: Mapped["ProductType"] = relationship("ProductType")
@@ -70,8 +77,12 @@ class Product(BaseModel):
     def add(cls, data: dict[str, Any], user_id: str | None = None) -> "Product":
         product = cls.from_dict(data)
         db.session.add(product)
+        db.session.flush()
+        restricted = user_id is not None and product.get_access_restriction(User.get(user_id)) is not None
+        if restricted and product.auto_publish:
+            product.disable_auto_publish_for_restricted_content()
         db.session.commit()
-        if data.get("report_items") is not None:
+        if data.get("report_items") is not None and not restricted:
             queue_manager.queue_manager.generate_product(product.id, countdown=5, user_id=user_id)
         return product
 
@@ -140,19 +151,32 @@ class Product(BaseModel):
             return None, self.get_access_restriction(user) or self.RESTRICTED_RENDER_MESSAGE
         return row[0], None
 
-    def get_action_error(self, user_id: str | None, *, allow_restricted_content: bool = False) -> str | None:
-        """Why the user may not act on this product. Autopublish after a Report save allows restricted content."""
+    def get_action_error(self, user_id: str | None) -> str | None:
+        """Why the user may not act on this product."""
         if user_id is None:
             return None
         user = User.get(user_id)
         if not user or not self.product_type.allowed_with_acl(user, require_write_access=False):
-            return "User is not allowed to access product"
-        if allow_restricted_content:
-            return None
+            return self.NO_ACCESS_MESSAGE
         if restriction := self.get_access_restriction(user):
             logger.info("Blocked product action for user %s: product %s has restricted report content", user_id, self.id)
             return restriction
         return None
+
+    def get_auto_publish_error(self, user_id: str | None) -> str | None:
+        """Why auto-publish can't run for the user. Restricted linked content also turns auto-publish off on the product."""
+        error = self.get_action_error(user_id)
+        if error and error != self.NO_ACCESS_MESSAGE:
+            self.disable_auto_publish_for_restricted_content()
+            db.session.commit()
+            return self.AUTO_PUBLISH_RESTRICTED_MESSAGE
+        return error
+
+    def disable_auto_publish_for_restricted_content(self) -> None:
+        """Turn auto-publish off instead of rendering content the acting user can't read; the product shows a notice to everyone."""
+        logger.info("Turned off auto-publish for product %s: the acting user can't read all linked content", self.id)
+        self.auto_publish = False
+        self.auto_publish_restricted = True
 
     @classmethod
     def get_filter_query(cls, filter_args: dict) -> Select:
@@ -413,6 +437,8 @@ class Product(BaseModel):
 
         if "auto_publish" in data:
             product.auto_publish = data.get("auto_publish")
+        if product.auto_publish:
+            product.auto_publish_restricted = False
         if "default_publisher" in data:
             product.default_publisher = data.get("default_publisher") or None
 

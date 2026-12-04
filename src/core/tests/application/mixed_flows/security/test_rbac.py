@@ -918,7 +918,7 @@ class TestRBACAclBehavior:
         assert [set(item["stories"]) for item in listed.json["items"]] == [{allowed_story.id, hidden_story.id}]
 
         # Products of such a report can't be read, downloaded, rendered, or published, allow only metadata edits, and
-        # list no story count; products without hidden stories still can. Autopublish keeps running.
+        # list no story count; products without hidden stories still can. Auto-publish by this user turns itself off.
         enqueue = Mock()
         monkeypatch.setattr(queue_manager.queue_manager, "enqueue_task", enqueue)
         monkeypatch.setattr(queue_manager.queue_manager, "enqueue_at", enqueue)
@@ -946,6 +946,21 @@ class TestRBACAclBehavior:
         assert create.status_code == 403
         assert create.json == {"error": "Selected reports contain stories you are not allowed to read"}
         assert Product.get(new_product_id) is None
+        # If the selection becomes restricted after that check, the product is still created, but without auto-publish.
+        raced = Product.add(
+            {
+                "title": "Raced selection",
+                "product_type_id": product_type.id,
+                "report_items": [shared_report.id],
+                "auto_publish": True,
+                "default_publisher": publisher.id,
+            },
+            user_id=User.find_by_name("user").id,
+        )
+        assert (raced.auto_publish, raced.auto_publish_restricted) == (False, True)
+        enqueue.assert_not_called()
+        session.delete(raced)
+        session.commit()
         product_url = f"/api/publish/products/{hidden_product.id}"
         product_detail = client.get(product_url, headers=auth_header_user_permissions)
         assert product_detail.status_code == 200
@@ -974,27 +989,36 @@ class TestRBACAclBehavior:
         assert hidden_product.render_result == "ZXhpc3RpbmcgcmVuZGVy"
         enqueue.assert_not_called()
 
-        # Saving the editor form, which submits every story ID, keeps hidden stories linked and selected.
+        # Saving the editor form, which submits every story ID, keeps hidden stories linked and selected. Auto-publish
+        # would render content the user can't read, so it is turned off with a notice on the product instead.
         saved = client.put(
             report_url,
             headers=auth_header_user_permissions,
             json={"stories": all_story_ids, "attributes": {story_attribute.id: story_attribute.value}},
         )
         assert saved.status_code == 200
-        assert "warning" not in saved.json
-        assert saved.json["report"]["stories"] == all_story_ids
+        assert "Automatic publishing was turned off" in saved.json["warning"]
+        assert set(saved.json["report"]["stories"]) == set(all_story_ids)
         assert saved.json["report"]["used_story_ids"] == [hidden_story.id, allowed_story.id]
         assert "report-stories-hidden" not in str(saved.json["report"])
-        assert enqueue.called, "autopublish should still render and publish the product"
-        # The explicit auto-render endpoint is user-initiated and stays blocked.
-        enqueue.reset_mock()
+        enqueue.assert_not_called()
+        db.session.refresh(hidden_product)
+        assert (hidden_product.auto_publish, hidden_product.auto_publish_restricted) == (False, True)
+        assert hidden_product.render_result == "ZXhpc3RpbmcgcmVuZGVy"
+        assert client.get(product_url, headers=auth_header_user_permissions).json["auto_publish_restricted"] is True
+        # The explicit auto-render endpoint applies the same rule.
+        hidden_product.auto_publish = True
+        session.commit()
         auto_render_url = f"/api/publish/products/auto-render/{shared_report.id}"
         denied = client.get(auto_render_url, headers=auth_header_user_permissions)
         assert denied.status_code == 403
-        assert denied.json == {"error": Product.RESTRICTED_STORIES_MESSAGE}
+        assert denied.json == {"error": Product.AUTO_PUBLISH_RESTRICTED_MESSAGE}
         enqueue.assert_not_called()
         db.session.refresh(hidden_product)
+        assert hidden_product.auto_publish is False
         assert hidden_product.render_result == "ZXhpc3RpbmcgcmVuZGVy"
+        hidden_product.auto_publish = True
+        session.commit()
 
         # Analysts may deselect and remove stories they can't read, so such a story can't lock them out of a report.
         with monkeypatch.context() as scheduling_failure:
@@ -1016,6 +1040,10 @@ class TestRBACAclBehavior:
         queued = client.get(auto_render_url, headers=auth_header_user_permissions)
         assert queued.status_code == 200
         assert [product["id"] for product in queued.json["products"]] == [hidden_product.id]
+        # With access to all linked content, saving the product with auto-publish on clears the notice.
+        cleared = client.put(product_url, headers=auth_header_user_permissions, json={"title": "Renamed", "auto_publish": True})
+        assert cleared.status_code == 200
+        assert cleared.json["product"]["auto_publish_restricted"] is False
         # A linked story the user can't read can still be selected by ID.
         ReportItem.add_stories(shared_report.id, [hidden_story.id], None)
         response = client.put(report_url, headers=auth_header_user_permissions, json={"attributes": {story_attribute.id: hidden_story.id}})

@@ -98,9 +98,7 @@ class ProductService:
             if not product.default_publisher:
                 logger.warning("Product %s is set to auto publish but has no default publisher", product.id)
                 continue
-            result, status = queue_manager.queue_manager.autopublish_product(
-                product.id, product.default_publisher, user_id=user.id, from_report_save=from_report_save
-            )
+            result, status = queue_manager.queue_manager.autopublish_product(product.id, product.default_publisher, user_id=user.id)
             if status != 200:
                 logger.error(
                     "Failed to schedule autopublish jobs for product %s: %s",
@@ -113,7 +111,8 @@ class ProductService:
                     or not product.product_type.allowed_with_acl(user, require_write_access=False)
                 ):
                     continue
-                if first_error is None:
+                # Report the turned-off auto-publish first: unlike scheduling failures, retrying won't help.
+                if first_error is None or result.get("error") == Product.AUTO_PUBLISH_RESTRICTED_MESSAGE:
                     first_error = result, status
         return products, first_error
 

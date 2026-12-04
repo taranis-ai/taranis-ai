@@ -254,7 +254,8 @@ def test_product_with_restricted_reports_opens_saves_and_explains_locked_actions
         "report_items": ["visible-report", "restricted-report"],
         "report_access_warning": warning,
         "supported_reports": [{"id": "visible-report", "title": "Visible report"}],
-        "auto_publish": True,
+        "auto_publish": False,
+        "auto_publish_restricted": True,
         "default_publisher": "publisher-1",
     }
     responses_mock.get(f"{Config.TARANIS_CORE_URL}/publish/products/product-1", json=product)
@@ -275,6 +276,7 @@ def test_product_with_restricted_reports_opens_saves_and_explains_locked_actions
     assert tree.xpath('//fieldset[@disabled]//button[contains(., "Publish")]')
     assert tree.xpath('//button[@id="render_button"][@disabled]')
     assert tree.xpath('//button[@disabled][contains(., "Create copy")]')
+    assert "must publish this product manually" in tree.xpath('string(//*[@data-test-id="product-auto-publish-restricted"])')
     assert not tree.xpath("//*[@data-product-report-items-enhanced]")
     rows = tree.xpath('//*[@data-testid="locked-report-item"]')
     assert [row.xpath("string(td[1])").strip() for row in rows] == product["report_items"]
@@ -297,7 +299,8 @@ def test_product_with_restricted_reports_opens_saves_and_explains_locked_actions
     assert warning in html.fromstring(response.data).get_element_by_id("product-report-access-warning").text_content()
     saved_payload = json.loads(saved.calls[0].request.body)
     assert saved_payload["report_items"] == product["report_items"]
-    assert saved_payload["auto_publish"] is True
+    assert saved_payload["auto_publish"] is False
+    assert "auto_publish_restricted" not in saved_payload
     assert authenticated_client.get("/publish/0?copy_from=product-1").status_code == 403
 
 

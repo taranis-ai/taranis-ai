@@ -92,6 +92,14 @@
       </div>
     {% endif %}
 
+    {% if product.auto_publish_restricted %}
+      <div class="alert alert-warning" role="note" data-test-id="product-auto-publish-restricted">
+        <p>
+          {{ _("Autopublish was turned off because the user who triggered it can't read all linked reports or stories. A user with access to all linked content must publish this product manually.") }}
+        </p>
+      </div>
+    {% endif %}
+
     {% if comment_preview %}
       {% include "discussion/preview.html" %}
     {% endif %}
