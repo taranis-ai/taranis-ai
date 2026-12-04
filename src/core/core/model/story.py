@@ -1359,6 +1359,8 @@ class Story(BaseModel):
 
             # Collect before detaching: afterwards the emptied stories are no longer linked to their reports.
             reports_to_revise = ReportItem.get_for_stories([story.id for story in affected_stories])
+            # Lock every affected Report before any Product, in the order Report saves use.
+            ReportStorySyncService.lock_reports(report.id for report in reports_to_revise)
             # An emptied story is deleted, and ON DELETE CASCADE would drop its report links silently,
             # so detach it from its reports explicitly first, clearing its ID from report STORY attributes.
             for report in emptied_reports:

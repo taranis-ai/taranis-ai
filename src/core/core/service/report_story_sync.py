@@ -124,6 +124,7 @@ class ReportStorySyncService:
         )
         absorbed = set(absorbed_story_ids)
         reports = list(db.session.execute(query).scalars())
+        cls.lock_reports(report.id for report in reports)
         for report in reports:
             cls._replace_absorbed_story_attributes(report, absorbed, target_story.id)
             remaining = [story for story in report.stories if story.id not in absorbed]
@@ -135,11 +136,20 @@ class ReportStorySyncService:
         return reports
 
     @staticmethod
-    def clear_product_renders(reports: Iterable[ReportItem]) -> None:
+    def lock_reports(report_ids: Iterable[str]) -> None:
+        """Lock Report rows in ID order. Every Report write locks its Reports before their Products, so concurrent writes can't deadlock."""
+        from core.model.report_item import ReportItem
+
+        if ids := sorted(set(report_ids)):
+            db.session.execute(db.select(ReportItem.id).where(ReportItem.id.in_(ids)).order_by(ReportItem.id).with_for_update()).all()
+
+    @classmethod
+    def clear_product_renders(cls, reports: Iterable[ReportItem]) -> None:
         """Discard renders that could expose content from an earlier version of these Reports."""
         from core.model.product import Product, ProductReportItem
 
         if report_ids := [report.id for report in reports]:
+            cls.lock_reports(report_ids)
             product_ids = db.select(ProductReportItem.product_id).where(ProductReportItem.report_item_id.in_(report_ids))
             db.session.execute(db.update(Product).where(Product.id.in_(product_ids)).values(render_result=None, last_rendered=None))
 
