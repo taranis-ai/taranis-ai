@@ -74,13 +74,11 @@ class PlaywrightManager:
 
             if xpath:
                 page.locator(f"xpath={xpath}").first.wait_for(state="attached")
-                # shortcut: network idle is best-effort for busy pages, use a source-specific readiness signal if needed
-                try:
-                    page.wait_for_load_state("networkidle", timeout=5_000)
-                except TimeoutError:
-                    logger.debug("Browser did not reach network idle after matching the extraction XPath")
-            else:
-                page.wait_for_load_state("networkidle")
+            # shortcut: network idle is best-effort for busy pages, use a source-specific readiness signal if needed
+            try:
+                page.wait_for_load_state("networkidle", timeout=5_000 if xpath else None)
+            except TimeoutError:
+                logger.debug("Browser did not reach network idle before content extraction")
             return page.content() or "", last_modified
         except TimeoutError:
             logger.error("Browser fetch timed out. Check the source and configured XPath.")

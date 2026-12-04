@@ -8,6 +8,7 @@ import pytest
 from models.worker_parameters import effective_parameter_values
 
 from tests.testdata import news_items
+from worker.collectors.playwright_manager import PlaywrightManager
 from worker.config import Config
 from worker.http_client import http_request, http_session_scope
 
@@ -480,6 +481,36 @@ def test_browser_xpath_collects_first_match(simple_web_collector, xpath):
     [item] = simple_web_collector.preview_collector(source)
 
     assert item["content"] == "First article"
+
+
+def test_browser_fetch_returns_loaded_article_when_network_stays_busy(caplog):
+    url = "https://example.test/article"
+    pending_url = "https://example.test/pending"
+    last_modified = "Tue, 11 Aug 2026 09:07:03 GMT"
+    manager = PlaywrightManager()
+    try:
+        manager._ensure_started()
+        page = manager.page
+        assert page is not None
+        page.set_default_timeout(2_000)
+        page.route(
+            url,
+            lambda route: route.fulfill(
+                content_type="text/html",
+                headers={"Last-Modified": last_modified},
+                body="<article>Loaded article</article><script>fetch('/pending');</script>",
+            ),
+        )
+        page.route(pending_url, lambda route: None)
+
+        with caplog.at_level("DEBUG"), page.expect_request(pending_url):
+            html, modified = manager.fetch_content_with_js(url)
+
+        assert "<article>Loaded article</article>" in html
+        assert modified == last_modified
+        assert "Browser did not reach network idle" in caplog.text
+    finally:
+        manager.stop_playwright_if_needed()
 
 
 def test_simple_web_collector_with_additional_headers(simple_web_collector_mock, simple_web_collector):

@@ -9,6 +9,7 @@ from typing import Any
 from models.queue_suspension import read_queue_state
 from models.task import COLLECTION_STOPPED_MESSAGE, FAILURE_MESSAGES
 from models.worker_parameters import effective_parameter_values
+from niquests.exceptions import RequestException
 from redis.exceptions import RedisError
 from rq import Retry, get_current_job
 from rq.job import Job
@@ -253,6 +254,8 @@ def collector_task(osint_source_id: str, manual: bool = False):
             )
         except Exception as exc:
             logger.error(f"Collector task failed ({type(exc).__name__}): {task_description}")
+            if not isinstance(exc, (RequestException, MastodonCollectorError, LinkedArticleFetchError, RSSCollectorError)):
+                logger.exception()
             reason = exc.reason if isinstance(exc, (MastodonCollectorError, LinkedArticleFetchError)) else "collection_failed"
             message = (
                 exc.public_message

@@ -4,6 +4,7 @@ from unittest.mock import MagicMock
 import fakeredis
 import pytest
 from models.queue_suspension import QueueState, suspension_key, write_queue_state
+from models.task import FAILURE_MESSAGES
 from niquests.exceptions import ReadTimeout
 
 from worker.collectors import collector_tasks
@@ -73,7 +74,7 @@ def test_collector_task_missing_source_is_recorded_as_failure(current_job, reque
         ({"status_code": 500, "reason": "private connection details"}, "Source collection failed"),
     ],
 )
-def test_collector_task_persists_safe_http_failure_message(current_job, requests_mock, response, message):
+def test_collector_task_persists_safe_http_failure_message(current_job, requests_mock, caplog, response, message):
     source_id = "source-1"
     feed_url = "https://example.test/feed"
     requests_mock.get(
@@ -83,13 +84,47 @@ def test_collector_task_persists_safe_http_failure_message(current_job, requests
     requests_mock.get(feed_url, **response)
     tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
 
-    with pytest.raises(RuntimeError, match=message) as error:
+    with caplog.at_level("DEBUG"), pytest.raises(RuntimeError, match=message) as error:
         collector_tasks.collector_task(source_id)
 
     payload = tasks.last_request.json()
     assert payload["status"] == "FAILURE"
     assert payload["result"]["message"] == str(error.value)
     assert "private connection details" not in payload["result"]["message"]
+    assert "private connection details" not in caplog.text
+    assert "Traceback" not in caplog.text
+
+
+def test_collector_task_logs_unexpected_validation_failure_at_debug(current_job, requests_mock, caplog):
+    source_id = "source-1"
+    feed_url = "https://example.test/feed"
+    requests_mock.get(
+        f"{Config.TARANIS_CORE_URL}/worker/osint-sources/{source_id}",
+        json={
+            "id": source_id,
+            "type": "rss_collector",
+            "last_attempted": "2026-08-11T09:00:00",
+            "parameters": {"FEED_URL": feed_url},
+        },
+    )
+    requests_mock.get(
+        feed_url,
+        text='<rss version="2.0"><channel><title>Test</title><item><guid isPermaLink="false">broken</guid></item></channel></rss>',
+    )
+    tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
+
+    with caplog.at_level("DEBUG"), pytest.raises(RuntimeError) as error:
+        collector_tasks.collector_task(source_id)
+
+    payload = tasks.last_request.json()
+    assert payload["status"] == "FAILURE"
+    assert payload["result"]["reason"] == "collection_failed"
+    assert payload["result"]["message"] == str(error.value) == FAILURE_MESSAGES["collection_failed"]
+    assert error.value.__suppress_context__
+    assert any(
+        record.levelname == "DEBUG" and "Traceback" in record.message and "Either title or content must be provided." in record.message
+        for record in caplog.records
+    )
 
 
 def test_mastodon_failure_result_uses_curated_message_and_recovers(current_job, requests_mock, monkeypatch):
