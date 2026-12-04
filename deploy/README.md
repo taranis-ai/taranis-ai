@@ -100,7 +100,7 @@ files that could replay old publishing jobs. No PostgreSQL migration is required
 
 ## Images
 
-Core uses `ghcr.io/taranis-ai/taranis-core`, `taranis-frontend`, `taranis-ingress`, and `taranis-worker` (for `collector`, `worker`, and `cron`). Realtime uses the pinned `centrifugo/centrifugo:v6.9` image.
+Core uses `ghcr.io/taranis-ai/taranis-core`, `taranis-frontend`, `taranis-ingress`, and `taranis-worker` (for `collector`, `worker`, and `cron`). Realtime uses the pinned `centrifugo/centrifugo:v6.10` image.
 Inference uses `ghcr.io/taranis-ai/gemma4-e4b-gguf:cpu`.
 Pin explicit tags for production.
 
