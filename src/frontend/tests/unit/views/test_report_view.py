@@ -2,6 +2,7 @@ import json
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+import requests
 from flask import g, render_template_string, url_for
 from lxml import html
 from models.product import ProductChoice
@@ -173,11 +174,21 @@ def test_report_editor_renders_summary_and_product_choices(app, authenticated_cl
     assert tree.xpath(tlp_options_xpath) == ["clear", "green", "amber", "amber+strict", "red"]
     assert len([call for call in responses_mock.calls if call.request.url.split("?")[0] == choices_url]) == 1
 
+    # A failed report-types request must not revert the submitted values applied to the reloaded editor.
+    cache.clear()
+    add_user_to_cache(auth_user_basic.model_dump(mode="json"))
+    responses_mock.replace("GET", f"{Config.TARANIS_CORE_URL}/analyze/report-types", body=requests.ConnectionError("unreachable"))
+    no_types = authenticated_client_basic.post(
+        f"/report/{report_id}", data={"title": "Draft title", "stories[]": ["story-1", "hidden-1", "hidden-2"], "remove_story_id": "hidden-2"}
+    )
+    assert no_types.status_code == 400
+    no_types_tree = html.fromstring(no_types.text)
+    assert no_types_tree.xpath('//input[@name="title"]/@value') == ["Draft title"]
+    assert no_types_tree.xpath('//input[@name="stories[]"]/@value') == ["story-1", "hidden-1"]
+
     # If Core can't reload the editor either, the submitted title and story selection, including a removal, are kept.
     editor_url = f"{Config.TARANIS_CORE_URL}/analyze/report-editors/{report_id}"
     responses_mock.replace("GET", editor_url, json={"error": "Unavailable"}, status=503)
-    cache.clear()
-    add_user_to_cache(auth_user_basic.model_dump(mode="json"))
     unreloaded = authenticated_client_basic.post(
         f"/report/{report_id}", data={"title": "Draft title", "stories[]": ["story-1", "hidden-1", "hidden-2"], "remove_story_id": "hidden-2"}
     )

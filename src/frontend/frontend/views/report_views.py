@@ -168,6 +168,19 @@ class ReportItemView(BaseView):
 
     @classmethod
     def get_extra_context(cls, base_context: dict[str, Any]) -> dict[str, Any]:
+        # Apply submitted values before the optional metadata requests below, so a failed request can't revert them.
+        if report := base_context.get("report"):
+            try:
+                submitted_data = cls._get_normalized_request_values()
+                report = cls._apply_form_data_to_report(report, submitted_data)
+                if cls.is_create_object_id(report.id) and (story_ids := submitted_data.get("stories")):
+                    cls._apply_story_ids_to_report(report, story_ids)
+            except HTTPException:
+                raise
+            except Exception:
+                logger.exception("Error applying submitted values for ReportItemView")
+            base_context["report"] = report
+
         try:
             dpl = DataPersistenceLayer()
             report_types = dpl.get_objects(ReportTypes)
@@ -192,11 +205,6 @@ class ReportItemView(BaseView):
                         for product in dpl.get_objects(ProductChoice)
                         if product.id
                     ]
-                submitted_data = cls._get_normalized_request_values()
-                report = cls._apply_form_data_to_report(report, submitted_data)
-                if cls.is_create_object_id(report.id) and (story_ids := submitted_data.get("stories")):
-                    cls._apply_story_ids_to_report(report, story_ids)
-                base_context["report"] = report
                 if review_run := request.args.get("review_run"):
                     from frontend.views.analyst_review_views import AnalystReviewView
 
