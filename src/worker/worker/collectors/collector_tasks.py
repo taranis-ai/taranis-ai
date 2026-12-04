@@ -18,7 +18,7 @@ from worker.collectors.base_collector import BaseCollector, NoChangeError
 from worker.collectors.base_web_collector import HTTPNotModifiedError
 from worker.collectors.mastodon_collector import MastodonCollectorError
 from worker.collectors.rss_collector import EmptyRSSFeedError, RSSCollector
-from worker.core_api import CoreApi, build_failure_task_result, build_success_task_result, build_task_result
+from worker.core_api import CoreApi, build_failure_task_result, build_success_task_result
 from worker.http_client import http_session_scope
 from worker.log import TaranisLogFormatter, TaranisLogger, logger
 from worker.task_events import task_started
@@ -176,8 +176,8 @@ def collector_task(osint_source_id: str, manual: bool = False):
         f"with job id {job.id if job else 'preview'}"
     )
 
-    result_message = None
-    task_status = "SUCCESS"
+    task_status = None
+    reason = None
 
     logger.info(f"Starting collector task: {task_description}")
     with collector_log_fmt(logger, formatter):
@@ -198,18 +198,9 @@ def collector_task(osint_source_id: str, manual: bool = False):
                 data=_collector_result_data(osint_source_id, manual, collector_impl),
             )
         except NoChangeError as e:
-            if isinstance(collector_impl, RSSCollector) and (rss_warning := collector_impl.collection_warning):
-                reason, warning = rss_warning
-                return _persist_and_return_result(
-                    job,
-                    core_api,
-                    f"No changes: {e.message} {warning}",
-                    worker_id=osint_source_id,
-                    worker_type=worker_type,
-                    meta_status="WARNING",
-                    reason=reason,
-                    data=_collector_result_data(osint_source_id, manual, collector_impl),
-                )
+            result_message = f"No changes: {e.message}"
+            task_status = "NOT_MODIFIED"
+            reason = "collector_not_modified"
             previous_status = source.get("status")
             if isinstance(e, HTTPNotModifiedError) and e.primary_resource and isinstance(previous_status, dict):
                 previous_result = previous_status.get("result")
@@ -228,7 +219,7 @@ def collector_task(osint_source_id: str, manual: bool = False):
                     and previous_validators.get("url") == e.url
                 )
                 preserve_previous_result = preserve_http_failure or preserve_empty_feed or preserve_rss_warning
-                if preserve_previous_result:
+                if preserve_previous_result and not (isinstance(collector_impl, RSSCollector) and collector_impl.collection_warning):
                     result_data = dict(previous_data)
                     result_data.update(_collector_result_data(osint_source_id, manual, collector_impl))
                     return _persist_and_return_result(
@@ -241,17 +232,6 @@ def collector_task(osint_source_id: str, manual: bool = False):
                         reason=previous_result.get("reason"),
                         data=result_data,
                     )
-            result_message = f"No changes: {e.message}"
-            return _persist_and_return_result(
-                job,
-                core_api,
-                result_message,
-                worker_id=osint_source_id,
-                worker_type=worker_type,
-                meta_status="NOT_MODIFIED",
-                reason="collector_not_modified",
-                data=_collector_result_data(osint_source_id, manual, collector_impl),
-            )
         except MastodonCollectorError as e:
             logger.error(f"Mastodon collector task failed: {task_description}")
             if job:
@@ -290,39 +270,28 @@ def collector_task(osint_source_id: str, manual: bool = False):
 
             raise RuntimeError(e) from e
 
-    # Run post-collection bots
-    if collector_impl.affected_story_ids:
-        core_api.run_post_collection_bots(osint_source_id, story_ids=sorted(collector_impl.affected_story_ids))
+        else:
+            if collector_impl.affected_story_ids:
+                core_api.run_post_collection_bots(osint_source_id, story_ids=sorted(collector_impl.affected_story_ids))
 
-    reason = None
     if isinstance(collector_impl, RSSCollector) and (rss_warning := collector_impl.collection_warning):
         reason, warning = rss_warning
         task_status = "WARNING"
-        if collector_impl.empty_entries and not collector_impl.news_items:
+        if collector_impl.empty_entries and collector_impl.empty_entries == collector_impl.considered_entries:
             task_status = "FAILURE"
             result_message = f"'{source.get('name')}': No usable RSS entries were found."
         result_message = f"{result_message} {warning}"
-        if job:
-            job.meta["status"] = task_status
-            job.meta["message"] = result_message
-            job.save_meta()
 
-    # Save task result to database
-    if job:
-        core_api.save_task_result(
-            job.id,
-            "collector_task",
-            task_status,
-            worker_id=osint_source_id,
-            worker_type=worker_type,
-            result=build_task_result(
-                result_message,
-                reason=reason,
-                data=_collector_result_data(osint_source_id, manual, collector_impl),
-            ),
-        )
-
-    return result_message
+    return _persist_and_return_result(
+        job,
+        core_api,
+        result_message,
+        worker_id=osint_source_id,
+        worker_type=worker_type,
+        meta_status=task_status,
+        reason=reason,
+        data=_collector_result_data(osint_source_id, manual, collector_impl),
+    )
 
 
 @instrument_job
@@ -402,10 +371,18 @@ def fetch_single_news_item(parameters: dict[str, Any]):
     with collector_log_fmt(logger, formatter):
         try:
             parameters = {**parameters, "parameters": effective_parameter_values(worker_type, collector_parameters)}
-            preview_result = collector.preview_collector(parameters)
-            if tlp := parameters["parameters"].get("TLP_LEVEL"):
-                for item in preview_result:
-                    item["attributes"] = (item.get("attributes") or []) + [{"key": "TLP", "value": tlp}]
+            if parameters["parameters"].get("COLLECT_IMAGES"):
+                with collector.open_source(parameters):
+                    preview_result = collector.publish_with_images(
+                        collector.collect_news(), parameters, parameters["parameters"].get("TLP_LEVEL")
+                    )
+                if collector.affected_story_ids:
+                    core_api.run_post_collection_bots(parameters["id"], sorted(collector.affected_story_ids))
+            else:
+                preview_result = collector.preview_collector(parameters)
+                if tlp := parameters["parameters"].get("TLP_LEVEL"):
+                    for item in preview_result:
+                        item["attributes"] = (item.get("attributes") or []) + [{"key": "TLP", "value": tlp}]
         except NoChangeError as e:
             logger.info(f"No changes detected: {e}")
             result_message = "No changes detected."
@@ -455,7 +432,7 @@ def fetch_single_news_item(parameters: dict[str, Any]):
             worker_id=worker_id,
             worker_type=worker_type,
             result=build_success_task_result(
-                default_message=f"Fetched news item from {worker_id}",
+                default_message=preview_result["message"] if isinstance(preview_result, dict) else f"Fetched news item from {worker_id}",
                 data=preview_result,
             ),
         )

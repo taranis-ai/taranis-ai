@@ -465,3 +465,18 @@ def test_deployment_llm_default_initialization(session, monkeypatch, debug):
     saved = PersistentSettings.get_settings()
     assert saved["llm_endpoints"][saved["llm_default_endpoint"]]["enabled"] is False
     assert PersistentSettings.get_llm_endpoint("clustering") is None
+
+    # A Decisions-only default could serve classification before Image2Text existed.
+    saved["llm_endpoints"]["topics"] = {"name": "Topics", "base_url": "https://topics.example/v1", "api_format": "systemone", "enabled": True}
+    saved["llm_default_endpoint"] = "topics"
+    for feature in ("chat", "clustering", "summarization", "ner", "sentiment"):
+        saved[f"llm_{feature}_endpoint"] = "custom"
+    del saved["llm_image2text_endpoint"]
+    entry.settings = saved
+    session.commit()
+    pre_seed_update(db.engine)
+    assert PersistentSettings.get_llm_endpoint("classification")["api_format"] == "systemone"
+    assert PersistentSettings.get_llm_endpoint("image2text") is None
+    assert PersistentSettings.update({"settings": {"llm_image2text_endpoint": "topics"}})[1] == 400
+    assert PersistentSettings.update({"settings": {"llm_image2text_endpoint": "custom"}})[1] == 200
+    assert PersistentSettings.get_llm_endpoint("image2text")["base_url"] == "https://custom.example/v1"

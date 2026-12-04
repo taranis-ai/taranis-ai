@@ -1155,7 +1155,9 @@ class StoryView(BaseView):
     @auth_required("ASSESS_ACCESS")
     def story_fragment(cls, story_id: str, fragment: str):
         try:
-            story = DataPersistenceLayer().get_object(Story, story_id)
+            paging = PagingData(query_params={"story_ids": story_id, "limit": "1", "no_count": "true"})
+            stories = DataPersistenceLayer().get_objects(Story, paging)
+            story = stories[0] if stories else None
             if story is not None and fragment == "details":
                 cls._enhance_story_with_details(story, {source.id: source for source in cls.get_filter_lists().sources if source.id})
         except HTTPException:
@@ -1175,6 +1177,17 @@ class StoryView(BaseView):
             assess_return_url=cls._get_assess_return_url(),
             delete_target=cls._get_story_action_target([story_id]),
         ), 200
+
+    @classmethod
+    @auth_required("ASSESS_ACCESS")
+    def news_image(cls, image_id: str):
+        upstream = CoreApi().api_download(f"/assess/images/{image_id}")
+        if not upstream.ok:
+            abort(upstream.status_code)
+        response = CoreApi.stream_proxy(upstream, "image")
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
 
     @classmethod
     @auth_required("ASSESS_ACCESS")
@@ -1278,7 +1291,11 @@ class StoryView(BaseView):
 
     @classmethod
     def _render_news_item_view(cls, news_item_id: str) -> str:
-        news_item = DataPersistenceLayer().get_object(NewsItem, news_item_id) if news_item_id != "0" else NewsItem.model_construct(id="")
+        news_item = (
+            DataPersistenceLayer().get_object(NewsItem, news_item_id)
+            if news_item_id != "0"
+            else NewsItem.model_construct(id="", osint_source_id="manual")
+        )
         status = CoreApi().get_collector_status() if news_item_id == "0" else {}
         return render_template("assess/news_item_create.html", news_item=news_item, collectors_stopped=status.get("stopped"))
 

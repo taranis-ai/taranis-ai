@@ -298,17 +298,22 @@ def test_rss_entry_limit_warning_and_recovery(
 
 
 @pytest.mark.parametrize(
-    ("publish_message", "expected_status"),
-    [("News items added", "WARNING"), ("All news items were skipped", "WARNING"), (None, "FAILURE")],
+    ("publish_message", "collect_images", "expected_status"),
+    [
+        ("News items added", False, "WARNING"),
+        ("All news items were skipped", False, "WARNING"),
+        (None, False, "FAILURE"),
+        (None, True, "FAILURE"),
+    ],
 )
-def test_rss_empty_entries(current_job, requests_mock, publish_message, expected_status):
+def test_rss_empty_entries(current_job, requests_mock, publish_message, collect_images, expected_status):
     feed_url = "https://example.com/feed"
     source = {
         "id": "source-1",
         "name": "Source 1",
         "type": "rss_collector",
         "rss_collector_max_entries": 2,
-        "parameters": {"FEED_URL": feed_url, "USE_FEED_CONTENT": True},
+        "parameters": {"FEED_URL": feed_url, "USE_FEED_CONTENT": True, "COLLECT_IMAGES": collect_images},
     }
     empty_entry = "<item><title>   </title><description><![CDATA[<p>&nbsp;</p>]]></description></item>"
     usable_entry = "<item><title>Usable article</title><description>Article body</description></item>"
@@ -353,7 +358,7 @@ def test_rss_parse_failure_cleans_up_persists_failure_and_skips_bots(
     source |= {"name": "Source 1", "type": "rss_collector", "rss_collector_max_entries": 1}
     source["parameters"] |= {"BROWSER_MODE": "true", "DIGEST_SPLITTING": "false"}
     playwright_manager = MagicMock()
-    monkeypatch.setattr("worker.collectors.rss_collector.PlaywrightManager", lambda *_: playwright_manager)
+    monkeypatch.setattr("worker.collectors.base_web_collector.PlaywrightManager", lambda *_: playwright_manager)
     monkeypatch.setattr(rss_collector, "parse_feed_entry", MagicMock(side_effect=ValueError("RSS parsing failed")))
     monkeypatch.setattr(collector_tasks.Collector, "get_source", lambda self, osint_source_id: source)
     monkeypatch.setattr(collector_tasks.Collector, "get_collector", lambda self, source_data: rss_collector)

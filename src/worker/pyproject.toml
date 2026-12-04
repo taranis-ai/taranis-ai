@@ -20,7 +20,7 @@ dependencies = [
     "click",
     "python-dotenv",
     "pydantic-settings",
-    "taranis-models",
+    "taranis-models[images]",
     "opentelemetry-exporter-otlp-proto-http",
     # Collector
     "beautifulsoup4",
@@ -42,13 +42,14 @@ dependencies = [
     # Connectors
     "pymisp",
     # Bots
+    "Pillow",
     "ioc-finder",
     "ioc-fanger",
     "pyintelowl",
     "pypandoc-binary",
     "niquests",
     "confluent-kafka",
-    "taranis-llm-bot==0.1.6",
+    "taranis-llm-bot[inference]==0.2.0",
 ]
 dynamic = ["version"]
 

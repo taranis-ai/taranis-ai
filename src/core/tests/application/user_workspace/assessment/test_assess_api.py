@@ -32,6 +32,30 @@ class TestAssessApi(BaseTest):
         assert job.kwargs["filter"] == {"story_id": story.id}
         assert job.meta["user_id"] == User.find_by_name("admin").id
 
+    def test_regenerate_image_descriptions_queues_only_the_selected_story(self, app, client, auth_header, session, redis_client):
+        from core.model.bot import Bot
+        from tests.application.support.builders import build_news_item_payload, create_story
+
+        story = create_story(news_items=[build_news_item_payload()])
+        action = {"story_id": story.id, "bot_id": "regenerate_image_descriptions"}
+        url = f"{self.base_uri}/stories/botactions"
+        assert client.post(url, headers=auth_header, json=action).status_code == 404
+        bot = Bot(name="Image captions", type="image2text_bot")
+        session.add(bot)
+        session.commit()
+        assert client.post(url, headers=auth_header, json=action).status_code == 200
+        queue = app.extensions["rq"].get_queue("bots")
+        (job,) = queue.get_jobs()
+        assert job.kwargs == {
+            "bot_id": bot.id,
+            "filter": {"story_id": story.id, "missing_image_description": False},
+            "trigger_dependents": False,
+        }
+        bot.enabled = False
+        session.commit()
+        assert client.post(url, headers=auth_header, json=action).status_code == 400
+        assert queue.count == 1
+
     @pytest.mark.parametrize("unavailable", [None, "missing_bot", "disabled_bot", "disabled_endpoint", "queue_disabled"])
     def test_generate_tags_queues_one_scoped_pipeline(self, app, client, auth_header, session, redis_client, monkeypatch, unavailable):
         from core.config import Config
