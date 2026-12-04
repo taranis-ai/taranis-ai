@@ -16,7 +16,12 @@ CLUSTER_LEAD_CHARS = 100
 
 
 def _host(url: str | None) -> str:
-    return urlsplit(url or "").netloc.lower().removeprefix("www.")
+    # hostname drops credentials and port; malformed URLs yield no host instead of failing the batch.
+    try:
+        hostname = urlsplit(url or "").hostname
+    except ValueError:
+        return ""
+    return (hostname or "").removeprefix("www.")
 
 
 def _published(value: str | None) -> datetime | None:
