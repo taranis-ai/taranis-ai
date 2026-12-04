@@ -7,6 +7,7 @@ from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import event, text
 from sqlalchemy.engine import Engine, reflection
 
+from core.config import Config
 from core.log import logger
 from core.managers.db_migration_manager import perform_migration
 from core.managers.db_seed_manager import pre_seed, pre_seed_update, sync_enums
@@ -16,11 +17,16 @@ db: SQLAlchemy = SQLAlchemy()
 
 
 def initial_database_setup(engine: Engine):
+    from core.model.hrag import chunk_embeddings
+
     import_module("core.model.chat")
     import_module("core.model.ioc")
 
     is_empty = is_db_empty(engine)
-    db.metadata.create_all(bind=engine)
+    tables = None
+    if not Config.HRAG_ENABLED or engine.dialect.name != "postgresql":
+        tables = [table for table in db.metadata.tables.values() if table is not chunk_embeddings]
+    db.metadata.create_all(bind=engine, tables=tables)
     setup_fts(engine)
     if is_empty:
         logger.debug("Create new Database")

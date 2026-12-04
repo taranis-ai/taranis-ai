@@ -231,3 +231,12 @@ files are no longer used. Pull the selected published images, restart services, 
 health, and publish a test product. No database migration is required. Before rolling
 back, export the presets and remove the new parameters for older schema versions;
 the prior worker version requires its documented `known_hosts` setup.
+
+
+### Sentiment Decisions upgrade
+
+The updated llm-bot integration runs sentiment through Decisions. In **LLM Endpoints**, enable a realtime Decisions format and assign **Sentiment analysis**, or select a compatible endpoint on each sentiment bot. Existing generative assignments remain saved but cannot execute sentiment with the new library. Other generative bot assignments remain unchanged.
+
+### Topic classifier type
+
+The classifier now uses `topic_classifier_bot` (`TOPIC_CLASSIFIER_BOT`) in API requests and completion markers. PostgreSQL migrates existing bots and markers automatically, preserving IDs, names, configuration and schedules. SQLite databases are never migrated: recreate them, since stored classifier bots of the old type no longer load. Update external integrations/import files that send the old type, and finish or drain queued bot runs before upgrading Core and Workers together.
