@@ -49,7 +49,10 @@ def resolve_candidates(base: str, candidates: Iterable[tuple[str, str | None]]) 
 
 def _close_redirect(response, **kwargs):
     if response.is_redirect:
-        response.close()  # The client otherwise buffers the redirect body before following Location.
+        with response:
+            # Release empty responses to the connection pool. Close other redirects without buffering their bodies.
+            if response.headers.get("Content-Length") == "0" and "Transfer-Encoding" not in response.headers:
+                response.raw.read(1, decode_content=False)
         destination = urlsplit(urljoin(response.url, response.headers["Location"]))
         if destination.scheme not in {"http", "https"} or destination.username is not None:
             raise ValueError("Invalid image URL")
