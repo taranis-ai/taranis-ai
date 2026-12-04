@@ -32,7 +32,7 @@ class Product(BaseModel):
     NO_ACCESS_MESSAGE = "User is not allowed to access product"
     AUTO_PUBLISH_RESTRICTED_MESSAGE = (
         "Automatic publishing was turned off because the user who triggered it can't read all linked reports or stories. "
-        "A user with access to all linked content must publish this product manually."
+        "A user with access to all linked content can turn automatic publishing back on or publish this product manually."
     )
 
     id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), primary_key=True, default=BaseModel.uuid7_str)
@@ -374,6 +374,11 @@ class Product(BaseModel):
             return {"error": "Product not found"}, 404
         if user and not product.product_type.allowed_with_acl(user, require_write_access=False):
             return {"error": "User is not allowed to access product"}, 403
+
+        from core.service.report_story_sync import ReportStorySyncService
+
+        # Lock Reports before the first Product write, the order every Report write uses.
+        ReportStorySyncService.lock_reports([report.id for report in product.report_items] + list(data.get("report_items") or []))
 
         if restriction := product.get_access_restriction(user):
             locked_values = {
