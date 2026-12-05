@@ -18,6 +18,14 @@ Load for: Source administration, bulk creation/deletion, curated lists, source g
 
 - Source details show rolling collection counts for the trailing 24 hours, 7 days, or 30 days, defaulting to week, alongside the lifetime news-item count. Use `NewsItem.collected`, never `NewsItem.published`.
 
+## Emergency collector stop
+
+The Admin Dashboard and OSINT Sources expose a persistent, instance-wide stop to `ADMIN_OPERATIONS`. The stop survives service restarts until an administrator resumes collection. Core interrupts active RQ executions. Resume requires a closed Redis gate, a confirmed registry, and zero active executions. After Redis data loss, the administrator must verify earlier workers have finished or restarted and confirm interruption. Waiting jobs can remain queued across both actions. Jobs admitted before the stop skip fetching, even after a fresh request for the same source. Until Core reaches Redis, interruption and scheduled admission are unconfirmed. Source configurations and other queues are independent. The Admin Dashboard displays the stop even while interruptions await confirmation.
+
+Scheduled and manual collection, new previews, and Assess URL fetches all honor the stop. During a stop, preview GET serves a stored result for the current source parameters or returns 409. Changing parameters rotates a durable preview revision. Redis watches the revision-specific job ID and collector gate together, so concurrent retriggers share pending work and a failed retrigger preserves the saved result. Manual entry, JSON imports and reading saved articles stay available. An active run can make further requests until interrupted. A response already being processed may have reached a vulnerable decoder. Verify deployed fixes and investigate suspected compromise before resuming. Browser navigation and external assets fetched by PDF presenters are outside this control.
+
+While the Redis suspension state is unknown, cron keeps the original collector due time and checks again on the next poll. Preview refresh and retrigger errors replace the waiting or failed preview with “Preview unavailable” and end polling.
+
 ## Code and Tests
 
 `src/frontend/frontend/views/admin_views/source_views.py`, `src/frontend/frontend/templates/osint_source/`, `src/core/core/model/osint_source.py`, `src/core/core/api/config.py`, `src/core/core/static/curated_osint_sources.json`.

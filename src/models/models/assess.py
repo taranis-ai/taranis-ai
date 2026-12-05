@@ -8,6 +8,7 @@ from urllib.parse import quote, unquote
 import language_tags
 from bs4 import BeautifulSoup
 from pydantic import BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationInfo, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 from models.base import TaranisBaseModel
 from models.classification import Classification
@@ -59,7 +60,6 @@ STORY_IMPORT_FIELDS = frozenset(
         "read",
         "important",
         "summary",
-        "comments",
         "revision",
         "attributes",
         "news_items",
@@ -179,6 +179,9 @@ class SimpleWebCollectorFetchParameters(TaranisBaseModel):
     ADDITIONAL_HEADERS: str | None = None
 
 
+NEWS_ITEM_MISSING_TEXT = "news_item_missing_text"
+
+
 class NewsItem(TaranisBaseModel):
     _core_endpoint = "/assess/news-items"
     _model_name = "news_item"
@@ -236,7 +239,7 @@ class NewsItem(TaranisBaseModel):
     @model_validator(mode="after")
     def check_required_fields(self) -> Self:
         if not self.title and not self.content:
-            raise ValueError("Either title or content must be provided.")
+            raise PydanticCustomError(NEWS_ITEM_MISSING_TEXT, "Either title or content must be provided.")
         return self
 
     @field_validator("title", "content", mode="before")
@@ -245,7 +248,8 @@ class NewsItem(TaranisBaseModel):
         if not value:
             return ""
         html = re.sub(r"(?i)(&nbsp;|\xa0)", " ", value)
-        return BeautifulSoup(html, "lxml").text
+        text = BeautifulSoup(html, "lxml").text
+        return text if text.strip() else ""
 
     @field_validator("link", mode="before")
     @classmethod
@@ -306,7 +310,6 @@ class Story(TaranisBaseModel):
     summary: str | None = None
     relevance: int | None = None
     relevance_override: int | None = None
-    comments: str | None = None
     in_reports_count: int | None = None
     bookmarked: bool = False
     tags: list[dict[str, Any]] | None = None
@@ -443,7 +446,6 @@ class StoryUpdatePayload(TaranisBaseModel):
     read: bool | None = None
     title: str | None = None
     description: str | None = None
-    comments: str | None = None
     summary: str | None = None
     relevance: int | None = None
     relevance_override: int | None = None
@@ -452,9 +454,11 @@ class StoryUpdatePayload(TaranisBaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def omit_unconfigured_misp_auto_update(cls, value: Any) -> Any:
+    def validate_update_fields(cls, value: Any) -> Any:
         if not isinstance(value, dict):
             return value
+        if "comments" in value:
+            raise ValueError("To add a Story comment, POST to /api/discussions/story/{story_id} with a body field.")
         normalized = dict(value)
         misp_auto_update = normalized.get("misp_auto_update")
         if isinstance(misp_auto_update, dict) and not misp_auto_update.get("connector_id") and not misp_auto_update.get("enabled"):

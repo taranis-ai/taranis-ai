@@ -48,6 +48,7 @@ from frontend.utils.form_data_parser import parse_formdata
 from frontend.utils.router_helpers import is_htmx_request, parse_paging_data
 from frontend.utils.validation_helpers import format_pydantic_errors
 from frontend.views.base_view import BaseView
+from frontend.views.discussion_views import discussion_preview
 
 
 _quote_via = cast(Any, quote)
@@ -1039,6 +1040,9 @@ class StoryView(BaseView):
         story = context.get("story")
 
         if isinstance(story, Story):
+            detail_paths = {url_for("assess.story", story_id=object_id), url_for("assess.story_edit", story_id=object_id)}
+            if request.path in detail_paths or cls._get_current_url_path() in detail_paths:
+                context["comment_preview"] = discussion_preview("story", object_id)
             context["layout"] = request.args.get("layout", "advanced" if current_user.profile.advanced_story_options else "simple")
             context["can_manage_connectors"] = "CONNECTOR_USER_ACCESS" in (current_user.permissions or [])
             if context["can_manage_connectors"] and context["layout"] == "advanced":
@@ -1275,7 +1279,8 @@ class StoryView(BaseView):
     @classmethod
     def _render_news_item_view(cls, news_item_id: str) -> str:
         news_item = DataPersistenceLayer().get_object(NewsItem, news_item_id) if news_item_id != "0" else NewsItem.model_construct(id="")
-        return render_template("assess/news_item_create.html", news_item=news_item)
+        status = CoreApi().get_collector_status() if news_item_id == "0" else {}
+        return render_template("assess/news_item_create.html", news_item=news_item, collectors_stopped=status.get("stopped"))
 
     @classmethod
     @auth_required()
@@ -1509,6 +1514,8 @@ class StoryView(BaseView):
                     cls.render_response_notification({"error": "An XPath selecting article links is required for linked articles."}), 400
                 )
             core_response = CoreApi().api_post("/assess/news-items/fetch", json_data=payload)
+            if core_response.status_code == 409:
+                return make_response(cls.get_notification_from_response(core_response), 409)
             return cls.news_item_edit_view(core_response)
         except ValidationError as exc:
             logger.exception("Invalid URL collection settings")
