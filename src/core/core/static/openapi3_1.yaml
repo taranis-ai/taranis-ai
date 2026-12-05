@@ -931,14 +931,19 @@ paths:
       - UserAuth: []
       tags:
       - analyze
-      description: modify a specific report item
+      description: Modify a Report. Send the revision from the editor to reject a stale save.
       operationId: analyze.report_item.put
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/modify_item'
+              type: object
+              properties:
+                revision:
+                  type: integer
+                  minimum: 0
+                  description: Optional expected Report revision. The editor sends this on every save.
       responses:
         '200':
           description: the updated report item
@@ -953,7 +958,7 @@ paths:
         '404':
           $ref: '#/components/responses/404NotFound'
         '409':
-          description: The Report's Story membership changed while the edit was waiting. Reload and retry.
+          description: The submitted revision is stale or a concurrent write conflicts with this edit.
     delete:
       security:
       - UserAuth: []
@@ -975,7 +980,7 @@ paths:
         '404':
           $ref: '#/components/responses/404NotFound'
         '409':
-          description: The Report is used in a Product or its Story membership changed while the deletion was waiting.
+          description: The Report is used in a Product or a concurrent write conflicts with deletion.
   /analyze/report-items/{report_item_id}/cti:
     parameters:
     - name: report_item_id
@@ -6163,6 +6168,8 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: A concurrent write conflicts with the membership change.
     put:
       security:
       - UserAuth: []
@@ -6191,6 +6198,8 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: A concurrent write conflicts with the membership change.
   /analyze/report/{report_item_id}:
     parameters:
     - name: report_item_id
@@ -11135,6 +11144,9 @@ components:
       - $ref: '#/components/schemas/report_item.base'
       - type: object
         properties:
+          revision:
+            type: integer
+            minimum: 0
           stories:
             type: array
             description: IDs of all linked Stories, including those the user cannot read.

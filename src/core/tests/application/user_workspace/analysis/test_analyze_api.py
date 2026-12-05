@@ -62,6 +62,18 @@ class TestAnalyzeApi(BaseTest):
                 assert card["id"] == story_id
                 assert set(card) == {"id", "title", "summary", "important", "links"}
             assert editor == full
+            # A Story added in Assess while the form is open must survive the old editor's save.
+            self.assert_post_ok(client, f"report-items/{report_id}/stories", json_data=[stories[2]], auth_header=auth_header)
+            save = {"revision": editor["revision"], "title": editor["title"], "stories": editor["stories"], "completed": True}
+            url = self.concat_url(f"report-items/{report_id}")
+            assert client.put(url, json=save, headers=auth_header).status_code == 409
+            latest = self.assert_get_ok(client, f"report-editors/{report_id}", auth_header).get_json()
+            assert set(latest["stories"]) == set(stories[:3])
+            assert latest["completed"] is False
+            save.update(revision=latest["revision"], stories=latest["stories"])
+            saved = client.put(url, json=save, headers=auth_header)
+            assert saved.status_code == 200
+            assert saved.json["report"]["revision"] == latest["revision"] + 1
             response = client.get(self.concat_url(f"report-editors/{uuid4()}"), headers=auth_header)
             assert response.status_code == 404
         finally:

@@ -20,7 +20,7 @@ Analyst Chat requires `ASSESS_ACCESS`, scopes every conversation to its owner, a
 
 Story content updates (PUT/PATCH and bulk updates) and item reordering share `Story.allowed_to_update`, requiring ASSESS_UPDATE, story TLP access, write ACL access to every linked news item, and no `rt_id` story attribute before any mutation. User-scoped story list, detail, and bookmark responses expose this decision as `can_edit`; the frontend defaults it to false and uses it for edit links, fields, ordering, tags, and manual bot controls. Direct news-item edits, tag writes, and the attributes endpoint also check the parent story. Paged serialization batches writable source IDs through the shared source/group ACL query, while mutation paths always check live object permissions. Frontend story caches are keyed by user. Trusted bot updates without a user preserve their existing behavior.
 
-Report edits, Analyst Review Add, and ungrouping that detaches a Story check current Report write access under the Report lock. Membership writes and grouping lock Stories before Reports and Products. Acquire rows in ID order within each model. Ungrouping checks linked Reports while holding the Story locks, so concurrent attachments either appear in render invalidation or read the updated Story.
+Report edits, Analyst Review Add, and ungrouping that detaches a Story check current Report write access under the Report lock. Existing Report edits lock only Stories they attach, detach, or retag on a rename. They return 409 if a merge holds one of those Stories. Ungrouping checks linked Reports while holding the Story locks, so concurrent attachments either appear in render invalidation or read the updated Story.
 
 ## Code and Tests
 

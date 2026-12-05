@@ -878,15 +878,15 @@ class Story(BaseModel):
         return db.session.execute(self.visible_query(user).where(Story.id == self.id)).scalar() is not None
 
     @classmethod
-    def lock_for_write(cls, story_ids: Iterable[str]) -> dict[str, "Story"]:
-        """Lock Stories in ID order before acquiring any Report or Product locks."""
+    def lock_for_write(cls, story_ids: Iterable[str], *, nowait: bool = False) -> dict[str, "Story"]:
+        """Lock Stories in ID order. Report writers already holding a Report use NOWAIT."""
         if not (ids := set(story_ids)):
             return {}
         scope = cls.id.in_(ids)
-        if db.engine.dialect.name == "sqlite":
-            # SQLite ignores FOR UPDATE, so acquire its write lock before reading current membership.
+        if db.engine.dialect.name == "sqlite" and not nowait:
+            # Report writers already reserved the SQLite write transaction when loading the Report.
             db.session.execute(db.update(cls).where(scope).values(revision=cls.revision).execution_options(synchronize_session=False))
-        query = db.select(cls).where(scope).order_by(cls.id).with_for_update().execution_options(populate_existing=True)
+        query = db.select(cls).where(scope).order_by(cls.id).with_for_update(nowait=nowait).execution_options(populate_existing=True)
         return {story.id: story for story in db.session.scalars(query)}
 
     @classmethod

@@ -24,6 +24,7 @@ from frontend.views.discussion_views import discussion_preview
 
 class ReportItemView(BaseView):
     model = ReportItem
+    preserve_form_error_status = True
     icon = "presentation-chart-bar"
     htmx_list_template = "analyze/report_table.html"
     htmx_update_template = "analyze/report.html"
@@ -361,7 +362,8 @@ class ReportItemView(BaseView):
             context[cls.model_name()] = cls._submitted_form_model(object_id)
             context = cls.get_extra_context(context)
         context["error"] = error
-        return render_template(cls.get_edit_template(), **context), 400
+        context["conflict"] = bool(resp_obj and resp_obj.get("status") == 409)
+        return render_template(cls.get_edit_template(), **context), 409 if context["conflict"] else 400
 
     @classmethod
     def handle_submit_success(cls, object_id: str, core_response: dict[str, Any]) -> ResponseReturnValue:

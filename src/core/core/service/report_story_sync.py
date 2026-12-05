@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from core.model.user import User
 
 
-ReportStoryAction = Literal["attach", "detach", "retag"]
+ReportStoryAction = Literal["attach", "detach"]
 
 
 class ReportStorySyncService:
@@ -90,12 +90,6 @@ class ReportStorySyncService:
             for story in stories:
                 StoryService.remove_report_attribute(story, report.id)
             cls.update_affected_stories(stories)
-            return stories
-
-        if action == "retag":
-            for story in stories:
-                StoryService.remove_report_attribute(story, report.id)
-                StoryService.add_report_attribute(story, report)
             return stories
 
         raise ValueError(f"Unsupported report story sync action: {action}")

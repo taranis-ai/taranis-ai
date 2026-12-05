@@ -88,7 +88,11 @@
       <input type="hidden" name="layout" value="{{ layout }}">
       <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
 
+      {% if is_edit and report.revision is not none %}
+        <input type="hidden" name="revision" value="{{ request.form.get('revision', report.revision) }}">
+      {% endif %}
       {% include "partials/admin_form_error.html" %}
+      {% if conflict %}<a class="link" href="{{ form_action }}" target="_blank" rel="noopener">Open latest Report in a new tab</a>{% endif %}
 
       {% if analyst_review_run %}
         <div class="alert alert-info mb-4" data-testid="analyst-review-report-step">

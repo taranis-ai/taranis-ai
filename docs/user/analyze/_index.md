@@ -28,6 +28,8 @@ Analyze is where analysts create and maintain Reports. Report fields are defined
 
 The report editor supports split and stacked layouts. The Report Type is selected when the Report is created; after creation, its configured attributes are shown in the editor.
 
+If the Report changes while you edit it, your save shows a conflict and keeps your draft on screen. Open the latest version in a new tab to reapply your changes.
+
 Reports can contain multiple Stories. Stories you can read have cards with their titles and source links. The editor lists restricted Stories by ID. Saving keeps their links unless you explicitly remove them.
 
 ### Product handoff

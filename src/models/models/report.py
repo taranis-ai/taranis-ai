@@ -50,6 +50,7 @@ class ReportItem(TaranisBaseModel):
     title: str | None = ""
     created: datetime | None = None
     last_updated: datetime | None = None
+    revision: int | None = Field(default=None, ge=0)
     completed: bool | None = None
     user_id: str | None = None
     report_item_type_id: str | None = None

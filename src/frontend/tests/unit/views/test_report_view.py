@@ -83,6 +83,7 @@ def test_report_editor_renders_summary_and_product_choices(app, authenticated_cl
         json={
             "id": report_id,
             "title": "Summary report",
+            "revision": 4,
             "report_item_type_id": "type-1",
             "grouped_attributes": [
                 {
@@ -129,6 +130,7 @@ def test_report_editor_renders_summary_and_product_choices(app, authenticated_cl
     assert "Story summary" in markup
     assert "Existing product (Product type)" in markup
     tree = html.fromstring(markup)
+    assert tree.xpath('//input[@name="revision"]/@value') == ["4"]
     restricted_notice = tree.xpath('//*[@data-testid="report-restricted-stories"]')[0]
     assert "not allowed to read 2 stories" in restricted_notice.text_content()
     assert restricted_notice.xpath(".//li/code/text()") == ["hidden-1", "hidden-2"]
@@ -144,13 +146,18 @@ def test_report_editor_renders_summary_and_product_choices(app, authenticated_cl
         ("hidden-2", "hidden-2", False),
     ]
 
-    # A rejected save redisplays the submitted fields with the same access-scoped cards and choices.
-    responses_mock.put(f"{Config.TARANIS_CORE_URL}/analyze/report-items/{report_id}", json={"error": "Title is required"}, status=400)
+    # Reloaded metadata is newer than the rejected draft. Resubmission must keep the original revision.
+    write = responses_mock.put(f"{Config.TARANIS_CORE_URL}/analyze/report-items/{report_id}", json={"error": "Report changed"}, status=409)
     retry = authenticated_client_basic.post(
-        f"/report/{report_id}", data={"title": "", "stories[]": ["story-1", "hidden-1"], "attributes[story-attr][]": ["hidden-1"]}
+        f"/report/{report_id}",
+        data={"title": "My edits", "revision": "3", "stories[]": ["story-1", "hidden-1"], "attributes[story-attr][]": ["hidden-1"]},
     )
-    assert retry.status_code == 400
+    assert retry.status_code == 409
+    assert json.loads(write.calls[0].request.body)["revision"] == 3
     retry_tree = html.fromstring(retry.text)
+    assert retry_tree.xpath('//input[@name="revision"]/@value') == ["3"]
+    assert retry_tree.xpath('//input[@name="title"]/@value') == ["My edits"]
+    assert retry_tree.xpath('//a[@target="_blank"]/@href').count(f"/report/{report_id}") == 1
     assert retry_tree.xpath('//input[@name="stories[]"]/@value') == ["story-1", "hidden-1"]
     assert retry_tree.xpath('//*[@data-testid="report-stories"]//a[contains(@href, "/story/")]/text()') == ["Linked story"]
     assert retry_tree.xpath('//*[@data-testid="report-restricted-stories"]//li/code/text()') == ["hidden-1"]
@@ -173,6 +180,8 @@ def test_report_editor_renders_summary_and_product_choices(app, authenticated_cl
     assert not tree.xpath('//*[@data-testid="report-publish-button" or @data-testid="report-publish-dialog"]')
     assert tree.xpath(tlp_options_xpath) == ["clear", "green", "amber", "amber+strict", "red"]
     assert len([call for call in responses_mock.calls if call.request.url.split("?")[0] == choices_url]) == 1
+
+    responses_mock.replace("PUT", f"{Config.TARANIS_CORE_URL}/analyze/report-items/{report_id}", json={"error": "Invalid edit"}, status=400)
 
     # A failed report-types request must not revert the submitted values applied to the reloaded editor.
     cache.clear()
