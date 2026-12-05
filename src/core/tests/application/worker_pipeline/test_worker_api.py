@@ -1817,6 +1817,7 @@ def test_capture_retains_distinct_images_and_checks_access(client, savepoint_ses
     from PIL import PngImagePlugin, WebPImagePlugin
 
     from core.model.news_item_attribute import NewsItemAttribute
+    from core.model.osint_source import OSINTSource
     from core.model.role import Role, TLPLevel
     from core.model.role_based_access import ItemType
     from core.model.story import Story
@@ -1947,6 +1948,13 @@ def test_capture_retains_distinct_images_and_checks_access(client, savepoint_ses
     item.delete_item()
     savepoint_session.commit()
     assert client.get(retained_url, query_string={"image_max_tlp": "red"}, headers=api_header).status_code == 404
+
+    manual = build_news_item_payload(OSINTSource.get_manual().id)
+    original_manual = ingest([captures[0]], **manual)
+    duplicate = ingest([captures[1]], **manual)
+    assert duplicate["counts"]["unchanged"] == duplicate["images_on_duplicates"] == 1
+    assert duplicate["story_ids"] == []
+    assert len(Story.get(original_manual["story_ids"][0]).news_items[0].images) == 1
 
 
 def test_visual_image_duplicates_keep_the_original_and_remember_alternate_urls(client, savepoint_session, api_header):

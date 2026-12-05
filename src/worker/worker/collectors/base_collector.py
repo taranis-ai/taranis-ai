@@ -128,6 +128,7 @@ class BaseCollector:
         news_item_ids = []
         skipped_items = 0
         images_at_capacity = 0
+        images_on_duplicates = 0
         try:
             for item in self.filter_by_word_list(items, source.get("word_lists") or []):
                 if tlp:
@@ -156,6 +157,7 @@ class BaseCollector:
                 skipped_items += result.get("counts", {}).get("unchanged", 0) + result.get("counts", {}).get("stale", 0)
                 self.skipped_images += result.get("skipped_images", 0)
                 images_at_capacity += result.get("images_at_capacity", 0)
+                images_on_duplicates += result.get("images_on_duplicates", 0)
         except Exception:
             if self.affected_story_ids:
                 self.core_api.run_post_collection_bots(source["id"], sorted(self.affected_story_ids))
@@ -166,6 +168,8 @@ class BaseCollector:
             message += f". Skipped {self.skipped_images} images"
         if images_at_capacity:
             message += f". Skipped {images_at_capacity} at the per-item image limit"
+        if images_on_duplicates:
+            message += f". Skipped {images_on_duplicates} images from duplicate articles"
         result = {"message": message, "story_ids": sorted(self.affected_story_ids), "news_item_ids": news_item_ids}
         if skipped_items and news_item_ids:
             result["warning"] = f"{skipped_items} items were skipped"

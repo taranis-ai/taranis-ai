@@ -507,7 +507,7 @@ def test_image_collection_keeps_progress_when_publication_stops(current_job, req
         }
         requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/osint-sources/source-1", json=source)
         feed = "<rss version='2.0'><channel><title>Feed</title><item><title>First</title></item><item><title>Second</title></item></channel></rss>"
-        feed_request = requests_mock.get(url, text=feed, headers={"ETag": '"incomplete"'})
+        feed_request = requests_mock.get(url, text=feed, headers={"ETag": '"accepted"'})
 
     published = requests_mock.post(
         f"{Config.TARANIS_CORE_URL}/worker/news-items",
@@ -526,7 +526,7 @@ def test_image_collection_keeps_progress_when_publication_stops(current_job, req
         task = tasks.last_request.json()
         assert task["status"] == "FAILURE"
         result = task["result"]["data"]
-        assert "http_validators" not in result
+        assert result["http_validators"] == {"url": url, "etag": None, "last_modified": None}
         assert feed_request.last_request.headers["If-None-Match"] == '"accepted"'
 
     assert result["story_ids"] == ["first-story"]
@@ -534,6 +534,16 @@ def test_image_collection_keeps_progress_when_publication_stops(current_job, req
     assert published.call_count == 2
     assert bots.call_count == 1
     assert bots.last_request.json()["story_ids"] == ["first-story"]
+    if not from_url:
+        source["http_validators"] = result["http_validators"]
+        requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/osint-sources/source-1", json=source)
+        requests_mock.post(
+            f"{Config.TARANIS_CORE_URL}/worker/news-items",
+            [{"json": {"counts": {"unchanged": 1}}}, {"json": {"story_ids": ["second-story"], "news_item_ids": ["second-item"]}}],
+        )
+        assert "Collected 1 stories" in collector_tasks.collector_task("source-1")
+        assert "If-None-Match" not in feed_request.last_request.headers
+        assert bots.last_request.json()["story_ids"] == ["second-story"]
 
 
 def test_collector_preview_persists_with_preview_status(current_job, requests_mock, monkeypatch):

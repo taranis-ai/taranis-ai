@@ -10257,6 +10257,7 @@ paths:
                 type: object
                 properties:
                   images_at_capacity: {type: integer, description: Number of images skipped because the item reached its retention limit.}
+                  images_on_duplicates: {type: integer, description: Number of distinct captures discarded with duplicate manual articles.}
         '201':
           description: created
           content:

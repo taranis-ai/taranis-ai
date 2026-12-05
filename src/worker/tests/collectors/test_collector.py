@@ -804,7 +804,7 @@ def test_article_capture_follows_selected_content(rss_collector, requests_mock):
 @pytest.mark.parametrize("browser", [False, True])
 def test_article_and_image_share_cookies(simple_web_collector, monkeypatch, browser):
     from io import BytesIO
-    from threading import Thread
+    from threading import Event, Thread
 
     from PIL import Image
     from werkzeug import Request, Response
@@ -814,6 +814,12 @@ def test_article_and_image_share_cookies(simple_web_collector, monkeypatch, brow
     picture = BytesIO()
     Image.new("RGB", (32, 32)).save(picture, "PNG")
     image = picture.getvalue()
+    release_slow_image = Event()
+
+    def slow_body():
+        yield image[:16]
+        release_slow_image.wait(timeout=2)
+        yield image[16:]
 
     @Request.application
     def article(request):
@@ -825,6 +831,8 @@ def test_article_and_image_share_cookies(simple_web_collector, monkeypatch, brow
             return Response(status=403)
         if request.path in {"/chart", "/enclosure"}:
             return redirect("/image.png")
+        if request.path == "/slow.png":
+            return Response(slow_body(), mimetype="image/png")
         return Response(image, mimetype="image/png") if request.path == "/image.png" else Response(status=404)
 
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
@@ -843,6 +851,16 @@ def test_article_and_image_share_cookies(simple_web_collector, monkeypatch, brow
                 assert list(item.image_candidates) == [f"{origin}/chart"]
                 assert simple_web_collector.fetch_image(f"{origin}/chart") == image
                 assert simple_web_collector.fetch_image(f"{origin}/enclosure") == image
+                if browser:
+                    manager = simple_web_collector.playwright_manager
+                    assert manager and manager.page
+                    slow_url = f"{origin}/slow.png"
+                    with manager.page.expect_response(slow_url) as pending:
+                        manager.page.evaluate("url => { new Image().src = url }", slow_url)
+                    assert pending.value.request.timing["responseEnd"] == -1
+                    monkeypatch.setattr("worker.collectors.playwright_manager.IMAGE_TIMEOUT_SECONDS", 0.1)
+                    assert simple_web_collector.fetch_image(slow_url) is None
         finally:
+            release_slow_image.set()
             server.shutdown()
             thread.join()

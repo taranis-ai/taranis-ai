@@ -787,7 +787,8 @@ class Story(BaseModel):
             story = cls.from_dict(data)
             if captured_images:
                 assert source is not None
-                NewsItemImage.share_blobs(captured_images)
+                with db.session.no_autoflush:
+                    NewsItemImage.share_blobs(captured_images)
                 story.news_items[0].images.extend(captured_images)
             for news_item in story.news_items:
                 source = news_item.osint_source or OSINTSource.get(news_item.osint_source_id)

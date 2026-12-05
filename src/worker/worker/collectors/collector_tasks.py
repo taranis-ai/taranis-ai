@@ -234,7 +234,8 @@ def collector_task(osint_source_id: str, manual: bool = False):
                     )
         except CollectionPublishError as exc:
             data = _collector_result_data(osint_source_id, manual, collector_impl)
-            data.pop("http_validators", None)
+            if validators := data.get("http_validators"):
+                validators.update(etag=None, last_modified=None)
             data.update(story_ids=exc.story_ids, news_item_ids=exc.news_item_ids)
             _persist_and_return_result(
                 job,

@@ -37,6 +37,7 @@ class CollectionService:
         status = 200
         skipped_images = 0
         images_at_capacity = 0
+        images_on_duplicates = 0
         try:
             for payload in payloads:
                 images = []
@@ -54,6 +55,7 @@ class CollectionService:
                 action = result["action"]
                 counts[action] += 1
                 images_at_capacity += result.get("images_at_capacity", 0)
+                images_on_duplicates += result.get("images_on_duplicates", 0)
                 if action in ("created", "updated", "grouped"):
                     story_ids.append(result["story_id"])
                     item_ids.extend(result["news_item_ids"])
@@ -74,6 +76,7 @@ class CollectionService:
             **(error or {"message": message}),
             **({"skipped_images": skipped_images} if skipped_images else {}),
             **({"images_at_capacity": images_at_capacity} if images_at_capacity else {}),
+            **({"images_on_duplicates": images_on_duplicates} if images_on_duplicates else {}),
             "counts": counts,
             "story_ids": list(dict.fromkeys(story_ids)),
             "news_item_ids": list(dict.fromkeys(item_ids)),
@@ -102,7 +105,7 @@ class CollectionService:
         if source.key == "manual":
             result, status = Story.add_from_news_item(payload, captured_images=images)
             if status == 409:
-                return {"action": "unchanged"}, 200
+                return {"action": "unchanged", "images_on_duplicates": len(images) + at_capacity}, 200
             result["action"] = "created"
         else:
             result, status = cls._create_item(payload, collection_hash, images)
