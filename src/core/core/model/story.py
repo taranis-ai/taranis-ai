@@ -1342,8 +1342,9 @@ class Story(BaseModel):
 
             # Check every story before any change, so a rejected request never leaves other stories partially ungrouped.
             affected_stories = {story for _, story in removable_items.values()}
-            emptied_stories = [story for story in affected_stories if all(item.id in removable_items for item in story.news_items)]
-            emptied_reports = ReportItem.get_for_stories([story.id for story in emptied_stories])
+            emptied_stories = {story for story in affected_stories if all(item.id in removable_items for item in story.news_items)}
+            reports_to_revise = ReportItem.lock_for_stories([story.id for story in affected_stories])
+            emptied_reports = [report for report in reports_to_revise if not emptied_stories.isdisjoint(report.stories)]
             # access_allowed checks ACL and TLP only, so detaching from reports also needs the report-edit role.
             if emptied_reports and (
                 not user
@@ -1357,10 +1358,6 @@ class Story(BaseModel):
                     "reports": [{"id": report.id, "title": report.title} for report in emptied_reports],
                 }, 409
 
-            # Collect before detaching: afterwards the emptied stories are no longer linked to their reports.
-            reports_to_revise = ReportItem.get_for_stories([story.id for story in affected_stories])
-            # Lock every affected Report before any Product, in the order Report saves use.
-            ReportStorySyncService.lock_reports(report.id for report in reports_to_revise)
             # An emptied story is deleted, and ON DELETE CASCADE would drop its report links silently,
             # so detach it from its reports explicitly first, clearing its ID from report STORY attributes.
             for report in emptied_reports:
@@ -1386,6 +1383,7 @@ class Story(BaseModel):
             db.session.commit()
             return {"message": f"Successfully ungrouped {len(newsitem_ids)} items from their story", "new_stories_ids": new_stories_ids}, 200
         except Exception:
+            db.session.rollback()
             logger.exception("Ungrouping News Item stories Failed")
             return {"error": "ungroup failed"}, 500
 

@@ -1,7 +1,7 @@
 import pytest
 
 from core.managers.db_manager import db
-from core.model.report_item import ReportItem
+from core.model.report_item import AttributeType, ReportItem, ReportItemAttribute
 from core.model.revision import ReportRevision
 from core.model.story import Story
 from core.model.user import User
@@ -115,7 +115,7 @@ def test_confirmed_ungroup_without_report_write_access_changes_nothing(
     story_relevance_story_payload_factory,
 ):
     report_story = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Report story")
-    _, _, report, _ = report_items  # TLP:RED, not writable for the TLP:CLEAR seed user
+    report, _, _, _ = report_items
     response, status = ReportItem.add_stories(report.id, [report_story.id], _admin())
     assert status == 200, response
     user = User.find_by_name("user")
@@ -123,6 +123,10 @@ def test_confirmed_ungroup_without_report_write_access_changes_nothing(
     item_ids = _news_item_ids(report_story.id)
     notes_before = _report_revision_notes(report.id)
 
+    # Keep the older classification in memory while the database already requires red clearance.
+    tlp = next(attr for attr in report.attributes if attr.attribute_type == AttributeType.TLP)
+    db.session.connection().execute(db.update(ReportItemAttribute).where(ReportItemAttribute.id == tlp.id).values(value="red"))
+    assert report.access_allowed(user, True)
     response, status = Story.ungroup_news_items_from_story(item_ids, user=user, confirm=True)
 
     assert status == 403, response

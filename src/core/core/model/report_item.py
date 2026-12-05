@@ -260,17 +260,20 @@ class ReportItem(BaseModel):
         return ReportRevision.create_from_report(self, created_by_id=created_by_id, note=note)
 
     @classmethod
-    def get_for_stories(cls, story_ids: list[str]) -> list[ReportItem]:
-        """Return every report that contains any of the given stories."""
+    def _locked_query(cls, report_ids: list[str] | Select) -> Select:
+        scope = cls.id.in_(report_ids)
+        if db.engine.dialect.name == "sqlite":
+            # SQLite ignores FOR UPDATE. Reserve the write lock before reading report permissions.
+            db.session.execute(db.update(cls).where(scope).values(id=cls.id).execution_options(synchronize_session=False))
+        return db.select(cls).where(scope).order_by(cls.id).with_for_update().execution_options(populate_existing=True)
+
+    @classmethod
+    def lock_for_stories(cls, story_ids: list[str]) -> list[ReportItem]:
+        """Lock affected reports in ID order, then load their current attributes and story memberships."""
         if not story_ids:
             return []
-        query = (
-            db.select(cls)
-            .join(ReportItemStory, ReportItemStory.report_item_id == cls.id)
-            .where(ReportItemStory.story_id.in_(story_ids))
-            .distinct()
-            .order_by(cls.id)
-        )
+        report_ids = db.select(ReportItemStory.report_item_id).where(ReportItemStory.story_id.in_(story_ids))
+        query = cls._locked_query(report_ids).options(selectinload(cls.stories))
         return list(db.session.execute(query).scalars())
 
     def get_revision_count(self) -> int:
@@ -535,8 +538,8 @@ class ReportItem(BaseModel):
         return cls.get_filtered(query)
 
     @classmethod
-    def get_report_item_and_check_permission(cls, report_id: str, user: User) -> tuple[ReportItem | None, dict, int]:
-        if not (report_item := cls.get(report_id)):
+    def lock_and_check_write_access(cls, report_id: str, user: User) -> tuple[ReportItem | None, dict, int]:
+        if not (report_item := cls.get_first(cls._locked_query([report_id]))):
             return None, {"error": "Report Item not Found"}, 404
 
         if not report_item.access_allowed(user, True):
@@ -561,7 +564,7 @@ class ReportItem(BaseModel):
 
     @classmethod
     def add_stories(cls, report_id: str, story_ids: list[str], user: User) -> tuple[dict, int]:
-        report_item, err, status = cls.get_report_item_and_check_permission(report_id, user)
+        report_item, err, status = cls.lock_and_check_write_access(report_id, user)
         if err or not report_item:
             return err, status
 
@@ -571,8 +574,6 @@ class ReportItem(BaseModel):
         stories, missing_story_ids = report_item._resolve_stories_to_attach(normalized_ids, user)
         if missing_story_ids:
             return cls._stories_not_found_error(missing_story_ids)
-        # Membership inserts share-lock the Report; take its row lock first so concurrent attaches queue instead of deadlocking.
-        ReportStorySyncService.lock_reports([report_item.id])
         report_item.stories.extend(stories)
         ReportStorySyncService.sync_report_membership(report_item, stories, "attach")
         report_item.record_revision(user, note="add_stories")
@@ -584,7 +585,7 @@ class ReportItem(BaseModel):
 
     @classmethod
     def remove_stories(cls, report_id: str, story_ids: list[str], user: User) -> tuple[dict, int]:
-        report_item, err, status = cls.get_report_item_and_check_permission(report_id, user)
+        report_item, err, status = cls.lock_and_check_write_access(report_id, user)
         if err or not report_item:
             return err, status
 
@@ -629,12 +630,10 @@ class ReportItem(BaseModel):
 
     @classmethod
     def update_report_item(cls, report_id: str, data: dict, user: User) -> tuple[dict, int]:
-        report_item, err, status = cls.get_report_item_and_check_permission(report_id, user)
+        report_item, err, status = cls.lock_and_check_write_access(report_id, user)
         logger.debug(f"Updating Report Item {report_id} with data: {data}")
         if err or not report_item:
             return err, status
-        # Lock before the story membership changes below, like the other Report write paths.
-        ReportStorySyncService.lock_reports([report_item.id])
         affected_stories = list(report_item.stories)
 
         # Validate stories before mutating anything, so a rejected request leaves the report untouched.

@@ -167,7 +167,7 @@ class TestRBAC:
                 db.session.commit()
 
     def test_report_item_tlp_gate_blocks_read_and_update_below_required_level(self, report_items):
-        from core.model.report_item import ReportItem
+        from core.model.report_item import AttributeType, ReportItem, ReportItemAttribute
 
         _, report_item_amber, _, _ = report_items
 
@@ -186,7 +186,7 @@ class TestRBAC:
         assert editor_status == 403
         assert editor_error == read_error
 
-        blocked_report, update_error, update_status = ReportItem.get_report_item_and_check_permission(report_item_amber.id, clear_user)
+        blocked_report, update_error, update_status = ReportItem.lock_and_check_write_access(report_item_amber.id, clear_user)
         assert blocked_report is None
         assert update_status == 403
         assert update_error == {"error": "User is not allowed to update report"}
@@ -198,11 +198,21 @@ class TestRBAC:
         assert editor_status == 200
         assert editor_data["id"] == report_item_amber.id
 
-        allowed_report, update_error, update_status = ReportItem.get_report_item_and_check_permission(report_item_amber.id, amber_user)
+        allowed_report, update_error, update_status = ReportItem.lock_and_check_write_access(report_item_amber.id, amber_user)
         assert allowed_report is not None
         assert allowed_report.id == report_item_amber.id
         assert update_status == 200
         assert update_error == {}
+
+        # A writer can have an older TLP attribute in its session when it acquires the report lock.
+        tlp = next(attr for attr in allowed_report.attributes if attr.attribute_type == AttributeType.TLP)
+        try:
+            db.session.connection().execute(db.update(ReportItemAttribute).where(ReportItemAttribute.id == tlp.id).values(value="red"))
+            assert tlp.value == "amber"
+            _, _, update_status = ReportItem.lock_and_check_write_access(allowed_report.id, amber_user)
+            assert update_status == 403
+        finally:
+            db.session.rollback()
 
     @pytest.mark.parametrize(
         ("level", "visible_indices"),

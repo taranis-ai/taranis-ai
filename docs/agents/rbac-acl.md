@@ -20,6 +20,8 @@ Analyst Chat requires `ASSESS_ACCESS`, scopes every conversation to its owner, a
 
 Story content updates (PUT/PATCH and bulk updates) and item reordering share `Story.allowed_to_update`, requiring ASSESS_UPDATE, story TLP access, write ACL access to every linked news item, and no `rt_id` story attribute before any mutation. User-scoped story list, detail, and bookmark responses expose this decision as `can_edit`; the frontend defaults it to false and uses it for edit links, fields, ordering, tags, and manual bot controls. Direct news-item edits, tag writes, and the attributes endpoint also check the parent story. Paged serialization batches writable source IDs through the shared source/group ACL query, while mutation paths always check live object permissions. Frontend story caches are keyed by user. Trusted bot updates without a user preserve their existing behavior.
 
+Report edits, Analyst Review Add, and ungrouping that detaches a Story check write access against the Report and its TLP attributes after acquiring the Report lock. Multi-report ungrouping takes locks in Report ID order before checking access or changing membership.
+
 ## Code and Tests
 
 `src/core/core/service/role_based_access.py`; model `get_filter_query_with_acl`/per-item checks; admin routes in `src/core/core/api/config.py`.
