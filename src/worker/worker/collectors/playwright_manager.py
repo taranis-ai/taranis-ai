@@ -1,5 +1,5 @@
-from collections import deque
 from urllib.parse import urlparse
+from weakref import WeakSet
 
 from models.news_image import MAX_IMAGE_BYTES
 from playwright.sync_api import Browser, BrowserContext, Error, Page, Playwright, Request, TimeoutError, sync_playwright
@@ -16,7 +16,8 @@ class PlaywrightManager:
         self.browser: Browser | None = None
         self.context: BrowserContext | None = None
         self.page: Page | None = None
-        self._finished_requests: deque[Request] = deque(maxlen=100)
+        # A request can remain in Playwright's history after newer completions.
+        self._finished_requests: WeakSet[Request] = WeakSet()
 
     def _ensure_started(self) -> None:
         if self.playwright and self.browser and self.context and self.page:
@@ -26,7 +27,7 @@ class PlaywrightManager:
         self.browser = self.playwright.chromium.launch(proxy=self.parse_proxies(self.proxies))  # type: ignore
         self.context = self.browser.new_context(user_agent=self.headers.get("User-Agent"))
         self.page = self.context.new_page()
-        self.page.on("requestfinished", lambda request: self._finished_requests.append(request))
+        self.page.on("requestfinished", lambda request: self._finished_requests.add(request))
 
     def parse_proxies(self, proxies: dict | None = None) -> dict | None:
         http_proxy = proxies.get("http") if proxies else None
