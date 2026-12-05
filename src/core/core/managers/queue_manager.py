@@ -1904,10 +1904,7 @@ class QueueManager:
         return fallback
 
     def autopublish_product(self, product_id: str, auto_publisher_id: str | None, user_id: str | None = None) -> tuple[dict[str, Any], int]:
-        """Render a product and publish it once rendering finishes.
-
-        If the user can't read all linked content, auto-publish is turned off on the product instead.
-        """
+        """Render a product and publish it once rendering finishes."""
         from core.model.product import Product
         from core.model.publisher_preset import PublisherPreset
         from core.service.worker_parameters import effective_parameters
@@ -1918,7 +1915,7 @@ class QueueManager:
 
         if not (product := Product.get(product_id)) or not product.product_type:
             return {"error": "Product not found"}, 404
-        if user_id and (error := product.get_auto_publish_error(user_id)):
+        if user_id and (error := product.get_action_error(user_id)):
             return {"error": error}, 403
         if not auto_publisher_id:
             return {"error": "No default publisher configured"}, 400

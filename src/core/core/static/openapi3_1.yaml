@@ -602,7 +602,7 @@ paths:
       - analyze
       description: >-
         Update a report item. Linked autopublish Products are then scheduled best-effort; the response includes a
-        `warning` when scheduling failed or autopublish was turned off because of restricted linked content.
+        `warning` when a visible Product could not be queued, including when the editor lacks access to linked content.
       operationId: analyze.report_items.put
       requestBody:
         required: true
@@ -5836,8 +5836,7 @@ paths:
       tags:
       - publish
       description: >-
-        Create a Product from Reports and Stories the user can read. If the selection became restricted
-        after the access check, autopublish is turned off on the new Product and the response includes a `warning`.
+        Create a Product from Reports and Stories the user can read. The initial render also requires access to all linked content.
       operationId: publish.products.post
       requestBody:
         required: true
@@ -9259,7 +9258,7 @@ paths:
       - UserAuth: []
       tags:
       - publish
-      description: Schedule rendering and publishing for each linked product configured for autopublish. Products without a default publisher are skipped. If the caller can't read all linked content of a product, autopublish is turned off on it instead. If scheduling fails for any product, return the first error, preferring a turned-off autopublish. Other products can still be queued.
+      description: Schedule rendering and publishing for each linked product configured for autopublish. Products without a default publisher are skipped. Products with restricted content are skipped for this run. Other products can still be queued. Return the first scheduling error.
       operationId: publish.auto_render_products.get
       responses:
         '200':
@@ -9273,7 +9272,7 @@ paths:
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
-          description: The caller cannot publish a linked product, or autopublish was turned off because of restricted linked content
+          description: The caller lacks access to a linked product or its content
         '404':
           $ref: '#/components/responses/404NotFound'
         '500':
@@ -11949,12 +11948,6 @@ components:
           description: >-
             Present whenever report_access_warning is set. The render is then omitted
             from the detail response and cannot be downloaded.
-        auto_publish_restricted:
-          type: boolean
-          readOnly: true
-          description: >-
-            True when auto-publish was turned off because the acting user could not read all
-            linked reports or stories. Cleared when a user with full access turns auto-publish back on.
         id:
           type: string
         title:

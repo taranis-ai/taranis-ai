@@ -683,13 +683,6 @@ msgstr ""
 msgid "Permission denied story count"
 msgstr ""
 
-#: frontend/templates/publish/product.html:137
+#: frontend/templates/publish/product.html:129
 msgid "Restricted reports show only their ID. All existing report links will be kept when you save."
-msgstr ""
-
-#: frontend/templates/publish/product.html:98
-msgid ""
-"Autopublish was turned off because the user who triggered it can't read "
-"all linked reports or stories. A user with access to all linked content "
-"can turn Autopublish back on or publish this product manually."
 msgstr ""

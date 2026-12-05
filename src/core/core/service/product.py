@@ -116,8 +116,7 @@ class ProductService:
                 or not product.product_type.allowed_with_acl(user, require_write_access=False)
             ):
                 continue
-            # Report the turned-off auto-publish first: unlike scheduling failures, retrying won't help.
-            if first_error is None or result.get("error") == Product.AUTO_PUBLISH_RESTRICTED_MESSAGE:
+            if first_error is None:
                 first_error = result, status
         return products, first_error
 

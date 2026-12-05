@@ -71,10 +71,9 @@ class Products(MethodView):
                 return {"error": "Selected product type does not support the selected reports"}, 400
         new_product = product.Product.add(data, user_id=current_user.id)
         invalidate_frontend_cache_on_success(201, scopes=(SCOPE_PUBLISH_VIEWS,))
-        response = {"message": "New Product created", "id": new_product.id, "product": new_product.to_detail_dict(user=current_user)}
-        if new_product.auto_publish_restricted:
-            response["warning"] = product.Product.AUTO_PUBLISH_RESTRICTED_MESSAGE
-        return jsonify(response), 201
+        return jsonify(
+            {"message": "New Product created", "id": new_product.id, "product": new_product.to_detail_dict(user=current_user)}
+        ), 201
 
     @auth_required("PUBLISH_UPDATE")
     def put(self, product_id: str | None = None):
@@ -127,9 +126,6 @@ class AutoRenderProducts(MethodView):
     @auth_required("PUBLISH_ACCESS")
     def get(self, report_item_id: str):
         products, error = ProductService.autopublish_product(report_item_id, current_user)
-        if products:
-            # Restricted linked content can turn auto-publish off on these products.
-            invalidate_frontend_cache_on_success(200, scopes=(SCOPE_PUBLISH_VIEWS,))
         if error:
             return error
         product_list = [product.to_dict() for product in products]
