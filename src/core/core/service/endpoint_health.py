@@ -99,6 +99,7 @@ def schedule_check(kind: str, endpoint_id: str) -> None:
             kind,
             endpoint_id,
             check_id,
+            job_id=check_id,
             retry=Retry(max=len(RETRY_INTERVALS), interval=RETRY_INTERVALS),
             job_timeout=180 * len(config.get("api_formats", {"responses": {}})),
         )
@@ -116,8 +117,15 @@ def schedule_all(*, only_missing_or_failed: bool = False) -> None:
             if not config.get("enabled", True):
                 continue
             state = read_state("llm", endpoint_id)
-            if state.get("fingerprint") == fingerprint(config) and state.get("status") in {"up", "pending"}:
-                continue
+            if state.get("fingerprint") == fingerprint(config):
+                if state.get("status") == "up":
+                    continue
+                if (
+                    state.get("status") == "pending"
+                    and (check_id := state.get("check_id"))
+                    and queue_manager.active_job_status(queue_manager.queue_manager.redis, check_id)
+                ):
+                    continue
         schedule_check("llm", endpoint_id)
 
 
