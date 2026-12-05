@@ -6,11 +6,10 @@ from sqlite3 import Connection as SQLite3Connection
 
 from flask import Flask
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import Column, MetaData, Table, Text, create_engine, event, inspect, text
-from sqlalchemy.engine import Connection, Engine, reflection
+from sqlalchemy import Column, MetaData, Table, Text, event, inspect, text
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import OperationalError
 
-from core.config import Config
 from core.log import logger
 from core.managers.db_migration_manager import perform_migration
 from core.managers.db_seed_manager import pre_seed, pre_seed_update, refresh_internal_llm_endpoint, sync_enums, sync_presenter_templates
@@ -25,7 +24,7 @@ def initial_database_setup(engine: Engine, *, fresh: bool | None = None):
     import_module("core.model.ioc")
 
     if fresh is None:
-        fresh = is_db_empty(engine)
+        fresh = not inspect(engine).get_table_names()
     db.metadata.create_all(bind=engine)
     setup_fts(engine)
     if fresh:
@@ -35,50 +34,48 @@ def initial_database_setup(engine: Engine, *, fresh: bool | None = None):
     else:
         perform_migration("migrate")
         sync_enums(engine)
-        pre_seed_update(db.engine)
+        pre_seed_update(engine)
 
     db.session.remove()
 
 
+def _connect_for_startup() -> Connection:
+    for delay in range(1, 5):
+        try:
+            return db.engine.connect()
+        except OperationalError:
+            logger.warning("Database unavailable, retrying in %s seconds", delay)
+            time.sleep(delay)
+    return db.engine.connect()
+
+
 @contextmanager
 def startup_transaction():
-    # Keep the coordinator independent of the connections committed by Yoyo and seeding.
-    engine = create_engine(Config.SQLALCHEMY_DATABASE_URI, **Config.SQLALCHEMY_ENGINE_OPTIONS)
-    try:
-        for attempt in range(1, 6):
-            try:
-                conn = engine.connect()
-                break
-            except OperationalError:
-                logger.warning("Waiting for the database (attempt %s/5)", attempt)
-                time.sleep(attempt)
-        else:
-            raise RuntimeError("Could not connect to the database after 5 attempts.")
-
-        with conn:
-            if conn.dialect.name == "postgresql":
-                with conn.execution_options(isolation_level="READ COMMITTED").begin():
-                    conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('taranis.core.startup', 0))"))
-                    yield conn
-            else:
-                yield None
-    finally:
-        engine.dispose()
+    with _connect_for_startup() as conn:
+        if conn.dialect.name == "postgresql":
+            conn.execution_options(isolation_level="READ COMMITTED")
+            # Leave the pool slot available to seed helpers while this connection holds the lock.
+            conn.detach()
+            with conn.begin():
+                conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('taranis.core.startup', 0))"))
+                yield conn
+            return
+    yield None
 
 
-def setup_postgresql_build(coordinator: Connection, build: str) -> bool:
+def setup_postgresql_build(coordinator: Connection, build: str, *, skip_current_build: bool) -> bool:
     """Called under the startup advisory lock. Only publish the build on success."""
     fresh_install = f"initializing:{build}"
-    with db.engine.begin() as conn:
-        tables = inspect(conn).get_table_names()
-        if core_bootstrap.name not in tables:
-            core_bootstrap.metadata.create_all(conn)
-            if not tables:
-                # A partially seeded fresh schema needs the fresh-install path on retry.
+    if not inspect(coordinator).has_table(core_bootstrap.name):
+        # Commit the fresh-install marker before seed helpers make their own commits.
+        with db.engine.begin() as conn:
+            empty = not inspect(conn).get_table_names()
+            core_bootstrap.create(conn)
+            if empty:
                 conn.execute(core_bootstrap.insert().values(build=fresh_install))
-        previous = conn.execute(core_bootstrap.select()).scalar_one_or_none()
 
-    if previous == build:
+    previous = coordinator.execute(core_bootstrap.select()).scalar_one_or_none()
+    if skip_current_build and previous == build:
         sync_presenter_templates()
         return refresh_internal_llm_endpoint()
     if previous and previous.startswith("initializing:") and previous != fresh_install:
@@ -90,26 +87,18 @@ def setup_postgresql_build(coordinator: Connection, build: str) -> bool:
     return True
 
 
-def initialize(app: Flask, initial_setup: bool = True):
+def initialize(app: Flask):
     logger.info(f"Connecting Database: {app.config.get('SQLALCHEMY_DATABASE_URI_MASK')}")
     db.init_app(app)
 
-    if initial_setup:
-        initial_database_setup(db.engine)
     logger.debug(f"DB Engine created with {db.engine.pool.status()}")
 
 
 def setup_fts(engine: Engine):
-    if db.engine.dialect.name != "postgresql":
+    if engine.dialect.name != "postgresql":
         return
     with engine.begin() as conn:
         conn.execute(text(Path("core/sql/fulltext_search.sql").read_text(encoding="utf-8")))
-
-
-def is_db_empty(engine: Engine) -> bool:
-    inspector = reflection.Inspector.from_engine(engine)
-    tables = inspector.get_table_names()
-    return len(tables) == 0
 
 
 @event.listens_for(Engine, "connect")
