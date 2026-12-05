@@ -8,7 +8,7 @@ Load for: RSS/Simple Web conditional requests, ETag/Last-Modified, 304 results, 
 - Only a primary-resource 200 replaces validators. A primary-resource 304 preserves them and reports `NOT_MODIFIED`, except it must retain a preceding failure, the `rss_feed_empty` reason/message, or an RSS entry-limit or empty-entry `WARNING` for the same URL. Unchanged content cannot prove recovery. `HTTPNotModifiedError` identifies the URL and whether it is the primary resource; duplicate-only publication and secondary-resource 304s do not retain prior source health.
 - Validator state is source-keyed runtime data, independent of task retention, exposed as worker-only `http_validators` and returned in task results. Do not put it in editable parameters or derive it from task times.
 - Fetch/parse/publish failures propagate to `collector_task` and persist FAILURE. Post-collection bots receive only IDs successfully committed during this run, including progress before partial ingestion failure; no affected IDs means no bot dispatch. Cleanup must still run and must not return from `finally`. See [Fuzzy Deduplication](fuzzy-deduplication.md) for content-change detection.
-- If image-enabled publication fails, the task result includes any saved IDs and omits the new HTTP validators so the next run can retrieve the same response again.
+- If Core rejects publication or image-enabled publication otherwise fails, the task result includes any saved IDs and omits the new HTTP validators so the next run can retrieve the same response again.
 
 ## Network Failures
 

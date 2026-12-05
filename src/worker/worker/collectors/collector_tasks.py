@@ -14,7 +14,7 @@ from rq import Retry, get_current_job
 from rq.job import Job
 
 import worker.collectors
-from worker.collectors.base_collector import BaseCollector, ImageCollectionError, NoChangeError
+from worker.collectors.base_collector import BaseCollector, CollectionPublishError, NoChangeError
 from worker.collectors.base_web_collector import HTTPNotModifiedError
 from worker.collectors.mastodon_collector import MastodonCollectorError
 from worker.collectors.rss_collector import EmptyRSSFeedError, RSSCollector
@@ -232,7 +232,7 @@ def collector_task(osint_source_id: str, manual: bool = False):
                         reason=previous_result.get("reason"),
                         data=result_data,
                     )
-        except ImageCollectionError as exc:
+        except CollectionPublishError as exc:
             data = _collector_result_data(osint_source_id, manual, collector_impl)
             data.pop("http_validators", None)
             data.update(story_ids=exc.story_ids, news_item_ids=exc.news_item_ids)
@@ -392,7 +392,7 @@ def fetch_single_news_item(parameters: dict[str, Any]):
                         preview_result = collector.publish_with_images(
                             collector.collect_news(), parameters, parameters["parameters"].get("TLP_LEVEL")
                         )
-                except ImageCollectionError as exc:
+                except CollectionPublishError as exc:
                     if not exc.story_ids:
                         raise
                     status = "WARNING"

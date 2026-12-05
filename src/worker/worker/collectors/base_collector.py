@@ -23,7 +23,7 @@ class NoChangeError(Exception):
         return self.message
 
 
-class ImageCollectionError(RuntimeError):
+class CollectionPublishError(RuntimeError):
     def __init__(self, story_ids: set[str], news_item_ids: list[str]):
         super().__init__("Cannot add news items")
         self.story_ids = sorted(story_ids)
@@ -160,7 +160,7 @@ class BaseCollector:
             if self.affected_story_ids:
                 self.core_api.run_post_collection_bots(source["id"], sorted(self.affected_story_ids))
             logger.exception("Could not publish collected article with images")
-            raise ImageCollectionError(self.affected_story_ids, news_item_ids) from None
+            raise CollectionPublishError(self.affected_story_ids, news_item_ids) from None
         message = f"Collected {len(self.affected_story_ids)} stories" if self.affected_story_ids else "All news items were skipped"
         if self.skipped_images:
             message += f". Skipped {self.skipped_images} images"
@@ -188,7 +188,7 @@ class BaseCollector:
             if core_response.get("error"):
                 if self.affected_story_ids:
                     self.core_api.run_post_collection_bots(source["id"], story_ids=sorted(self.affected_story_ids))
-                raise RuntimeError("Cannot add news items")
+                raise CollectionPublishError(self.affected_story_ids, core_response.get("news_item_ids", []))
             core_message = core_response.get("message")
             if core_message == "All news items were skipped":
                 raise NoChangeError("All news items were skipped")

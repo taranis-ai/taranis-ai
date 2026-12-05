@@ -171,8 +171,18 @@ class CollectionService:
 
     @classmethod
     def _update_item(cls, item: NewsItem, payload: CollectedNewsItem, now: datetime, images: list[NewsItemImage]) -> tuple[dict, int]:
-        # A concurrent story move updates this same row. Read its committed parent after locking it.
-        db.session.refresh(item, with_for_update=True)
+        story_id = item.story_id
+        # Match bot saves' lock order. A move already holding the item may need the story next.
+        story = db.session.scalar(db.select(Story).where(Story.id == story_id).with_for_update()) if story_id is not None else None
+        current_item = db.session.scalar(
+            db.select(NewsItem)
+            .where(NewsItem.id == item.id, NewsItem.story_id == story_id)
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
+        )
+        if current_item is None:
+            return {"error": "Collected article is being edited or has moved. Retry the collection."}, 409
+        item = current_item
         published = payload.published or now
         if item.published and published < item.published:
             return {"action": "stale"}, 200
@@ -185,9 +195,6 @@ class CollectionService:
         changed = any(
             NewsItem.normalized_content(getattr(item, field)) != NewsItem.normalized_content(value) for field, value in incoming.items()
         )
-        story = None
-        if changed or images:
-            story = db.session.scalar(db.select(Story).where(Story.id == item.story_id).with_for_update())
         existing = item.images if images else []
         new_images, descriptions, aliases, at_capacity = cls._distinct_images(images, existing)
 
