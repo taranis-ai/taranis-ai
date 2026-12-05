@@ -6,6 +6,7 @@ Load for: Analyze lists, report editors, story-count sorting, report-type choice
 
 - Lists load Story IDs and report-type titles without Story content or report attributes. Sort in SQL before paging, with a direction-matching Report ID tie breaker and ACL/TLP-filtered counts.
 - Report details and snapshots list every linked ID in `stories`. `/api/analyze/report-editors/<id>` adds `story_context`, keyed by readable Story ID, with `id`, `title`, `summary`, `important`, and `links` for the cards. The editor uses `stories` for ordering, submission, and ID-only labels when context is absent. Story attributes list `story_choices` by ID. The user-scoped `report_editor` cache invalidates on Report, Story, and access changes.
+- On editor resubmission, resolve missing submitted Story cards through Assess. Keep submitted IDs and attribute values available for retry when an editor reload fails. Revision reads omit malformed historical Story entries that have no usable ID.
 - Report-type `needs_review` is true for a required field or Story field; keep it aligned with [Analyst Review](analyst-review.md).
 - Editing requires `ANALYZE_ACCESS`. The Publish dialog additionally requires `PUBLISH_ACCESS`; other users skip its catalog lookup. `/api/publish/product-choices` returns every visible Product's ID/title and Type title, ordered by title/ID, without renders or presenter parameters. It shares the `product` list-cache namespace with an endpoint-specific key.
 - Search debounces at 250 ms and preserves native GET submission.

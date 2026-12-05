@@ -100,7 +100,7 @@ def test_build_report_revision_diff_payload_formats_story_and_group_changes():
             "data": {
                 "title": "Report Draft",
                 "completed": False,
-                "stories": ["story-1"],
+                "stories": [{"id": "story-1", "title": "Old Story"}, {"title": "Missing ID"}, ["Invalid ID"]],
                 "grouped_attributes": [
                     {
                         "title": "Summary",

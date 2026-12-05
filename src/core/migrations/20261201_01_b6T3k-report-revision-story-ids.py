@@ -2,6 +2,7 @@
 
 import json
 
+from models.revision_diff import report_revision_story_ids
 from yoyo import step
 
 
@@ -10,11 +11,10 @@ __depends__ = {"20261126_01_s7Q3c-index-news-item-source-story"}
 
 def strip_story_metadata(data):
     changed = False
-    stories = data.get("stories") or []
-    for index, story in enumerate(stories):
-        if isinstance(story, dict) and "id" in story:
-            stories[index] = story["id"]
-            changed = True
+    stories = data.get("stories")
+    if stories is not None and stories != (ids := report_revision_story_ids(stories)):
+        data["stories"] = ids
+        changed = True
 
     for group in data.get("grouped_attributes") or []:
         for attribute in group.get("attributes") or []:
@@ -24,10 +24,10 @@ def strip_story_metadata(data):
             choices = render_data.get("story_choices")
             if not isinstance(choices, list):
                 continue
-            for index, choice in enumerate(choices):
-                if isinstance(choice, dict) and "id" in choice and choice.keys() != {"id"}:
-                    choices[index] = {"id": choice["id"]}
-                    changed = True
+            story_choices = [{"id": story_id} for story_id in report_revision_story_ids(choices)]
+            if choices != story_choices:
+                render_data["story_choices"] = story_choices
+                changed = True
     return changed
 
 

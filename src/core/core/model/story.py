@@ -1,6 +1,6 @@
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -878,6 +878,29 @@ class Story(BaseModel):
         return db.session.execute(self.visible_query(user).where(Story.id == self.id)).scalar() is not None
 
     @classmethod
+    def lock_for_write(cls, story_ids: Iterable[str]) -> dict[str, "Story"]:
+        """Lock Stories in ID order before acquiring any Report or Product locks."""
+        if not (ids := set(story_ids)):
+            return {}
+        scope = cls.id.in_(ids)
+        if db.engine.dialect.name == "sqlite":
+            # SQLite ignores FOR UPDATE, so acquire its write lock before reading current membership.
+            db.session.execute(db.update(cls).where(scope).values(revision=cls.revision).execution_options(synchronize_session=False))
+        query = db.select(cls).where(scope).order_by(cls.id).with_for_update().execution_options(populate_existing=True)
+        return {story.id: story for story in db.session.scalars(query)}
+
+    @classmethod
+    def lock_news_item_stories(
+        cls, news_item_ids: Sequence[str], extra_story_ids: Sequence[str] = ()
+    ) -> tuple[dict[str, "Story"], dict[str, NewsItem]]:
+        """Reload items after locking their parent Stories. Leave moved items for a fresh request."""
+        query = db.select(NewsItem).where(NewsItem.id.in_(news_item_ids))
+        parent_ids = db.session.scalars(query.with_only_columns(NewsItem.story_id)).all()
+        stories = cls.lock_for_write([*extra_story_ids, *(story_id for story_id in parent_ids if story_id)])
+        items = db.session.scalars(query.execution_options(populate_existing=True))
+        return stories, {item.id: item for item in items}
+
+    @classmethod
     def get_visible_bulk(cls, story_ids: list[str], user: User | None) -> tuple[list["Story"], list[str]]:
         """Resolve story ids, applying ACL and TLP filters when a user is given.
 
@@ -1160,7 +1183,7 @@ class Story(BaseModel):
 
     @classmethod
     def delete_by_id(cls, story_id, user):
-        story = cls.get(story_id)
+        story = cls.lock_for_write([story_id]).get(story_id)
         if not story:
             logger.debug(f"Story with id: {story_id} not found")
             return {"error": "Story not found"}, 404
@@ -1212,12 +1235,15 @@ class Story(BaseModel):
     ):
         actor = cls.resolve_actor(user=user, actor=actor)
         try:
-            story = cls.get(story_id)
+            stories, news_items = cls.lock_news_item_stories(news_item_ids, [story_id])
+            story = stories.get(story_id)
             if not story:
                 return {"error": "not_found"}, 404
+            if any(item.story_id and item.story_id not in stories for item in news_items.values()):
+                return {"error": "News Items moved. Reload and retry."}, 409
             source_stories_by_id: dict[str, Story] = {}
-            for news_item in [NewsItem.get(item_id) for item_id in news_item_ids]:
-                StoryOperationsService.transfer_news_item_to_story(story, news_item, source_stories_by_id, user)
+            for item_id in news_item_ids:
+                StoryOperationsService.transfer_news_item_to_story(story, news_items.get(item_id), source_stories_by_id, user)
             processed_stories = StoryOperationsService.finalize_story_merge(
                 story,
                 list(source_stories_by_id.values()),
@@ -1252,12 +1278,13 @@ class Story(BaseModel):
                 return {"error": "at least two valid Story ids needed"}, 404
 
             ordered_story_ids = list(story_ids)
-            first_story = cls.get(ordered_story_ids[0])
+            stories = cls.lock_for_write(ordered_story_ids)
+            first_story = stories.get(ordered_story_ids[0])
             if not first_story:
                 return {"error": "Story not found"}, 404
             source_stories_by_id: dict[str, Story] = {}
             for source_story_id in ordered_story_ids[1:]:
-                source_story = Story.get(source_story_id)
+                source_story = stories.get(source_story_id)
                 if not source_story:
                     continue
 
@@ -1294,10 +1321,12 @@ class Story(BaseModel):
     def ungroup_story(cls, story_id: str, user: User | None = None, actor: str | None = None):
         actor = cls.resolve_actor(user=user, actor=actor)
         try:
+            story = cls.lock_for_write([story_id]).get(story_id)
             if ReportItemStory.is_assigned(story_id):
+                db.session.rollback()
                 return {"error": "Story is assigned to a report"}, 400
-            story = cls.get(story_id)
             if not story:
+                db.session.rollback()
                 return {"error": "Story not found"}, 404
             new_story_ids: list[str] = []
             for news_item in story.news_items[:]:
@@ -1311,6 +1340,7 @@ class Story(BaseModel):
             db.session.commit()
             return {"message": "Ungrouping Stories successful"}, 200
         except Exception:
+            db.session.rollback()
             logger.exception("Ungrouping Stories Failed")
             return {"error": "Ungrouping Stories failed"}, 500
 
@@ -1328,16 +1358,17 @@ class Story(BaseModel):
 
         actor = cls.resolve_actor(user=user, actor=actor)
         try:
+            stories, news_items = cls.lock_news_item_stories(newsitem_ids)
             removable_items: dict[str, tuple[NewsItem, Story]] = {}
             for item in newsitem_ids:
-                news_item = NewsItem.get(item)
-                if not news_item or not user:
+                news_item = news_items.get(item)
+                if not news_item or not news_item.story_id or not user:
                     continue
                 if not news_item.allowed_with_acl(user, True):
                     continue
-                story = Story.get(news_item.story_id)
+                story = stories.get(news_item.story_id)
                 if not story:
-                    continue
+                    return {"error": "News Items moved. Reload and retry."}, 409
                 removable_items[news_item.id] = (news_item, story)
 
             # Check every story before any change, so a rejected request never leaves other stories partially ungrouped.

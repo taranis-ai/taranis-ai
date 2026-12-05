@@ -138,6 +138,11 @@
                   {% for attribute in group.attributes %}{{ attribute_field(attribute, story_ids=story_ids, story_context=story_context) }}{% endfor %}
                 </div>
               {% endfor %}
+            {% elif report.attributes is mapping and report.attributes %}
+              <div class="alert alert-warning mt-4">Report attribute fields could not be loaded. Your submitted values are kept for retry.</div>
+              {% for attribute_id, value in report.attributes.items() %}
+                <input type="hidden" name="attributes[{{ attribute_id }}]" value="{{ value }}">
+              {% endfor %}
             {% else %}
               <div class="alert alert-warning mt-4">No attributes found for this report.</div>
             {% endif %}
@@ -159,6 +164,7 @@
             </header>
 
             {# Every linked story is submitted, including those the user can't read, so a save keeps them. #}
+            {% if is_edit and report.stories == [] %}<input type="hidden" name="stories[]" value="">{% endif %}
             {% for story_id in story_ids %}<input type="hidden" name="stories[]" value="{{ story_id }}">{% endfor %}
             {% if restricted_story_ids %}
               {% set restricted_count = restricted_story_ids | length %}

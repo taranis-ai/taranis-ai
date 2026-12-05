@@ -214,6 +214,17 @@ def build_story_revision_diff_payload(
     return _build_revision_diff(story_id, story_title, from_revision, to_revision, changes)
 
 
+def report_revision_story_ids(entries: Any) -> list[str]:
+    if not isinstance(entries, list):
+        return []
+    ids = []
+    for entry in entries:
+        story_id = entry.get("id") if isinstance(entry, dict) else entry
+        if isinstance(story_id, str) and story_id:
+            ids.append(story_id)
+    return ids
+
+
 def build_report_revision_diff_payload(
     report_item_id: str,
     report_title: str | None,
@@ -260,8 +271,8 @@ def build_report_revision_diff_payload(
 
         changes.append(RevisionDiffChange(field=attribute_title, group=group_title or None, old_value=from_value, new_value=to_value))
 
-    from_story_ids = from_data.get("stories") or []
-    to_story_ids = to_data.get("stories") or []
+    from_story_ids = report_revision_story_ids(from_data.get("stories"))
+    to_story_ids = report_revision_story_ids(to_data.get("stories"))
     previous_ids = set(from_story_ids)
     current_ids = set(to_story_ids)
     added = [story_id for story_id in to_story_ids if story_id not in previous_ids]

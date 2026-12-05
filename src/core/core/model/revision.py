@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
+from models.revision_diff import report_revision_story_ids
 from sqlalchemy import UniqueConstraint, func
 from sqlalchemy.orm import Mapped, relationship
 
@@ -83,17 +84,14 @@ class ReportRevision(BaseModel):
         return report.to_detail_dict()
 
     def data_for_api(self) -> dict[str, Any]:
-        if db.engine.dialect.name != "sqlite":
-            return self.data
-
-        # SQLite never runs the historical Story-ID backfill. Project the response without modifying the snapshot.
+        # Older snapshots can contain Story objects. Project only IDs without modifying persisted history.
         data = deepcopy(self.data)
-        data["stories"] = [story["id"] if isinstance(story, dict) else story for story in data.get("stories") or []]
+        data["stories"] = report_revision_story_ids(data.get("stories"))
         for group in data.get("grouped_attributes") or []:
             for attribute in group.get("attributes") or []:
                 render_data = attribute.get("render_data")
                 if isinstance(render_data, dict) and isinstance(choices := render_data.get("story_choices"), list):
-                    render_data["story_choices"] = [{"id": choice["id"]} if isinstance(choice, dict) else choice for choice in choices]
+                    render_data["story_choices"] = [{"id": story_id} for story_id in report_revision_story_ids(choices)]
         return data
 
     @classmethod

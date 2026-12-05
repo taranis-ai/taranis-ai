@@ -13,17 +13,14 @@ from core.service.report_story_sync import ReportStorySyncService
 class AnalystReviewService:
     @classmethod
     def triage(cls, payload: AnalystReviewActionPayload, user: User) -> tuple[dict[str, Any], int]:
-        story_query = Story.visible_query(user).where(Story.id == payload.story_id)
-        story = db.session.execute(story_query).scalar()
-        if not story:
-            return {"error": "Story not found"}, 404
-
-        if not story.allowed_to_update(user):
-            return {"error": "User is not allowed to update story"}, 403
-
         report = None
         story_attached = False
         try:
+            story = Story.lock_for_write([payload.story_id]).get(payload.story_id)
+            if not story or not story.allowed_to_read(user):
+                return {"error": "Story not found"}, 404
+            if not story.allowed_to_update(user):
+                return {"error": "User is not allowed to update story"}, 403
             if payload.action == "add":
                 report, error, status = ReportItem.lock_and_check_write_access(payload.report_id or "", user)
                 if error or not report:

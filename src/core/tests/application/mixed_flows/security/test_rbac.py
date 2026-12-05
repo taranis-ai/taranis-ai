@@ -891,8 +891,8 @@ class TestRBACAclBehavior:
         legacy_story = {"id": hidden_story.id, "title": hidden_story.title, "links": hidden_story.links}
         stored_revision = session.get(ReportRevision, revision.json["id"])
         stored_revision.data = {
-            "stories": [allowed_story.id, legacy_story],
-            "grouped_attributes": [{"attributes": [{"render_data": {"story_choices": [legacy_story]}}]}],
+            "stories": [allowed_story.id, legacy_story, {"title": "Broken legacy story"}],
+            "grouped_attributes": [{"attributes": [{"render_data": {"story_choices": [legacy_story, {"title": "Broken legacy choice"}]}}]}],
         }
         session.commit()
         legacy = client.get(revision_url, headers=auth_header_user_permissions)

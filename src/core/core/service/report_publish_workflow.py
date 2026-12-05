@@ -77,7 +77,8 @@ class ReportPublishWorkflowService:
         if not sanitized_report:
             return {"error": "Invalid report payload"}, 400
 
-        story_ids = sanitized_report.get("stories", [])
+        story_ids = sanitized_report.pop("stories", [])
+        Story.lock_for_write(story_ids)
         stories, missing_story_ids = Story.get_visible_bulk(story_ids, user)
         if missing_story_ids:
             return {"error": "Story ids not found", "story_ids": missing_story_ids}, 400

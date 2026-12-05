@@ -952,6 +952,8 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: The Report's Story membership changed while the edit was waiting. Reload and retry.
     delete:
       security:
       - UserAuth: []
@@ -972,6 +974,8 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: The Report is used in a Product or its Story membership changed while the deletion was waiting.
   /analyze/report-items/{report_item_id}/cti:
     parameters:
     - name: report_item_id
@@ -6518,14 +6522,13 @@ paths:
         '404':
           $ref: '#/components/responses/404NotFound'
         '409':
-          description: the request would empty stories assigned to reports; repeat with confirm=true to remove them from these reports
+          description: The request needs confirmation to detach emptied Stories from Reports, or the selected News Items moved to other Stories and the selection must be reloaded.
           content:
             application/json:
               schema:
                 type: object
                 required:
                 - error
-                - reports
                 properties:
                   error:
                     type: string

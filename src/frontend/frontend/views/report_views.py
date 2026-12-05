@@ -150,20 +150,30 @@ class ReportItemView(BaseView):
     @classmethod
     def _apply_story_ids_to_report(cls, report: ReportItem, story_ids: Any) -> None:
         dpl = DataPersistenceLayer()
-        story_context: dict[str, Story] = {}
+        submitted_ids = list(dict.fromkeys(cls._normalize_story_ids(story_ids)))
+        story_context = dict(report.story_context or {})
+        missing_ids = [story_id for story_id in submitted_ids if story_id not in story_context]
+        creating = cls.is_create_object_id(report.id)
         # Keep ID queries below proxy URL limits and Core's collection page limit.
-        for batch in batched(dict.fromkeys(cls._normalize_story_ids(story_ids)), 50):
+        for batch in batched(missing_ids, 50):
             paging_data = PagingData(query_params={"story_ids": list(batch), "limit": str(len(batch)), "no_count": "true"})
             try:
                 selected_stories = dpl.get_objects(Story, paging_data)
             except ValueError:
                 logger.exception("Failed to load selected stories for report")
-                abort(502, description="Unable to load selected stories.")
+                if creating:
+                    abort(502, description="Unable to load selected stories.")
+                break
+            except HTTPException as error:
+                # The editor can retain linked IDs even when the Assess catalog is unavailable to this user.
+                if creating or error.code not in {403, 404, 502, 503, 504}:
+                    raise
+                break
             stories_by_id = {story.id: story for story in selected_stories}
-            if any(story_id not in stories_by_id for story_id in batch):
+            if creating and any(story_id not in stories_by_id for story_id in batch):
                 abort(404, description="Selected story not found.")
-            story_context.update((story_id, stories_by_id[story_id]) for story_id in batch)
-        report.stories = list(story_context)
+            story_context.update((story_id, stories_by_id[story_id]) for story_id in batch if story_id in stories_by_id)
+        report.stories = submitted_ids
         report.story_context = story_context
 
     @classmethod
@@ -173,7 +183,7 @@ class ReportItemView(BaseView):
             try:
                 submitted_data = cls._get_normalized_request_values()
                 report = cls._apply_form_data_to_report(report, submitted_data)
-                if cls.is_create_object_id(report.id) and (story_ids := submitted_data.get("stories")):
+                if (cls.is_create_object_id(report.id) or request.method in {"POST", "PUT"}) and (story_ids := submitted_data.get("stories")):
                     cls._apply_story_ids_to_report(report, story_ids)
             except HTTPException:
                 raise
