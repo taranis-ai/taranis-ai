@@ -7,9 +7,9 @@ from typing import Literal
 
 from models.assess import CollectedNewsItem
 from models.assess import NewsItem as AssessNewsItem
-from models.news_image import MAX_IMAGE_ALIASES, MAX_RETAINED_IMAGES, CapturedImage, ImageAltText
+from models.news_image import MAX_IMAGE_ALIASES, MAX_RETAINED_IMAGES, CapturedImage
 from PIL import Image
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 
 from core.log import logger
 from core.managers.db_manager import db
@@ -19,9 +19,6 @@ from core.model.osint_source import OSINTSource
 from core.model.settings import Settings
 from core.model.story import Story
 from core.service.misp_auto_update import refresh_misp_auto_update_jobs
-
-
-image_alt_text = TypeAdapter(ImageAltText)
 
 
 class CollectionService:
@@ -47,12 +44,6 @@ class CollectionService:
                     try:
                         images.append(NewsItemImage.from_capture(CapturedImage.model_validate(capture)))
                     except (ValueError, OSError, EOFError, SyntaxError, IndexError, Image.DecompressionBombError):
-                        skipped_images += 1
-                for image_id, value in list(payload.known_image_descriptions.items()):
-                    try:
-                        payload.known_image_descriptions[image_id] = image_alt_text.validate_python(value)
-                    except ValidationError:
-                        del payload.known_image_descriptions[image_id]
                         skipped_images += 1
                 result, status = CollectionService.ingest_item(payload, images)
                 if status >= 300:
@@ -162,7 +153,7 @@ class CollectionService:
             item = cls._find_existing_item(payload, cls._collection_hash(payload))
         if item is None or item.osint_source_id != source.id:
             return {"urls": {}, "at_capacity": False}
-        known = {url: image.id for image in item.images for url in (*image.aliases, image.source_url)}
+        known = {url: bool(image.description) for image in item.images for url in (*image.aliases, image.source_url)}
         limit = Settings.get_settings().get("news_item_image_limit", MAX_RETAINED_IMAGES)
         return {"urls": known, "at_capacity": len(item.images) >= limit}
 
@@ -180,6 +171,8 @@ class CollectionService:
 
     @classmethod
     def _update_item(cls, item: NewsItem, payload: CollectedNewsItem, now: datetime, images: list[NewsItemImage]) -> tuple[dict, int]:
+        # A concurrent story move updates this same row. Read its committed parent after locking it.
+        db.session.refresh(item, with_for_update=True)
         published = payload.published or now
         if item.published and published < item.published:
             return {"action": "stale"}, 200
@@ -193,14 +186,10 @@ class CollectionService:
             NewsItem.normalized_content(getattr(item, field)) != NewsItem.normalized_content(value) for field, value in incoming.items()
         )
         story = None
-        has_image_input = images or payload.known_image_descriptions
-        if changed or has_image_input:
+        if changed or images:
             story = db.session.scalar(db.select(Story).where(Story.id == item.story_id).with_for_update())
-        existing = item.images if has_image_input else []
+        existing = item.images if images else []
         new_images, descriptions, aliases, at_capacity = cls._distinct_images(images, existing)
-        for image in existing:
-            if image.description is None and (alt := payload.known_image_descriptions.get(image.id)):
-                descriptions[image] = alt
 
         article_changed = changed or new_images or descriptions
         if article_changed or aliases:

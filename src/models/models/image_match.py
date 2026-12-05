@@ -101,6 +101,8 @@ def _compare_pixels(left: Image.Image, right: Image.Image, colors: bytes) -> boo
     if abs(small.width * large.height - large.width * small.height) > aspect_slack:
         return _matches_thumbnail_crop(small, large)
     resized = large.size != small.size
+    if resized and min(small.size) < 8:
+        return False
     lossy = left.format in {"JPEG", "WEBP"} or right.format in {"JPEG", "WEBP"}
     # Keep subtly different solid swatches distinct, even when one is a JPEG.
     has_contrast = any(max(colors[c::3]) - min(colors[c::3]) >= 24 for c in range(3))

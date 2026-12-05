@@ -23,6 +23,13 @@ class NoChangeError(Exception):
         return self.message
 
 
+class ImageCollectionError(RuntimeError):
+    def __init__(self, story_ids: set[str], news_item_ids: list[str]):
+        super().__init__("Cannot add news items")
+        self.story_ids = sorted(story_ids)
+        self.news_item_ids = news_item_ids
+
+
 class BaseCollector:
     def __init__(self):
         self.type = "BASE_COLLECTOR"
@@ -132,24 +139,20 @@ class BaseCollector:
                     if not item.link or not item.title:
                         identity["content"] = item.content
                     known, at_capacity = self.core_api.get_known_news_item_images(identity)
-                    descriptions = {}
-                    for url, alt in candidates.items():
-                        if url in known and alt:
-                            descriptions.setdefault(known[url], alt)
-                    payload["known_image_descriptions"] = descriptions
-                    candidates = {url: alt for url, alt in candidates.items() if url not in known}
                     if at_capacity:
-                        images_at_capacity += len(candidates)
-                        candidates = {}
+                        images_at_capacity += len(candidates.keys() - known.keys())
+                    candidates = {
+                        url: alt for url, alt in candidates.items() if (bool(alt) and not known[url] if url in known else not at_capacity)
+                    }
                 # Leave room for the JSON envelope within Core's 50 MiB request limit.
                 remaining = 49 * 1024 * 1024 - len(json.dumps(payload).encode())
                 payload["captured_images"] = self._capture_images(candidates, remaining)
                 result = self.core_api.add_news_items([payload])
                 if result:
                     self.affected_story_ids.update(result.get("story_ids", []))
+                    news_item_ids.extend(result.get("news_item_ids", []))
                 if not result or result.get("error"):
                     raise RuntimeError("Cannot add news items")
-                news_item_ids.extend(result.get("news_item_ids", []))
                 skipped_items += result.get("counts", {}).get("unchanged", 0) + result.get("counts", {}).get("stale", 0)
                 self.skipped_images += result.get("skipped_images", 0)
                 images_at_capacity += result.get("images_at_capacity", 0)
@@ -157,7 +160,7 @@ class BaseCollector:
             if self.affected_story_ids:
                 self.core_api.run_post_collection_bots(source["id"], sorted(self.affected_story_ids))
             logger.exception("Could not publish collected article with images")
-            raise RuntimeError("Cannot add news items") from None
+            raise ImageCollectionError(self.affected_story_ids, news_item_ids) from None
         message = f"Collected {len(self.affected_story_ids)} stories" if self.affected_story_ids else "All news items were skipped"
         if self.skipped_images:
             message += f". Skipped {self.skipped_images} images"

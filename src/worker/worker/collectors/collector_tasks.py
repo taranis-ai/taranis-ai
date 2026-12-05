@@ -14,7 +14,7 @@ from rq import Retry, get_current_job
 from rq.job import Job
 
 import worker.collectors
-from worker.collectors.base_collector import BaseCollector, NoChangeError
+from worker.collectors.base_collector import BaseCollector, ImageCollectionError, NoChangeError
 from worker.collectors.base_web_collector import HTTPNotModifiedError
 from worker.collectors.mastodon_collector import MastodonCollectorError
 from worker.collectors.rss_collector import EmptyRSSFeedError, RSSCollector
@@ -232,6 +232,21 @@ def collector_task(osint_source_id: str, manual: bool = False):
                         reason=previous_result.get("reason"),
                         data=result_data,
                     )
+        except ImageCollectionError as exc:
+            data = _collector_result_data(osint_source_id, manual, collector_impl)
+            data.pop("http_validators", None)
+            data.update(story_ids=exc.story_ids, news_item_ids=exc.news_item_ids)
+            _persist_and_return_result(
+                job,
+                core_api,
+                f"Collection stopped after saving {len(exc.story_ids)} stories.",
+                worker_id=osint_source_id,
+                worker_type=worker_type,
+                meta_status="FAILURE",
+                reason="collection_failed",
+                data=data,
+            )
+            raise
         except MastodonCollectorError as e:
             logger.error(f"Mastodon collector task failed: {task_description}")
             if job:
@@ -367,17 +382,30 @@ def fetch_single_news_item(parameters: dict[str, Any]):
     task_description = f"Fetching news item from {web_url} ({job.id if job else 'preview'})"
     logger.info(f"Starting collector task: {task_description}")
     core_api = CoreApi()
-    result_message = None
+    status = "SUCCESS"
     with collector_log_fmt(logger, formatter):
         try:
             parameters = {**parameters, "parameters": effective_parameter_values(worker_type, collector_parameters)}
             if parameters["parameters"].get("COLLECT_IMAGES"):
-                with collector.open_source(parameters):
-                    preview_result = collector.publish_with_images(
-                        collector.collect_news(), parameters, parameters["parameters"].get("TLP_LEVEL")
-                    )
-                if collector.affected_story_ids:
-                    core_api.run_post_collection_bots(parameters["id"], sorted(collector.affected_story_ids))
+                try:
+                    with collector.open_source(parameters):
+                        preview_result = collector.publish_with_images(
+                            collector.collect_news(), parameters, parameters["parameters"].get("TLP_LEVEL")
+                        )
+                except ImageCollectionError as exc:
+                    if not exc.story_ids:
+                        raise
+                    status = "WARNING"
+                    warning = "Collection stopped before all articles were saved."
+                    preview_result = {
+                        "message": f"Collected {len(exc.story_ids)} stories. {warning}",
+                        "warning": warning,
+                        "story_ids": exc.story_ids,
+                        "news_item_ids": exc.news_item_ids,
+                    }
+                else:
+                    if collector.affected_story_ids:
+                        core_api.run_post_collection_bots(parameters["id"], sorted(collector.affected_story_ids))
             else:
                 preview_result = collector.preview_collector(parameters)
                 if tlp := parameters["parameters"].get("TLP_LEVEL"):
@@ -425,14 +453,15 @@ def fetch_single_news_item(parameters: dict[str, Any]):
                 )
             raise RuntimeError(message) from None
     if job:
+        message = preview_result.get("message") if isinstance(preview_result, dict) else None
         core_api.save_task_result(
             job.id,
             "collector_task",
-            "SUCCESS",
+            status,
             worker_id=worker_id,
             worker_type=worker_type,
             result=build_success_task_result(
-                default_message=preview_result["message"] if isinstance(preview_result, dict) else f"Fetched news item from {worker_id}",
+                default_message=message if isinstance(message, str) else f"Fetched news item from {worker_id}",
                 data=preview_result,
             ),
         )

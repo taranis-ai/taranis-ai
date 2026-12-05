@@ -371,6 +371,10 @@ class TestAdminApi(BaseTest):
             Bot.get(bot.json["id"]).parameters = {"LLM_ENDPOINT": incompatible_id}
             db.session.commit()
             Settings.initialize()
+        for update in (client.put, client.patch):
+            rejected = update(bot_url, json={"name": "Rename with stale override"}, headers=auth_header)
+            assert rejected.status_code == 400
+            assert rejected.json["error"] == "Select an endpoint with a compatible API format for this bot"
         worker = client.get(f"/api/worker/bots/{bot.json['id']}", headers={"Authorization": "Bearer test_key"})
         assert worker.json["llm_endpoint"] is None
         self.assert_post_ok(

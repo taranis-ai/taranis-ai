@@ -280,7 +280,6 @@ class NewsItem(TaranisBaseModel):
 class CollectedNewsItem(NewsItem):
     # Individual image failures must not discard the rest of an article.
     captured_images: list[Any] = Field(default_factory=list, max_length=MAX_IMAGE_CANDIDATES, exclude=True, repr=False)
-    known_image_descriptions: dict[str, Any] = Field(default_factory=dict, max_length=MAX_IMAGE_CANDIDATES, exclude=True)
 
 
 class StoryTag(TaranisBaseModel):

@@ -484,6 +484,58 @@ def test_fetch_single_news_item_persists_failure_result(current_job, requests_mo
     assert saved["result"]["data"] == {"source_id": "https://example.com/story"}
 
 
+@pytest.mark.parametrize("from_url", [False, True])
+def test_image_collection_keeps_progress_when_publication_stops(current_job, requests_mock, from_url):
+    url = "https://example.com/index"
+    parameters = {"COLLECT_IMAGES": True}
+    if from_url:
+        parameters |= {"WEB_URL": url, "DIGEST_SPLITTING": True, "XPATH": "//main"}
+        requests_mock.get(url, text='<main><a href="/first">First</a><a href="/second">Second</a></main>')
+        for title in ("First", "Second"):
+            requests_mock.get(
+                f"https://example.com/{title.lower()}",
+                text=f"<html><head><title>{title}</title></head><body><article><p>Article body for {title}.</p></article></body></html>",
+            )
+    else:
+        parameters |= {"FEED_URL": url, "USE_FEED_CONTENT": True}
+        source = {
+            "id": "source-1",
+            "name": "Source 1",
+            "type": "rss_collector",
+            "parameters": parameters,
+            "http_validators": {"url": url, "etag": '"accepted"', "last_modified": None},
+        }
+        requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/osint-sources/source-1", json=source)
+        feed = "<rss version='2.0'><channel><title>Feed</title><item><title>First</title></item><item><title>Second</title></item></channel></rss>"
+        feed_request = requests_mock.get(url, text=feed, headers={"ETag": '"incomplete"'})
+
+    published = requests_mock.post(
+        f"{Config.TARANIS_CORE_URL}/worker/news-items",
+        [{"json": {"story_ids": ["first-story"], "news_item_ids": ["first-item"]}}, {"status_code": 500}],
+    )
+    bots = requests_mock.put(f"{Config.TARANIS_CORE_URL}/worker/post-collection-bots", json={})
+    tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
+
+    if from_url:
+        result = collector_tasks.fetch_single_news_item({"id": "manual", "type": "simple_web_collector", "parameters": parameters})
+        assert result["warning"]
+        assert tasks.last_request.json()["status"] == "WARNING"
+    else:
+        with pytest.raises(RuntimeError, match="Cannot add news items"):
+            collector_tasks.collector_task("source-1")
+        task = tasks.last_request.json()
+        assert task["status"] == "FAILURE"
+        result = task["result"]["data"]
+        assert "http_validators" not in result
+        assert feed_request.last_request.headers["If-None-Match"] == '"accepted"'
+
+    assert result["story_ids"] == ["first-story"]
+    assert result["news_item_ids"] == ["first-item"]
+    assert published.call_count == 2
+    assert bots.call_count == 1
+    assert bots.last_request.json()["story_ids"] == ["first-story"]
+
+
 def test_collector_preview_persists_with_preview_status(current_job, requests_mock, monkeypatch):
     source = {
         "id": "source-1",

@@ -780,14 +780,16 @@ def test_article_capture_follows_selected_content(rss_collector, requests_mock):
         assert (captured["source_url"], captured["aliases"], captured["alt_text"]) == (cover_url, [chart_url], "Cover & key")
         assert base64.b64decode(captured["data"]) == files[cover_url]
 
-        stored = requests_mock.post(lookup, json={"urls": {cover_url: "stored-id"}, "at_capacity": False})
+        stored = requests_mock.post(lookup, json={"urls": {cover_url: False}, "at_capacity": False})
         failed = requests_mock.get(chart_url, status_code=503)
         assert rss_collector.publish([item], source) == "Collected 1 stories. Skipped 1 images"
         assert stored.called and failed.call_count == 1
-        assert published.last_request.json()[0]["known_image_descriptions"] == {"stored-id": "Cover & key"}
-        assert published.last_request.json()[0]["captured_images"] == []
+        (rechecked,) = published.last_request.json()[0]["captured_images"]
+        assert rechecked["source_url"] == cover_url
+        assert rechecked["alt_text"] == "Cover & key"
+        assert base64.b64decode(rechecked["data"]) == files[cover_url]
 
-        requests_mock.post(lookup, json={"urls": {cover_url: "stored-id"}, "at_capacity": True})
+        requests_mock.post(lookup, json={"urls": {cover_url: True}, "at_capacity": True})
         rss_collector.skipped_images = 0
         requests_mock.post(
             f"{Config.TARANIS_CORE_URL}/worker/news-items",

@@ -540,7 +540,7 @@ class CoreApi:
         except requests.exceptions.RequestException:
             return None
 
-    def get_known_news_item_images(self, identity: dict) -> tuple[dict[str, str], bool]:
+    def get_known_news_item_images(self, identity: dict) -> tuple[dict[str, bool], bool]:
         try:
             images = self.api_post("/worker/news-items/known-images", json_data=identity)
             if isinstance(images, dict) and isinstance(images.get("urls"), dict) and isinstance(images.get("at_capacity"), bool):

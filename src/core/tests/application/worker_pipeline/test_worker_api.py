@@ -1861,16 +1861,16 @@ def test_capture_retains_distinct_images_and_checks_access(client, savepoint_ses
     lookup = "/api/worker/news-items/known-images"
     assert client.post(lookup, json=article).status_code == 401
     known = client.post(lookup, json=article, headers=api_header).json
-    assert known == {"urls": {image.source_url: image.id for image in item.images}, "at_capacity": False}
+    assert known == {"urls": {captures[0]["source_url"]: True, captures[1]["source_url"]: False}, "at_capacity": False}
     assert client.post(lookup, json=article | {"link": "https://example.org/another"}, headers=api_header).json == {
         "urls": {},
         "at_capacity": False,
     }
-    descriptions = {known["urls"][captures[0]["source_url"]]: "Different caption", known["urls"][captures[1]["source_url"]]: "Second figure"}
-    result = ingest([], known_image_descriptions=descriptions | {"bad-caption": ["invalid"]})
+    captioned = [captures[0] | {"alt_text": "Different caption"}, captures[1] | {"alt_text": "Second figure"}]
+    result = ingest([*captioned, captures[8] | {"alt_text": ["invalid"]}])
     assert result["skipped_images"] == 1
     assert result["counts"]["updated"] == 1
-    assert ingest([], known_image_descriptions=descriptions)["counts"]["unchanged"] == 1
+    assert ingest(captioned)["counts"]["unchanged"] == 1
     assert [image.description for image in item.images] == ["Source caption", "Second figure"]
     worker_url = f"/api/worker/images/{original.id}"
     assert client.get(worker_url).status_code == 401
@@ -1930,6 +1930,9 @@ def test_capture_retains_distinct_images_and_checks_access(client, savepoint_ses
     assert filled["counts"]["updated"] == 1
     assert filled["images_at_capacity"] == 1
     assert [image.source_url for image in item.images] == [capture["source_url"] for capture in captures[:8]]
+    replaced = captures[8] | {"source_url": captures[7]["source_url"], "alt_text": "A different image"}
+    assert ingest([replaced])["images_at_capacity"] == 1
+    assert item.images[7].description is None
     assert client.patch("/api/settings/settings", json={"settings": {"news_item_image_limit": 3}}, headers=auth_header).status_code == 200
     assert client.post(lookup, json=article, headers=api_header).json["at_capacity"] is True
     repeat = ingest(captures[2:])
@@ -1982,7 +1985,7 @@ def test_visual_image_duplicates_keep_the_original_and_remember_alternate_urls(c
     assert result["counts"]["unchanged"] == 1
     assert result["story_ids"] == []
     known = client.post("/api/worker/news-items/known-images", json=article, headers=api_header).json
-    assert known["urls"] == dict.fromkeys([first_alias, alias, *(c["source_url"] for c in (original, thumbnail, reencoded, crop))], image.id)
+    assert known["urls"] == dict.fromkeys([first_alias, alias, *(c["source_url"] for c in (original, thumbnail, reencoded, crop))], True)
     assert image.description == "Source figure"
 
     story = Story.get(item.story_id)
@@ -2010,6 +2013,12 @@ def test_visual_image_duplicates_keep_the_original_and_remember_alternate_urls(c
     ]
     assert ingest(*variants)["counts"]["updated"] == 1
     assert len(item.images) == 4
+
+    contrasting = Image.new("L", (256, 256))
+    contrasting.paste(255, (0, 0, 128, 256))
+    tiny = contrasting.resize((1, 1), Image.Resampling.BILINEAR)
+    assert ingest(_image_capture(tiny, "pixel.png", "PNG"), _image_capture(contrasting, "contrast.png", "PNG"))["counts"]["updated"] == 1
+    assert len(item.images) == 6
 
     def attach(target_source, image_input, caption):
         result = ingest(image_input | {"alt_text": caption}, target=build_news_item_payload(target_source.id))

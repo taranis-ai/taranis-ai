@@ -10248,11 +10248,6 @@ paths:
                           description: Alternate URLs for the same image observed during collection.
                         alt_text: {type: [string, "null"], description: Source alt text used as the initial image description.}
                         data: {type: string, contentEncoding: base64}
-                  known_image_descriptions:
-                    type: object
-                    maxProperties: 8
-                    additionalProperties: {type: [string, "null"]}
-                    description: Source captions keyed by stored image ID. Fills empty descriptions on this item. Invalid captions count as skipped images.
       responses:
         '200':
           description: success
@@ -10308,8 +10303,8 @@ paths:
                 properties:
                   urls:
                     type: object
-                    additionalProperties: {type: string}
-                    description: Stored image IDs keyed by URL, empty for an unknown article.
+                    additionalProperties: {type: boolean}
+                    description: Whether each stored image URL already has a description, empty for an unknown article.
                   at_capacity: {type: boolean}
         '400':
           description: Invalid article identity

@@ -40,6 +40,11 @@ sync_worker() {
   run_in_dir src/worker uv sync --frozen --all-extras
 }
 
+install_test_browsers() {
+  run_in_dir src/frontend uv run --frozen --no-sync playwright install --only-shell chromium
+  run_in_dir src/worker uv run --frozen --no-sync playwright install --only-shell chromium
+}
+
 run_audit() {
   component=$1
   UV_FROZEN=false uv audit --preview-features audit-command --locked \
@@ -146,6 +151,7 @@ start_parallel_step "sync src/core" sync_core
 start_parallel_step "sync src/frontend" sync_frontend
 start_parallel_step "sync src/worker" sync_worker
 wait_parallel_steps
+install_test_browsers
 
 PARALLEL_NAMES=()
 PARALLEL_PIDS=()
