@@ -56,7 +56,16 @@ jobs:
 
       - name: Smoke test scaling the Core service
         working-directory: docker
+        env:
+          COMPOSE_FILE: compose.yml:compose.scale.yaml
         run: |
+          # Give each replica private files, as it would have on a separate host.
+          cat > compose.scale.yaml <<'YAML'
+          services:
+            core:
+              volumes:
+                - /app/data
+          YAML
           read -r -a support_services <<< "$SUPPORT_SERVICES"
           docker compose pull "${support_services[@]}"
           docker compose up core --pull=never --wait-timeout=180 --wait

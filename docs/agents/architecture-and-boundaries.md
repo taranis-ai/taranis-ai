@@ -31,12 +31,13 @@ flowchart TD
     workers -->|Fetch inputs and save results| core
     cron -->|Restore schedules and notify changes| core
 
-    core -->|SQL| db[(PostgreSQL)]
+    core -->|SQL and startup advisory lock| db[(PostgreSQL)]
+    core -->|Published reports and presenter templates| files[("Shared Core data volume")]
 ```
 
 For example, when an analyst selects **Collect All**, the frontend calls `core` to queue collection jobs. Collectors pull the jobs from Redis, fetch their sources, and upload news items to `core`.
 
-Core replicas share the database, Redis and Core data volume. Readiness checks seed data and the configured broker before workers register. See [scaling Core](../../docker/README.md#scaling-core).
+PostgreSQL serializes Core startup and records the initialized build. Redis schedule recovery runs independently when its state is missing. Readiness checks seed data and the configured broker before workers register. See [scaling Core](../../docker/README.md#scaling-core).
 
 `src/core/core/managers/queue_manager.py` owns Redis-backed RQ scheduling and cron expressions.
 

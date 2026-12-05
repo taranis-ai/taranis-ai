@@ -1,3 +1,5 @@
+from importlib.metadata import version
+
 from flask import Flask
 
 from core.config import Config
@@ -16,16 +18,31 @@ def create_app(initial_setup: bool = True, db_setup: bool = False) -> Flask:
 
     with app.app_context():
         if db_setup:
-            initilize_database(app)
+            initialize_database(app)
             return app
         initialize_managers(app, initial_setup)
 
     return app
 
 
-def initilize_database(app: Flask):
-    db_manager.initialize(app, True)
-    queue_manager.initialize(app, True)
+def initialize_database(app: Flask):
+    db_manager.initialize(app, initial_setup=False)
+    try:
+        with db_manager.startup_transaction() as coordinator:
+            if coordinator is None:
+                db_manager.initial_database_setup(db_manager.db.engine)
+                queue_manager.initialize(app)
+                return
+
+            build = version("taranis-core")
+            if build == "0.0.dev0" and "BUILD_DATE" in Config.model_fields_set:
+                # A standalone Containerfile build has a baked timestamp but no Git version.
+                build = f"{build}@{Config.BUILD_DATE.isoformat()}"
+            changed = db_manager.setup_postgresql_build(coordinator, build)
+            queue_manager.initialize(app, initial_setup=False)
+            queue_manager.queue_manager.restore_for_build(build, force=changed)
+    finally:
+        db_manager.db.engine.dispose()
 
 
 def initialize_managers(app: Flask, initial_setup: bool = True):

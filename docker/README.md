@@ -70,9 +70,9 @@ Keep a database backup and previous images/configuration for rollback. See [depl
 
 Run `docker compose up -d --wait --scale core=2` to serve frontend and worker traffic through the same `core` service. When scaling a running stack, use `docker compose exec ingress nginx -s reload` to refresh Nginx's Core addresses. Use a trailing slash in `TARANIS_BASE_PATH` for subpath deployments (for example, `/q/`).
 
-Use the same image, configuration and writable `core_data` volume for all replicas. The first running replica of a build initializes the database and restores RQ schedules. Other replicas wait for setup and then serve requests. A full stop and restart runs setup again and preserves waiting jobs. For an incompatible schema upgrade, stop the old replicas and drain workers before starting the new build.
+Run matching Core images and configuration against the same writable PostgreSQL database and Redis. Core takes a transaction-scoped PostgreSQL advisory lock during startup. The first replica initializes or upgrades the database and records the installed build. Later starts of that build skip migrations, including after a full stop. An empty Redis triggers schedule recovery and startup preserves queued jobs. For an incompatible schema upgrade, drain workers and stop old replicas before starting the new build.
 
-On Kubernetes, all Core pods need access to the same volume with working POSIX file locks. A ReadWriteOnce volume must be mounted on the same node. Budget PostgreSQL connections across all replicas as described under [PostgreSQL tuning](#postgresql-tuning).
+All replicas still need the same published reports and editable presenter templates in `core_data`. The default Kubernetes ReadWriteOnce volume restricts the pods to one node. For multiple nodes, use storage writable from each node. Allow PostgreSQL connections for concurrent starters and for the migration and seed connections in addition to the serving pools. See [PostgreSQL tuning](#postgresql-tuning).
 
 ### Redis without persistence
 
@@ -81,7 +81,7 @@ log (`appendonly no`). `/data` uses a RAM-backed `tmpfs`, replacing the old
 `redis_data` volume and preventing old snapshots from being loaded. PostgreSQL
 and `core_data` remain persistent.
 
-Core rebuilds source, bot, and housekeeping schedules from PostgreSQL at startup.
+Core rebuilds source, bot, and housekeeping schedules from PostgreSQL when deploying a new build or recovering missing Redis state.
 With matching Core and worker images, cron also requests a rebuild when Redis is
 empty, retries through Redis/Core outages, and resumes from the next scheduled
 run. If Redis retains its data through a connection outage, unchanged schedules

@@ -108,10 +108,16 @@ def schedule_check(kind: str, endpoint_id: str) -> None:
         logger.exception("Failed to schedule endpoint check for %s %s", kind, endpoint_id)
 
 
-def schedule_all() -> None:
+def schedule_all(*, only_missing_or_failed: bool = False) -> None:
     from core.model.settings import Settings
 
-    for endpoint_id in Settings.get_settings()["llm_endpoints"]:
+    for endpoint_id, config in Settings.get_settings()["llm_endpoints"].items():
+        if only_missing_or_failed:
+            if not config.get("enabled", True):
+                continue
+            state = read_state("llm", endpoint_id)
+            if state.get("fingerprint") == fingerprint(config) and state.get("status") in {"up", "pending"}:
+                continue
         schedule_check("llm", endpoint_id)
 
 

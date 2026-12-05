@@ -9,6 +9,9 @@ from core.log import logger
 from core.managers.db_enum_manager import sync_enum_with_db
 
 
+INTERNAL_LLM_URL = "http://llm-inference:8000/v1"
+
+
 def pre_seed():
     try:
         pre_seed_permissions()
@@ -100,11 +103,21 @@ def pre_seed_update(db_engine: Engine):
 
     for p in product_types:
         p = _resolve_seed_product_type_report_types(p)
-        pt = ProductType.filter_by_title(p["title"])
+        pt = ProductType.filter_by_title(str(p["title"]))
         if not pt:
             ProductType.add(p)
 
     pre_seed_llm_endpoints()
+
+
+def refresh_internal_llm_endpoint() -> bool:
+    from core.model.settings import Settings
+
+    for endpoint in Settings.get_settings()["llm_endpoints"].values():
+        if endpoint["base_url"] == INTERNAL_LLM_URL and endpoint.get("api_key", "") == Config.LLM_INFERENCE_API_KEY.get_secret_value():
+            return False
+    pre_seed_llm_endpoints()
+    return True
 
 
 def pre_seed_llm_endpoints():
@@ -118,7 +131,7 @@ def pre_seed_llm_endpoints():
     settings = Settings.get_settings_entry(for_update=True)
     assert settings is not None
     endpoint = LLMProvider(
-        name="internal", base_url="http://llm-inference:8000/v1", api_formats={"chat_completions": {}}, enabled=not Config.DEBUG
+        name="internal", base_url=INTERNAL_LLM_URL, api_formats={"chat_completions": {}}, enabled=not Config.DEBUG
     ).model_dump()
     endpoint["api_key"] = Config.LLM_INFERENCE_API_KEY.get_secret_value()
     values = deepcopy(settings.settings)
@@ -391,7 +404,7 @@ def pre_seed_configured_defaults():
     from core.model.bot import RUN_AFTER_BOTS, Bot
     from core.model.product_type import ProductType
 
-    seeded_bots = {bot_data["type"]: Bot.add(bot_data) for bot_data in bots}
+    seeded_bots = {bot_data["type"]: Bot.filter_by_type(str(bot_data["type"])) or Bot.add(bot_data) for bot_data in bots}
     for bot_type, parent_types in {
         "IOC_BOT": ("WORDLIST_BOT",),
         "INTEL_OWL_BOT": ("IOC_BOT",),
@@ -407,7 +420,8 @@ def pre_seed_configured_defaults():
     db.session.commit()
 
     for p in product_types:
-        ProductType.add(_resolve_seed_product_type_report_types(p))
+        if not ProductType.filter_by_title(str(p["title"])):
+            ProductType.add(_resolve_seed_product_type_report_types(p))
 
 
 def pre_seed_default_publisher():
@@ -417,10 +431,12 @@ def pre_seed_default_publisher():
 
 
 def pre_seed_permissions():
+    from core.managers.db_manager import db
     from core.managers.pre_seed_data import permissions
     from core.model.permission import Permission
 
-    Permission.add_multiple(permissions)
+    existing = set(db.session.scalars(db.select(Permission.code)))
+    Permission.add_multiple([item for item in permissions if item["id"] not in existing])
 
 
 def pre_seed_roles():
@@ -526,10 +542,6 @@ def pre_seed_default_user():
     from core.model.organization import Organization
     from core.model.role import Role
     from core.model.user import User
-
-    user_count = User.get_filtered_count(User.get_filter_query({}))
-    if user_count > 0:
-        return
 
     default_organization = Organization.find_by_name("Default Organization")
     if not default_organization:

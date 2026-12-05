@@ -169,6 +169,20 @@ class QueueManager:
         if not self.restore_runtime_state():
             raise RuntimeError("Could not initialize queue runtime state")
 
+    def restore_for_build(self, build: str, *, force: bool):
+        if self._redis is None:
+            return
+        key = "taranis:core:queue-bootstrap"
+        if force or self._redis.get(key) != build.encode() or not self._redis.exists(CRON_DEFS_KEY):
+            # A failed restore or empty Redis must be retried on the next startup.
+            self._redis.delete(key)
+            self.post_init()
+            self._redis.set(key, build)
+        else:
+            from core.service.endpoint_health import schedule_all
+
+            schedule_all(only_missing_or_failed=True)
+
     def restore_runtime_state(self) -> bool:
         """Rebuild disposable Redis state from the database without clearing queued work."""
         if not Config.QUEUE_ENABLED or self._redis is None:
