@@ -346,6 +346,12 @@ spec:
                   key: API_KEY
             - name: WORKER_TYPES
               value: '["Collectors"]'
+          startupProbe:
+            exec:
+              command: [taranis-worker-healthcheck, --mode, worker]
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 90
           readinessProbe:
             exec:
               command:
@@ -407,6 +413,12 @@ spec:
               value: http://core:8080$(TARANIS_BASE_PATH)api
             - name: WORKER_TYPES
               value: '["Presenters", "Publishers", "Bots", "Connectors", "Misc"]'
+          startupProbe:
+            exec:
+              command: [taranis-worker-healthcheck, --mode, worker]
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 90
           readinessProbe:
             exec:
               command:

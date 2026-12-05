@@ -405,9 +405,9 @@ def test_deployment_llm_default_initialization(session, monkeypatch, debug):
     assert PersistentSettings.get_llm_endpoint("chat")["model"] == "administrator-model"
     assert PersistentSettings.get_llm_endpoint("chat")["api_key"] == "inference-test-key"
 
-    # An existing database with no default reuses the saved local endpoint.
+    # A same-build restart with no default reuses the saved local endpoint.
     PersistentSettings.update({"settings": {"llm_default_endpoint": ""}})
-    pre_seed_update(db.engine)
+    assert refresh_internal_llm_endpoint()
     assert PersistentSettings.get_settings()["llm_default_endpoint"] == endpoint_id
     assert len(PersistentSettings.get_settings()["llm_endpoints"]) == 1
     assert PersistentSettings.get_llm_endpoint("clustering")["model"] == "administrator-model"

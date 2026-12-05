@@ -117,9 +117,11 @@ def _internal_llm_endpoint_id(endpoints: dict) -> str | None:
 def refresh_internal_llm_endpoint() -> bool:
     from core.model.settings import Settings
 
-    endpoints = Settings.get_settings()["llm_endpoints"]
+    settings = Settings.get_settings()
+    endpoints = settings["llm_endpoints"]
     endpoint_id = _internal_llm_endpoint_id(endpoints)
-    if endpoint_id is not None and endpoints[endpoint_id].get("api_key", "") == Config.LLM_INFERENCE_API_KEY.get_secret_value():
+    api_key = Config.LLM_INFERENCE_API_KEY.get_secret_value()
+    if settings["llm_default_endpoint"] and endpoint_id is not None and endpoints[endpoint_id].get("api_key", "") == api_key:
         return False
     pre_seed_llm_endpoints()
     return True
