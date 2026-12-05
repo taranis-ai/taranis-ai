@@ -110,12 +110,17 @@ def pre_seed_update(db_engine: Engine):
     pre_seed_llm_endpoints()
 
 
+def _internal_llm_endpoint_id(endpoints: dict) -> str | None:
+    return next((key for key, endpoint in endpoints.items() if endpoint["base_url"] == INTERNAL_LLM_URL), None)
+
+
 def refresh_internal_llm_endpoint() -> bool:
     from core.model.settings import Settings
 
-    for endpoint in Settings.get_settings()["llm_endpoints"].values():
-        if endpoint["base_url"] == INTERNAL_LLM_URL and endpoint.get("api_key", "") == Config.LLM_INFERENCE_API_KEY.get_secret_value():
-            return False
+    endpoints = Settings.get_settings()["llm_endpoints"]
+    endpoint_id = _internal_llm_endpoint_id(endpoints)
+    if endpoint_id is not None and endpoints[endpoint_id].get("api_key", "") == Config.LLM_INFERENCE_API_KEY.get_secret_value():
+        return False
     pre_seed_llm_endpoints()
     return True
 
@@ -136,7 +141,7 @@ def pre_seed_llm_endpoints():
     endpoint["api_key"] = Config.LLM_INFERENCE_API_KEY.get_secret_value()
     values = deepcopy(settings.settings)
     endpoints = values["llm_endpoints"]
-    endpoint_id = next((key for key, item in endpoints.items() if item["base_url"] == endpoint["base_url"]), None)
+    endpoint_id = _internal_llm_endpoint_id(endpoints)
     if endpoint_id is None:
         endpoint_id = Settings.uuid7_str()
         if any(item["name"].casefold() == endpoint["name"].casefold() for item in endpoints.values()):

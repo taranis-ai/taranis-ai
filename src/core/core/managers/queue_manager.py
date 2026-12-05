@@ -175,7 +175,7 @@ class QueueManager:
         """Post-initialization tasks"""
         if self.error:
             return
-        if not self.restore_runtime_state():
+        if not self.restore_runtime_state(purge_stale_runs=False):
             raise RuntimeError("Could not initialize queue runtime state")
 
     def restore_for_build(self, build: str, *, force: bool):
@@ -190,9 +190,11 @@ class QueueManager:
         else:
             from core.service.endpoint_health import schedule_all
 
+            if not self.reschedule_all(purge_stale_runs=False):
+                raise RuntimeError("Could not reconcile queue schedules")
             schedule_all(only_missing_or_failed=True)
 
-    def restore_runtime_state(self) -> bool:
+    def restore_runtime_state(self, *, purge_stale_runs: bool = True) -> bool:
         """Rebuild disposable Redis state from the database without clearing queued work."""
         if not Config.QUEUE_ENABLED or self._redis is None:
             return False
@@ -214,7 +216,7 @@ class QueueManager:
                 return False
             db.session.commit()
             self.error = ""
-            if not self.reschedule_all():
+            if not self.reschedule_all(purge_stale_runs=purge_stale_runs):
                 return False
             self.update_empty_word_lists()
             from core.service.endpoint_health import schedule_all
@@ -226,7 +228,7 @@ class QueueManager:
             return False
 
     @batch_task_changes()
-    def reschedule_all(self) -> bool:
+    def reschedule_all(self, *, purge_stale_runs: bool = True) -> bool:
         """Reconcile Redis cron definitions with the currently enabled sources and bots."""
         if self.error or self._redis is None:
             return False
@@ -252,7 +254,8 @@ class QueueManager:
             if stale_ids:
                 for stale_id in stale_ids:
                     self.unregister_cron_job(stale_id)
-                purged_jobs, purged_tasks = self.purge_job_artifacts(prefixes=[f"cron_{job_id}_" for job_id in stale_ids])
+                if purge_stale_runs:
+                    purged_jobs, purged_tasks = self.purge_job_artifacts(prefixes=[f"cron_{job_id}_" for job_id in stale_ids])
 
             logger.info(
                 "Synchronized %s source cron jobs and %s bot cron jobs, removed %s stale registrations, "

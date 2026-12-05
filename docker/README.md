@@ -72,6 +72,8 @@ Run `docker compose up -d --wait --scale core=2` to serve frontend and worker tr
 
 Run matching Core images and configuration against the same writable PostgreSQL database and Redis. Core takes a transaction-scoped PostgreSQL advisory lock during startup. The first replica initializes or upgrades the database and records the installed build. Later starts of that build skip migrations, including after a full stop. An empty Redis triggers schedule recovery and startup preserves queued jobs. For an incompatible schema upgrade, drain workers and stop old replicas before starting the new build.
 
+Core uses its installed package version as the build identifier. Give each changed custom image a distinct version and deploy the same image to every replica. The build script derives the version from the Git tag or commit. For uncommitted changes, set it explicitly, for example `BUILD_VERSION=1.5.4.dev1 ./docker/build_container.sh core`.
+
 All replicas still need the same published reports and editable presenter templates in `core_data`. The default Kubernetes ReadWriteOnce volume restricts the pods to one node. For multiple nodes, use storage writable from each node. Allow PostgreSQL connections for concurrent starters and for the migration and seed connections in addition to the serving pools. See [PostgreSQL tuning](#postgresql-tuning).
 
 ### Redis without persistence

@@ -57,6 +57,8 @@ def startup_transaction():
             # Leave the pool slot available to seed helpers while this connection holds the lock.
             conn.detach()
             with conn.begin():
+                # Migrations and seeds use other connections while this transaction holds the lock.
+                conn.execute(text("SET LOCAL idle_in_transaction_session_timeout = 0"))
                 conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('taranis.core.startup', 0))"))
                 yield conn
             return

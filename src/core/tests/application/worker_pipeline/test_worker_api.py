@@ -115,6 +115,22 @@ class TestWorkerApi:
         assert redis_client.zscore(CRON_NEXT_KEY, "cleanup_token_blacklist") > 1000
         assert redis_client.zscore(CRON_NEXT_KEY, "cleanup_task_history") is not None
 
+        # A joining replica repairs a partial schedule write while cron and workers keep running.
+        manager.restore_for_build("test-build", force=True)
+        redis_client.hdel(CRON_DEFS_KEY, spec.job_id)
+        redis_client.zrem(CRON_NEXT_KEY, spec.job_id)
+        redis_client.hset(CRON_DEFS_KEY, "deleted_source", "{}")
+        stale_run = manager.enqueue_task("misc", "cleanup_task_history", job_id="cron_deleted_source_1")
+        due = redis_client.zscore(CRON_NEXT_KEY, "cleanup_token_blacklist")
+        manager.restore_for_build("test-build", force=False)
+        assert redis_client.hexists(CRON_DEFS_KEY, spec.job_id)
+        assert redis_client.zscore(CRON_NEXT_KEY, spec.job_id) is not None
+        assert redis_client.zscore(CRON_NEXT_KEY, "cleanup_token_blacklist") == due
+        assert not redis_client.hexists(CRON_DEFS_KEY, "deleted_source")
+        assert stale_run.id in queue.job_ids
+        assert queue.job_ids.count(job_id) == 1
+        assert queue.fetch_job(job_id).meta["user_id"] == "request-owner"
+
         queue.fetch_job(job_id).delete()
         assert client.post(f"{self.base_uri}/cron-jobs", headers=api_header).status_code == 200
         assert queue.job_ids.count(job_id) == 1
