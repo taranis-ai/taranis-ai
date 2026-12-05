@@ -23,12 +23,12 @@ class AnalystReviewService:
 
         report = None
         story_attached = False
-        if payload.action == "add":
-            report, error, status = ReportItem.get_report_item_and_check_permission(payload.report_id or "", user)
-            if error or not report:
-                return error, status
-
         try:
+            if payload.action == "add":
+                report, error, status = ReportItem.lock_and_check_write_access(payload.report_id or "", user)
+                if error or not report:
+                    db.session.rollback()
+                    return error, status
             if report and story not in report.stories:
                 report.stories.append(story)
                 ReportStorySyncService.sync_report_membership(report, [story], "attach")

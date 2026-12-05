@@ -122,26 +122,6 @@ def _attribute_values_by_key(data: dict[str, Any]) -> dict[str, Any]:
     return values
 
 
-def _story_title_map(stories: list[dict[str, Any]]) -> dict[str, str]:
-    titles: dict[str, str] = {}
-    for story in stories:
-        story_id = story.get("id")
-        if isinstance(story_id, str) and story_id:
-            titles[story_id] = story.get("title") or story_id
-    return titles
-
-
-def _resolve_story_value(value: Any, story_map: dict[str, str]) -> Any:
-    if not isinstance(value, str) or not value.strip():
-        return value
-
-    parts = [part.strip() for part in value.split(",") if part.strip()]
-    if len(parts) == 1:
-        part = parts[0]
-        return story_map.get(part, part)
-    return ", ".join(story_map.get(part, part) for part in parts)
-
-
 def _build_revision_diff(
     resource_id: str,
     resource_title: str | None,
@@ -247,16 +227,10 @@ def build_report_revision_diff_payload(
     _append_change(changes, "Title", from_data.get("title"), to_data.get("title"))
     _append_change(changes, "Completed", from_data.get("completed"), to_data.get("completed"))
 
-    story_map = _story_title_map(
-        [story for story in from_data.get("stories", []) if isinstance(story, dict)]
-        + [story for story in to_data.get("stories", []) if isinstance(story, dict)]
-    )
-
     from_groups = from_data.get("grouped_attributes", []) or []
     to_groups = to_data.get("grouped_attributes", []) or []
 
     from_attributes: dict[tuple[str, str], Any] = {}
-    from_attribute_types: dict[tuple[str, str], Any] = {}
     for group in from_groups:
         if not isinstance(group, dict):
             continue
@@ -266,10 +240,8 @@ def build_report_revision_diff_payload(
                 continue
             key = (group_title, attribute.get("title") or "")
             from_attributes[key] = attribute.get("value")
-            from_attribute_types[key] = attribute.get("type")
 
     to_attributes: dict[tuple[str, str], Any] = {}
-    to_attribute_types: dict[tuple[str, str], Any] = {}
     for group in to_groups:
         if not isinstance(group, dict):
             continue
@@ -279,7 +251,6 @@ def build_report_revision_diff_payload(
                 continue
             key = (group_title, attribute.get("title") or "")
             to_attributes[key] = attribute.get("value")
-            to_attribute_types[key] = attribute.get("type")
 
     for group_title, attribute_title in sorted(set(from_attributes) | set(to_attributes)):
         from_value = from_attributes.get((group_title, attribute_title))
@@ -287,41 +258,17 @@ def build_report_revision_diff_payload(
         if from_value == to_value:
             continue
 
-        attribute_type = from_attribute_types.get((group_title, attribute_title)) or to_attribute_types.get((group_title, attribute_title))
-        if attribute_type == "STORY":
-            from_value = _resolve_story_value(from_value, story_map)
-            to_value = _resolve_story_value(to_value, story_map)
-
         changes.append(RevisionDiffChange(field=attribute_title, group=group_title or None, old_value=from_value, new_value=to_value))
 
-    from_story_ids = {story.get("id") for story in from_data.get("stories", []) if isinstance(story, dict)}
-    to_story_ids = {story.get("id") for story in to_data.get("stories", []) if isinstance(story, dict)}
-
-    added_story_ids = to_story_ids - from_story_ids
-    removed_story_ids = from_story_ids - to_story_ids
-
-    if added_story_ids:
-        story_titles = [
-            story.get("title") or story.get("id")
-            for story in to_data.get("stories", [])
-            if isinstance(story, dict) and story.get("id") in added_story_ids
-        ]
-        changes.append(
-            RevisionDiffChange(
-                field="Stories Added", old_value=None, new_value=", ".join(title for title in story_titles if isinstance(title, str))
-            )
-        )
-
-    if removed_story_ids:
-        story_titles = [
-            story.get("title") or story.get("id")
-            for story in from_data.get("stories", [])
-            if isinstance(story, dict) and story.get("id") in removed_story_ids
-        ]
-        changes.append(
-            RevisionDiffChange(
-                field="Stories Removed", old_value=", ".join(title for title in story_titles if isinstance(title, str)), new_value=None
-            )
-        )
+    from_story_ids = from_data.get("stories") or []
+    to_story_ids = to_data.get("stories") or []
+    previous_ids = set(from_story_ids)
+    current_ids = set(to_story_ids)
+    added = [story_id for story_id in to_story_ids if story_id not in previous_ids]
+    removed = [story_id for story_id in from_story_ids if story_id not in current_ids]
+    if added:
+        changes.append(RevisionDiffChange(field="Stories Added", new_value=", ".join(added)))
+    if removed:
+        changes.append(RevisionDiffChange(field="Stories Removed", old_value=", ".join(removed)))
 
     return _build_revision_diff(report_item_id, report_title, from_revision, to_revision, changes)

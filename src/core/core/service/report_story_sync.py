@@ -80,11 +80,14 @@ class ReportStorySyncService:
         if action == "attach":
             for story in stories:
                 StoryService.add_report_attribute(story, report)
+            # Stored renders lack the new stories, so manual publishing must not reuse them.
+            cls.clear_product_renders([report])
             cls.update_affected_stories(stories)
             return stories
 
         if action == "detach":
             cls._clear_detached_story_attributes(report, stories)
+            cls.clear_product_renders([report])
             for story in stories:
                 StoryService.remove_report_attribute(story, report.id)
             cls.update_affected_stories(stories)
@@ -121,6 +124,7 @@ class ReportStorySyncService:
         )
         absorbed = set(absorbed_story_ids)
         reports = list(db.session.execute(query).scalars())
+        cls.lock_reports(report.id for report in reports)
         for report in reports:
             cls._replace_absorbed_story_attributes(report, absorbed, target_story.id)
             remaining = [story for story in report.stories if story.id not in absorbed]
@@ -132,7 +136,31 @@ class ReportStorySyncService:
         return reports
 
     @staticmethod
-    def record_report_revisions(reports: Iterable[ReportItem], user: User | None, note: str) -> None:
-        """Record a revision for each report; call after story status is recomputed so snapshots are current."""
+    def lock_reports(report_ids: Iterable[str]) -> None:
+        """Lock Report rows in ID order. Every Report write locks its Reports before their Products, so concurrent writes can't deadlock."""
+        from core.model.report_item import ReportItem
+
+        if ids := sorted(set(report_ids)):
+            db.session.execute(db.select(ReportItem.id).where(ReportItem.id.in_(ids)).order_by(ReportItem.id).with_for_update()).all()
+
+    @classmethod
+    def clear_product_renders(cls, reports: Iterable[ReportItem]) -> None:
+        """Discard renders that could expose content from an earlier version of these Reports."""
+        from core.model.product import Product, ProductReportItem
+
+        if report_ids := [report.id for report in reports]:
+            cls.lock_reports(report_ids)
+            product_ids = db.select(ProductReportItem.product_id).where(ProductReportItem.report_item_id.in_(report_ids))
+            db.session.execute(db.update(Product).where(Product.id.in_(product_ids)).values(render_result=None, last_rendered=None))
+
+    @classmethod
+    def record_report_revisions(cls, reports: Iterable[ReportItem], user: User | None, note: str) -> None:
+        """Record a revision for each report after Assess moved News Items between their Stories.
+
+        Call after story status is recomputed so snapshots are current. News Items may have left the Reports, so their
+        Products' renders are cleared.
+        """
+        reports = list(reports)
+        cls.clear_product_renders(reports)
         for report in reports:
             report.record_revision(user, note=note)

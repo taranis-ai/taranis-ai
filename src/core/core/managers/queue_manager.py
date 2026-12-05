@@ -1903,7 +1903,7 @@ class QueueManager:
             return transform(value) if transform else value
         return fallback
 
-    def autopublish_product(self, product_id: str, auto_publisher_id: str, user_id: str | None = None) -> tuple[dict[str, Any], int]:
+    def autopublish_product(self, product_id: str, auto_publisher_id: str | None, user_id: str | None = None) -> tuple[dict[str, Any], int]:
         """Render a product and publish it once rendering finishes."""
         from core.model.product import Product
         from core.model.publisher_preset import PublisherPreset
@@ -1917,6 +1917,8 @@ class QueueManager:
             return {"error": "Product not found"}, 404
         if user_id and (error := product.get_action_error(user_id)):
             return {"error": error}, 403
+        if not auto_publisher_id:
+            return {"error": "No default publisher configured"}, 400
         if not (publisher := PublisherPreset.get(auto_publisher_id)):
             return {"error": "Publisher preset not found"}, 404
         try:

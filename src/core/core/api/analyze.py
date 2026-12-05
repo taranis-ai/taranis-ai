@@ -92,7 +92,8 @@ class ReportItem(MethodView):
             invalidate_frontend_cache_on_success(status, scopes=(SCOPE_REPORT_VIEWS,))
 
         return make_response(
-            jsonify({"message": "New report item created", "id": new_report_item.id, "report": new_report_item.to_detail_dict()}), status
+            jsonify({"message": "New report item created", "id": new_report_item.id, "report": new_report_item.to_detail_dict()}),
+            status,
         )
 
     @auth_required("ANALYZE_UPDATE")
@@ -107,14 +108,21 @@ class ReportItem(MethodView):
         if status != 200:
             return make_response(jsonify(updated_report), status)
         realtime_publisher.report_item_changed(report_item_id, current_user.organization_id)
-        ProductService.autopublish_product(report_item_id, user_id=current_user.id)
+        _, publish_error = ProductService.autopublish_product(report_item_id, current_user, from_report_save=True)
         invalidate_frontend_cache_on_success(
             status,
             scopes=(SCOPE_REPORT_VIEWS, SCOPE_PUBLISH_VIEWS),
             object_ids={"report": report_item_id},
         )
 
-        return make_response(jsonify({"message": "Report item updated", "id": updated_report.get("id"), "report": updated_report}), status)
+        response = {"message": "Report item updated", "id": updated_report.get("id"), "report": updated_report}
+        if publish_error and publish_error[1] == 403:
+            response["warning"] = (
+                "Report saved. Automatic publishing was skipped for a linked product because you can't read all of its reports or stories."
+            )
+        elif publish_error:
+            response["warning"] = "Report saved. Automatic publishing could not be scheduled for all linked products."
+        return response, status
 
     @auth_required("ANALYZE_DELETE")
     def delete(self, report_item_id: str | None = None):
@@ -248,7 +256,7 @@ class ReportItemRevisionData(MethodView):
                 "created_by": revision.created_by.username if revision.created_by else None,
                 "created_by_id": revision.created_by_id,
                 "note": revision.note,
-                "data": revision.data,
+                "data": revision.data_for_api(),
             }, 200
 
         return {"error": "Revision not found"}, 404

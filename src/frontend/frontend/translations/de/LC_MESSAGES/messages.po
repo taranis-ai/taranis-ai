@@ -58,6 +58,24 @@ msgstr "Keine Storys gefunden"
 msgid "No stories to choose from"
 msgstr "Keine Storys zur Auswahl"
 
+#: frontend/templates/analyze/report.html:168
+msgid ""
+"You are not allowed to read 1 story in this report due to permissions. "
+"Story ID:"
+msgstr "Du darfst eine Story in diesem Bericht nicht lesen. Story-ID:"
+
+#: frontend/templates/analyze/report.html:170
+#, python-format
+msgid ""
+"You are not allowed to read %(count)s stories in this report due to "
+"permissions. Story IDs:"
+msgstr "Du darfst %(count)s Stories in diesem Bericht nicht lesen. Story-IDs:"
+
+#: frontend/templates/analyze/report.html:182
+#: frontend/templates/assess/simple_story_card.html:45
+msgid "Remove from report"
+msgstr "Aus Bericht entfernen"
+
 #: frontend/templates/assess/assess_top_bar.html:68
 msgid "Edit"
 msgstr "Bearbeiten"
@@ -684,6 +702,14 @@ msgstr "Passwort konnte nicht geändert werden."
 #: frontend/views/user_views.py:67
 msgid "Failed to update profile settings."
 msgstr "Profileinstellungen konnten nicht aktualisiert werden."
+
+#: frontend/templates/partials/restricted_story_count.html:2
+msgid "Permission denied story count"
+msgstr "Keine Berechtigung zum Anzeigen der Story-Anzahl."
+
+#: frontend/templates/publish/product.html:129
+msgid "Restricted reports show only their ID. All existing report links will be kept when you save."
+msgstr "Bei eingeschränkten Berichten wird nur die ID angezeigt. Beim Speichern bleiben alle bestehenden Berichtsverknüpfungen erhalten."
 
 #~ msgid "Ask a question or search the stories available to you in Taranis."
 #~ msgstr ""

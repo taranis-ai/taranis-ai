@@ -59,7 +59,7 @@ class ReportPublishWorkflowService:
             publisher_id,
             user_id=user.id if user else None,
         )
-        response = cls._build_response(report_item, product, publish_result, publish_status)
+        response = cls._build_response(report_item, product, publish_result, publish_status, user)
         if publish_status != 200:
             return response, 500
         return response, 201
@@ -208,7 +208,9 @@ class ReportPublishWorkflowService:
         }, None
 
     @staticmethod
-    def _build_response(report_item: ReportItem, product: Product, publish_result: dict[str, Any], publish_status: int) -> dict[str, Any]:
+    def _build_response(
+        report_item: ReportItem, product: Product, publish_result: dict[str, Any], publish_status: int, user: User | None
+    ) -> dict[str, Any]:
         publish_payload = {
             "status": "scheduled" if publish_status == 200 else "failed",
             "publisher_id": product.default_publisher,
@@ -223,7 +225,7 @@ class ReportPublishWorkflowService:
         return {
             "message": message,
             "report": ReportPublishWorkflowService._serialize_report(report_item),
-            "product": ReportPublishWorkflowService._serialize_product(product),
+            "product": product.to_detail_dict(user),
             "publish": publish_payload,
         }
 
@@ -231,11 +233,4 @@ class ReportPublishWorkflowService:
     def _serialize_report(report_item: ReportItem) -> dict[str, Any]:
         data = report_item.to_detail_dict()
         data["attributes"] = [attribute.to_report_dict() for attribute in report_item.attributes]
-        return data
-
-    @staticmethod
-    def _serialize_product(product: Product) -> dict[str, Any]:
-        data = product.to_detail_dict()
-        data["auto_publish"] = product.auto_publish
-        data["default_publisher"] = product.default_publisher
         return data

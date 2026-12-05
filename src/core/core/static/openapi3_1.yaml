@@ -476,14 +476,34 @@ paths:
       tags:
       - analyze
       operationId: analyze.report_editor.get
-      description: Read the report form with linked Story summaries. Requires ANALYZE_ACCESS and report ACL/TLP access. Full Story content remains available from the report-items detail endpoint.
+      description: Read the report form. Requires ANALYZE_ACCESS and report ACL/TLP access. stories lists all linked IDs. story_context contains card metadata only for Stories readable under Assess source ACL and TLP checks.
       responses:
         '200':
-          description: Report form fields, grouped_attributes, used_story_ids, revision_count, and stories containing only id, title, summary, important, and links.
+          description: Report details with readable Story cards keyed by Story ID.
           content:
             application/json:
               schema:
-                type: object
+                allOf:
+                - $ref: '#/components/schemas/report_item'
+                - type: object
+                  properties:
+                    story_context:
+                      type: object
+                      additionalProperties:
+                        type: object
+                        properties:
+                          id:
+                            type: string
+                          title:
+                            type: string
+                          summary:
+                            type: [string, 'null']
+                          important:
+                            type: boolean
+                          links:
+                            type: array
+                            items:
+                              type: string
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -580,7 +600,9 @@ paths:
       - UserAuth: []
       tags:
       - analyze
-      description: update report items
+      description: >-
+        Update a report item. Linked autopublish Products are then scheduled best-effort; the response includes a
+        `warning` when a visible Product could not be queued, including when the editor lacks access to linked content.
       operationId: analyze.report_items.put
       requestBody:
         required: true
@@ -2835,7 +2857,7 @@ paths:
       tags:
       - config
       operationId: tasks.task.get
-      description: get a single task result
+      description: Get a single task result. Presenter results omit render_result; read renders through the Product endpoints.
       security:
       - APIKey: []
       - UserAuth: []
@@ -5813,7 +5835,8 @@ paths:
       - UserAuth: []
       tags:
       - publish
-      description: handle products
+      description: >-
+        Create a Product from Reports and Stories the user can read. The initial render also requires access to all linked content.
       operationId: publish.products.post
       requestBody:
         required: true
@@ -5919,6 +5942,8 @@ paths:
           description: the product data as a download
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Product Type access denied, or a linked report or story is restricted for the user
         '404':
           $ref: '#/components/responses/404NotFound'
     post:
@@ -6058,7 +6083,7 @@ paths:
       - UserAuth: []
       tags:
       - analyze
-      description: get report items revisions
+      description: Read a report revision. Linked Stories are represented by their historical IDs.
       operationId: analyze.report_item_revision_data.get
       responses:
         '200':
@@ -6085,7 +6110,7 @@ paths:
       - UserAuth: []
       tags:
       - analyze
-      description: get report items stories
+      description: List the IDs of all Stories linked to the report, including Stories the user cannot read. Requires report ACL/TLP access.
       operationId: analyze.report_stories.get
       responses:
         '200':
@@ -9169,7 +9194,7 @@ paths:
       parameters:
       - name: report_ids
         in: query
-        description: Selected Report IDs, repeated for multiple reports. Omit for all visible types. All selected reports must exist and pass Report Type ACL and TLP checks.
+        description: Selected Report IDs, repeated for multiple reports. Omit for all visible types. All selected reports and their linked stories must be readable by the user.
         schema:
           type: array
           items:
@@ -9197,7 +9222,7 @@ paths:
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
-          description: Publishing access denied
+          description: Publishing access denied or a selected report contains an unreadable story.
         '404':
           description: One or more selected reports do not exist or are not accessible. No partial catalog is returned.
   /publish/product-types:
@@ -9233,21 +9258,27 @@ paths:
       - UserAuth: []
       tags:
       - publish
-      description: auto render products
+      description: Schedule rendering and publishing for each linked product configured for autopublish. Products without a default publisher are skipped. Products with restricted content are skipped for this run. Other products can still be queued. Return the first scheduling error.
       operationId: publish.auto_render_products.get
       responses:
         '200':
-          description: success
+          description: All eligible products were scheduled
           content:
             application/json:
               schema:
                 type: object
+        '400':
+          description: Invalid autopublish configuration
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
-          description: forbidden
+          description: The caller lacks access to a linked product or its content
         '404':
           $ref: '#/components/responses/404NotFound'
+        '500':
+          description: A job could not be scheduled
+        '503':
+          description: Queue unavailable
   /settings/collectors:
     get:
       tags: [config]
@@ -11103,8 +11134,9 @@ components:
         properties:
           stories:
             type: array
+            description: IDs of all linked Stories, including those the user cannot read.
             items:
-              $ref: '#/components/schemas/story'
+              type: string
           attributes:
             type: array
             items:
@@ -11122,6 +11154,9 @@ components:
       properties:
         message:
           type: string
+        warning:
+          type: string
+          description: The report was saved, but automatic publishing could not be scheduled for a product visible to the caller.
         id:
           type: string
         report:
@@ -11234,10 +11269,15 @@ components:
         stories:
           type: array
           items:
-            $ref: '#/components/schemas/story'
+            type: string
     product_supported_report.workflow:
       type: object
+      description: A compatible Report the caller can read. The editor counts all linked Story IDs, including unreadable Stories.
       properties:
+        stories:
+          type: array
+          items:
+            type: string
         id:
           type: string
         title:
@@ -11898,10 +11938,16 @@ components:
           type: [string, 'null']
           readOnly: true
           description: >-
-            Present when linked reports are restricted by Report Type ACL or TLP.
+            Present when linked reports are restricted by Report Type ACL or TLP, or contain stories the user cannot read.
             Only title and description may be changed; report links, type, and publishing
             settings are preserved. Copying, rendering, and publishing are unavailable.
             Metadata saves do not queue rendering or change the existing render/publication.
+        render_access_warning:
+          type: [string, 'null']
+          readOnly: true
+          description: >-
+            Present whenever report_access_warning is set. The render is then omitted
+            from the detail response and cannot be downloaded.
         id:
           type: string
         title:

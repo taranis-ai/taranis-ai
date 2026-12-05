@@ -1137,7 +1137,7 @@ class TestEndToEndUser(BaseE2ETest):
                     dialog.locator('[data-test-id="ungroup-cancel"]').click()
                     expect(dialog).to_have_count(0)
                     report = core_request_client.json_request("GET", f"/analyze/report-items/{report_id}")
-                    assert [story["id"] for story in report["stories"]] == [story_id]
+                    assert report["stories"] == [story_id]
             ungroup_url = url_for("assess.ungroup", story_id=story_id, _external=True)
             page.route(
                 ungroup_url,
@@ -1157,7 +1157,7 @@ class TestEndToEndUser(BaseE2ETest):
             expect(dialog).to_be_visible()
             expect(confirm_button).to_be_enabled()
             report = core_request_client.json_request("GET", f"/analyze/report-items/{report_id}")
-            assert [story["id"] for story in report["stories"]] == [story_id]
+            assert report["stories"] == [story_id]
             ungroup_posts.clear()
             with page.expect_navigation(url=re.compile(r"/assess(\?|$)")):
                 dialog.locator('[data-test-id="ungroup-confirm"]').dblclick()

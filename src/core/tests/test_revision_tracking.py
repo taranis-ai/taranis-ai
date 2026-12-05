@@ -316,6 +316,33 @@ def test_primary_news_item_removal_uses_saved_order_and_preserves_custom_title(a
 
 
 @pytest.mark.usefixtures("session")
+def test_ungrouping_news_items_from_a_report_story_clears_product_renders(sample_report_type, admin_user):
+    from core.model.product import Product
+    from core.model.product_type import ProductType
+
+    report_item, _ = ReportItem.add(
+        {"title": "Ungroup report", "completed": False, "report_item_type_id": sample_report_type.id, "stories": []}, admin_user
+    )
+    assert isinstance(report_item, ReportItem)
+    story = _create_story(news_item_count=2)
+    ReportItem.add_stories(report_item.id, [story.id], admin_user)
+    product_type = ProductType.filter_by_title("Default TEXT Presenter")
+    assert product_type is not None
+    product = Product("Ungroup product", product_type.id, report_items=[report_item.id])
+    db.session.add(product)
+    db.session.commit()
+    assert product.update_render("cmVuZGVy")
+
+    # The story stays in the report, but the ungrouped News Item leaves it while the render still contains it.
+    _, status = Story.ungroup_news_items_from_story([story.news_items[0].id], admin_user)
+
+    assert status == 200
+    db.session.refresh(product)
+    assert product.render_result is None
+    assert product.last_rendered is None
+
+
+@pytest.mark.usefixtures("session")
 def test_story_creation_creates_created_revision():
     story = _create_story()
 
@@ -394,6 +421,27 @@ def test_report_add_stories_creates_created_and_update_revisions(sample_report_t
     revisions = _fetch_report_revisions(report_item.id)
     assert report_item.revision == 2
     assert [revision.note for revision in revisions] == ["created", "add_stories"]
+
+
+@pytest.mark.usefixtures("session")
+def test_report_revisions_keep_story_ids_and_show_deleted_stories_by_id(sample_report_type, admin_user):
+    report_item, _ = ReportItem.add(
+        {"title": "History report", "completed": False, "report_item_type_id": sample_report_type.id, "stories": []}, admin_user
+    )
+    assert isinstance(report_item, ReportItem)
+    kept_story, deleted_story = _create_story(), _create_story()
+    deleted_story_id, deleted_story_title = deleted_story.id, deleted_story.title
+    ReportItem.add_stories(report_item.id, [kept_story.id, deleted_story_id], admin_user)
+    snapshot = _fetch_report_revisions(report_item.id)[-1].data
+
+    assert snapshot["stories"] == [kept_story.id, deleted_story_id]
+    assert "story_context" not in snapshot
+    assert deleted_story_title not in str(snapshot)
+
+    report_item.update_stories([kept_story.id])
+    db.session.commit()
+    assert Story.delete_by_id(deleted_story_id, admin_user)[1] == 200
+    assert _fetch_report_revisions(report_item.id)[-1].data["stories"] == [kept_story.id, deleted_story_id]
 
 
 @pytest.mark.usefixtures("session")

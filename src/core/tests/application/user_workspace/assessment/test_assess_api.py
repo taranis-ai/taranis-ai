@@ -416,6 +416,24 @@ class TestAssessNewsItems(BaseTest):
         assert response.get_json()["id"] == cleanup_news_item["id"]
         assert response.get_json()["message"] == "News Item deleted"
 
+    def test_news_item_attribute_update_invalidates_report_and_product_caches(self, client, stories, auth_header, monkeypatch):
+        news_item_id = client.get(f"{self.base_uri}/story/{stories[0]}", headers=auth_header).get_json()["news_items"][0]["id"]
+        invalidation_calls = []
+
+        def capture_invalidation(status_code, **kwargs):
+            invalidation_calls.append((status_code, kwargs))
+            return 0
+
+        monkeypatch.setattr("core.api.assess.invalidate_frontend_cache_on_success", capture_invalidation)
+
+        # A TLP attribute changes who may read the Story, including in cached Reports and Products.
+        response = client.put(
+            f"{self.base_uri}/news-items/{news_item_id}/attributes", json=[{"key": "TLP", "value": "amber"}], headers=auth_header
+        )
+
+        assert response.status_code == 200
+        assert invalidation_calls == [(200, {"scopes": ("assess_views", "story_report_views"), "object_ids": {"news_item": news_item_id}})]
+
 
 class TestAssessStories(BaseTest):
     base_uri = "/api/assess"

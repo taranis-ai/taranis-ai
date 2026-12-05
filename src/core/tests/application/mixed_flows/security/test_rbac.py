@@ -167,7 +167,7 @@ class TestRBAC:
                 db.session.commit()
 
     def test_report_item_tlp_gate_blocks_read_and_update_below_required_level(self, report_items):
-        from core.model.report_item import ReportItem
+        from core.model.report_item import AttributeType, ReportItem, ReportItemAttribute
 
         _, report_item_amber, _, _ = report_items
 
@@ -186,7 +186,7 @@ class TestRBAC:
         assert editor_status == 403
         assert editor_error == read_error
 
-        blocked_report, update_error, update_status = ReportItem.get_report_item_and_check_permission(report_item_amber.id, clear_user)
+        blocked_report, update_error, update_status = ReportItem.lock_and_check_write_access(report_item_amber.id, clear_user)
         assert blocked_report is None
         assert update_status == 403
         assert update_error == {"error": "User is not allowed to update report"}
@@ -198,11 +198,21 @@ class TestRBAC:
         assert editor_status == 200
         assert editor_data["id"] == report_item_amber.id
 
-        allowed_report, update_error, update_status = ReportItem.get_report_item_and_check_permission(report_item_amber.id, amber_user)
+        allowed_report, update_error, update_status = ReportItem.lock_and_check_write_access(report_item_amber.id, amber_user)
         assert allowed_report is not None
         assert allowed_report.id == report_item_amber.id
         assert update_status == 200
         assert update_error == {}
+
+        # A writer can have an older TLP attribute in its session when it acquires the report lock.
+        tlp = next(attr for attr in allowed_report.attributes if attr.attribute_type == AttributeType.TLP)
+        try:
+            db.session.connection().execute(db.update(ReportItemAttribute).where(ReportItemAttribute.id == tlp.id).values(value="red"))
+            assert tlp.value == "amber"
+            _, _, update_status = ReportItem.lock_and_check_write_access(allowed_report.id, amber_user)
+            assert update_status == 403
+        finally:
+            db.session.rollback()
 
     @pytest.mark.parametrize(
         ("level", "visible_indices"),
@@ -301,7 +311,7 @@ class TestRBACAclBehavior:
         "locked_change", [{"report_items": []}, {"product_type_id": "another-type"}, {"auto_publish": False}, {"default_publisher": None}]
     )
     def test_product_with_restricted_reports_allows_only_metadata_edits(
-        self, client, session, auth_header_user_permissions, restriction, locked_change, monkeypatch
+        self, app, client, session, auth_header_user_permissions, restriction, locked_change, monkeypatch, tmp_path
     ):
         from core.managers import queue_manager
         from core.model.product import Product
@@ -311,6 +321,7 @@ class TestRBACAclBehavior:
         from core.model.report_item_type import ReportItemType
         from core.model.role import Role
         from core.model.role_based_access import ItemType
+        from core.service.product import ProductService
 
         report = create_rbac_report_item(f"product-choice-{restriction}", TLPLevel.RED if restriction == "tlp" else TLPLevel.CLEAR)
         if restriction == "tlp":
@@ -322,8 +333,9 @@ class TestRBACAclBehavior:
         visible_type = ReportItemType(f"Visible report type {restriction}")
         session.add(visible_type)
         session.flush()
-        grant_acl(role, ItemType.REPORT_ITEM_TYPE, visible_type.id)
-        visible_report = ReportItem("Visible report", visible_type.id)
+        # A TLP restriction can lock the editor even when a linked legacy report without a type is readable.
+        grant_acl(role, ItemType.REPORT_ITEM_TYPE, "*" if restriction == "tlp" else visible_type.id)
+        visible_report = ReportItem("Visible report", None if restriction == "tlp" else visible_type.id)
         session.add(visible_report)
         session.flush()
         product_type = ProductType.filter_by_title("Default TEXT Presenter")
@@ -357,7 +369,23 @@ class TestRBACAclBehavior:
         assert detail.json["report_access_warning"] == Product.RESTRICTED_REPORTS_MESSAGE
         assert set(detail.json["report_items"]) == original_report_ids
         assert report.title not in str(detail.json["supported_reports"])
-        assert visible_report.id in {item["id"] for item in detail.json["supported_reports"]}
+        assert {item["id"]: item["title"] for item in detail.json["supported_reports"]}[visible_report.id] == visible_report.title
+        full_detail = client.get(f"/api/publish/products/{product.id}", headers=auth_header_user_permissions)
+        assert full_detail.json["render_result"] is None
+        assert full_detail.json["render_access_warning"] == Product.RESTRICTED_RENDER_MESSAGE
+        download = client.get(f"/api/publish/products/{product.id}/render", headers=auth_header_user_permissions)
+        assert download.status_code == 403
+        assert download.json == {"error": Product.RESTRICTED_RENDER_MESSAGE}
+        # Publications are public by design: `/reports/<product-id>` is unauthenticated, so anyone, including users
+        # restricted from the render, can open what an authorized user published. Restricting users from publishing keeps
+        # them from making restricted content public.
+        monkeypatch.setitem(app.config, "DATA_FOLDER", str(tmp_path))
+        ProductService.publish_to_taranis(product.id)
+        public_report = client.get(f"/reports/{product.id}")
+        assert public_report.status_code == 200
+        assert public_report.data == b"existing render"
+        products_url = "/api/publish/products?search=Restricted product"
+        assert [item["story_count"] for item in client.get(products_url, headers=auth_header_user_permissions).json["items"]] == [None]
 
         payload = {
             "title": "Updated metadata",
@@ -376,6 +404,14 @@ class TestRBACAclBehavior:
         rejected = client.put(f"/api/publish/products/{product.id}", headers=auth_header_user_permissions, json={**payload, **locked_change})
         assert rejected.status_code == 403
         assert rejected.json == {"error": Product.RESTRICTED_REPORTS_MESSAGE}
+        if locked_change == {"default_publisher": None}:
+            # The editor submits "" for no publisher; that matches a stored None, while a real change is rejected above.
+            product.auto_publish, product.default_publisher = False, None
+            session.commit()
+            unchanged = {**payload, "auto_publish": False, "default_publisher": ""}
+            assert client.put(f"/api/publish/products/{product.id}", headers=auth_header_user_permissions, json=unchanged).status_code == 200
+            product.auto_publish, product.default_publisher = True, publisher.id
+            session.commit()
 
         rendered = client.post(f"/api/publish/products/{product.id}/render", headers=auth_header_user_permissions)
         assert rendered.status_code == 403
@@ -408,6 +444,10 @@ class TestRBACAclBehavior:
         accessible = client.get(f"/api/publish/products/{product.id}", headers=auth_header_user_permissions)
         assert accessible.status_code == 200
         assert accessible.json["report_access_warning"] is None
+        assert accessible.json["render_result"] == "ZXhpc3RpbmcgcmVuZGVy"
+        assert accessible.json["render_access_warning"] is None
+        listed = client.get("/api/publish/products?search=Updated metadata", headers=auth_header_user_permissions)
+        assert [item["story_count"] for item in listed.json["items"]] == [0]
         assert original_report_ids <= {item["id"] for item in accessible.json["supported_reports"]}
         assert client.put(f"/api/publish/products/{product.id}", headers=auth_header_user_permissions, json=payload).status_code == 200
         enqueue.assert_called_once()
@@ -781,11 +821,21 @@ class TestRBACAclBehavior:
         assert response.json == {"error": "User does not have write access to all requested reports"}
         blocked_enqueue.assert_not_called()
 
-    def test_report_stories_respect_story_acl(self, client, session, auth_header_user_permissions):
+    def test_report_stories_respect_story_acl(self, client, session, auth_header, auth_header_user_permissions, monkeypatch):
+        from core.managers import queue_manager
+        from core.model.asset import Asset, AssetVulnerability
+        from core.model.news_item_tag import NewsItemTag
         from core.model.permission import Permission
-        from core.model.report_item import ReportItem
+        from core.model.product import Product
+        from core.model.product_type import ProductType
+        from core.model.publisher_preset import PublisherPreset
+        from core.model.report_item import AttributeType, ReportItem, ReportItemAttribute
+        from core.model.revision import ReportRevision
         from core.model.role import Role
         from core.model.role_based_access import ItemType
+        from core.model.story import Story
+        from core.model.user import User
+        from core.service.cti import CTIService
 
         allowed_source, allowed_story, _ = create_rbac_source_story("report-stories-allowed")
         _, hidden_story, _ = create_rbac_source_story("report-stories-hidden")
@@ -802,15 +852,219 @@ class TestRBACAclBehavior:
         ReportItem.add_stories(shared_report.id, [allowed_story.id, hidden_story.id], None)
         stories_url = f"/api/analyze/report-items/{shared_report.id}/stories"
 
-        # GET only lists stories visible to the user.
+        # GET lists every linked story: Story IDs are never hidden.
         response = client.get(stories_url, headers=auth_header_user_permissions)
         assert response.status_code == 200
-        assert response.json == {"report": {"story_ids": [allowed_story.id]}}
+        assert set(response.json["report"]["story_ids"]) == {allowed_story.id, hidden_story.id}
 
-        # Report detail embeds only id, title and links of stories.
-        detail = client.get(f"/api/analyze/report-items/{shared_report.id}", headers=auth_header_user_permissions)
+        story_attribute = ReportItemAttribute(
+            title="Referenced stories",
+            attribute_type=AttributeType.STORY,
+            group_title="Summary",
+            value=f"{hidden_story.id},{allowed_story.id}",
+        )
+        shared_report.attributes.append(story_attribute)
+        db.session.commit()
+
+        all_story_ids = [allowed_story.id, hidden_story.id]
+        report_url = f"/api/analyze/report-items/{shared_report.id}"
+        detail = client.get(report_url, headers=auth_header_user_permissions)
         assert detail.status_code == 200
-        assert all(set(story) == {"id", "title", "links"} for story in detail.json["stories"])
+        assert set(detail.json["stories"]) == set(all_story_ids)
+        assert detail.json["used_story_ids"] == [hidden_story.id, allowed_story.id]
+        attributes = [attribute for group in detail.json["grouped_attributes"] for attribute in group["attributes"]]
+        story_attr = next(attribute for attribute in attributes if attribute["type"] == "STORY")
+        assert {choice["id"] for choice in story_attr["render_data"]["story_choices"]} == set(all_story_ids)
+        assert "report-stories-hidden" not in str(detail.json)
+
+        editor = client.get(f"/api/analyze/report-editors/{shared_report.id}", headers=auth_header_user_permissions)
+        assert editor.status_code == 200
+        assert editor.json == {**detail.json, "story_context": {allowed_story.id: allowed_story.to_report_dict()}}
+
+        revision_url = f"{report_url}/revisions/{shared_report.revision}"
+        revision = client.get(revision_url, headers=auth_header_user_permissions)
+        assert revision.status_code == 200
+        assert set(revision.json["data"]["stories"]) == set(all_story_ids)
+        assert "story_context" not in revision.json["data"]
+
+        # A retained SQLite snapshot can still contain the old Story and choice objects.
+        legacy_story = {"id": hidden_story.id, "title": hidden_story.title, "links": hidden_story.links}
+        stored_revision = session.get(ReportRevision, revision.json["id"])
+        stored_revision.data = {
+            "stories": [allowed_story.id, legacy_story],
+            "grouped_attributes": [{"attributes": [{"render_data": {"story_choices": [legacy_story]}}]}],
+        }
+        session.commit()
+        legacy = client.get(revision_url, headers=auth_header_user_permissions)
+        assert legacy.status_code == 200
+        assert legacy.json["data"] == {
+            "stories": all_story_ids,
+            "grouped_attributes": [{"attributes": [{"render_data": {"story_choices": [{"id": hidden_story.id}]}}]}],
+        }
+        session.refresh(stored_revision)
+        assert stored_revision.data["stories"][1] == legacy_story
+
+        # Report and asset CTI only include indicators from readable stories.
+        for story, ip in ((allowed_story, "192.0.2.1"), (hidden_story, "192.0.2.2")):
+            story.news_items[0].tags.append(NewsItemTag(ip, "ip"))
+        asset = Asset("RBAC asset", "serial", "Asset linked to the shared report")
+        second_report = ReportItem("Another asset report", shared_report.report_item_type_id)
+        second_report.stories = [allowed_story]
+        session.add_all([asset, second_report])
+        session.flush()
+        asset.vulnerabilities.extend(AssetVulnerability(asset.id, report.id) for report in (shared_report, second_report))
+        db.session.commit()
+        report_cti = client.get(f"/api/analyze/report-items/{shared_report.id}/cti", headers=auth_header_user_permissions)
+        with monkeypatch.context() as lookup:
+            visible_stories = Mock(wraps=Story.get_visible_bulk)
+            lookup.setattr(Story, "get_visible_bulk", visible_stories)
+            asset_cti = CTIService._asset_response(asset.id, [asset], User.find_by_name("user"))
+            visible_stories.assert_called_once()
+        for cti in (report_cti.json, asset_cti):
+            assert [ioc["value"] for ioc in cti["iocs"]] == ["192.0.2.1"]
+
+        # Report lists keep counting hidden stories by ID.
+        listed = client.get("/api/analyze/report-items", headers=auth_header_user_permissions, query_string={"search": shared_report.title})
+        assert [set(item["stories"]) for item in listed.json["items"]] == [{allowed_story.id, hidden_story.id}]
+
+        # Products of such a report can't be read, downloaded, rendered, or published, allow only metadata edits, and
+        # list no story count; products without hidden stories still can.
+        enqueue = Mock()
+        monkeypatch.setattr(queue_manager.queue_manager, "enqueue_task", enqueue)
+        monkeypatch.setattr(queue_manager.queue_manager, "enqueue_at", enqueue)
+        product_type = ProductType.filter_by_title("Default TEXT Presenter")
+        publisher = PublisherPreset.get_first(db.select(PublisherPreset))
+        hidden_product = Product(
+            "Hidden story product", product_type.id, report_items=[shared_report.id], auto_publish=True, default_publisher=publisher.id
+        )
+        hidden_product.render_result = "ZXhpc3RpbmcgcmVuZGVy"
+        session.add(hidden_product)
+        session.commit()
+        new_product_id = str(uuid.uuid4())
+        create = client.post(
+            "/api/publish/products",
+            headers=auth_header_user_permissions,
+            json={
+                "id": new_product_id,
+                "title": "Restricted report selection",
+                "product_type_id": product_type.id,
+                "report_items": [shared_report.id],
+                "auto_publish": True,
+                "default_publisher": publisher.id,
+            },
+        )
+        assert create.status_code == 403
+        assert create.json == {"error": "Selected reports contain stories you are not allowed to read"}
+        assert Product.get(new_product_id) is None
+        # If the selection becomes restricted after that check, the initial render is skipped.
+        raced = Product.add(
+            {
+                "title": "Raced selection",
+                "product_type_id": product_type.id,
+                "report_items": [shared_report.id],
+                "auto_publish": True,
+                "default_publisher": publisher.id,
+            },
+            user_id=User.find_by_name("user").id,
+        )
+        assert raced.auto_publish is True
+        enqueue.assert_not_called()
+        session.delete(raced)
+        session.commit()
+        product_url = f"/api/publish/products/{hidden_product.id}"
+        product_detail = client.get(product_url, headers=auth_header_user_permissions)
+        assert product_detail.status_code == 200
+        assert product_detail.json["render_result"] is None
+        assert product_detail.json["render_access_warning"] == Product.RESTRICTED_RENDER_MESSAGE
+        assert product_detail.json["report_access_warning"] == Product.RESTRICTED_STORIES_MESSAGE
+        products = client.get("/api/publish/products", headers=auth_header_user_permissions, query_string={"search": hidden_product.title})
+        assert [item["story_count"] for item in products.json["items"]] == [None]
+        download = client.get(f"{product_url}/render", headers=auth_header_user_permissions)
+        assert download.status_code == 403
+        assert download.json == {"error": Product.RESTRICTED_RENDER_MESSAGE}
+        for blocked in (
+            client.post(f"{product_url}/render", headers=auth_header_user_permissions),
+            client.post(f"{product_url}/publishers/{publisher.id}", headers=auth_header_user_permissions),
+            client.put(product_url, headers=auth_header_user_permissions, json={"title": "Changed", "report_items": []}),
+            client.put(product_url, headers=auth_header_user_permissions, json={"title": "Changed", "auto_publish": False}),
+        ):
+            assert blocked.status_code == 403
+            assert blocked.json == {"error": Product.RESTRICTED_STORIES_MESSAGE}
+        renamed = client.put(product_url, headers=auth_header_user_permissions, json={"title": "Renamed", "report_items": [shared_report.id]})
+        assert renamed.json["product"]["auto_publish"] is True
+        assert renamed.status_code == 200
+        session.expire_all()
+        assert hidden_product.title == "Renamed"
+        assert [report.id for report in hidden_product.report_items] == [shared_report.id]
+        assert hidden_product.render_result == "ZXhpc3RpbmcgcmVuZGVy"
+        enqueue.assert_not_called()
+
+        # The editor submits every story ID. A restricted save keeps those links and skips publishing.
+        saved = client.put(
+            report_url,
+            headers=auth_header_user_permissions,
+            json={"stories": all_story_ids, "attributes": {story_attribute.id: story_attribute.value}},
+        )
+        assert saved.status_code == 200
+        assert "Automatic publishing was skipped" in saved.json["warning"]
+        assert set(saved.json["report"]["stories"]) == set(all_story_ids)
+        assert saved.json["report"]["used_story_ids"] == [hidden_story.id, allowed_story.id]
+        assert "report-stories-hidden" not in str(saved.json["report"])
+        enqueue.assert_not_called()
+        db.session.refresh(hidden_product)
+        assert hidden_product.auto_publish is True
+        assert hidden_product.render_result == "ZXhpc3RpbmcgcmVuZGVy"
+        # The explicit auto-render endpoint applies the same rule.
+        auto_render_url = f"/api/publish/products/auto-render/{shared_report.id}"
+        denied = client.get(auto_render_url, headers=auth_header_user_permissions)
+        assert denied.status_code == 403
+        assert denied.json == {"error": Product.RESTRICTED_STORIES_MESSAGE}
+        enqueue.assert_not_called()
+
+        authorized = client.put(report_url, headers=auth_header, json={"stories": all_story_ids})
+        assert authorized.status_code == 200
+        assert "warning" not in authorized.json
+        assert [call.args[1] for call in enqueue.call_args_list] == ["presenter_task", "publisher_task"]
+
+        # Analysts may deselect and remove stories they can't read, so such a story can't lock them out of a report.
+        with monkeypatch.context() as scheduling_failure:
+            scheduling_failure.setattr(enqueue, "return_value", None)
+            removed = client.put(
+                report_url, headers=auth_header_user_permissions, json={"stories": [allowed_story.id], "attributes": {story_attribute.id: ""}}
+            )
+        assert removed.status_code == 200
+        assert "Automatic publishing could not be scheduled" in removed.json["warning"]
+        assert removed.json["report"]["stories"] == [allowed_story.id]
+        db.session.refresh(shared_report)
+        db.session.refresh(story_attribute)
+        assert [story.id for story in shared_report.stories] == [allowed_story.id]
+        assert story_attribute.value == ""
+        # The product's stored render still contains the removed story, so it is cleared until the product is rendered again.
+        db.session.refresh(hidden_product)
+        assert hidden_product.render_result is None
+        assert hidden_product.last_rendered is None
+        queued = client.get(auto_render_url, headers=auth_header_user_permissions)
+        assert queued.status_code == 200
+        assert [product["id"] for product in queued.json["products"]] == [hidden_product.id]
+        # A report save warns about a visible auto-publishing product without a default publisher; explicit auto-render skips it.
+        publisher_id, hidden_product.default_publisher = hidden_product.default_publisher, None
+        session.commit()
+        unpublished = client.put(report_url, headers=auth_header_user_permissions, json={"completed": False})
+        assert "Automatic publishing could not be scheduled" in unpublished.json["warning"]
+        assert client.get(auto_render_url, headers=auth_header_user_permissions).status_code == 200
+        hidden_product.default_publisher = publisher_id
+        session.commit()
+        # Attaching a story also clears the stored render, which lacks it.
+        hidden_product.render_result = "ZXhpc3RpbmcgcmVuZGVy"
+        session.commit()
+        ReportItem.add_stories(shared_report.id, [hidden_story.id], None)
+        db.session.refresh(hidden_product)
+        assert hidden_product.render_result is None
+        # A linked story the user can't read can still be selected by ID.
+        response = client.put(report_url, headers=auth_header_user_permissions, json={"attributes": {story_attribute.id: hidden_story.id}})
+        assert response.status_code == 200
+        db.session.refresh(story_attribute)
+        assert story_attribute.value == hidden_story.id
 
         # Re-saving the report with its existing (partly hidden) stories still works.
         response = client.put(stories_url, headers=auth_header_user_permissions, json=[allowed_story.id, hidden_story.id])
@@ -839,6 +1093,23 @@ class TestRBACAclBehavior:
         assert response.status_code == 200
         db.session.refresh(own_report)
         assert [story.id for story in own_report.stories] == [allowed_story.id]
+        visible_product = Product("Visible story product", product_type.id, report_items=[own_report.id])
+        visible_product.render_result = "ZXhpc3RpbmcgcmVuZGVy"
+        session.add(visible_product)
+        session.commit()
+        assert client.get(f"/api/publish/products/{visible_product.id}/render", headers=auth_header_user_permissions).status_code == 200
+        # Sorting by story count puts restricted products last instead of revealing their hidden count.
+        for order in ("story_count_desc", "story_count_asc"):
+            listed = client.get(
+                "/api/publish/products", headers=auth_header_user_permissions, query_string={"order": order, "fetch_all": "true"}
+            )
+            ids = [item["id"] for item in listed.json["items"]]
+            assert ids.index(visible_product.id) < ids.index(hidden_product.id)
+
+        grant_acl(Role.filter_by_name("Admin"), ItemType.PRODUCT_TYPE, product_type.id)
+        saved = client.put(report_url, headers=auth_header_user_permissions, json={"completed": True})
+        assert saved.status_code == 200
+        assert "warning" not in saved.json
 
         # A hidden story can't be smuggled in when creating a report either.
         new_report_id = str(uuid.uuid4())

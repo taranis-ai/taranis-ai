@@ -12,6 +12,7 @@ from core.managers.db_manager import db
 from core.model.product import Product
 from core.model.report_item import ReportItem
 from core.model.task import Task
+from core.model.user import User
 
 
 class ProductService:
@@ -22,7 +23,11 @@ class ProductService:
         return Path(current_app.config["DATA_FOLDER"]).resolve() / cls.PUBLISHED_REPORTS_FOLDER
 
     @classmethod
-    def get_render(cls, product_id: str):
+    def get_render(cls, product: Product, user: User):
+        render_result, restriction = product.get_visible_render(user)
+        if restriction:
+            return {"error": Product.RESTRICTED_RENDER_MESSAGE}, 403
+        product_id = product.id
         render_error = Task.get_latest_matching(
             exact_ids={product_id, f"presenter_task_{product_id}"},
             prefixes=[f"presenter_task_{product_id}_"],
@@ -31,12 +36,16 @@ class ProductService:
         if render_error and render_error.status == "FAILURE":
             logger.error(f"Failed to render product {product_id}: {render_error.to_dict()}")
             return {"error": render_error.result}, 200
-        if product_data := Product.get_render(product_id):
-            binary = b64decode(product_data["blob"])
+        if not render_result and render_error and render_error.status in Task.SUCCESS_STATUSES:
+            # The presenter may have stored the render after the first read.
+            render_result, restriction = product.get_visible_render(user)
+            if restriction:
+                return {"error": Product.RESTRICTED_RENDER_MESSAGE}, 403
+        if render_result:
             return Response(
-                binary,
-                mimetype=product_data["mime_type"],
-                headers={"Content-Disposition": f'attachment; filename="{product_data["filename"]}"'},
+                b64decode(render_result),
+                mimetype=product.product_type.get_mimetype(),
+                headers={"Content-Disposition": f'attachment; filename="{product.get_file_name()}"'},
                 status=200,
             )
         return {"error": "Product not found"}, 404
@@ -82,20 +91,34 @@ class ProductService:
         return response
 
     @classmethod
-    def autopublish_product(cls, report_item_id: str, user_id: str | None = None):
-        products = ProductService.get_products_for_auto_render(report_item_id)
+    def autopublish_product(cls, report_item_id: str, user: User, *, from_report_save: bool = False):
+        products = cls.get_products_for_auto_render(report_item_id)
+        first_error = None
         for product in products:
-            if not product.default_publisher:
-                logger.warning(f"Product {product.id} is set to auto publish but has no default publisher")
-                continue
-            result, status = queue_manager.queue_manager.autopublish_product(product.id, product.default_publisher, user_id=user_id)
-            if status != 200:
+            if product.default_publisher:
+                result, status = queue_manager.queue_manager.autopublish_product(product.id, product.default_publisher, user_id=user.id)
+                if status == 200:
+                    continue
                 logger.error(
                     "Failed to schedule autopublish jobs for product %s: %s",
                     product.id,
                     result.get("error", "unknown error"),
                 )
-        return products
+            else:
+                logger.warning("Product %s is set to auto publish but has no default publisher", product.id)
+                # Explicit auto-render skips it; a report save warns the saver, since its content edit may have cleared the render.
+                if not from_report_save:
+                    continue
+                result, status = {"error": "Product is missing a default publisher"}, 400
+            if from_report_save and (
+                "PUBLISH_ACCESS" not in user.get_permissions()
+                or not product.product_type
+                or not product.product_type.allowed_with_acl(user, require_write_access=False)
+            ):
+                continue
+            if first_error is None:
+                first_error = result, status
+        return products, first_error
 
     @classmethod
     def get_products_for_auto_render(cls, report_item_id: str) -> list[Product]:
