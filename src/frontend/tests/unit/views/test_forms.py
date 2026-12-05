@@ -37,8 +37,11 @@ def test_users_form_get(users_get_mock, organizations_get_mock, roles_get_mock, 
 
 
 def test_users_edit_self_page_renders_navbar_and_self_edit_warning(
-    users_get_mock, organizations_get_mock, roles_get_mock, authenticated_client
+    users_get_mock, organizations_get_mock, roles_get_mock, authenticated_client, responses_mock
 ):
+    # Edit view loads /config/users/<id>; list mock alone is not enough.
+    user = next(item for item in users_get_mock["items"] if item["id"] == "user-1")
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}/config/users/user-1", json=user)
     response = authenticated_client.get(url_for("admin.edit_user", user_id="user-1"))
     assert response.status_code == 200
     tree = html.fromstring(response.text)
