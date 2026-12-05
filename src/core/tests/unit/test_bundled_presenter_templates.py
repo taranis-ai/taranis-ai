@@ -80,8 +80,11 @@ def test_template_disinfo_html_renders_with_disinformation_report_and_blank_fiel
                     "stories": [
                         {
                             "title": "Linked Story",
-                            "summary": "Details",
-                            "news_items": [{"link": "https://source.example.test"}],
+                            "summary": "Details <b>raw</b>",
+                            "news_items": [
+                                {"link": "https://source.example.test"},
+                                {"link": "javascript:alert(1)"},
+                            ],
                         }
                     ],
                 }
@@ -91,6 +94,10 @@ def test_template_disinfo_html_renders_with_disinformation_report_and_blank_fiel
     assert "Weekly Disinformation" in full_output
     assert "Quoted claim" in full_output
     assert "50000" in full_output
+    assert "Details &lt;b&gt;raw&lt;/b&gt;" in full_output
+    assert '<a href="https://source.example.test">' in full_output
+    assert "javascript:alert(1)" in full_output
+    assert 'href="javascript:' not in full_output
 
     blank_output = _render(
         "template_disinfo.html",

@@ -1,4 +1,5 @@
 {% set threat_level_map = {'High': '1', 'Medium': '2', 'Low': '3', 'Undefined': '4'} -%}
+{# Legacy misspellings kept for existing report attribute values. #}
 {% set distribution_map = {
     'Your Organisation Only': '0',
     'Your Organisation only': '0',

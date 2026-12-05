@@ -94,9 +94,17 @@
                 <tr>
                     <td class="text_in_tab" colspan="2">
                         {% for story in itm.stories %}
-                            <p><strong>{{ story.title | e }}</strong>{% if story.summary %} — {{ story.summary }}{% endif %}</p>
+                            <p><strong>{{ story.title | e }}</strong>{% if story.summary %} — {{ story.summary | e }}{% endif %}</p>
                             {% for item in story.news_items | default([], true) %}
-                                {% if item.link %}<div><a href="{{ item.link | e }}">{{ item.link | e }}</a></div>{% endif %}
+                                {% if item.link %}
+                                <div>
+                                  {% if item.link.startswith('http://') or item.link.startswith('https://') %}
+                                    <a href="{{ item.link | e }}">{{ item.link | e }}</a>
+                                  {% else %}
+                                    {{ item.link | e }}
+                                  {% endif %}
+                                </div>
+                                {% endif %}
                             {% endfor %}
                         {% endfor %}
                     </td>
