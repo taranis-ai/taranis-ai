@@ -29,6 +29,7 @@ jobs:
     env:
       APPLICATION_SERVICES: ingress core frontend collector workers cron
       SUPPORT_SERVICES: redis centrifugo database
+      PRE_SEED_PASSWORD_USER: test
 
     steps:
       - name: Checkout repository
@@ -53,15 +54,49 @@ jobs:
           read -r -a application_services <<< "$APPLICATION_SERVICES"
           docker compose pull "${application_services[@]}"
 
-      - name: Run docker compose for last commit
+      - name: Smoke test scaling the Core service
         working-directory: docker
         env:
-          PRE_SEED_PASSWORD_USER: test
+          COMPOSE_FILE: compose.yml:compose.scale.yaml
+        run: |
+          # Give each replica private files, as it would have on a separate host.
+          cat > compose.scale.yaml <<'YAML'
+          services:
+            core:
+              volumes:
+                - /app/data
+          YAML
+          read -r -a support_services <<< "$SUPPORT_SERVICES"
+          docker compose pull "${support_services[@]}"
+          docker compose up core --pull=never --wait-timeout=180 --wait
+          docker compose exec -T core python - <<'PYTHON'
+          from core import granian_app
+          queue = granian_app().extensions["rq"].get_queue("bots")
+          queue.enqueue(len, [], job_id="scale-smoke")
+          PYTHON
+          docker compose up core --scale core=2 --pull=never --wait-timeout=180 --wait
+          for index in 1 2; do
+            docker compose exec -T --index "$index" core taranis-core-healthcheck
+          done
+          docker compose exec -T --index 2 core python - <<'PYTHON'
+          from core import granian_app
+          queue = granian_app().extensions["rq"].get_queue("bots")
+          job = queue.fetch_job("scale-smoke")
+          if job is None or job.id not in queue.job_ids:
+              raise SystemExit("Starting a Core replica removed a queued job")
+          job.delete()
+          PYTHON
+          if docker compose logs core | grep -F 'Migrating Database:'; then
+            echo "Adding a replica ran database migrations again" >&2
+            exit 1
+          fi
+
+      - name: Run docker compose for last commit
+        working-directory: docker
         run: |
           read -r -a application_services <<< "$APPLICATION_SERVICES"
           read -r -a support_services <<< "$SUPPORT_SERVICES"
-          docker compose pull "${support_services[@]}"
-          docker compose up "${application_services[@]}" "${support_services[@]}" --pull=never --wait-timeout=180 --wait
+          docker compose up "${application_services[@]}" "${support_services[@]}" --scale core=2 --pull=never --wait-timeout=180 --wait
 
       - name: Check container status
         # Show status/logs only when a previous step failed (e.g. compose --wait)
@@ -81,9 +116,8 @@ jobs:
         run: |
           # Check that services with healthchecks are healthy
           for service in core frontend collector workers cron database redis centrifugo; do
-            HEALTH=$(docker compose ps $service --format json | jq -r '.Health')
-            if [ -n "$HEALTH" ] && [ "$HEALTH" != "healthy" ]; then
-              echo "❌ Service $service health check failed (health: $HEALTH)"
+            if ! docker compose ps "$service" --format json | jq -se 'length > 0 and all(.[]; .Health == "healthy")' >/dev/null; then
+              echo "❌ Service $service health check failed"
               docker compose ps
               docker compose logs $service
               exit 1

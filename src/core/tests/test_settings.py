@@ -366,7 +366,7 @@ def test_persistent_settings_cache(session):
 @pytest.mark.parametrize("debug", [False, True])
 def test_deployment_llm_default_initialization(session, monkeypatch, debug):
     from core.managers.db_manager import db
-    from core.managers.db_seed_manager import pre_seed_assets, pre_seed_update
+    from core.managers.db_seed_manager import pre_seed_assets, pre_seed_update, refresh_internal_llm_endpoint
     from core.model.settings import Config
     from core.model.settings import Settings as PersistentSettings
 
@@ -405,9 +405,9 @@ def test_deployment_llm_default_initialization(session, monkeypatch, debug):
     assert PersistentSettings.get_llm_endpoint("chat")["model"] == "administrator-model"
     assert PersistentSettings.get_llm_endpoint("chat")["api_key"] == "inference-test-key"
 
-    # An existing database with no default reuses the saved local endpoint.
+    # A same-build restart with no default reuses the saved local endpoint.
     PersistentSettings.update({"settings": {"llm_default_endpoint": ""}})
-    pre_seed_update(db.engine)
+    assert refresh_internal_llm_endpoint()
     assert PersistentSettings.get_settings()["llm_default_endpoint"] == endpoint_id
     assert len(PersistentSettings.get_settings()["llm_endpoints"]) == 1
     assert PersistentSettings.get_llm_endpoint("clustering")["model"] == "administrator-model"
@@ -445,6 +445,14 @@ def test_deployment_llm_default_initialization(session, monkeypatch, debug):
     pre_seed_update(db.engine)
     saved = PersistentSettings.get_settings()
     assert saved["llm_endpoints"][saved["llm_default_endpoint"]]["api_key"] == ""
+
+    # A second provider may use the same URL with the new key before the managed provider rotates.
+    _, status = PersistentSettings.save_llm_endpoint({"name": "Second internal", "base_url": endpoint["base_url"], "api_key": "next-key"})
+    assert status == 200
+    monkeypatch.setattr(Config, "LLM_INFERENCE_API_KEY", SecretStr("next-key"))
+    assert refresh_internal_llm_endpoint()
+    assert PersistentSettings.get_settings()["llm_endpoints"][saved["llm_default_endpoint"]]["api_key"] == "next-key"
+    assert not refresh_internal_llm_endpoint()
 
     # A saved, unassigned provider may already use the bundled display name.
     entry = PersistentSettings.get_settings_entry()

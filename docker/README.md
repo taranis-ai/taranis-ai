@@ -66,6 +66,16 @@ Keep a database backup and previous images/configuration for rollback. See [depl
 
 ## Startup & Usage
 
+### Scaling Core
+
+Run `docker compose up -d --wait --scale core=2` to serve frontend and worker traffic through the same `core` service. When scaling a running stack, use `docker compose exec ingress nginx -s reload` to refresh Nginx's Core addresses. Use a trailing slash in `TARANIS_BASE_PATH` for subpath deployments (for example, `/q/`).
+
+Run matching Core images and configuration against the same writable PostgreSQL database and Redis. Core takes a transaction-scoped PostgreSQL advisory lock during startup. The first replica initializes or upgrades the database and records the installed build. Later starts of that build skip migrations, including after a full stop. An empty Redis triggers schedule recovery and startup preserves queued jobs. For an incompatible schema upgrade, drain workers and stop old replicas before starting the new build.
+
+Core uses its installed package version as the build identifier. Give each changed custom image a distinct version and deploy the same image to every replica. The build script derives the version from the Git tag or commit. For uncommitted changes, set it explicitly, for example `BUILD_VERSION=1.5.4.dev1 ./docker/build_container.sh core`.
+
+All replicas still need the same published reports and editable presenter templates in `core_data`. The default Kubernetes ReadWriteOnce volume restricts the pods to one node. For multiple nodes, use storage writable from each node. Allow PostgreSQL connections for concurrent starters and for the migration and seed connections in addition to the serving pools. See [PostgreSQL tuning](#postgresql-tuning).
+
 ### Redis without persistence
 
 All bundled Redis services disable RDB snapshots (`save ""`) and the append-only
@@ -73,7 +83,7 @@ log (`appendonly no`). `/data` uses a RAM-backed `tmpfs`, replacing the old
 `redis_data` volume and preventing old snapshots from being loaded. PostgreSQL
 and `core_data` remain persistent.
 
-Core rebuilds source, bot, and housekeeping schedules from PostgreSQL at startup.
+Core rebuilds source, bot, and housekeeping schedules from PostgreSQL when deploying a new build or recovering missing Redis state.
 With matching Core and worker images, cron also requests a rebuild when Redis is
 empty, retries through Redis/Core outages, and resumes from the next scheduled
 run. If Redis retains its data through a connection outage, unchanged schedules
@@ -115,7 +125,7 @@ For an existing PostgreSQL 14–17 installation, follow the [database upgrade pr
 docker compose up -d
 ```
 
-The `core` healthcheck runs every 5 minutes because it performs non-trivial service checks. Worker-related services (`collector`, `workers`, `cron`) use the packaged `taranis-worker-healthcheck` command for container health probes.
+The `core` healthcheck uses `/api/ready` to verify seed data and the configured queue broker. It can pass before workers register. Use `/api/health` for worker and endpoint diagnostics. Worker-related services (`collector`, `workers`, `cron`) use the packaged `taranis-worker-healthcheck` command for container health probes.
 
 **Note:** If you have development environment variables set (e.g., from sourcing `dev/env.dev`), unset `TARANIS_CORE_URL` for the Docker command to avoid configuration conflicts:
 

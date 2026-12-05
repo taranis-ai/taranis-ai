@@ -76,6 +76,14 @@ def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_pers
             job = next(job for job in jobs if job.func_name == "worker.endpoint_health.check_endpoint" and job.args[1] == endpoint_id)
             assert job.retry_intervals == [10, 30, 120, 300]
             assert "private-health-key" not in str(job.args)
+            schedule_all(only_missing_or_failed=True)
+            assert read_state("llm", endpoint_id)["check_id"] == state["check_id"]
+            job.delete()
+            schedule_all(only_missing_or_failed=True)
+            replacement = read_state("llm", endpoint_id)
+            assert replacement["check_id"] != state["check_id"]
+            assert misc_queue.fetch_job(replacement["check_id"]).args[-1] == replacement["check_id"]
+            state = replacement
             route = f"/api/worker/endpoint-health/llm/{endpoint_id}"
             assert client.get(route).status_code == 401
             snapshot = client.get(route, query_string={"check_id": state["check_id"]}, headers=api_header)
@@ -224,18 +232,15 @@ def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_pers
             worker.register_death()
 
 
-@pytest.mark.parametrize("failed_service", ["worker_endpoints", "database", "seed_data", "broker", "workers"])
-def test_core_process_probe_keeps_endpoint_failures_repairable(monkeypatch, failed_service):
-    import json
+def test_readiness_before_workers_start(client, monkeypatch):
+    monkeypatch.setattr(health.Config, "QUEUE_ENABLED", True)
+    assert client.get("/api/health").json["services"]["workers"] == "down"
+    assert client.get("/api/ready").status_code == 200
 
-    import requests
+    monkeypatch.setattr(health, "check_broker", lambda: "down")
+    assert client.get("/api/ready").status_code == 503
+    monkeypatch.setattr(health.Config, "QUEUE_ENABLED", False)
+    assert client.get("/api/ready").status_code == 200
 
-    from core.healthcheck import main
-
-    services = dict.fromkeys(("database", "seed_data", "broker", "workers", "worker_endpoints"), "up")
-    services[failed_service] = "down"
-    response = requests.Response()
-    response.status_code = 503
-    response._content = json.dumps({"healthy": False, "services": services}).encode()
-    monkeypatch.setattr("core.healthcheck.requests.get", lambda *args, **kwargs: response)
-    assert main() == (0 if failed_service == "worker_endpoints" else 1)
+    monkeypatch.setattr(health, "check_seed_data", lambda: "down")
+    assert client.get("/api/ready").status_code == 503

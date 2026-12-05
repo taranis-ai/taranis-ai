@@ -10,10 +10,9 @@ Load for: Redis configuration, persistence, restart recovery, RQ durability, or 
 - Bundled Compose Redis disables both RDB (`save ""`) and AOF (`appendonly no`)
   and mounts `/data` as `tmpfs`. Kubernetes/Helm/ArgoCD retain external Redis;
   operators must apply the same policy at the server and prevent old RDB loading.
-- Core startup rebuilds recurring source/bot/housekeeping schedules, endpoint
-  probes, and empty word-list downloads. If cron finds no `rq:cron:def`, it calls
+- Core rebuilds recurring schedules, endpoint probes and empty word-list downloads on a new build or after Redis loses its startup marker or cron definitions. Same-build starts reconcile cron definitions, preserve due times for unchanged schedules, and retry missing or failed endpoint probes, including pending checks whose RQ job has ended. Recovery preserves the owner of an existing word-list download. If cron finds no `rq:cron:def`, it calls
   authenticated `POST /worker/cron-jobs` to rebuild through Core. Recovery must
-  preserve jobs already accepted into the new Redis instance. Cron retries
+  preserve jobs already accepted into the new Redis instance. Starting or restarting Core also preserves queued jobs. Cron retries
   Redis/Core outages on its polling interval. Restoring the collector gate keeps
   saved next-run times for unchanged definitions, including already-due slots.
 - Taranis uses one suspension key per controlled RQ queue (`taranis:queue:collectors:suspension` for collectors). Core restores its stop flag and last resume time from the locked settings row. Core and cron watch it when enqueuing, and RQ watches it when promoting delayed collectors. A claimed collector checks the same generation before fetching. Unknown state leaves cron slots due. A scheduled collector already claimed by a worker retries as a delayed job with its original generation.

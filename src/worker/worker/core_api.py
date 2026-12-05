@@ -1,4 +1,5 @@
 # pyright: reportMissingParameterType=false, reportMissingTypeArgument=false
+import time
 from typing import Any
 from urllib.parse import urlencode
 
@@ -105,6 +106,17 @@ class CoreApi:
         self.headers = self.get_headers()
         self.verify = Config.SSL_VERIFICATION
         self.timeout = Config.REQUESTS_TIMEOUT
+
+    def wait_until_ready(self) -> None:
+        url = f"{self.api_url.rstrip('/')}/ready"
+        while True:
+            try:
+                if http_request("GET", url=url, verify=self.verify, timeout=5).status_code == 200:
+                    return
+            except requests.exceptions.RequestException:
+                pass
+            logger.info("Waiting for Core readiness before consuming queued jobs")
+            time.sleep(5)
 
     def get_headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.api_key}", "Content-type": "application/json"}

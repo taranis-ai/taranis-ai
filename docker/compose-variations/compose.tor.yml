@@ -27,7 +27,7 @@ services:
     environment:
       NGINX_WORKERS: "4"
       NGINX_CONNECTIONS: "16"
-      TARANIS_CORE_UPSTREAM: "${TARANIS_CORE_UPSTREAM:-core:8080}"
+      TARANIS_CORE_UPSTREAM: "${TARANIS_CORE_UPSTREAM:-core:${TARANIS_CORE_LISTEN_PORT:-8080}}"
       TARANIS_REALTIME_UPSTREAM: "${TARANIS_REALTIME_UPSTREAM:-centrifugo:8000}"
       TARANIS_FRONTEND_UPSTREAM: "${TARANIS_FRONTEND_UPSTREAM:-frontend:8080}"
       TARANIS_BASE_PATH: "${TARANIS_BASE_PATH:-/}"
@@ -87,10 +87,10 @@ services:
       - "core_data:/app/data"
     healthcheck:
       test: ["CMD", "taranis-core-healthcheck"]
-      interval: 5m
+      interval: 15s
       timeout: 10s
       retries: 3
-      start_period: 3s
+      start_period: 15m
     logging:
       driver: "json-file"
       options:
@@ -144,7 +144,7 @@ services:
     image: "${DOCKER_IMAGE_NAMESPACE}/taranis-scheduler:${TARANIS_SCHEDULER_TAG:-latest}"
     environment:
       FLASK_APP: "${SCHEDULER_APP:-scheduler}"
-      TARANIS_CORE_URL: "${TARANIS_CORE_URL:-http://core:8080/api}"
+      TARANIS_CORE_URL: "${TARANIS_CORE_URL:-http://core:${TARANIS_CORE_LISTEN_PORT:-8080}${TARANIS_BASE_PATH:-/}api}"
       APPLICATION_ROOT: "${TARANIS_BASE_PATH:-/}scheduler"
       DEBUG: "${DEBUG:-False}"
     logging:
@@ -162,7 +162,7 @@ services:
         condition: always
     image: "${DOCKER_IMAGE_NAMESPACE}/taranis-worker:${TARANIS_TAG:-latest}"
     environment:
-      TARANIS_CORE_URL: "${TARANIS_CORE_URL:-http://core:8080/api}"
+      TARANIS_CORE_URL: "${TARANIS_CORE_URL:-http://core:${TARANIS_CORE_LISTEN_PORT:-8080}${TARANIS_BASE_PATH:-/}api}"
       API_KEY: "${API_KEY}"
       REDIS_URL: "redis://redis:6379/0"
       REDIS_PASSWORD: "${REDIS_PASSWORD:-}"
@@ -192,7 +192,7 @@ services:
         condition: always
     image: "${DOCKER_IMAGE_NAMESPACE}/taranis-worker:${TARANIS_TAG:-latest}"
     environment:
-      TARANIS_CORE_URL: "${TARANIS_CORE_URL:-http://core:8080/api}"
+      TARANIS_CORE_URL: "${TARANIS_CORE_URL:-http://core:${TARANIS_CORE_LISTEN_PORT:-8080}${TARANIS_BASE_PATH:-/}api}"
       API_KEY: "${API_KEY}"
       REDIS_URL: "redis://redis:6379/0"
       REDIS_PASSWORD: "${REDIS_PASSWORD:-}"
@@ -277,7 +277,7 @@ services:
       CENTRIFUGO_ENGINE_REDIS_PREFIX: "taranis:realtime"
       CENTRIFUGO_CLIENT_ALLOWED_ORIGINS: "${CENTRIFUGO_ALLOWED_ORIGINS:-http://localhost:8080}"
       CENTRIFUGO_CLIENT_PROXY_CONNECT_ENABLED: "true"
-      CENTRIFUGO_CLIENT_PROXY_CONNECT_ENDPOINT: "http://core:8080${TARANIS_BASE_PATH:-/}api/realtime/connect"
+      CENTRIFUGO_CLIENT_PROXY_CONNECT_ENDPOINT: "http://core:${TARANIS_CORE_LISTEN_PORT:-8080}${TARANIS_BASE_PATH:-/}api/realtime/connect"
       CENTRIFUGO_CLIENT_PROXY_CONNECT_HTTP_HEADERS: "Cookie"
       CENTRIFUGO_CLIENT_PROXY_CONNECT_HTTP_STATIC_HEADERS: "{\"X-Realtime-Proxy-Key\":\"${CENTRIFUGO_CONNECT_PROXY_SECRET}\"}"
       CENTRIFUGO_CHANNEL_PUBLICATION_DATA_FORMAT: "json_object"

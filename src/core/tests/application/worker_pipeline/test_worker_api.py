@@ -65,6 +65,7 @@ class TestWorkerApi:
 
         from core.config import Config
         from core.managers.queue_manager import CRON_DEFS_KEY, CRON_NEXT_KEY
+        from core.model.word_list import WordList
         from tests.application.support.builders import create_osint_source
 
         source = create_osint_source(rank=0, name="Redis recovery source")
@@ -86,13 +87,17 @@ class TestWorkerApi:
 
         # Recovery must preserve work accepted after Redis became available again.
         manager.error = ""
-        job = manager.enqueue_task("misc", "gather_word_list", "queued-before-recovery")
+        word_list = WordList.add({"name": "Recovery list", "link": "https://example.test/terms"})
+        job_id = f"gather_word_list_{word_list.id}"
+        assert manager.gather_word_list(word_list.id, user_id="request-owner")[1] == 200
         manager.error = "Could not reach Redis"
         response = client.post(f"{self.base_uri}/cron-jobs", headers=api_header)
 
         assert response.status_code == 200
         assert manager.error == ""
-        assert job.id in manager.get_queue("misc").job_ids
+        queue = manager.get_queue("misc")
+        assert queue.job_ids.count(job_id) == 1
+        assert queue.fetch_job(job_id).meta["user_id"] == "request-owner"
         restored_ids = {job_id.decode() for job_id in redis_client.hkeys(CRON_DEFS_KEY)}
         assert {f"osint_source_{source_id}", "cleanup_token_blacklist", "cleanup_task_history"} <= restored_ids
         assert redis_client.zscore(CRON_NEXT_KEY, spec.job_id) is not None
@@ -109,6 +114,27 @@ class TestWorkerApi:
         assert redis_client.zscore(CRON_NEXT_KEY, spec.job_id) == 1000
         assert redis_client.zscore(CRON_NEXT_KEY, "cleanup_token_blacklist") > 1000
         assert redis_client.zscore(CRON_NEXT_KEY, "cleanup_task_history") is not None
+
+        # A joining replica repairs a partial schedule write while cron and workers keep running.
+        manager.restore_for_build("test-build", force=True)
+        redis_client.hdel(CRON_DEFS_KEY, spec.job_id)
+        redis_client.zrem(CRON_NEXT_KEY, spec.job_id)
+        redis_client.hset(CRON_DEFS_KEY, "deleted_source", "{}")
+        stale_run = manager.enqueue_task("misc", "cleanup_task_history", job_id="cron_deleted_source_1")
+        due = redis_client.zscore(CRON_NEXT_KEY, "cleanup_token_blacklist")
+        manager.restore_for_build("test-build", force=False)
+        assert redis_client.hexists(CRON_DEFS_KEY, spec.job_id)
+        assert redis_client.zscore(CRON_NEXT_KEY, spec.job_id) is not None
+        assert redis_client.zscore(CRON_NEXT_KEY, "cleanup_token_blacklist") == due
+        assert not redis_client.hexists(CRON_DEFS_KEY, "deleted_source")
+        assert stale_run.id in queue.job_ids
+        assert queue.job_ids.count(job_id) == 1
+        assert queue.fetch_job(job_id).meta["user_id"] == "request-owner"
+
+        queue.fetch_job(job_id).delete()
+        assert client.post(f"{self.base_uri}/cron-jobs", headers=api_header).status_code == 200
+        assert queue.job_ids.count(job_id) == 1
+        assert queue.fetch_job(job_id).meta["user_id"] is None
 
         monkeypatch.setattr(Config, "QUEUE_ENABLED", False)
         response = client.post(f"{self.base_uri}/cron-jobs", headers=api_header)
