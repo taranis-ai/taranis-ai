@@ -8,7 +8,8 @@
 {% set grouped_attributes = report.grouped_attributes | default([]) %}
 {% set story_ids = report.stories or [] %}
 {% set story_context = report.story_context or {} %}
-{% set restricted_story_ids = story_ids | reject("in", story_context) | list %}
+{% set unavailable_story_ids = unavailable_story_ids or [] %}
+{% set restricted_story_ids = story_ids | reject("in", story_context) | reject("in", unavailable_story_ids) | list %}
 {% set layout = layout | default('split') %}
 {% set analyst_review_run = analyst_review_run | default('') %}
 {% set is_edit = report.id is not none and report.id != '0' %}
@@ -170,18 +171,22 @@
             {# Every linked story is submitted, including those the user can't read, so a save keeps them. #}
             {% if is_edit and report.stories == [] %}<input type="hidden" name="stories[]" value="">{% endif %}
             {% for story_id in story_ids %}<input type="hidden" name="stories[]" value="{{ story_id }}">{% endfor %}
-            {% if restricted_story_ids %}
-              {% set restricted_count = restricted_story_ids | length %}
-              <div class="alert alert-warning flex-col items-start" role="note" data-testid="report-restricted-stories">
+            {% for ids, unavailable in [(restricted_story_ids, false), (unavailable_story_ids, true)] if ids %}
+              {% set restricted_count = ids | length %}
+              <div class="alert alert-warning flex-col items-start"
+                   role="note"
+                   data-testid="{{ 'report-unavailable-stories' if unavailable else 'report-restricted-stories' }}">
                 <p>
-                  {% if restricted_count == 1 %}
+                  {% if unavailable %}
+                    {{ _("Story details could not be loaded. These IDs are kept for retry.") }}
+                  {% elif restricted_count == 1 %}
                     {{ _("You are not allowed to read 1 story in this report due to permissions. Story ID:") }}
                   {% else %}
                     {{ _("You are not allowed to read %(count)s stories in this report due to permissions. Story IDs:", count=restricted_count) }}
                   {% endif %}
                 </p>
                 <ul class="list-disc ml-5 text-sm">
-                  {% for story_id in restricted_story_ids %}
+                  {% for story_id in ids %}
                     <li>
                       <code>{{ story_id }}</code>
                       <button type="submit"
@@ -194,12 +199,12 @@
                   {% endfor %}
                 </ul>
               </div>
-            {% endif %}
-            {% if story_ids | length > restricted_story_ids | length %}
+            {% endfor %}
+            {% if story_ids | select("in", story_context) | list %}
               <div class="space-y-3" data-testid="report-stories">
                 {% for story_id in story_ids if story_id in story_context %}{{ analyze_story_card(story_context[story_id], report.used_story_ids | default([])) }}{% endfor %}
               </div>
-            {% elif not restricted_story_ids %}
+            {% elif not story_ids %}
               <div class="alert alert-info">No stories assigned to this report.</div>
             {% endif %}
           </section>

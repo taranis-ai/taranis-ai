@@ -3,6 +3,7 @@ from typing import Any
 
 from flask import Response, abort, flash, make_response, render_template, request, url_for
 from flask.typing import ResponseReturnValue
+from flask_babel import gettext
 from flask_jwt_extended import current_user
 from models.assess import Story
 from models.cti import CTIResponse
@@ -134,7 +135,6 @@ class ReportItemView(BaseView):
             report.report_item_type_id = form_data["report_item_type_id"]
 
         if request.method in {"POST", "PUT"}:
-            report.stories = form_data.get("stories", report.stories)
             report.completed = form_data.get("completed", report.completed)
         if isinstance(form_data.get("attributes"), dict):
             for group in report.grouped_attributes or []:
@@ -149,33 +149,34 @@ class ReportItemView(BaseView):
         return report
 
     @classmethod
-    def _apply_story_ids_to_report(cls, report: ReportItem, story_ids: Any) -> None:
+    def _apply_story_ids_to_report(cls, report: ReportItem, story_ids: Any) -> list[str]:
         dpl = DataPersistenceLayer()
         submitted_ids = list(dict.fromkeys(cls._normalize_story_ids(story_ids)))
-        story_context = dict(report.story_context or {})
-        missing_ids = [story_id for story_id in submitted_ids if story_id not in story_context]
+        # The editor already classified every linked ID, including those omitted from its readable cards.
+        known_ids = set(report.stories or ()) if isinstance(report, ReportEditor) else set()
+        missing_ids = [story_id for story_id in submitted_ids if story_id not in known_ids]
+        report.stories = submitted_ids
+        report.story_context = dict(report.story_context or {})
         creating = cls.is_create_object_id(report.id)
         # Keep ID queries below proxy URL limits and Core's collection page limit.
         for batch in batched(missing_ids, 50):
             paging_data = PagingData(query_params={"story_ids": list(batch), "limit": str(len(batch)), "no_count": "true"})
             try:
-                selected_stories = dpl.get_objects(Story, paging_data)
+                selected_stories = dpl.get_objects(Story, paging_data, use_cache=False)
             except ValueError:
                 logger.exception("Failed to load selected stories for report")
                 if creating:
                     abort(502, description="Unable to load selected stories.")
                 break
             except HTTPException as error:
-                # The editor can retain linked IDs even when the Assess catalog is unavailable to this user.
                 if creating or error.code not in {403, 404, 502, 503, 504}:
                     raise
                 break
             stories_by_id = {story.id: story for story in selected_stories}
             if creating and any(story_id not in stories_by_id for story_id in batch):
                 abort(404, description="Selected story not found.")
-            story_context.update((story_id, stories_by_id[story_id]) for story_id in batch if story_id in stories_by_id)
-        report.stories = submitted_ids
-        report.story_context = story_context
+            report.story_context.update((story_id, stories_by_id[story_id]) for story_id in batch if story_id in stories_by_id)
+        return [story_id for story_id in missing_ids if story_id not in report.story_context]
 
     @classmethod
     def get_extra_context(cls, base_context: dict[str, Any]) -> dict[str, Any]:
@@ -184,8 +185,8 @@ class ReportItemView(BaseView):
             try:
                 submitted_data = cls._get_normalized_request_values()
                 report = cls._apply_form_data_to_report(report, submitted_data)
-                if (cls.is_create_object_id(report.id) or request.method in {"POST", "PUT"}) and (story_ids := submitted_data.get("stories")):
-                    cls._apply_story_ids_to_report(report, story_ids)
+                if (cls.is_create_object_id(report.id) or request.method in {"POST", "PUT"}) and "stories" in submitted_data:
+                    base_context["unavailable_story_ids"] = cls._apply_story_ids_to_report(report, submitted_data["stories"])
             except HTTPException:
                 raise
             except Exception:
@@ -355,13 +356,20 @@ class ReportItemView(BaseView):
     def handle_submit_error(cls, object_id: str, error: str | None = None, resp_obj: dict[str, Any] | None = None) -> tuple[str, int]:
         if cls.is_create_object_id(object_id):
             return cls.render_submitted_form_error(object_id, error=error, resp_obj=resp_obj)
-        # The reloaded editor supplies story cards and attribute fields; get_extra_context applies the submitted values to it.
-        context = cls.get_item_context(object_id)
-        if context.get(cls.model_name()) is None:
-            # Without the editor, keep the submitted fields instead of rendering an empty form.
-            context[cls.model_name()] = cls._submitted_form_model(object_id)
-            context = cls.get_extra_context(context)
-        context["error"] = error
+        try:
+            editor = DataPersistenceLayer().get_object(ReportEditor, object_id, use_cache=False)
+        except Forbidden:
+            # Access may have changed since the form was opened. Render only what the user submitted.
+            draft = cls._submitted_form_model(object_id)
+            return render_template(
+                cls.get_edit_template(),
+                report=draft,
+                form_action=cls.get_form_action(object_id),
+                submit_text="Update Report",
+                error=gettext("You no longer have permission to read this Report. Your submitted changes are shown below."),
+                unavailable_story_ids=draft.stories if isinstance(draft, ReportItem) else [],
+            ), 403
+        context = cls.get_update_context(object_id, model_instance=editor or cls._submitted_form_model(object_id), error=error)
         context["conflict"] = bool(resp_obj and resp_obj.get("status") == 409)
         return render_template(cls.get_edit_template(), **context), 409 if context["conflict"] else 400
 

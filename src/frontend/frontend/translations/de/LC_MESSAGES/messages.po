@@ -58,6 +58,10 @@ msgstr "Keine Storys gefunden"
 msgid "No stories to choose from"
 msgstr "Keine Storys zur Auswahl"
 
+#: frontend/templates/analyze/report.html:181
+msgid "Story details could not be loaded. These IDs are kept for retry."
+msgstr "Die Story-Details konnten nicht geladen werden. Die IDs bleiben für einen erneuten Versuch erhalten."
+
 #: frontend/templates/analyze/report.html:168
 msgid ""
 "You are not allowed to read 1 story in this report due to permissions. "
@@ -716,3 +720,7 @@ msgstr "Bei eingeschränkten Berichten wird nur die ID angezeigt. Beim Speichern
 
 #~ msgid "Which of those results concerns hospitals?"
 #~ msgstr "Welche dieser Ergebnisse betreffen Krankenhäuser?"
+
+#: frontend/views/report_views.py:369
+msgid "You no longer have permission to read this Report. Your submitted changes are shown below."
+msgstr "Du hast keine Berechtigung mehr, diesen Bericht zu lesen. Deine eingegebenen Änderungen werden unten angezeigt."

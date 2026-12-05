@@ -198,13 +198,32 @@ def test_report_editor_renders_summary_and_product_choices(app, authenticated_cl
     # If Core can't reload the editor either, the submitted title and story selection, including a removal, are kept.
     editor_url = f"{Config.TARANIS_CORE_URL}/analyze/report-editors/{report_id}"
     responses_mock.replace("GET", editor_url, json={"error": "Unavailable"}, status=503)
-    unreloaded = authenticated_client_basic.post(
-        f"/report/{report_id}", data={"title": "Draft title", "stories[]": ["story-1", "hidden-1", "hidden-2"], "remove_story_id": "hidden-2"}
-    )
+    story_lookup = responses_mock.get(f"{Config.TARANIS_CORE_URL}/assess/stories", json={"error": "Unavailable"}, status=503)
+    draft = {
+        "title": "Draft title",
+        "revision": "3",
+        "stories[]": ["story-1", "hidden-1", "hidden-2"],
+        "remove_story_id": "hidden-2",
+        "attributes[tlp-1]": "amber",
+    }
+    unreloaded = authenticated_client_basic.post(f"/report/{report_id}", data=draft)
     assert unreloaded.status_code == 400
     unreloaded_tree = html.fromstring(unreloaded.text)
     assert unreloaded_tree.xpath('//input[@name="title"]/@value') == ["Draft title"]
     assert unreloaded_tree.xpath('//input[@name="stories[]"]/@value') == ["story-1", "hidden-1"]
+    assert unreloaded_tree.xpath('//*[@data-testid="report-unavailable-stories"]//code/text()') == ["story-1", "hidden-1"]
+    assert not unreloaded_tree.xpath('//*[@data-testid="report-restricted-stories"]')
+
+    responses_mock.replace("GET", editor_url, json={"error": "Forbidden"}, status=403)
+    denied = authenticated_client_basic.post(f"/report/{report_id}", data=draft)
+    assert denied.status_code == 403
+    denied_tree = html.fromstring(denied.text)
+    assert denied_tree.xpath('//input[@name="title"]/@value') == ["Draft title"]
+    assert denied_tree.xpath('//input[@name="revision"]/@value') == ["3"]
+    assert denied_tree.xpath('//input[@name="attributes[tlp-1]"]/@value') == ["amber"]
+    assert denied_tree.xpath('//input[@name="stories[]"]/@value') == ["story-1", "hidden-1"]
+    assert "Linked story" not in denied.text and "Summary report" not in denied.text
+    assert story_lookup.call_count == 1
 
 
 def test_report_diff_view_renders_compare_payload(app, authenticated_client_basic, responses_mock):

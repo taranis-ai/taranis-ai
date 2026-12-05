@@ -57,6 +57,10 @@ msgstr ""
 msgid "No stories to choose from"
 msgstr ""
 
+#: frontend/templates/analyze/report.html:181
+msgid "Story details could not be loaded. These IDs are kept for retry."
+msgstr ""
+
 #: frontend/templates/analyze/report.html:168
 msgid ""
 "You are not allowed to read 1 story in this report due to permissions. "
@@ -685,4 +689,8 @@ msgstr ""
 
 #: frontend/templates/publish/product.html:129
 msgid "Restricted reports show only their ID. All existing report links will be kept when you save."
+msgstr ""
+
+#: frontend/views/report_views.py:369
+msgid "You no longer have permission to read this Report. Your submitted changes are shown below."
 msgstr ""

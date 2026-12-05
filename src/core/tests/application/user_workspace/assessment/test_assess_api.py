@@ -417,22 +417,23 @@ class TestAssessNewsItems(BaseTest):
         assert response.get_json()["message"] == "News Item deleted"
 
     def test_news_item_attribute_update_invalidates_report_and_product_caches(self, client, stories, auth_header, monkeypatch):
+        import fakeredis
+
+        from core.service.cache_invalidation import Config, cache_invalidation_service
+
         news_item_id = client.get(f"{self.base_uri}/story/{stories[0]}", headers=auth_header).get_json()["news_items"][0]["id"]
-        invalidation_calls = []
+        cache = fakeredis.FakeRedis(decode_responses=True)
+        monkeypatch.setattr(cache_invalidation_service, "_client", cache)
+        monkeypatch.setattr(Config, "CACHE_ENABLED", True)
+        keys = [f"{Config.CACHE_KEY_PREFIX}:user:alice:model:{model}:detail:one" for model in ("report", "report_editor", "product", "asset")]
+        cache.mset(dict.fromkeys(keys, "cached"))
 
-        def capture_invalidation(status_code, **kwargs):
-            invalidation_calls.append((status_code, kwargs))
-            return 0
-
-        monkeypatch.setattr("core.api.assess.invalidate_frontend_cache_on_success", capture_invalidation)
-
-        # A TLP attribute changes who may read the Story, including in cached Reports and Products.
         response = client.put(
             f"{self.base_uri}/news-items/{news_item_id}/attributes", json=[{"key": "TLP", "value": "amber"}], headers=auth_header
         )
 
         assert response.status_code == 200
-        assert invalidation_calls == [(200, {"scopes": ("assess_views", "story_report_views"), "object_ids": {"news_item": news_item_id}})]
+        assert cache.mget(keys) == [None, None, None, "cached"]
 
 
 class TestAssessStories(BaseTest):
