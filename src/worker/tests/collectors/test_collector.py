@@ -755,6 +755,12 @@ def test_article_capture_follows_selected_content(rss_collector, requests_mock):
     cover_url = "https://feed.example/v2/cover.png"
     chart_url = "https://feed.example/assets/chart.png"
     assert item.image_candidates == {cover_url: "Cover & key", chart_url: None}
+
+    entry.update(link="", title="", description=entry["description"].replace("Example", "&nbsp;"))
+    (item,) = rss_collector.collect_news(feedparser.FeedParserDict(feed={}, entries=[entry]), source)
+    assert item.title == cover_url
+    assert not item.content
+
     picture = Image.linear_gradient("L").resize((500, 334)).convert("RGB")
     ImageDraw.Draw(picture).ellipse((50, 75, 310, 210), fill="navy")
     thumbnail = picture.resize((154, 87), Image.Resampling.LANCZOS, box=(0, 0, 500, 282))

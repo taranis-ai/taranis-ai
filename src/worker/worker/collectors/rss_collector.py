@@ -226,12 +226,16 @@ class RSSCollector(BaseWebCollector):
         if content == description:
             description = ""
 
+        image_candidates = resolve_candidates(image_base, candidates)
+        if image_candidates and not any(BeautifulSoup(value, "lxml").get_text(strip=True) for value in (title, content) if value):
+            title = link or next(iter(image_candidates))
+
         return NewsItem(
             osint_source_id=str(source["id"]),
             author=author,
             title=title,
             source=self.feed_url,
-            image_candidates=resolve_candidates(image_base, candidates) if candidates else {},
+            image_candidates=image_candidates,
             content=content,
             link=link,
             published=published,
