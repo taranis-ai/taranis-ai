@@ -36,6 +36,19 @@ def test_users_form_get(users_get_mock, organizations_get_mock, roles_get_mock, 
     assert tree.xpath('//input[@id="user-onboarding-enabled"][@checked]')
 
 
+def test_users_edit_self_page_renders_navbar_and_self_edit_warning(
+    users_get_mock, organizations_get_mock, roles_get_mock, authenticated_client
+):
+    response = authenticated_client.get(url_for("admin.edit_user", user_id="user-1"))
+    assert response.status_code == 200
+    tree = html.fromstring(response.text)
+    nav_text = " ".join(tree.xpath("//nav//text()"))
+    assert "Assess" in nav_text
+    assert "Analyze" in nav_text
+    assert "Publish" in nav_text
+    assert "Please be aware, you are editing your own user. You could lock yourself out!" in response.text
+
+
 def test_users_form_put(users_get_mock, users_put_mock, authenticated_client, htmx_header, responses_mock):
     user = {
         "name": "Test User",
