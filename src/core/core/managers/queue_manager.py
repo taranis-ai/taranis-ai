@@ -166,8 +166,8 @@ class QueueManager:
         """Post-initialization tasks"""
         if self.error:
             return
-        self.clear_queues()
-        self.restore_runtime_state()
+        if not self.restore_runtime_state():
+            raise RuntimeError("Could not initialize queue runtime state")
 
     def restore_runtime_state(self) -> bool:
         """Rebuild disposable Redis state from the database without clearing queued work."""
@@ -417,7 +417,7 @@ class QueueManager:
         return len(tasks), owners
 
     def clear_queues(self):
-        """Clear all queues on startup"""
+        """Clear pending jobs for an explicit administrator reset."""
         if self.error:
             return
         try:

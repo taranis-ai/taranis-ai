@@ -1,8 +1,12 @@
 #!/usr/bin/env python
 
+import fcntl
 import multiprocessing
 import os
 import time
+from contextlib import contextmanager
+from importlib.metadata import version
+from pathlib import Path
 
 from granian.cli import cli
 from sqlalchemy import create_engine
@@ -42,14 +46,34 @@ def app_loader(target):
     return create_app(initial_setup=False)
 
 
+@contextmanager
+def core_replica():
+    directory = Path(Config.DATA_FOLDER)
+    directory.mkdir(parents=True, exist_ok=True)
+    # All supervisors of this build hold a shared lock until they exit.
+    with (directory / f".core-{version('taranis-core')}.lock").open("a+b") as replicas:
+        with (directory / ".core-startup.lock").open("a+b") as startup:
+            fcntl.flock(startup, fcntl.LOCK_EX)
+            try:
+                fcntl.flock(replicas, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass  # A serving replica already completed setup.
+            else:
+                app = create_app(initial_setup=True, db_setup=True)
+                with app.app_context():
+                    db.engine.dispose()
+            # Join before releasing the startup lock so a concurrent starter
+            # cannot serve early or mistake a failed bootstrap for success.
+            fcntl.flock(replicas, fcntl.LOCK_SH)
+        yield
+
+
 def main():
     print("Starting Taranis AI")
     wait_for_db()
-    app = create_app(initial_setup=True, db_setup=True)
-    with app.app_context():
-        db.engine.dispose()
-    os.environ["GRANIAN_WORKERS"] = str(os.getenv("GRANIAN_WORKERS", multiprocessing.cpu_count()))
-    cli(["--interface", "wsgi", "--factory", "core:granian_app"], auto_envvar_prefix="GRANIAN")
+    with core_replica():
+        os.environ["GRANIAN_WORKERS"] = str(os.getenv("GRANIAN_WORKERS", multiprocessing.cpu_count()))
+        cli(["--interface", "wsgi", "--factory", "core:granian_app"], auto_envvar_prefix="GRANIAN")
 
 
 if __name__ == "__main__":

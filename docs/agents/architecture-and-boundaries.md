@@ -12,33 +12,31 @@ Read before component, API, workflow, background-job, persistence, migration, or
 
 ### Service architecture
 
-Production runs the Core image as interactive `core` and private `core-background`. Solid arrows show direct calls. Dashed arrows trace jobs through Redis from enqueue to execution.
+Production exposes one `core` service to all clients. Solid arrows show direct calls. Dashed arrows trace jobs through Redis from enqueue to execution.
 
 ```mermaid
 flowchart TD
     ingress["Nginx ingress"] -->|Web pages| frontend["Flask frontend"]
-    ingress -->|/api and /reports| core["core · interactive"]
+    ingress -->|/api and /reports| core["Core API · one or more replicas"]
     ingress -->|/sse| realtime["Centrifugo"]
     frontend -->|Read and update records| core
     realtime -->|Authorize connection| core
 
-    core -.->|Enqueue on demand| queue[("Redis · RQ queues")]
+    core -.->|Enqueue jobs and post-collection bots| queue[("Redis · RQ queues")]
     cron["Cron scheduler"] -.->|Enqueue due jobs| queue
     queue -.->|Collect sources| collector["Collector workers"]
     queue -.->|Enrich, render, publish, sync| workers["General workers"]
 
-    collector -->|Submit news items| bg["core-background · private"]
-    workers -->|Fetch inputs and save results| bg
-    cron -->|Restore schedules and notify changes| bg
-    bg -.->|Enqueue post-collection bots| queue
+    collector -->|Submit news items| core
+    workers -->|Fetch inputs and save results| core
+    cron -->|Restore schedules and notify changes| core
 
     core -->|SQL| db[(PostgreSQL)]
-    bg -->|SQL| db
 ```
 
-For example, when an analyst selects **Collect All**, the frontend calls `core` to queue collection jobs. Collectors pull the jobs from Redis, fetch their sources, and upload news items to `core-background`.
+For example, when an analyst selects **Collect All**, the frontend calls `core` to queue collection jobs. Collectors pull the jobs from Redis, fetch their sources, and upload news items to `core`.
 
-Only interactive Core runs startup setup. Background Core serves the existing Granian app factory with one WSGI thread and a bounded DB pool. Both roles need the same Core data volume. Their startup probes must work before RQ workers register. See [deployment settings](../../docker/README.md#interactive-and-background-core).
+Core replicas share the database, Redis and Core data volume. Readiness checks seed data and the configured broker before workers register. See [scaling Core](../../docker/README.md#scaling-core).
 
 `src/core/core/managers/queue_manager.py` owns Redis-backed RQ scheduling and cron expressions.
 

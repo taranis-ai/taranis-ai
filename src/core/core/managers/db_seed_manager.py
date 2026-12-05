@@ -45,8 +45,8 @@ def pre_seed():
         logger.debug("Assets seeded")
 
     except Exception:
-        logger.exception()
-        logger.critical("Pre Seed failed")
+        logger.exception("Initial database seeding failed")
+        raise
 
 
 def sync_enums(db_engine: Engine):

@@ -27,8 +27,9 @@ jobs:
     if: ${{ github.event.review.state == 'approved' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     env:
-      APPLICATION_SERVICES: ingress core core-background frontend collector workers cron
+      APPLICATION_SERVICES: ingress core frontend collector workers cron
       SUPPORT_SERVICES: redis centrifugo database
+      PRE_SEED_PASSWORD_USER: test
 
     steps:
       - name: Checkout repository
@@ -53,15 +54,40 @@ jobs:
           read -r -a application_services <<< "$APPLICATION_SERVICES"
           docker compose pull "${application_services[@]}"
 
+      - name: Smoke test scaling the Core service
+        working-directory: docker
+        run: |
+          read -r -a support_services <<< "$SUPPORT_SERVICES"
+          docker compose pull "${support_services[@]}"
+          docker compose up core --pull=never --wait-timeout=180 --wait
+          docker compose exec -T core python - <<'PYTHON'
+          from core import granian_app
+          queue = granian_app().extensions["rq"].get_queue("bots")
+          queue.enqueue(len, [], job_id="scale-smoke")
+          PYTHON
+          docker compose up core --scale core=2 --pull=never --wait-timeout=180 --wait
+          for index in 1 2; do
+            docker compose exec -T --index "$index" core taranis-core-healthcheck
+          done
+          docker compose exec -T --index 2 core python - <<'PYTHON'
+          from core import granian_app
+          queue = granian_app().extensions["rq"].get_queue("bots")
+          job = queue.fetch_job("scale-smoke")
+          if job is None or job.id not in queue.job_ids:
+              raise SystemExit("Starting a Core replica removed a queued job")
+          job.delete()
+          PYTHON
+          if docker compose logs core | grep -F 'Migrating Database:'; then
+            echo "Adding a replica ran database migrations again" >&2
+            exit 1
+          fi
+
       - name: Run docker compose for last commit
         working-directory: docker
-        env:
-          PRE_SEED_PASSWORD_USER: test
         run: |
           read -r -a application_services <<< "$APPLICATION_SERVICES"
           read -r -a support_services <<< "$SUPPORT_SERVICES"
-          docker compose pull "${support_services[@]}"
-          docker compose up "${application_services[@]}" "${support_services[@]}" --pull=never --wait-timeout=180 --wait
+          docker compose up "${application_services[@]}" "${support_services[@]}" --scale core=2 --pull=never --wait-timeout=180 --wait
 
       - name: Check container status
         # Show status/logs only when a previous step failed (e.g. compose --wait)
@@ -80,10 +106,9 @@ jobs:
         working-directory: docker
         run: |
           # Check that services with healthchecks are healthy
-          for service in core core-background frontend collector workers cron database redis centrifugo; do
-            HEALTH=$(docker compose ps $service --format json | jq -r '.Health')
-            if [ -n "$HEALTH" ] && [ "$HEALTH" != "healthy" ]; then
-              echo "❌ Service $service health check failed (health: $HEALTH)"
+          for service in core frontend collector workers cron database redis centrifugo; do
+            if ! docker compose ps "$service" --format json | jq -se 'length > 0 and all(.[]; .Health == "healthy")' >/dev/null; then
+              echo "❌ Service $service health check failed"
               docker compose ps
               docker compose logs $service
               exit 1
@@ -91,41 +116,6 @@ jobs:
           done
 
           echo "✅ All containers are healthy and running"
-
-      - name: Verify worker routing and interactive Core isolation
-        working-directory: docker
-        run: |
-          for service in collector workers cron; do
-            docker compose exec -T -e PYTHONOPTIMIZE=0 "$service" python - <<'PYTHON'
-          import os
-          from urllib.parse import urlsplit
-          from urllib.request import Request, urlopen
-
-          url = os.environ["TARANIS_CORE_URL"]
-          assert urlsplit(url).hostname == "core-background"
-          request = Request(f"{url}/worker/cron-jobs", headers={"Authorization": f"Bearer {os.environ['API_KEY']}"})
-          with urlopen(request, timeout=10) as response:
-              assert response.status == 200
-          PYTHON
-          done
-
-          background_id="$(docker compose ps -q core-background)"
-          docker pause "$background_id"
-          trap 'docker unpause "$background_id"' EXIT
-          docker compose exec -T -e PYTHONOPTIMIZE=0 frontend python - <<'PYTHON'
-          import os
-          from urllib.parse import urlsplit
-          import requests
-
-          url = os.environ["TARANIS_CORE_URL"]
-          assert urlsplit(url).hostname == "core"
-          login = requests.post(f"{url}/auth/login", json={"username": "user", "password": "test"}, timeout=5)
-          login.raise_for_status()
-          headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
-          stories = requests.get(f"{url}/assess/stories", headers=headers, timeout=5)
-          stories.raise_for_status()
-          assert isinstance(stories.json()["items"], list)
-          PYTHON
 
       - name: Show compose logs after e2e failure
         if: failure()

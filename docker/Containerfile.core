@@ -46,7 +46,6 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 
 COPY --from=builder --chown=user:user /app/.venv /app/.venv
 COPY --chown=user:user ./src/core/. /app/
-COPY --chmod=755 docker/core-healthcheck.sh /usr/local/bin/compose-core-healthcheck
 
 ARG build_date
 RUN printf 'BUILD_DATE=%s\n' "${build_date:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" > /app/.env && \
