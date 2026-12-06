@@ -23,5 +23,5 @@ def perform_migration(action: Literal["migrate", "mark"]):
             backend.apply_migrations(backend.to_apply(migrations))
             logger.info("Database migrations applied successfully.")
         elif action == "mark":
-            backend.mark_migrations(migrations)
+            backend.mark_migrations(backend.to_apply(migrations))
             logger.info("Migrations marked successfully.")

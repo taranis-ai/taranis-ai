@@ -100,6 +100,15 @@ TASK_MAP = {
 }
 
 
+def active_job_status(connection, job_id: str) -> JobStatus | None:
+    raw = connection.hget(Job.key_for(job_id), "status")
+    if isinstance(raw, (str, bytes)):
+        status = JobStatus(as_text(raw))
+        if status not in {JobStatus.FINISHED, JobStatus.FAILED, JobStatus.STOPPED, JobStatus.CANCELED}:
+            return status
+    return None
+
+
 class OwnedJob(Job):
     def to_dict(self, include_meta: bool = True, include_result: bool = True) -> dict:
         values = super().to_dict(include_meta=include_meta, include_result=include_result)
@@ -166,10 +175,26 @@ class QueueManager:
         """Post-initialization tasks"""
         if self.error:
             return
-        self.clear_queues()
-        self.restore_runtime_state()
+        if not self.restore_runtime_state(purge_stale_runs=False):
+            raise RuntimeError("Could not initialize queue runtime state")
 
-    def restore_runtime_state(self) -> bool:
+    def restore_for_build(self, build: str, force: bool):
+        if self._redis is None:
+            return
+        key = "taranis:core:queue-bootstrap"
+        if force or self._redis.get(key) != build.encode() or not self._redis.exists(CRON_DEFS_KEY):
+            # A failed restore or empty Redis must be retried on the next startup.
+            self._redis.delete(key)
+            self.post_init()
+            self._redis.set(key, build)
+        else:
+            from core.service.endpoint_health import schedule_all
+
+            if not self.reschedule_all(purge_stale_runs=False):
+                raise RuntimeError("Could not reconcile queue schedules")
+            schedule_all(only_missing_or_failed=True)
+
+    def restore_runtime_state(self, purge_stale_runs: bool = True) -> bool:
         """Rebuild disposable Redis state from the database without clearing queued work."""
         if not Config.QUEUE_ENABLED or self._redis is None:
             return False
@@ -191,7 +216,7 @@ class QueueManager:
                 return False
             db.session.commit()
             self.error = ""
-            if not self.reschedule_all():
+            if not self.reschedule_all(purge_stale_runs=purge_stale_runs):
                 return False
             self.update_empty_word_lists()
             from core.service.endpoint_health import schedule_all
@@ -203,13 +228,14 @@ class QueueManager:
             return False
 
     @batch_task_changes()
-    def reschedule_all(self) -> bool:
+    def reschedule_all(self, purge_stale_runs: bool = True) -> bool:
         """Reconcile Redis cron definitions with the currently enabled sources and bots."""
         if self.error or self._redis is None:
             return False
         try:
-            managed_specs = self._get_managed_cron_specs()
+            # Only prune registrations that existed before we read the configured schedules.
             saved_specs = TypeAdapter(dict[str, bytes]).validate_python(self._redis.hgetall(CRON_DEFS_KEY))
+            managed_specs = self._get_managed_cron_specs()
             stale_ids = sorted(saved_specs.keys() - managed_specs.keys())
 
             registered = 0
@@ -229,7 +255,8 @@ class QueueManager:
             if stale_ids:
                 for stale_id in stale_ids:
                     self.unregister_cron_job(stale_id)
-                purged_jobs, purged_tasks = self.purge_job_artifacts(prefixes=[f"cron_{job_id}_" for job_id in stale_ids])
+                if purge_stale_runs:
+                    purged_jobs, purged_tasks = self.purge_job_artifacts(prefixes=[f"cron_{job_id}_" for job_id in stale_ids])
 
             logger.info(
                 "Synchronized %s source cron jobs and %s bot cron jobs, removed %s stale registrations, "
@@ -418,7 +445,7 @@ class QueueManager:
         return len(tasks), owners
 
     def clear_queues(self):
-        """Clear all queues on startup"""
+        """Clear pending jobs for an explicit administrator reset."""
         if self.error:
             return
         try:
@@ -471,28 +498,29 @@ class QueueManager:
 
     @batch_task_changes()
     def update_empty_word_lists(self):
-        """Gather word lists that have no entries"""
+        """Restore missing downloads while preserving queued work and its owner."""
         from core.model.word_list import WordList
 
-        if self.error:
+        if self.error or self._redis is None:
             return
 
-        word_lists = WordList.get_all_empty() or []
-        for word_list in word_lists:
-            logger.debug(f"Gathering word_list {word_list.id}")
+        def enqueue_if_inactive(pipe, word_list_id: str):
+            job_id = f"gather_word_list_{word_list_id}"
+            pipe.watch(Job.key_for(job_id))
+            if active_job_status(pipe, job_id) is not None:
+                return
+            pipe.multi()
             self.enqueue_task(
                 "misc",
                 "gather_word_list",
-                word_list.id,
-                job_id=f"gather_word_list_{word_list.id}",
-                meta=self._build_task_meta(
-                    "gather_word_list",
-                    user_id=None,
-                    worker_id=word_list.id,
-                    worker_type="gather_word_list",
-                ),
+                word_list_id,
+                job_id=job_id,
+                pipeline=pipe,
+                meta=self._build_task_meta("gather_word_list", user_id=None, worker_id=word_list_id, worker_type="gather_word_list"),
             )
-        logger.info(f"Gathering for {len(word_lists)} empty WordLists scheduled")
+
+        for word_list in WordList.get_all_empty() or []:
+            self._redis.transaction(partial(enqueue_if_inactive, word_list_id=word_list.id))
 
     @batch_task_changes()
     def gather_all_word_lists(self, user_id: str | None = None):
@@ -890,16 +918,10 @@ class QueueManager:
                 with queue.connection.pipeline() as pipe:
                     job_key = Job.key_for(task_id)
                     pipe.watch(job_key)
-                    raw_status = pipe.hget(job_key, "status")
-                    status = JobStatus(as_text(raw_status)) if isinstance(raw_status, (str, bytes)) else None
+                    status = active_job_status(pipe, task_id)
                     if not self._begin_collector_enqueue(pipe, meta):
                         break
-                    if status and status not in {
-                        JobStatus.FINISHED,
-                        JobStatus.FAILED,
-                        JobStatus.STOPPED,
-                        JobStatus.CANCELED,
-                    }:
+                    if status is not None:
                         pipe.execute()
                         return {"id": task_id, "status": status.name, "worker_id": source.id}, 202
                     if saved := Task.get_by_job_id(task_id):

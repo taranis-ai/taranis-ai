@@ -825,7 +825,12 @@ def test_reschedule_all_prunes_stale_managed_cron_jobs(monkeypatch):
 
     purged_calls: list[tuple[set[str], list[str]]] = []
 
-    monkeypatch.setattr(OSINTSource, "get_all_for_collector", classmethod(lambda cls: [FakeSource("live-source")]))
+    def read_sources(cls):
+        # Another replica registers a new source just after the database query returns.
+        assert qm.register_cron_job(FakeSource("concurrent").get_cron_spec())
+        return [FakeSource("live-source")]
+
+    monkeypatch.setattr(OSINTSource, "get_all_for_collector", classmethod(read_sources))
     monkeypatch.setattr(Bot, "get_all_for_collector", classmethod(lambda cls: [FakeBot("live-bot")]))
     monkeypatch.setattr(
         qm,
@@ -837,6 +842,7 @@ def test_reschedule_all_prunes_stale_managed_cron_jobs(monkeypatch):
     publication.assert_called_once_with("global:events", "scheduler.changed", "invalidated")
 
     assert set(qm._redis.hkeys("rq:cron:def")) == {
+        b"osint_source_concurrent",
         b"osint_source_live-source",
         b"bot_live-bot",
         b"cleanup_token_blacklist",

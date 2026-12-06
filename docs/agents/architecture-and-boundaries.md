@@ -10,6 +10,35 @@ Read before component, API, workflow, background-job, persistence, migration, or
 - `src/models/`: shared Pydantic input/output contracts.
 - `src/ingress/`: Nginx routing.
 
+### Service architecture
+
+Production exposes one `core` service to all clients. Solid arrows show direct calls. Dashed arrows trace jobs through Redis from enqueue to execution.
+
+```mermaid
+flowchart TD
+    ingress["Nginx ingress"] -->|Web pages| frontend["Flask frontend"]
+    ingress -->|/api and /reports| core["Core API · one or more replicas"]
+    ingress -->|/sse| realtime["Centrifugo"]
+    frontend -->|Read and update records| core
+    realtime -->|Authorize connection| core
+
+    core -.->|Enqueue jobs and post-collection bots| queue[("Redis · RQ queues")]
+    cron["Cron scheduler"] -.->|Enqueue due jobs| queue
+    queue -.->|Collect sources| collector["Collector workers"]
+    queue -.->|Enrich, render, publish, sync| workers["General workers"]
+
+    collector -->|Submit news items| core
+    workers -->|Fetch inputs and save results| core
+    cron -->|Restore schedules and notify changes| core
+
+    core -->|SQL and startup advisory lock| db[(PostgreSQL)]
+    core -->|Published reports and presenter templates| files[("Shared Core data volume")]
+```
+
+For example, when an analyst selects **Collect All**, the frontend calls `core` to queue collection jobs. Collectors pull the jobs from Redis, fetch their sources, and upload news items to `core`.
+
+PostgreSQL serializes Core startup and records the initialized build. Each Core startup reconciles Redis schedules with PostgreSQL. Collectors and workers wait for Core readiness before consuming queued jobs. Readiness checks for the built-in manual source. When queues are enabled, it also checks broker connectivity. See [scaling Core](../../docker/README.md#scaling-core).
+
 `src/core/core/managers/queue_manager.py` owns Redis-backed RQ scheduling and cron expressions.
 
 ## Shared Validation
