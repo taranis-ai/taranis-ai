@@ -1036,7 +1036,6 @@ class StoryView(BaseView):
         context["form_action"] = url_for(
             "assess.story_edit",
             story_id=object_id,
-            layout=request.args.get("layout"),
             bookmark_id=bookmark_id or None,
             return_to_bookmark="1" if bookmark_id else None,
             assess_url=None if bookmark_id else context["assess_return_url"],
@@ -1044,22 +1043,24 @@ class StoryView(BaseView):
         story = context.get("story")
 
         if isinstance(story, Story):
-            detail_paths = {url_for("assess.story", story_id=object_id), url_for("assess.story_edit", story_id=object_id)}
-            if request.path in detail_paths or cls._get_current_url_path() in detail_paths:
+            edit_path = url_for("assess.story_edit", story_id=object_id)
+            page_paths = (request.path, cls._get_current_url_path())
+            if edit_path in page_paths or url_for("assess.story", story_id=object_id) in page_paths:
                 context["comment_preview"] = discussion_preview("story", object_id)
-            context["layout"] = request.args.get("layout", "advanced" if current_user.profile.advanced_story_options else "simple")
             context["can_manage_connectors"] = "CONNECTOR_USER_ACCESS" in (current_user.permissions or [])
-            if context["can_manage_connectors"] and context["layout"] == "advanced":
+            if edit_path in page_paths and story.can_edit and context["can_manage_connectors"]:
                 try:
                     context["misp_connectors"] = [
                         item
                         for item in DataPersistenceLayer().get_objects(Connector).items
                         if str(item.type or "").lower() == "misp_connector"
                     ]
+                except Forbidden:
+                    context["can_manage_connectors"] = False
                 except HTTPException:
                     raise
                 except Exception:
-                    context["misp_connectors"] = []
+                    logger.exception("Unable to load story MISP connectors")
             attributes = story.attributes or []
 
             classification_value = next(
@@ -1768,7 +1769,7 @@ class StoryView(BaseView):
         payload = story_update.model_dump(mode="json")
         response = CoreApi().api_patch(f"/assess/stories/{story_id}", json_data=payload)
         if response.status_code == 409 and request.endpoint == cls.edit_route:
-            latest_url = url_for("assess.story_edit", story_id=story_id, layout=request.args.get("layout"))
+            latest_url = url_for("assess.story_edit", story_id=story_id)
             if is_htmx_request():
                 return render_template("assess/story_edit_conflict.html", latest_url=latest_url), 409
             # Rebuild the native form from submitted fields, keeping the revision the analyst actually edited.
