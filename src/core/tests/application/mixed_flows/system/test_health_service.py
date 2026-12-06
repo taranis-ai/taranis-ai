@@ -20,22 +20,6 @@ def test_health_reports_configured_debug(client, app, monkeypatch, debug, databa
     assert response.json["healthy"] is (expected_status == 200)
 
 
-@pytest.mark.parametrize(
-    ("manual_exists", "product_type_exists", "expected"),
-    [
-        (True, True, "up"),
-        (False, True, "down"),
-        (True, False, "down"),
-        (False, False, "down"),
-    ],
-)
-def test_check_seed_data(monkeypatch, manual_exists, product_type_exists, expected):
-    monkeypatch.setattr("core.model.osint_source.OSINTSource.get_by_key", lambda key: object() if manual_exists else None)
-    monkeypatch.setattr("core.model.product_type.ProductType.get_first", lambda query: object() if product_type_exists else None)
-
-    assert health.check_seed_data() == expected
-
-
 def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_persistent_session, redis_client):
     from copy import deepcopy
 
@@ -232,9 +216,17 @@ def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_pers
             worker.register_death()
 
 
-def test_readiness_before_workers_start(client, monkeypatch):
+def test_readiness_without_product_types_or_workers(client, session, monkeypatch):
+    from sqlalchemy import delete
+
+    from core.model.osint_source import OSINTSource
+    from core.model.product_type import ProductType
+
+    session.execute(delete(ProductType))
     monkeypatch.setattr(health.Config, "QUEUE_ENABLED", True)
-    assert client.get("/api/health").json["services"]["workers"] == "down"
+    services = client.get("/api/health").json["services"]
+    assert services["workers"] == "down"
+    assert services["seed_data"] == "up"
     assert client.get("/api/ready").status_code == 200
 
     monkeypatch.setattr(health, "check_broker", lambda: "down")
@@ -242,5 +234,5 @@ def test_readiness_before_workers_start(client, monkeypatch):
     monkeypatch.setattr(health.Config, "QUEUE_ENABLED", False)
     assert client.get("/api/ready").status_code == 200
 
-    monkeypatch.setattr(health, "check_seed_data", lambda: "down")
+    monkeypatch.setattr(OSINTSource, "get_by_key", lambda key: None)
     assert client.get("/api/ready").status_code == 503
