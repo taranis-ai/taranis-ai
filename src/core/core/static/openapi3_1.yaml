@@ -5852,7 +5852,7 @@ paths:
         '409':
           description: Concurrent edit. Reload the item before retrying.
     delete:
-      operationId: dashboard.dashboard_library.write_dashboard.delete
+      operationId: dashboard.dashboard_library.delete_dashboard.delete
       tags: [dashboard]
       summary: Delete the owned dashboard and its pins.
       security:
