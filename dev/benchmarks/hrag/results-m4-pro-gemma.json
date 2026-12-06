@@ -1,0 +1,106 @@
+{
+  "stories": 110000,
+  "news_items": 111358,
+  "fixture_sha256": "25875ca246ff99b18e9ad46fccb35cd3d4959a88b861ff14ba883be79982c376",
+  "provider": "unsloth/gemma-4-E4B-it-GGUF",
+  "model_stages": [
+    "answer"
+  ],
+  "repeats": 3,
+  "llama_no_thinking": true,
+  "images": {
+    "redis": "docker.io/library/redis:8-alpine",
+    "postgres": "docker.io/pgvector/pgvector:0.8.7-pg18-trixie",
+    "neo4j": "docker.io/library/neo4j:2026.10.2-community",
+    "falkordb": "docker.io/falkordb/falkordb:6.2.1"
+  },
+  "order": [
+    "neo4j",
+    "falkordb"
+  ],
+  "relations": 82439,
+  "neo4j": {
+    "narrow": {
+      "ms": [
+        32997.8,
+        31876.3,
+        32594.2
+      ],
+      "median_ms": 32594.2,
+      "failures": [],
+      "graph_ms": [
+        113.0,
+        89.3,
+        109.3
+      ],
+      "answer_sha256": [
+        "6eb4aa49c8e3553bb741846fb76d12d3517c509645e9c969ff7708c0045b6a9e",
+        "6eb4aa49c8e3553bb741846fb76d12d3517c509645e9c969ff7708c0045b6a9e",
+        "6eb4aa49c8e3553bb741846fb76d12d3517c509645e9c969ff7708c0045b6a9e"
+      ],
+      "synthesis_calls_ms": [
+        [
+          30612.8
+        ],
+        [
+          29281.7
+        ],
+        [
+          29865.0
+        ]
+      ],
+      "evidence_sha256": [
+        "315590d8717c454f97a78d901457eddf41943815ab9a586b4b46426cbc65799d",
+        "315590d8717c454f97a78d901457eddf41943815ab9a586b4b46426cbc65799d",
+        "315590d8717c454f97a78d901457eddf41943815ab9a586b4b46426cbc65799d"
+      ]
+    }
+  },
+  "graph_resources": {
+    "neo4j": {
+      "ready_seconds": 4.98,
+      "memory_after_turns": "765.5MB / 2.147GB"
+    },
+    "falkordb": {
+      "ready_seconds": 0.91,
+      "memory_after_turns": "252.6MB / 2.147GB"
+    }
+  },
+  "falkordb": {
+    "narrow": {
+      "ms": [
+        6726.1,
+        5068.6,
+        4542.5
+      ],
+      "median_ms": 5068.6,
+      "failures": [],
+      "graph_ms": [
+        120.8,
+        129.4,
+        92.6
+      ],
+      "answer_sha256": [
+        "6eb4aa49c8e3553bb741846fb76d12d3517c509645e9c969ff7708c0045b6a9e",
+        "6eb4aa49c8e3553bb741846fb76d12d3517c509645e9c969ff7708c0045b6a9e",
+        "6eb4aa49c8e3553bb741846fb76d12d3517c509645e9c969ff7708c0045b6a9e"
+      ],
+      "synthesis_calls_ms": [
+        [
+          4194.9
+        ],
+        [
+          2380.6
+        ],
+        [
+          2524.3
+        ]
+      ],
+      "evidence_sha256": [
+        "315590d8717c454f97a78d901457eddf41943815ab9a586b4b46426cbc65799d",
+        "315590d8717c454f97a78d901457eddf41943815ab9a586b4b46426cbc65799d",
+        "315590d8717c454f97a78d901457eddf41943815ab9a586b4b46426cbc65799d"
+      ]
+    }
+  }
+}
