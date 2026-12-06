@@ -7,6 +7,8 @@ from urllib.parse import urldefrag, urljoin, urlsplit
 from bs4 import BeautifulSoup
 from models.news_image import MAX_IMAGE_BYTES, MAX_IMAGE_CANDIDATES, normalize_alt_text
 from pydantic import HttpUrl
+from urllib3.exceptions import HTTPError as RequestsStreamError
+from urllib3_future.exceptions import HTTPError as NiquestsStreamError
 
 
 IMAGE_TIMEOUT_SECONDS = 15
@@ -63,12 +65,21 @@ def read_http_image(get, url: str, *, user_agent: str | None = None) -> bytes | 
     if user_agent:
         headers["User-Agent"] = user_agent
     deadline = monotonic() + IMAGE_TIMEOUT_SECONDS
-    with get(url, headers=headers, stream=True, timeout=5, hooks={"response": _close_redirect}) as response:
-        if response.status_code != 200 or response.headers.get("Content-Encoding", "identity") != "identity":
-            return None
-        data = bytearray()
-        for chunk in response.iter_content(64 * 1024):
-            if len(data) + len(chunk) > MAX_IMAGE_BYTES or monotonic() >= deadline:
+    try:
+        with get(url, headers=headers, stream=True, timeout=5, hooks={"response": _close_redirect}) as response:
+            if response.status_code != 200 or response.headers.get("Content-Encoding", "identity") != "identity":
                 return None
-            data.extend(chunk)
-        return bytes(data)
+            data = bytearray()
+            while monotonic() < deadline:
+                # Read available body data without waiting to fill the buffer.
+                chunk = response.raw.read1(64 * 1024, decode_content=False)
+                if monotonic() >= deadline:
+                    return None
+                if not chunk:
+                    return bytes(data)
+                if len(data) + len(chunk) > MAX_IMAGE_BYTES:
+                    return None
+                data.extend(chunk)
+    except (RequestsStreamError, NiquestsStreamError):
+        pass
+    return None
