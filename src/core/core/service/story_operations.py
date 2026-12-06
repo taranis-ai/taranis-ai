@@ -163,6 +163,7 @@ class StoryOperationsService:
         user: User | None = None,
         revision_note: str,
     ) -> set[Story]:
+        """Keep revision_note required while preserving the existing positional slot for the optional actor."""
         # Local import: report_story_sync imports core.model.story, which imports this module.
         from core.service.report_story_sync import ReportStorySyncService
 

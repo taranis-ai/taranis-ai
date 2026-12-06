@@ -11,7 +11,7 @@ from worker import rq_failure_bridge
 
 
 class DummyJob:
-    def __init__(self, job_id="job-1", *, meta=None, func_name="worker.collectors.collector_tasks.collector_task"):
+    def __init__(self, job_id="job-1", meta=None, func_name="worker.collectors.collector_tasks.collector_task"):
         self.id = job_id
         self.meta = {} if meta is None else meta
         self.func_name = func_name

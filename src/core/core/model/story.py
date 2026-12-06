@@ -169,7 +169,6 @@ class Story(BaseModel):
     @classmethod
     def _resolve_actor(
         cls,
-        *,
         user: User | None = None,
         actor: str | None = None,
         source: OSINTSource | None = None,
@@ -186,7 +185,6 @@ class Story(BaseModel):
     @classmethod
     def _determine_actor_for_update(
         cls,
-        *,
         story: "Story",
         user: User | None = None,
         external: bool = False,
@@ -825,7 +823,7 @@ class Story(BaseModel):
             return {"error": "Failed to add news items"}, 400
 
     @classmethod
-    def add_news_items(cls, news_items_list: list[dict], user: User | None = None, *, collection: bool = False):
+    def add_news_items(cls, news_items_list: list[dict], user: User | None = None, collection: bool = False):
         if collection:
             from core.service.collection import CollectionService
 
@@ -1248,7 +1246,6 @@ class Story(BaseModel):
         story_ids: Sequence[str],
         user: User | None = None,
         actor: str | None = None,
-        *,
         commit: bool = True,
     ):
         actor = cls.resolve_actor(user=user, actor=actor)
@@ -1608,7 +1605,7 @@ class Story(BaseModel):
 
         return data
 
-    def record_revision(self, user: User | None = None, note: str | None = None, *, number: int | None = None) -> StoryRevision | None:
+    def record_revision(self, user: User | None = None, note: str | None = None, number: int | None = None) -> StoryRevision | None:
         state = inspect(self)
         if not self.id or not state or state.deleted or state.detached or self in db.session.deleted:
             return None

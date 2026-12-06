@@ -65,7 +65,7 @@ class Task(BaseModel):
         self.last_run = self.utcnow()
 
     @classmethod
-    def add_or_update(cls, entry_data, *, commit: bool = True):
+    def add_or_update(cls, entry_data, commit: bool = True):
         if entry := cls.get_by_job_id(entry_data["id"]):
             entry.result = cls._serialize_result(entry_data["result"])
             entry.status = entry_data.get("status")
@@ -189,7 +189,7 @@ class Task(BaseModel):
 
     @classmethod
     def get_completed_runs_for_api(
-        cls, filters: UserTaskFilter, *, user_id: str | None = None, offset: int | None = None
+        cls, filters: UserTaskFilter, user_id: str | None = None, offset: int | None = None
     ) -> tuple[dict[str, Any], int]:
         query = db.select(cls).where(cls.status.in_(cls.USER_TASK_TERMINAL_STATUSES), cls.last_run.is_not(None))
         if user_id is not None:
@@ -269,7 +269,6 @@ class Task(BaseModel):
     @classmethod
     def get_latest_matching(
         cls,
-        *,
         exact_ids: set[str] | None = None,
         prefixes: list[str] | None = None,
         task_name: str | None = None,

@@ -135,7 +135,7 @@ class ProductType(BaseModel):
         return report_type_ids.issubset({report_type.id for report_type in self.report_types})
 
     @classmethod
-    def update(cls, product_type_id: str, data, user=None, *, patch: bool = False) -> tuple[dict, int]:
+    def update(cls, product_type_id: str, data, user=None, patch: bool = False) -> tuple[dict, int]:
         product_type = cls.get(product_type_id)
         logger.debug(f"Updating {cls.__name__} with id {product_type_id} and data {data}")
         if not product_type:
@@ -173,7 +173,6 @@ class ProductType(BaseModel):
     def _parse_parameters(
         worker_type: str,
         parameters,
-        *,
         current: dict[str, Any] | None = None,
         patch: bool = False,
     ) -> dict[str, Any]:

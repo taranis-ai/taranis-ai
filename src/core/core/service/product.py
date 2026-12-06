@@ -91,7 +91,7 @@ class ProductService:
         return response
 
     @classmethod
-    def autopublish_product(cls, report_item_id: str, user: User, *, from_report_save: bool = False):
+    def autopublish_product(cls, report_item_id: str, user: User, from_report_save: bool = False):
         products = cls.get_products_for_auto_render(report_item_id)
         first_error = None
         for product in products:

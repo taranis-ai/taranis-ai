@@ -6,9 +6,7 @@ import pytest
 from tests.application.support.api_test_base import BaseTest
 
 
-def build_publish_product_payload(
-    resources, story_ids, *, report_title=None, product_title=None, attribute_overrides=None, **product_overrides
-):
+def build_publish_product_payload(resources, story_ids, report_title=None, product_title=None, attribute_overrides=None, **product_overrides):
     payload = {
         "report": {
             "title": report_title or f"Workflow Report {uuid4().hex}",

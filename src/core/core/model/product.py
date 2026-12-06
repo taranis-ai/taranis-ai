@@ -180,7 +180,7 @@ class Product(BaseModel):
         return "created_desc"
 
     @classmethod
-    def _add_sorting_to_query(cls, filter_args: dict[str, Any], query: Select, *, user: User | None = None) -> Select:
+    def _add_sorting_to_query(cls, filter_args: dict[str, Any], query: Select, user: User | None = None) -> Select:
         """Order products by the requested column; story counts only include reports the user can access."""
         order = filter_args.get("order") or filter_args.get("sort") or cls.default_sort_column()
         order = {"DATE_DESC": "created_desc", "DATE_ASC": "created_asc"}.get(order, order)

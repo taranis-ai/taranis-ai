@@ -248,7 +248,7 @@ class ReportItem(BaseModel):
         data["stories"] = [story.to_worker_dict() for story in self.stories if story]
         return data
 
-    def record_revision(self, user: User | None = None, note: str | None = None, *, number: int | None = None) -> ReportRevision | None:
+    def record_revision(self, user: User | None = None, note: str | None = None, number: int | None = None) -> ReportRevision | None:
         state = inspect(self)
         if not self.id or not state or state.deleted or state.detached or self in db.session.deleted:
             return None

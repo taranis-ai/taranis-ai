@@ -314,6 +314,7 @@ class QueueManager:
         prefixes: list[str] | None = None,
         commit: bool = True,
     ) -> tuple[int, int]:
+        """Require named selectors because treating an exact ID as a prefix can delete unrelated jobs."""
         exact_ids = exact_ids or set()
         prefixes = prefixes or []
         if not exact_ids and not prefixes:
@@ -332,7 +333,7 @@ class QueueManager:
             notify_task_change(list(job_owners | task_owners))
         return removed_jobs, removed_tasks
 
-    def _purge_rq_jobs(self, *, exact_ids: set[str], prefixes: list[str]) -> tuple[int, set[str]]:
+    def _purge_rq_jobs(self, exact_ids: set[str], prefixes: list[str]) -> tuple[int, set[str]]:
         if self.error or not self._redis:
             return 0, set()
 
@@ -394,7 +395,7 @@ class QueueManager:
 
         return len(removed_ids), owners
 
-    def _purge_task_rows(self, *, exact_ids: set[str], prefixes: list[str]) -> tuple[int, set[str]]:
+    def _purge_task_rows(self, exact_ids: set[str], prefixes: list[str]) -> tuple[int, set[str]]:
         from sqlalchemy import or_
 
         from core.managers.db_manager import db
@@ -457,7 +458,6 @@ class QueueManager:
     @staticmethod
     def _build_task_meta(
         task: str,
-        *,
         user_id: str | None,
         worker_id: str,
         worker_type: str,
@@ -762,7 +762,7 @@ class QueueManager:
             return None
         return self.active_collector_count()
 
-    def active_collector_count(self, *, confirm_workers: bool = False) -> int | None:
+    def active_collector_count(self, confirm_workers: bool = False) -> int | None:
         """Count active executions only when Redis confirms the collector stop."""
         queue = self.get_queue("collectors")
         if queue is None:
@@ -1294,7 +1294,6 @@ class QueueManager:
     def _enqueue_bot_graph(
         self,
         bots: Sequence[Any],
-        *,
         filter: dict | None,
         job_suffix: str,
         user_id: str | None,
@@ -1349,7 +1348,7 @@ class QueueManager:
             job_ids.update(registry.get_job_ids(cleanup=False))
         return job_ids.union(queue.get_job_ids())
 
-    def _live_jobs(self, *, running: bool, pending: bool, user_id: str | None = None) -> list[Job]:
+    def _live_jobs(self, running: bool, pending: bool, user_id: str | None = None) -> list[Job]:
         """Read current RQ state; registries can briefly retain jobs after a transition."""
         from core.managers.db_manager import db
         from core.model.task import Task
@@ -1451,7 +1450,6 @@ class QueueManager:
 
     @staticmethod
     def build_cron_schedule_entry(
-        *,
         job_id: str,
         name: str,
         queue: str,
@@ -1516,12 +1514,12 @@ class QueueManager:
         return all_jobs
 
     @staticmethod
-    def _get_latest_task_result(*, exact_ids: set[str] | None = None, prefixes: list[str] | None = None, task_name: str | None = None):
+    def _get_latest_task_result(exact_ids: set[str] | None = None, prefixes: list[str] | None = None, task_name: str | None = None):
         from core.model.task import Task as TaskModel
 
         return TaskModel.get_latest_matching(exact_ids=exact_ids, prefixes=prefixes, task_name=task_name)
 
-    def _build_housekeeping_schedule_entry(self, *, job_id: str, name: str, cron_schedule: str) -> dict[str, Any]:
+    def _build_housekeeping_schedule_entry(self, job_id: str, name: str, cron_schedule: str) -> dict[str, Any]:
         result = self._get_latest_task_result(
             exact_ids={job_id},
             prefixes=[f"cron_{job_id}_"],
@@ -1617,7 +1615,7 @@ class QueueManager:
             logger.exception(f"Failed to get scheduled jobs: {e}")
             return {"error": "Failed to get scheduled jobs"}, 500
 
-    def register_cron_job(self, spec: CronSpec, *, saved_definition: bytes | None = None) -> bool:
+    def register_cron_job(self, spec: CronSpec, saved_definition: bytes | None = None) -> bool:
         if self.error or not self._redis:
             logger.error("QueueManager not initialized, cannot register cron job")
             return False
@@ -1890,7 +1888,6 @@ class QueueManager:
     def _resolve_worker_type(
         getter: Callable[[str], Any],
         item_id: str,
-        *,
         fallback: str,
         transform: Callable[[str], str] | None = None,
     ) -> str:

@@ -62,7 +62,6 @@ class ReportStorySyncService:
         report: ReportItem,
         stories: Iterable[Story],
         action: ReportStoryAction,
-        *,
         user: User | None = None,
         record_revision: bool = True,
     ) -> None:

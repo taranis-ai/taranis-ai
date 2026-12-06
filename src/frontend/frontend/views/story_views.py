@@ -1300,7 +1300,6 @@ class StoryView(BaseView):
     def _handle_news_item_response(
         cls,
         core_response: Any,
-        *,
         content_builder: Callable[[str], str] | None = None,
         redirect_on_story: bool = False,
         status_override: int | None = None,

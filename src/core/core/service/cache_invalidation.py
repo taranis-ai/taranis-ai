@@ -174,7 +174,6 @@ cache_invalidation_service = FrontendCacheInvalidationService()
 
 def invalidate_frontend_cache_on_success(
     status_code: int,
-    *,
     full: bool = False,
     models: Iterable[str] = (),
     scopes: Iterable[str] = (),
