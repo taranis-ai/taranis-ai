@@ -293,7 +293,7 @@ class NewsItem(BaseModel):
             and (self.story is None or self.story.allowed_to_read(user))
         )
 
-    def to_detail_dict(self, *, include_images: bool = True) -> dict[str, Any]:
+    def to_detail_dict(self, include_images: bool = True) -> dict[str, Any]:
         data = self.to_dict(include_images=include_images)
         if self.osint_source and self.osint_source.key:
             data["osint_source_key"] = self.osint_source.key
@@ -301,7 +301,7 @@ class NewsItem(BaseModel):
             data["attributes"] = [attribute.to_small_dict() for attribute in attributes]
         return data
 
-    def to_dict(self, *, include_images: bool = False) -> dict[str, Any]:
+    def to_dict(self, include_images: bool = False) -> dict[str, Any]:
         data = super().to_dict()
         data.pop("fuzzy_hash", None)
         if include_images:

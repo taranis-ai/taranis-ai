@@ -772,7 +772,7 @@ class Story(BaseModel):
 
     @classmethod
     def add(
-        cls, data, user: User | None = None, actor: str | None = None, *, captured_images: list[NewsItemImage] | None = None
+        cls, data, user: User | None = None, actor: str | None = None, captured_images: list[NewsItemImage] | None = None
     ) -> "tuple[dict[str, Any], int]":
         try:
             if attributes := data.get("attributes"):
@@ -821,7 +821,7 @@ class Story(BaseModel):
 
     @classmethod
     def add_from_news_item(
-        cls, news_item: AssessNewsItem, user: User | None = None, *, captured_images: list[NewsItemImage] | None = None
+        cls, news_item: AssessNewsItem, user: User | None = None, captured_images: list[NewsItemImage] | None = None
     ) -> "tuple[dict, int]":
         if news_item_obj := NewsItem.get_by_payload_identity(news_item):
             logger.warning("Identical news item found. Skipping...")
@@ -1620,7 +1620,6 @@ class Story(BaseModel):
         user: User | None = None,
         writable_sources: set[str | None] | None = None,
         bookmarked: bool | None = None,
-        *,
         include_images: bool = False,
     ) -> dict[str, Any]:
         data = super().to_dict()

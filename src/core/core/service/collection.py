@@ -264,7 +264,7 @@ class CollectionService:
 
     @staticmethod
     def _record_change(
-        item: NewsItem, story: Story, action: Literal["created", "updated", "grouped"], *, images_only: bool = False
+        item: NewsItem, story: Story, action: Literal["created", "updated", "grouped"], images_only: bool = False
     ) -> tuple[dict, int]:
         actor = Story.last_change_for_source(item.osint_source)
         item.last_change = actor or "external"

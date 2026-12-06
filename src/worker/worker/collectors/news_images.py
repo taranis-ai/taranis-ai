@@ -22,7 +22,7 @@ def document_base_url(markup: str, page_url: str) -> str:
         return page_url
 
 
-def markup_images(markup: str, *, article_only: bool = False) -> list[tuple[str, str | None]]:
+def markup_images(markup: str, article_only: bool = False) -> list[tuple[str, str | None]]:
     soup = BeautifulSoup(markup, "lxml")
     if article_only:
         for element in soup.select("nav, aside, footer, body > header"):
@@ -60,7 +60,7 @@ def _close_redirect(response, **kwargs):
             raise ValueError("Invalid image URL")
 
 
-def read_http_image(get, url: str, *, user_agent: str | None = None) -> bytes | None:
+def read_http_image(get, url: str, user_agent: str | None = None) -> bytes | None:
     headers = {"Accept-Encoding": "identity"}
     if user_agent:
         headers["User-Agent"] = user_agent
