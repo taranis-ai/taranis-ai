@@ -69,17 +69,6 @@
         <div class="card-body">
           <h2 class="card-title text-xl">Profile Preferences</h2>
           <div class="mt-4 grid gap-3">
-            {% set advanced_story_options = profile.advanced_story_options|default(false) %}
-            <div class="flex items-center justify-between rounded-lg border border-base-200 px-3 py-2">
-              <span class="text-sm font-medium">Advanced story options</span>
-              <span class="badge badge-sm {% if advanced_story_options %}badge-success{% else %}badge-ghost{% endif %}">
-                {% if advanced_story_options %}
-                  On
-                {% else %}
-                  Off
-                {% endif %}
-              </span>
-            </div>
             {% set compact_view = profile.compact_view|default(false) %}
             <div class="flex items-center justify-between rounded-lg border border-base-200 px-3 py-2">
               <span class="text-sm font-medium">Compact view</span>
