@@ -35,7 +35,7 @@
       </button>
     </form>
     {% if show_bookmark %}
-      {{ bookmark_action(story_id, bookmarked=story.bookmarked, size=size) }}
+      {{ bookmark_action(story_id, bookmarked=story.bookmarked) }}
     {% endif %}
     <form method="post" action="{{ story_update_url }}" class="{{ 'inline-flex' if primary_only else 'w-full' }}">
       <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
@@ -108,7 +108,7 @@
     {% if story.revision_count and story.revision_count > 0 %}
       <a type="button"
          href="{{ url_for('assess.story_versions', story_id=story_id) }}"
-         class="btn btn-outline btn-xs w-full join-item justify-start gap-2"
+         class="btn btn-outline btn-{{ size }} w-full join-item justify-start gap-2"
          data-testid="version-history">
         {{ heroicon_mini("clock") }}
         <span>Version History ({{ story.revision_count }})</span>
