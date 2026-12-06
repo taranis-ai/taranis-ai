@@ -68,7 +68,7 @@
           <a href="{{ url_for('assess.bookmark', bookmark_id=bookmark_id) if bookmark_id else url_for('assess.story', story_id=story.id, assess_url=assess_return_url) }}"
              class="btn btn-sm btn-outline w-38">
             {{ heroicon_mini("arrow-uturn-left", class="h-4 w-4") }}
-            <span>{{ "Return to bookmark" if bookmark_id else "Return to story" }}</span>
+            <span>{{ "Return to bookmark" if bookmark_id else "View story" }}</span>
           </a>
           <button type="button"
                   class="btn btn-outline btn-sm"
@@ -248,7 +248,7 @@
             </select>
             <span class="text-xs text-base-content/60">TLP: {{ calculated_tlp.value if calculated_tlp else 'clear' }}</span>
           </label>
-          <div class="grid grid-cols-1 gap-6 sm:grid-cols-2">
+          <div class="grid grid-cols-1 gap-6">
             <label class="floating-label">
               <span class="label">Summary</span>
               <textarea name="summary"
@@ -258,7 +258,7 @@
             </label>
 
             {# djlint:off #}
-            <section class="rounded-2xl border border-base-200 bg-base-200/40 p-5 sm:col-span-2"
+            <section class="rounded-2xl border border-base-200 bg-base-200/40 p-5"
                      @story-ai-attributes='if ($event.detail.storyId === {{ story.id | tojson }}) { for (const fresh of $event.detail.attributes) { const existing = attributes.find(item => item.key === fresh.key); if (existing) existing.value = fresh.value; else attributes.push(fresh); } }'
                      x-data='{ showBotAttributes: false, attributes: {{ story_attributes | tojson }}, init() { if (!Array.isArray(this.attributes)) { this.attributes = Object.values(this.attributes || {}); } if (this.attributes.length === 0) { this.attributes.push({ "key": "", "value": "" }); } }, addAttribute() { this.attributes.push({ "key": "", "value": "" }); }, removeAttribute(index) { this.attributes.splice(index, 1); if (this.attributes.length === 0) { this.attributes.push({ "key": "", "value": "" }); } } }'>
               <div {{ bot_result_fragment('story-ai-attributes', refresh_bot_types) }}

@@ -734,7 +734,7 @@ class TestEndToEndUser(BaseE2ETest):
                     .find(input => input.value === 'classification');
                 return key?.parentElement.querySelector('[data-testid="attribute-value-input"]').value === 'vulnerability';
             }""")
-            page.get_by_role("link", name="Return to story").click()
+            page.get_by_role("link", name="View story", exact=True).click()
             expect(page.get_by_test_id("story-title")).to_contain_text(edited_title)
             comments = page.locator("#comments")
             expect(comments).to_contain_text("Updated analyst comment")
