@@ -1,5 +1,7 @@
 import asyncio
 import datetime
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from typing import Any, Literal
 from urllib.parse import urldefrag, urljoin, urlparse
 
@@ -8,13 +10,15 @@ import lxml.html
 import niquests as requests
 from bs4 import BeautifulSoup, Tag
 from models.assess import NewsItem
+from niquests.cookies import RequestsCookieJar
 from trafilatura import extract, extract_metadata
 
 from worker.collectors.base_collector import BaseCollector, NoChangeError
+from worker.collectors.news_images import document_base_url, markup_images, read_http_image, resolve_candidates
 from worker.collectors.playwright_manager import PlaywrightManager
 from worker.config import Config
 from worker.core_api import IconFile
-from worker.http_client import http_request
+from worker.http_client import http_request, http_session_scope
 from worker.log import logger
 
 
@@ -53,11 +57,35 @@ class BaseWebCollector(BaseCollector):
         self.digest_splitting = False
         self.split_digest_urls: list = []
 
+        self.source_cookies: RequestsCookieJar | None = None
         self.playwright_manager: PlaywrightManager | None = None
+        self.collect_images = False
+        self.article_base_url = ""
         self.browser_mode = False
         self.web_url: str = ""
         self.http_validators: dict[str, str | None] | None = None
         self.use_conditional_requests = False
+
+    @contextmanager
+    def open_source(self, source: dict):
+        self.parse_source(source)
+        with http_session_scope(), ExitStack() as stack:
+            self.source_cookies = RequestsCookieJar() if self.collect_images else None
+            if self.browser_mode:
+                self.playwright_manager = PlaywrightManager(self.proxies, self._request_headers(""))
+                stack.callback(self.playwright_manager.stop_playwright_if_needed)
+            try:
+                yield
+            finally:
+                self.source_cookies = self.playwright_manager = None
+
+    def fetch_image(self, url: str) -> bytes | None:
+        if self.playwright_manager and self.playwright_manager.page:
+            return self.playwright_manager.image_bytes(url)
+        return read_http_image(self._source_get, url, user_agent=self.headers.get("User-Agent"))
+
+    def _source_get(self, url: str, **kwargs) -> requests.Response:
+        return http_request("GET", url, external=True, proxies=self.proxies, source_cookies=self.source_cookies, **kwargs)
 
     def configure_primary_http_resource(self, source: dict, url: str, manual: bool) -> None:
         self.http_validators = {"url": url, "etag": None, "last_modified": None}
@@ -82,18 +110,11 @@ class BaseWebCollector(BaseCollector):
         return request_headers
 
     def send_get_request(self, url: str, modified_since: datetime.datetime | None = None) -> requests.Response:
-        """Send a GET request to url with self.headers using self.proxies.
-        If modified_since is given, make request conditional with If-Modified-Since
-        Check for specific status codes and raise rest of errors
-        """
-
         http_validators = self.http_validators
         primary_request = http_validators is not None and http_validators["url"] == url
 
         try:
-            response = http_request(
-                "GET", url, external=True, headers=self._request_headers(url, modified_since), proxies=self.proxies, timeout=self.timeout
-            )
+            response = self._source_get(url, headers=self._request_headers(url, modified_since), timeout=self.timeout)
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
             logger.error(f"Collector HTTP request failed ({type(exc).__name__})")
             raise requests.exceptions.RequestException(
@@ -123,6 +144,7 @@ class BaseWebCollector(BaseCollector):
             self.update_headers(additional_headers)
         if user_agent := source["parameters"].get("USER_AGENT", None):
             self.headers.update({"User-Agent": user_agent})
+        self.collect_images = source["parameters"].get("COLLECT_IMAGES", False)
         self.browser_mode = source["parameters"].get("BROWSER_MODE", False)
 
         self.osint_source_id = str(source["id"])
@@ -242,12 +264,14 @@ class BaseWebCollector(BaseCollector):
     def fetch_article_content(self, web_url: str, xpath: str = "") -> tuple[str, datetime.datetime | None] | tuple[Literal[""], None]:
         if self.browser_mode and self.playwright_manager:
             web_content, last_modified = self.playwright_manager.fetch_content_with_js(web_url, xpath)
+            self.article_base_url = self.playwright_manager.page.url if self.playwright_manager.page else web_url
             published_date = parse_datetime(last_modified) if last_modified else None
             return web_content, published_date
 
         modified_since = None if self.http_validators is not None else self.last_attempted
         response = self.send_get_request(web_url, modified_since)
 
+        self.article_base_url = response.url or web_url
         if not response.text:
             return "", None
 
@@ -296,6 +320,7 @@ class BaseWebCollector(BaseCollector):
             published=web_content["published_date"] or published_fallback,
             language=web_content["language"],
             review=web_content["review"],
+            image_candidates=web_content["image_candidates"],
         )
 
     def extract_web_content(self, web_url: str, xpath: str = "") -> dict[str, Any]:
@@ -306,28 +331,45 @@ class BaseWebCollector(BaseCollector):
         elif web_content:
             content = extract(web_content, url=web_url)
 
-        if not content or not web_content:
-            return {"author": "", "title": "", "content": "", "published_date": None, "language": "", "review": ""}
+        candidates = {}
+        if self.collect_images and web_content:
+            base_url = document_base_url(web_content, self.article_base_url or web_url)
+            markup = (
+                self.xpath_extraction(web_content, xpath, False)
+                if xpath
+                else extract(web_content, url=base_url, output_format="xml", include_images=True)
+            )
+            if markup:
+                candidates = resolve_candidates(base_url, markup_images(markup))
+            elif not xpath:
+                candidates = resolve_candidates(base_url, markup_images(web_content, article_only=True))
+        if not web_content or (not content and not candidates):
+            return {"author": "", "title": "", "content": "", "published_date": None, "language": "", "review": "", "image_candidates": {}}
 
         author, title = self.extract_meta(web_content, web_url)
-        return {"author": author, "title": title, "content": content, "published_date": published_date, "language": "", "review": ""}
+        return {
+            "author": author,
+            "title": title or (web_url if candidates else ""),
+            "image_candidates": candidates,
+            "content": content,
+            "published_date": published_date,
+            "language": "",
+            "review": "",
+        }
 
     def get_urls(self, collector_url: str, html_content: str) -> list:
         soup = BeautifulSoup(html_content, "html.parser")
         urls = [a["href"] for a in soup.find_all("a", href=True) if isinstance(a, Tag) and a.has_attr("href")]
         return [urljoin(collector_url, url) for url in urls if isinstance(url, str)]
 
-    def parse_digests(self, published_fallback: datetime.datetime | None = None) -> list[NewsItem]:
-        news_items = []
+    def parse_digests(self, published_fallback: datetime.datetime | None = None) -> Iterator[NewsItem]:
         max_elements = min(len(self.split_digest_urls), self.digest_splitting_limit)
         for split_digest_url in self.split_digest_urls[:max_elements]:
             try:
-                news_items.append(self.news_item_from_article(split_digest_url, published_fallback=published_fallback))
+                yield self.news_item_from_article(split_digest_url, published_fallback=published_fallback)
             except ValueError as e:
                 logger.warning(f"Failed to parse digest ({type(e).__name__})")
                 continue
             except Exception as e:
                 logger.error(f"Failed digest splitting ({type(e).__name__})")
                 raise
-
-        return news_items

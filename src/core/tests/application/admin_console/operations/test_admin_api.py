@@ -19,7 +19,7 @@ class TestAdminApi(BaseTest):
         response = client.get("/api/assess/stories", headers=auth_header)
         assert response.get_json()["counts"]["total_count"] == 0
 
-    def test_settings_update(self, client, auth_header):
+    def test_settings_update(self, client, auth_header, session):
         """
         Test updating settings
         """
@@ -28,6 +28,7 @@ class TestAdminApi(BaseTest):
                 "default_collector_proxy": "http://test_server:1111",
                 "default_collector_interval": "5 5 * * *",
                 "rss_collector_max_entries": "75",
+                "news_item_image_limit": "4",
                 "collection_group_threshold": "90",
                 "collection_lookback_days": "45",
                 "default_tlp_level": "clear",
@@ -43,6 +44,7 @@ class TestAdminApi(BaseTest):
         assert response_settings["message"] == "Successfully updated settings"
         expected_settings = test_settings["settings"] | {
             "rss_collector_max_entries": 75,
+            "news_item_image_limit": 4,
             "collection_group_threshold": 90,
             "collection_lookback_days": 45,
         }
@@ -163,8 +165,8 @@ class TestAdminApi(BaseTest):
         "bot_type, feature",
         [
             ("story_bot", "clustering"),
+            ("image2text_bot", "image2text"),
             ("nlp_bot", "ner"),
-            ("sentiment_analysis_bot", "sentiment"),
         ],
     )
     def test_llm_endpoints_assignments_and_secrets(self, client, auth_header, app, monkeypatch, bot_type, feature):
@@ -282,11 +284,32 @@ class TestAdminApi(BaseTest):
         assert "private-test-key" not in response.get_data(as_text=True)
         self.assert_patch_ok(client, "settings", {"settings": {"llm_default_endpoint": ""}}, auth_header)
         assert client.get(worker_url, headers=worker_headers).json["llm_endpoint"] is None
+        if bot_type == "image2text_bot":
+            assert client.patch(bot_url, json={"parameters": {"CAPTIONING_API": "media_miner"}}, headers=auth_header).status_code == 400
+            media = {"CAPTIONING_API": "media_miner", "USERNAME": "media-user", "PASSWORD": "media-password"}
+            assert client.patch(bot_url, json={"parameters": media}, headers=auth_header).status_code == 400
+            media["MEDIA_MINER_URL"] = "ftp://miner.example/caption"
+            assert client.patch(bot_url, json={"parameters": media}, headers=auth_header).status_code == 400
+            media["MEDIA_MINER_URL"] = "https://miner.example/caption/"
+            assert client.patch(bot_url, json={"parameters": media}, headers=auth_header).status_code == 200
+            worker = client.get(worker_url, headers=worker_headers).json
+            assert "llm_endpoint" not in worker and worker["parameters"]["PASSWORD"] == "media-password"
+            assert worker["parameters"]["MEDIA_MINER_URL"] == "https://miner.example/caption"
+            assert "media-password" not in client.get(bot_url, headers=auth_header).text
+            assert client.patch(bot_url, json={"parameters": {"CAPTIONING_API": "llm_bot"}}, headers=auth_header).status_code == 200
+            parameters = client.get(worker_url, headers=worker_headers).json["parameters"]
+            assert parameters["PASSWORD"] == parameters["MEDIA_MINER_URL"] == ""
         assert client.delete(bot_url, headers=auth_header).status_code == 200
         self.assert_post_ok(client, f"llm-endpoints/{endpoint_id}/delete", {}, auth_header)
 
-    @pytest.mark.parametrize("api_format", ["systemone", "openai_decisions"])
-    def test_decisions_endpoint_assignment(self, client, auth_header, api_format, app):
+    @pytest.mark.parametrize(
+        ("api_format", "bot_type", "assignment"),
+        [
+            ("systemone", "cybersec_classifier_bot", "llm_classification_endpoint"),
+            ("openai_decisions", "sentiment_analysis_bot", "llm_sentiment_endpoint"),
+        ],
+    )
+    def test_decisions_endpoint_assignment(self, client, auth_header, api_format, bot_type, assignment, app):
         endpoint = {
             "name": "Topics",
             "base_url": "https://provider.example/v1/decisions",
@@ -301,13 +324,11 @@ class TestAdminApi(BaseTest):
         ).json["id"]
         for incompatible_format in ("responses", "chat_completions"):
             self.assert_post_ok(client, f"llm-endpoints/{incompatible_id}", {"api_format": incompatible_format}, auth_header)
-            response = client.patch(
-                self.concat_url("settings"), json={"settings": {"llm_classification_endpoint": incompatible_id}}, headers=auth_header
-            )
+            response = client.patch(self.concat_url("settings"), json={"settings": {assignment: incompatible_id}}, headers=auth_header)
             assert response.status_code == 400
             response = client.post(
                 "/api/config/bots",
-                json={"name": "Invalid topics", "type": "cybersec_classifier_bot", "parameters": {"LLM_ENDPOINT": incompatible_id}},
+                json={"name": "Invalid assignment", "type": bot_type, "parameters": {"LLM_ENDPOINT": incompatible_id}},
                 headers=auth_header,
             )
             assert response.status_code == 400
@@ -318,13 +339,13 @@ class TestAdminApi(BaseTest):
                 self.concat_url("settings"), json={"settings": {f"llm_{feature}_endpoint": endpoint_id}}, headers=auth_header
             )
             assert response.status_code == 400
-        self.assert_patch_ok(client, "settings", {"settings": {"llm_classification_endpoint": endpoint_id}}, auth_header)
+        self.assert_patch_ok(client, "settings", {"settings": {assignment: endpoint_id}}, auth_header)
         for incompatible_format in ("responses", "chat_completions"):
             response = client.post(
                 endpoint_url, json={"base_url": "https://provider.example/v1", "api_format": incompatible_format}, headers=auth_header
             )
             assert response.status_code == 400
-        bot = client.post("/api/config/bots", json={"name": "Topics", "type": "cybersec_classifier_bot"}, headers=auth_header)
+        bot = client.post("/api/config/bots", json={"name": "Decisions bot", "type": bot_type}, headers=auth_header)
         assert bot.status_code == 201
         worker = client.get(f"/api/worker/bots/{bot.json['id']}", headers={"Authorization": "Bearer test_key"})
         assert worker.json["llm_endpoint"]["api_format"] == api_format
@@ -343,12 +364,19 @@ class TestAdminApi(BaseTest):
             from core.model.bot import Bot
             from core.model.settings import Settings
 
-            # Upgraded binary classifiers can retain assignments to non-Decisions providers.
+            # Upgrades preserve existing feature and bot assignments to text-only providers.
             values = Settings.get_settings()
-            values["llm_classification_endpoint"] = incompatible_id
+            values[assignment] = incompatible_id
             Settings.get_settings_entry().settings = values
             Bot.get(bot.json["id"]).parameters = {"LLM_ENDPOINT": incompatible_id}
             db.session.commit()
+            Settings.initialize()
+        for update in (client.put, client.patch):
+            rejected = update(bot_url, json={"name": "Rename with stale override"}, headers=auth_header)
+            assert rejected.status_code == 400
+            assert rejected.json["error"] == "Select an endpoint with a compatible API format for this bot"
+        worker = client.get(f"/api/worker/bots/{bot.json['id']}", headers={"Authorization": "Bearer test_key"})
+        assert worker.json["llm_endpoint"] is None
         self.assert_post_ok(
             client,
             f"llm-endpoints/{incompatible_id}",
@@ -358,9 +386,9 @@ class TestAdminApi(BaseTest):
         with app.app_context():
             saved = Settings.get_settings()["llm_endpoints"][incompatible_id]
             assert (saved["enabled"], saved["api_key"], saved["timeout"]) == (False, "rotated-test-key", 45)
-        self.assert_patch_ok(client, "settings", {"settings": {"llm_classification_endpoint": endpoint_id}}, auth_header)
+        self.assert_patch_ok(client, "settings", {"settings": {assignment: endpoint_id}}, auth_header)
         assert client.patch(bot_url, json={"parameters": {"LLM_ENDPOINT": endpoint_id}}, headers=auth_header).status_code == 200
-        self.assert_patch_ok(client, "settings", {"settings": {"llm_classification_endpoint": ""}}, auth_header)
+        self.assert_patch_ok(client, "settings", {"settings": {assignment: ""}}, auth_header)
         for incompatible_format in ("responses", "chat_completions"):
             response = client.post(
                 endpoint_url, json={"base_url": "https://provider.example/v1", "api_format": incompatible_format}, headers=auth_header
@@ -401,39 +429,27 @@ class TestAdminApi(BaseTest):
         assert client.delete(f"/api/config/bots/{other.json['id']}", headers=auth_header).status_code == 200
         self.assert_patch_ok(client, "settings", {"settings": {"llm_default_endpoint": ""}}, auth_header)
         assert client.delete(f"/api/config/bots/{bot.json['id']}", headers=auth_header).status_code == 200
-        self.assert_patch_ok(client, "settings", {"settings": {"llm_classification_endpoint": ""}}, auth_header)
+        self.assert_patch_ok(client, "settings", {"settings": {assignment: ""}}, auth_header)
         self.assert_post_ok(client, f"llm-endpoints/{endpoint_id}/delete", {}, auth_header)
         self.assert_post_ok(client, f"llm-endpoints/{incompatible_id}/delete", {}, auth_header)
-
-    def test_settings_rejects_negative_bot_lookback(self, client, auth_header):
-        response = client.put(
-            self.concat_url("settings"),
-            json={"settings": {"default_bot_lookback_days": -1}},
-            headers=auth_header,
-        )
-
-        assert response.status_code == 400
-        assert response.get_json()["error"] == "Invalid bot lookback setting"
 
     @pytest.mark.parametrize(
         ("key", "value"),
         [("rss_collector_max_entries", value) for value in (0, -1, "invalid")]
         + [("collection_group_threshold", value) for value in (0, 101, True)]
-        + [("collection_lookback_days", value) for value in (0, 36501, "invalid")],
+        + [("collection_lookback_days", value) for value in (0, 36501, "invalid")]
+        + [("news_item_image_limit", value) for value in (0, 9)]
+        + [("default_bot_lookback_days", -1)],
     )
-    def test_settings_rejects_invalid_collection_limits(self, client, auth_header, key, value):
-        response = client.put(
-            self.concat_url("settings"),
-            json={"settings": {key: value}},
-            headers=auth_header,
-        )
-
+    def test_settings_rejects_invalid_limits(self, client, auth_header, session, key, value):
+        response = client.put(self.concat_url("settings"), json={"settings": {key: value}}, headers=auth_header)
         assert response.status_code == 400
-        assert response.get_json()["error"] == (
-            "Invalid RSS collector entry limit"
-            if key == "rss_collector_max_entries"
-            else "Collection threshold must be 1–100 and lookback days must be 1–36500"
-        )
+        messages = {
+            "default_bot_lookback_days": "Invalid bot lookback setting",
+            "rss_collector_max_entries": "Invalid RSS collector entry limit",
+            "news_item_image_limit": "Images per news item must be between 1 and 8",
+        }
+        assert response.json["error"] == messages.get(key, "Collection threshold must be 1–100 and lookback days must be 1–36500")
 
     def test_settings_rejects_invalid_default_timezone(self, client, auth_header):
         response = client.put(

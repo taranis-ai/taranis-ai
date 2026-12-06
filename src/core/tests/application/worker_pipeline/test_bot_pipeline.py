@@ -7,11 +7,8 @@ from sqlalchemy import select
 from tests.application.support.builders import build_news_item_payload, create_osint_source, create_story
 
 
-def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, client, api_header, session, monkeypatch):
+def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, client, api_header, savepoint_session, monkeypatch):
     with app.app_context():
-        if session.get_bind().dialect.name == "sqlite":
-            session.get_bind().exec_driver_sql("BEGIN")
-        session().join_transaction_mode = "create_savepoint"
         from core.managers.realtime_publisher import realtime_publisher
         from core.model.bot import Bot
         from core.model.news_item import NewsItem
@@ -43,8 +40,8 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
             status="FAILURE",
             result={"message": "Previous run failed"},
         )
-        session.add(previous)
-        session.commit()
+        savepoint_session.add(previous)
+        savepoint_session.commit()
         assert nlp_bot.status["status"] == "FAILURE"
 
         filters = {
@@ -173,7 +170,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
             assert status["worker_type"] == bot_type
             assert status["last_run"] == pipeline.last_run.isoformat()
             assert status["last_success"] == pipeline.last_run.isoformat()
-        assert nlp_bot.id not in {bot.id for bot in session.execute(select(Bot).where(Bot.failure_condition())).scalars()}
+        assert nlp_bot.id not in {bot.id for bot in savepoint_session.execute(select(Bot).where(Bot.failure_condition())).scalars()}
         stage_job_id = f"{payload['id']}:bot:{nlp_bot.id}"
         assert Task.get_by_job_id(stage_job_id).name == payload["name"]
         stage_task_id = Task.get_by_job_id(stage_job_id).id

@@ -29,11 +29,11 @@ When a source/bot schedule is updated:
 """
 
 import contextlib
-import hashlib
 import json
 import math
 import re
 import time
+import uuid
 from collections.abc import Callable, Iterable, Sequence
 from copy import copy
 from datetime import UTC, datetime
@@ -620,20 +620,6 @@ class QueueManager:
             return False
         return True
 
-    def _await_job_result(self, job: Job, timeout: float = 60.0, poll_interval: float = 0.2):
-        deadline = time.time() + timeout if timeout is not None else None
-        while True:
-            job.refresh()
-            if job.get_status(refresh=False) in {JobStatus.STOPPED, JobStatus.CANCELED}:
-                return {"error": "The collection request was interrupted."}, 409
-            if job.is_finished:
-                return job.result
-            if job.is_failed:
-                raise RuntimeError("Job failed")
-            if deadline is not None and time.time() > deadline:
-                raise TimeoutError("Job result timed out")
-            time.sleep(poll_interval)
-
     def enqueue_at(
         self,
         queue_name: str,
@@ -925,72 +911,69 @@ class QueueManager:
         db.session.rollback()
         return self._collector_enqueue_error()
 
-    @classmethod
-    def _get_single_fetch_url(cls, parameters: dict[str, Any]) -> str:
-        return get_simple_web_collector_url(parameters)
-
-    @staticmethod
-    def _normalize_single_fetch_job_id_value(value: Any) -> Any:
-        if isinstance(value, dict):
-            return {
-                str(key): QueueManager._normalize_single_fetch_job_id_value(value[key]) for key in sorted(value, key=lambda item: str(item))
-            }
-        if isinstance(value, (list, tuple)):
-            return [QueueManager._normalize_single_fetch_job_id_value(item) for item in value]
-        if isinstance(value, set):
-            normalized_items = [QueueManager._normalize_single_fetch_job_id_value(item) for item in value]
-            return sorted(normalized_items, key=lambda item: json.dumps(item, sort_keys=True, separators=(",", ":")))
-        if isinstance(value, datetime):
-            return value.isoformat()
-        return value
-
-    @classmethod
-    def _get_single_fetch_job_payload(cls, parameters: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "url": get_simple_web_collector_url(parameters),
-            "parameters": cls._normalize_single_fetch_job_id_value(parameters.get("parameters", {})),
-        }
-
-    @classmethod
-    def _get_single_fetch_job_id(cls, parameters: dict[str, Any]) -> str:
-        payload_json = json.dumps(cls._get_single_fetch_job_payload(parameters), sort_keys=True, separators=(",", ":"))
-        payload_hash = hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
-        return f"fetch_single_news_item_{payload_hash}"
-
-    def fetch_single_news_item(self, parameters: dict[str, Any], user_id: str | None = None):
+    def fetch_single_news_item(self, parameters: dict[str, Any], user_id: str):
         from core.managers.db_manager import db
+        from core.model.osint_source import OSINTSource
 
         state = Settings.get_collector_state()
         if state.stopped:
             return {"error": COLLECTION_STOPPED_MESSAGE}, 409
-        url = get_simple_web_collector_url(parameters)
+        fetch_id = uuid.uuid4()
         job = self.enqueue_task(
             "collectors",
             "fetch_single_news_item",
-            parameters,
-            job_id=state.job_id(self._get_single_fetch_job_id(parameters)),
+            {**parameters, "id": OSINTSource.get_manual().id},
+            job_id=f"url_import_{fetch_id}",
             meta={"collector_resumed_at": state.resumed_at}
             | self._build_task_meta(
-                "collector_task",
-                user_id=user_id,
-                worker_id=self._get_single_fetch_url(parameters),
-                worker_type="simple_web_collector",
+                "collector_task", user_id=user_id, worker_id=get_simple_web_collector_url(parameters), worker_type="simple_web_collector"
             ),
         )
         if not job:
-            logger.error("Could not schedule fetch_single_news_item task")
             return self._collector_enqueue_error()
-
-        # Release any settings lock taken to restore an empty broker before waiting for the worker.
         db.session.commit()
-        logger.info(f"Fetch for single news item {url} scheduled")
-        try:
-            return self._await_job_result(job)
-        except TimeoutError:
-            logger.error("Timed out waiting for fetch_single_news_item result for %s", url)
-        except Exception:
-            logger.exception("Failed to fetch single news item")
-        return {"error": "Failed to fetch single news item"}, 500
+        return {"id": str(fetch_id)}, 202
+
+    def get_url_import(self, fetch_id: uuid.UUID, user_id: str) -> tuple[dict, int]:
+        from core.model.task import Task
+
+        job_id = f"url_import_{fetch_id}"
+        missing = {"error": "URL import not found."}, 404
+        failed = {"error": "Failed to fetch news items. Check the URL and collection settings."}, 400
+        # Task history survives the expiry of a completed RQ job.
+        if saved := Task.get_by_job_id(job_id):
+            if saved.user_id != user_id:
+                return missing
+            if saved.status == "NOT_MODIFIED":
+                return {"message": "No changes detected."}, 200
+            if saved.status not in {"SUCCESS", "WARNING"}:
+                return failed
+            result = saved.stored_result().get("data")
+        else:
+            queue = self.get_queue("collectors")
+            if queue is None:
+                return {"error": "Collector queue unavailable."}, 503
+            try:
+                job = queue.fetch_job(job_id)
+                if job is None or job.meta.get("user_id") != user_id:
+                    return missing
+                status = job.get_status(refresh=False)
+                if status in {JobStatus.STOPPED, JobStatus.CANCELED}:
+                    return {"error": "The collection request was interrupted."}, 409
+                if status == JobStatus.FAILED:
+                    return failed
+                if status != JobStatus.FINISHED:
+                    return {"id": str(fetch_id)}, 202
+                result = job.return_value()
+                if isinstance(result, tuple):
+                    # The worker skipped this import before collection began.
+                    return result[0], 409
+            except RedisError:
+                logger.exception("Could not read URL import %s", fetch_id)
+                return {"error": "Collector queue unavailable."}, 503
+        if isinstance(result, dict):
+            return result, 200
+        return {"error": "The worker did not return a saved import result."}, 502
 
     def push_to_connector(self, connector_id: str, story_ids: list, user_id: str | None = None):
         """Push stories to connector"""
@@ -1127,6 +1110,19 @@ class QueueManager:
             logger.info(f"Executing Bot {bot_id} scheduled")
             return {"message": "Executing Bot scheduled"}, 200
         return {"error": self.error or "Could not reach Redis"}, 503 if not Config.QUEUE_ENABLED else 500
+
+    def regenerate_image_descriptions(self, story_id: str, user_id: str):
+        from core.model.bot import Bot
+
+        if error := self.queue_action_error():
+            return error
+        if not (bot := Bot.filter_by_type("image2text_bot")):
+            return {"error": "Image2Text bot not found"}, 404
+        if not bot.enabled:
+            return {"error": "Image2Text bot is disabled"}, 400
+        return self.execute_bot_task(
+            bot.id, filter={"story_id": story_id, "missing_image_description": False}, user_id=user_id, trigger_dependents=False
+        )
 
     def execute_tagging_tasks(self, filter: dict, user_id: str):
         from core.model.bot import Bot

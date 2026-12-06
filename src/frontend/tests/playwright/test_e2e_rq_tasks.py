@@ -401,7 +401,7 @@ def test_my_tasks_refreshes_live_status(logged_in_page, forward_console_and_page
 
 @pytest.mark.e2e_ci
 @pytest.mark.parametrize("splitting", ["false", "true"])
-def test_url_news_item_creation(logged_in_page, worker_process, core_request_client, splitting):
+def test_url_news_item_creation(logged_in_page, worker_process, rq_harness: RqE2EHarness, splitting):
     page = logged_in_page
     page.goto(url_for("assess.get_news_item", news_item_id="0", _external=True))
     page.get_by_role("button", name="From URL", exact=True).click()
@@ -420,6 +420,8 @@ def test_url_news_item_creation(logged_in_page, worker_process, core_request_cli
         form.locator('input[name="parameters[DIGEST_SPLITTING_LIMIT]"]').fill("1")
     else:
         expect(form.locator('input[name="parameters[DIGEST_SPLITTING_LIMIT]"]')).not_to_be_visible()
+    if splitting == "false":
+        form.get_by_role("checkbox", name="Collect images").check()
     form.locator('select[name="parameters[BROWSER_MODE]"]').select_option("true")
     form.locator('select[name="parameters[BROWSER_MODE]"]').select_option("false")
     form.locator('select[name="parameters[TLP_LEVEL]"]').select_option("green")
@@ -437,20 +439,32 @@ def test_url_news_item_creation(logged_in_page, worker_process, core_request_cli
         expect(headers).to_have_value("invalid JSON")
         dismiss_notifications(page)
     headers.fill('{"X-Collection-Test": "browser-workflow"}')
-    with page.expect_response(submit_url, timeout=60000) as response_info:
+    # Keep the first status read pending even when the local worker finishes immediately.
+    status_url = "**/news-item/fetch/*"
+    page.route(status_url, lambda route: route.fulfill(status=204), times=1)
+    with page.expect_response(status_url) as initial_check, page.expect_response(submit_url) as submission:
         form.get_by_role("button", name="Create from URL", exact=True).click()
-    assert response_info.value.ok
+    assert submission.value.status == 202
+    fetch_id = initial_check.value.url.rsplit("/", 1)[1]
+    rq_harness.wait_for_job_result(f"url_import_{fetch_id}")
+    check_status = form.get_by_role("button", name="Check status", include_hidden=True)
+    if splitting == "true":
+        check_status.click()
+    else:
+        page.evaluate("document.documentElement.dataset.realtimeConnected = 'true'")
+        expect(check_status).to_be_hidden()
+        page.evaluate("document.dispatchEvent(new CustomEvent('realtime:task.changed'))")
     page.wait_for_url("**/story/*/edit")
     story_id = page.url.split("/story/")[1].split("/")[0]
     try:
-        story = core_request_client.json_request("GET", f"/assess/stories/{story_id}")
+        story = rq_harness.core_client.json_request("GET", f"/assess/stories/{story_id}")
         assert len(story["news_items"]) == 1
         item = story["news_items"][0]
         assert "fixture" in item["content"].lower()
         assert item["link"] == ("http://testdata/item1.html?linked=first" if splitting == "true" else source_url)
         assert {"key": "TLP", "value": "green"} in item["attributes"]
     finally:
-        core_request_client.delete(f"/assess/stories/{story_id}", raise_for_status=False)
+        rq_harness.core_client.delete(f"/assess/stories/{story_id}", raise_for_status=False)
 
 
 @pytest.mark.e2e_ci
@@ -532,17 +546,20 @@ def test_emergency_collector_stop(logged_in_page, worker_process, rq_harness: Rq
     preview.evaluate("document.dispatchEvent(new CustomEvent('realtime:resync'))")
     expect(preview.locator("#source_preview")).to_have_text("Preview unavailable.")
     try:
-        with editor.expect_response(url_for("assess.create_news_item", _external=True)) as submission:
+        with (
+            editor.expect_response("**/news-item/fetch/*") as initial_check,
+            editor.expect_response(url_for("assess.create_news_item", _external=True)) as submission,
+        ):
             editor.locator("#collect-url-submit").click()
-            deadline = time.monotonic() + 10
-            while not any(job_id.startswith("fetch_single_news_item_") for job_id in collectors.job_ids):
-                assert time.monotonic() < deadline, "The URL request was not admitted before Stop"
-                page.wait_for_timeout(50)
-            # The sources page still shows running controls until its user refreshes.
-            dashboard.get_by_role("button", name="Stop collectors", exact=True).click()
-            expect(dashboard.locator(".swal2-popup")).to_contain_text("until an administrator selects Resume collectors")
-            dashboard.locator(".swal2-confirm").click()
-        assert submission.value.status == 409
+        assert submission.value.status == 202
+        expect(editor.locator("#url-import-controls")).to_contain_text("Collecting articles")
+        dashboard.get_by_role("button", name="Stop collectors", exact=True).click()
+        expect(dashboard.locator(".swal2-popup")).to_contain_text("until an administrator selects Resume collectors")
+        dashboard.locator(".swal2-confirm").click()
+        fetch_id = initial_check.value.url.rsplit("/", 1)[1]
+        rq_harness.wait_for_job_result(f"url_import_{fetch_id}")
+        editor.evaluate("document.dispatchEvent(new CustomEvent('realtime:resync'))")
+        expect(editor.locator("#url-import-controls")).to_contain_text("Collection is stopped")
         active.latest_result(timeout=15)
         assert active.is_stopped
         # Hold a registry entry until both open pages have observed a pending interruption.

@@ -12,6 +12,7 @@ from pydantic_core import PydanticCustomError
 
 from models.base import TaranisBaseModel
 from models.classification import Classification
+from models.news_image import MAX_IMAGE_CANDIDATES, ImageMetadata
 from models.types import CONNECTOR_TYPES, TLPLevel
 
 
@@ -187,6 +188,8 @@ class NewsItem(TaranisBaseModel):
     _model_name = "news_item"
     _pretty_name = "News Item"
 
+    images: list[ImageMetadata] | None = None
+    image_candidates: dict[str, str | None] = Field(default_factory=dict, exclude=True)
     osint_source_id: str
     id: str | None = None
     hash: str | None = None
@@ -274,6 +277,11 @@ class NewsItem(TaranisBaseModel):
         return _dump_core_fields(self, NEWS_ITEM_IMPORT_FIELDS)
 
 
+class CollectedNewsItem(NewsItem):
+    # Individual image failures must not discard the rest of an article.
+    captured_images: list[Any] = Field(default_factory=list, max_length=MAX_IMAGE_CANDIDATES, exclude=True, repr=False)
+
+
 class StoryTag(TaranisBaseModel):
     name: str
     size: int
@@ -310,6 +318,7 @@ class Story(TaranisBaseModel):
     summary: str | None = None
     relevance: int | None = None
     relevance_override: int | None = None
+    image_count: int = 0
     in_reports_count: int | None = None
     bookmarked: bool = False
     tags: list[dict[str, Any]] | None = None

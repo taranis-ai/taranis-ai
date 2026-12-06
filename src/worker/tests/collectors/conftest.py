@@ -134,7 +134,7 @@ def browser_web_collector_mock(monkeypatch) -> MagicMock:
         return mock_manager
 
     monkeypatch.setattr(
-        "worker.collectors.simple_web_collector.PlaywrightManager",
+        "worker.collectors.base_web_collector.PlaywrightManager",
         fake_playwright_manager_ctor,
     )
 

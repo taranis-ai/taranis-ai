@@ -1159,7 +1159,9 @@ class StoryView(BaseView):
     @auth_required("ASSESS_ACCESS")
     def story_fragment(cls, story_id: str, fragment: str):
         try:
-            story = DataPersistenceLayer().get_object(Story, story_id)
+            paging = PagingData(query_params={"story_ids": story_id, "limit": "1", "no_count": "true"})
+            stories = DataPersistenceLayer().get_objects(Story, paging)
+            story = stories[0] if stories else None
             if story is not None and fragment == "details":
                 cls._enhance_story_with_details(story, {source.id: source for source in cls.get_filter_lists().sources if source.id})
         except HTTPException:
@@ -1179,6 +1181,17 @@ class StoryView(BaseView):
             assess_return_url=cls._get_assess_return_url(),
             delete_target=cls._get_story_action_target([story_id]),
         ), 200
+
+    @classmethod
+    @auth_required("ASSESS_ACCESS")
+    def news_image(cls, image_id: str):
+        upstream = CoreApi().api_download(f"/assess/images/{image_id}")
+        if not upstream.ok:
+            abort(upstream.status_code)
+        response = CoreApi.stream_proxy(upstream, "image")
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
 
     @classmethod
     @auth_required("ASSESS_ACCESS")
@@ -1282,7 +1295,11 @@ class StoryView(BaseView):
 
     @classmethod
     def _render_news_item_view(cls, news_item_id: str) -> str:
-        news_item = DataPersistenceLayer().get_object(NewsItem, news_item_id) if news_item_id != "0" else NewsItem.model_construct(id="")
+        news_item = (
+            DataPersistenceLayer().get_object(NewsItem, news_item_id)
+            if news_item_id != "0"
+            else NewsItem.model_construct(id="", osint_source_id="manual")
+        )
         status = CoreApi().get_collector_status() if news_item_id == "0" else {}
         return render_template("assess/news_item_create.html", news_item=news_item, collectors_stopped=status.get("stopped"))
 
@@ -1517,9 +1534,9 @@ class StoryView(BaseView):
                     cls.render_response_notification({"error": "An XPath selecting article links is required for linked articles."}), 400
                 )
             core_response = CoreApi().api_post("/assess/news-items/fetch", json_data=payload)
-            if core_response.status_code == 409:
-                return make_response(cls.get_notification_from_response(core_response), 409)
-            return cls.news_item_edit_view(core_response)
+            if core_response.status_code != 202:
+                return make_response(cls.get_notification_from_response(core_response, oob=False), core_response.status_code)
+            return render_template("assess/url_import_controls.html", fetch_id=core_response.json()["id"]), 202
         except ValidationError as exc:
             logger.exception("Invalid URL collection settings")
             fields = {
@@ -1534,6 +1551,26 @@ class StoryView(BaseView):
         except Exception:
             logger.exception("Failed to create news item from URL.")
             return make_response(cls.render_response_notification({"error": "Failed to create news item from URL."}), 500)
+
+    @classmethod
+    @auth_required()
+    def url_import_status(cls, fetch_id: uuid.UUID):
+        try:
+            response = CoreApi().api_get_response(f"/assess/news-items/fetch/{fetch_id}")
+        except RequestException:
+            logger.exception(f"Could not check URL import {fetch_id}")
+            return render_template("assess/url_import_controls.html", fetch_id=fetch_id, status_unavailable=True), 503
+        if response.status_code == 202:
+            return "", 204
+        if response.status_code == 503:
+            return render_template("assess/url_import_controls.html", fetch_id=fetch_id, status_unavailable=True), 503
+        payload = cls._response_payload(response) or {}
+        if response.ok and (story_ids := payload.get("story_ids")):
+            if warning := payload.get("warning"):
+                flash(warning, "warning")
+            return cls.redirect_htmx(url_for("assess.story_edit", story_id=story_ids[0]))
+        message = payload.get("message") or payload.get("error") or "Could not read the URL import result."
+        return render_template("assess/url_import_controls.html", message=message), response.status_code
 
     @classmethod
     @auth_required()

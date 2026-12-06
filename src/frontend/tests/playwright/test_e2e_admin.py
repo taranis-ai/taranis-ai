@@ -1646,6 +1646,7 @@ class TestEndToEndAdmin(BaseE2ETest):
         collector_proxy_input = settings_form.get_by_test_id("settings-default-collector-proxy").first
         collector_interval_input = settings_form.get_by_test_id("settings-default-collector-interval").first
         rss_entry_limit_input = settings_form.get_by_test_id("settings-rss-collector-max-entries").first
+        image_limit_input = settings_form.get_by_test_id("settings-news-item-image-limit")
         collection_threshold_input = settings_form.get_by_test_id("settings-collection-group-threshold").first
         collection_lookback_input = settings_form.get_by_test_id("settings-collection-lookback-days").first
         rss_entry_limit_warning = settings_form.get_by_test_id("settings-rss-collector-max-entries-warning").first
@@ -1667,6 +1668,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             expect(collector_interval_input).to_have_attribute("required", "")
             expect(collector_interval_input).to_have_value("0 */8 * * *")
             expect(rss_entry_limit_input).to_have_value("42")
+            expect(image_limit_input).to_have_value("8")
             expect(collection_threshold_input).to_have_value("85")
             expect(collection_lookback_input).to_have_value("30")
             expect(rss_entry_limit_warning).not_to_be_visible()
@@ -1682,6 +1684,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             collector_proxy_input.fill("https://test")
             collector_interval_input.fill("0 */8 * * 1")
             rss_entry_limit_input.fill("101")
+            image_limit_input.fill("4")
             collection_threshold_input.fill("90")
             collection_lookback_input.fill("45")
             expect(rss_entry_limit_warning).to_be_visible()
@@ -1701,6 +1704,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             expect(collector_proxy_input).to_have_value("https://test/")
             expect(collector_interval_input).to_have_value("0 */8 * * 1")
             expect(rss_entry_limit_input).to_have_value("19")
+            expect(image_limit_input).to_have_value("4")
             expect(collection_threshold_input).to_have_value("90")
             expect(collection_lookback_input).to_have_value("45")
             expect(rss_entry_limit_warning).to_be_visible()
@@ -1870,6 +1874,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             expect(collector_interval_input).to_be_visible()
             collector_interval_input.fill("0 */8 * * *")
             rss_entry_limit_input.fill("42")
+            image_limit_input.fill("8")
             collection_threshold_input.fill("85")
             collection_lookback_input.fill("30")
             story_conflict_input.fill("200")
@@ -2002,11 +2007,22 @@ class TestEndToEndAdmin(BaseE2ETest):
             expect(endpoint).to_have_count(1)
             expect(page.locator("#notification-bar")).to_contain_text("Reassign this endpoint")
             reset_htmx_state(page)
-            for bot_type in ("story_bot", "summary_bot", "nlp_bot", "sentiment_analysis_bot"):
+            for bot_type in ("story_bot", "summary_bot", "nlp_bot", "image2text_bot"):
                 page.goto(url_for("admin.bots", _external=True))
                 page.get_by_test_id("new-bot-button").click()
                 selector = page.get_by_role("combobox", name="LLM endpoint", exact=True)
-                self.select_dynamic_type_and_wait(page, bot_type, selector)
+                if bot_type == "image2text_bot":
+                    provider = page.get_by_label("Captioning API")
+                    self.select_dynamic_type_and_wait(page, bot_type, provider)
+                    expect(provider).to_have_value("llm_bot")
+                    provider.select_option("media_miner")
+                    expect(page.get_by_role("textbox", name="Media Miner base URL", exact=True)).to_be_visible()
+                    expect(page.locator("#parameter-PASSWORD")).to_be_visible()
+                    expect(selector).to_be_hidden()
+                    provider.select_option("llm_bot")
+                    expect(page.locator("#parameter-PASSWORD")).to_be_disabled()
+                else:
+                    self.select_dynamic_type_and_wait(page, bot_type, selector)
                 expect(selector.locator("option:checked")).to_contain_text("E2E shared model")
                 expect(page.locator('input[name="parameters[BOT_API_KEY]"]')).to_have_count(0)
                 expect(
@@ -2051,9 +2067,11 @@ class TestEndToEndAdmin(BaseE2ETest):
             with_htmx_wait(page, lambda: endpoint.get_by_role("button", name="Save Endpoint", exact=True).click())
             assignments.get_by_label("Default endpoint").select_option(label="E2E shared model")
             assignments.get_by_label("Topic classification").select_option(label="E2E shared model")
+            assignments.get_by_label("Sentiment analysis").select_option(label="E2E shared model")
             with_htmx_wait(page, lambda: assignments.get_by_role("button", name="Save Assignments").click())
             page.reload()
             expect(assignments.get_by_label("Topic classification").locator("option:checked")).to_have_text("E2E shared model")
+            expect(assignments.get_by_label("Sentiment analysis").locator("option:checked")).to_have_text("E2E shared model")
             endpoint.locator("summary").click()
             expect(endpoint.get_by_label("Enable Responses", exact=True)).to_be_checked()
             expect(endpoint.get_by_label("Enable Decisions", exact=True)).to_be_checked()
@@ -2085,6 +2103,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             endpoint.get_by_label("Enable Decisions", exact=True).check()
             assignments.get_by_label("Default endpoint").select_option("")
             assignments.get_by_label("Topic classification").select_option("")
+            assignments.get_by_label("Sentiment analysis").select_option("")
             with_htmx_wait(page, lambda: assignments.get_by_role("button", name="Save Assignments").click())
             endpoint.locator("summary").click()
             with_htmx_wait(page, lambda: endpoint.get_by_role("button", name="Delete Endpoint").click())
