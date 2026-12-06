@@ -3,15 +3,13 @@ from collections.abc import Iterable
 from itertools import batched
 from typing import Any, Literal
 
-from models.cti import CanonicalIOCType, CTIEnrichment, CTIItem, CTIResponse, normalize_ioc_type, normalize_ioc_value
+from models.cti import CanonicalIOCType, CTIItem, CTIResponse, normalize_ioc_type, normalize_ioc_value
 from sqlalchemy.orm import selectinload
 
-from core.managers.db_manager import db
 from core.model.ioc import IOC
 from core.model.news_item import NewsItem
 from core.model.report_item import ReportItem
 from core.model.story import Story
-from core.model.taranis_connector import MirroredEnrichment, MirroredObject
 from core.model.user import User
 
 
@@ -106,28 +104,18 @@ class CTIService:
         extra_iocs: Iterable[tuple[CanonicalIOCType, str]] = (),
     ) -> dict:
         news_item_ids_by_ioc: dict[tuple[CanonicalIOCType, str], set[str]] = defaultdict(set)
-        news_items = list(news_items)
-        remote_stories = set(
-            db.session.scalars(MirroredObject.local_ids("story").where(MirroredObject.local_id.in_({item.story_id for item in news_items})))
-        )
-        remote_values = set()
         for news_item in news_items:
             for tag in news_item.tags:
                 if not (ioc_type := normalize_ioc_type(tag.tag_type)):
                     continue
                 value = normalize_ioc_value(tag.name, ioc_type)
                 if value:
-                    if news_item.story_id in remote_stories:
-                        remote_values.add(value)
                     news_item_ids_by_ioc[(ioc_type, value)].add(news_item.id)
         for ioc_type, value in extra_iocs:
             if value:
                 news_item_ids_by_ioc.setdefault((ioc_type, value), set())
 
         enrichments = IOC.get_for_iocs(set(news_item_ids_by_ioc))
-        summaries = {key: row.to_cti_model() for key, row in enrichments.items() if key not in remote_values}
-        for row in MirroredEnrichment.get_bulk(list(remote_values)):
-            summaries[row.id] = CTIEnrichment.model_validate(row.data)
         response = CTIResponse(
             item_type=item_type,
             item_id=item_id,
@@ -136,7 +124,7 @@ class CTIService:
                     ioc_type=ioc_type,
                     value=value,
                     news_item_ids=sorted(news_item_ids),
-                    enrichment=summaries.get(value),
+                    enrichment=enrichments[value].to_cti_model() if value in enrichments else None,
                 )
                 for (ioc_type, value), news_item_ids in sorted(news_item_ids_by_ioc.items())
             ],

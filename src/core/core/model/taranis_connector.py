@@ -95,16 +95,3 @@ class MirroredObject(BaseModel):
     @classmethod
     def owns(cls, kind, local_id):
         return db.session.scalar(db.select(db.exists().where(cls.kind == kind, cls.local_id == local_id)))
-
-    @classmethod
-    def local_ids(cls, kind):
-        return db.select(cls.local_id).where(cls.kind == kind)
-
-
-class MirroredEnrichment(BaseModel):
-    __tablename__ = "taranis_mirrored_enrichment"
-    id: Mapped[str] = db.Column(db.String(2048), primary_key=True)
-    data: Mapped[dict] = db.Column(db.JSON, nullable=False)
-
-    def __init__(self, id: str, data: dict):
-        self.id, self.data = id, data

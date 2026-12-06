@@ -110,8 +110,6 @@ class CollectionService:
 
     @classmethod
     def _update_item(cls, item: NewsItem, payload: AssessNewsItem, now: datetime) -> tuple[dict, int]:
-        if item.story and item.story.mirror_withdrawn is not None:
-            return {"error": "Provider article content is read-only"}, 409
         published = payload.published or now
         if item.published and published < item.published:
             return {"action": "stale"}, 200
@@ -148,7 +146,7 @@ class CollectionService:
         story = None
         if match:
             story = db.session.execute(db.select(Story).where(Story.id == match[1]).with_for_update()).scalar_one_or_none()
-            if story and (story.mirror_withdrawn is not None or any(attribute.key == "rt_id" for attribute in story.attributes)):
+            if story and any(attribute.key == "rt_id" for attribute in story.attributes):
                 story = None
 
         order = [entry.id for entry in story.ordered_news_items] if story else []

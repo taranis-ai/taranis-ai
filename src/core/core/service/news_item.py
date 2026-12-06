@@ -45,8 +45,6 @@ class NewsItemService:
             logger.debug(f"Story with id: {story_id} not found")
             return {"error": "Story not found"}, 404
 
-        if story.mirror_withdrawn is not None:
-            return {"error": "Provider article content is read-only"}, 403
         if Story.is_assigned_to_report([story_id]):
             logger.debug(f"Story with: {story_id} assigned to a report")
             return {"error": "Story is assigned to a report"}, 400

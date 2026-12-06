@@ -364,8 +364,6 @@ class NewsItem(BaseModel):
         news_item = cls.get(news_item_id)
         if news_item is None:
             return {"error": "Invalid news item id"}, 400
-        if news_item.story and news_item.story.mirror_withdrawn is not None:
-            return {"error": "Provider article content is read-only"}, 403
         try:
             news_item.language = cls._normalize_language(lang)
         except (TypeError, ValueError):
@@ -381,8 +379,6 @@ class NewsItem(BaseModel):
         news_item = cls.get(news_item_id)
         if news_item is None:
             return {"error": "Invalid news item id"}, 400
-        if news_item.story and news_item.story.mirror_withdrawn is not None:
-            return {"error": "Provider article content is read-only"}, 403
 
         if isinstance(attributes, dict):
             attributes = attributes.get("attributes", attributes)
@@ -452,8 +448,6 @@ class NewsItem(BaseModel):
         update_story: bool = True,
         commit: bool = True,
     ) -> tuple[dict, int]:
-        if self.story and self.story.mirror_withdrawn is not None:
-            return {"error": "Provider article content is read-only"}, 403
         try:
             parsed_tags = NewsItemTag.parse_tags(incoming_tags)
         except (TypeError, ValueError):

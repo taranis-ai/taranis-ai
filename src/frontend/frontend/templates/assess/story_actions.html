@@ -24,7 +24,7 @@
               hx-swap="outerHTML"
               data-testid="toggle-read"
               title="{{ 'Mark unread' if story.read else 'Mark read' }}"
-              {% if not (story.can_triage or story.can_edit) %}disabled{% endif %}>
+              {% if not story.can_edit %}disabled{% endif %}>
         {% if story.read | default(false) %}
           {{ heroicon_mini("eye-slash") }}
           <span>Mark unread</span>
@@ -54,7 +54,7 @@
               hx-swap="outerHTML"
               data-testid="toggle-important"
               title="{{ 'Remove important' if story.important else 'Mark important' }}"
-              {% if not (story.can_triage or story.can_edit) %}disabled{% endif %}>
+              {% if not story.can_edit %}disabled{% endif %}>
         {{ heroicon_mini("star") }}
         <span>
           {% if story.important | default(false) %}

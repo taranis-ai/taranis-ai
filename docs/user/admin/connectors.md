@@ -67,7 +67,7 @@ An administrator with **Admin Operations** opens **Admin → Connectors → Tara
 
 New collections become available after successful post-collection enrichment. A failed chain leaves the previously published content available. When no post-collection bots apply, publication is immediate. Source identities, group memberships, icons, source ranks, story order, article timestamps, tags and enrichment travel with the feed. Collection settings and credentials stay on the provider.
 
-Subscribers can collect local sources alongside the feed. Provider content is read-only. Read and important flags, votes, bookmarks, discussions, reports and revision history belong to the subscriber. A withdrawn story remains searchable and carries a withdrawal label. Provider merges retain local references on the surviving story.
+Subscribers can collect local sources alongside the feed. Analysts can edit, group and run bots on received stories with their usual Assess permissions. A later provider update can replace local edits to synchronized content. Read and important flags, votes, bookmarks, discussions, reports and revision history stay on each instance. A withdrawn story remains searchable. Provider merges retain local references on the surviving story.
 
 After the first connection, pulls resume from a durable cursor. Changing the interval or temporarily disabling the connector preserves it. A collision with an existing local ID, source/group name or article hash stops the affected page. Resolve the identified conflict locally, preserving any needed local work, then use **Sync now**. The built-in Manual source and default group map to their local equivalents.
 

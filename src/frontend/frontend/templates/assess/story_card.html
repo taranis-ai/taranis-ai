@@ -51,7 +51,6 @@
 
         <!-- status and metadata column -->
         <section class="flex flex-wrap items-center gap-x-3 {{ 'gap-y-1 col-span-2' if compact_view else 'gap-y-2' }} text-xs text-base-content/70 min-w-0 content-start">
-          {% if story.provider_withdrawn %}<span class="badge badge-outline">Withdrawn by provider</span>{% endif %}
           {% if not detail_view %}
             <input type="checkbox" name="story_ids" value="{{ story_id }}" class="checkbox {{ 'checkbox-xs' if compact_view else 'checkbox-sm' }}" aria-label="Select {{ story.title }}" @click.stop {% if bookmark_id %}form="bookmark-selection-form" {% if is_selected %}checked{% endif %}{% else %}x-model="selectedItems"{% endif %}>
           {% endif %}

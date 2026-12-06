@@ -14,7 +14,7 @@ from sqlalchemy import func, inspect, or_, select
 from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.hybrid import hybrid_property
-from sqlalchemy.orm import Mapped, aliased, column_property, relationship, selectinload
+from sqlalchemy.orm import Mapped, aliased, relationship, selectinload
 from sqlalchemy.sql import Select
 from sqlalchemy.sql.expression import false, true
 
@@ -30,7 +30,6 @@ from core.model.revision import StoryRevision, advance_revision, check_edit_revi
 from core.model.role import TLPLevel
 from core.model.role_based_access import ItemType
 from core.model.story_conflict import StoryConflict
-from core.model.taranis_connector import MirroredObject
 from core.model.user import User
 from core.service.role_based_access import RBACQuery, RoleBasedAccessService
 from core.service.story_operations import StoryOperationsService
@@ -44,12 +43,6 @@ class Story(BaseModel):
     )
 
     id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), primary_key=True, default=BaseModel.uuid7_str)
-    mirror_withdrawn: Mapped[bool | None] = column_property(
-        select(MirroredObject.withdrawn)
-        .where(MirroredObject.kind == "story", MirroredObject.local_id == id)
-        .correlate_except(MirroredObject)
-        .scalar_subquery()
-    )
     title: Mapped[str] = db.Column(db.String())
     description: Mapped[str] = db.Column(db.String())
     created: Mapped[datetime] = db.Column(db.DateTime)
@@ -352,8 +345,6 @@ class Story(BaseModel):
         )
         query = db.select(cls)
 
-        if filter_args.get("worker"):
-            query = query.where(cls.id.not_in(MirroredObject.local_ids("story")))
         if item_id := filter_args.get("story_id"):
             return query.where(matching_items.exists(), cls.id == item_id)
 
@@ -664,7 +655,7 @@ class Story(BaseModel):
     @classmethod
     def delete_news_items(cls, news_items_to_delete: list[str]):
         for news_item_id in news_items_to_delete:
-            if (news_item := NewsItem.get(news_item_id)) and not (news_item.story and news_item.story.mirror_withdrawn is not None):
+            if news_item := NewsItem.get(news_item_id):
                 news_item.delete_item()
 
     @classmethod
@@ -673,11 +664,8 @@ class Story(BaseModel):
             return cls.add(data)
 
         story_id = data.get("id")
-        existing = Story.get(story_id)
-        if existing is None:
+        if Story.get(story_id) is None:
             return cls._handle_new_story_add(data)
-        if existing.mirror_withdrawn is not None:
-            return {"error": "Provider story content is read-only"}, 403
 
         if data.pop("conflict", None):
             return cls.update_with_conflicts(story_id, data)
@@ -745,11 +733,6 @@ class Story(BaseModel):
                 resolved_actor = data.get("last_change")
             if resolved_actor is not None:
                 data = {**data, "last_change": resolved_actor}
-            item_ids = [item for item in data.get("news_items", []) or [] if isinstance(item, str)]
-            if item_ids and db.session.scalar(
-                db.select(db.exists().where(NewsItem.id.in_(item_ids), NewsItem.story_id.in_(MirroredObject.local_ids("story"))))
-            ):
-                return {"error": "Provider articles cannot be moved into local stories"}, 403
             story = cls.from_dict(data)
             for news_item in story.news_items:
                 source = news_item.osint_source or OSINTSource.get(news_item.osint_source_id)
@@ -913,9 +896,6 @@ class Story(BaseModel):
         return stories, missing
 
     def allowed_to_update(self, user: User, writable_sources: set[str | None] | None = None) -> bool:
-        return self.mirror_withdrawn is None and self.allowed_to_triage(user, writable_sources)
-
-    def allowed_to_triage(self, user: User, writable_sources: set[str | None] | None = None) -> bool:
         accessible_tlps = user.get_highest_tlp().get_accessible_levels()
         return (
             "ASSESS_UPDATE" in user.get_permissions()
@@ -959,10 +939,7 @@ class Story(BaseModel):
         actor: str | None = None,
     ) -> tuple[dict, int]:
         """Apply an update in the caller's transaction, without committing or publishing side effects."""
-        mirrored = story.mirror_withdrawn is not None
-        if mirrored and (user is None or set(data) - {"read", "important", "vote", "revision"}):
-            return {"error": "Provider story content is read-only"}, 403
-        if user is not None and not story.allowed_to_triage(user):
+        if user is not None and not story.allowed_to_update(user):
             return {"error": "User is not allowed to update story"}, 403
 
         if conflict := check_edit_revision(story, data):
@@ -1007,11 +984,11 @@ class Story(BaseModel):
 
         actor = cls._determine_actor_for_update(story=story, user=user, external=external, actor=actor)
 
-        if not mirrored:
-            if actor is not None:
-                story.last_change = actor
-            story.refresh_tlp()
-            story.update_timestamps()
+        if actor is not None:
+            story.last_change = actor
+
+        story.refresh_tlp()
+        story.update_timestamps()
         story.recompute_relevance()
         story.record_revision(user, note="update", number=number)
         return {"message": "Story updated successfully", "id": story.id}, 200
@@ -1191,9 +1168,6 @@ class Story(BaseModel):
             logger.debug(f"Story with id: {story_id} not found")
             return {"error": "Story not found"}, 404
 
-        if story.mirror_withdrawn is not None:
-            return {"error": "Provider story content is read-only"}, 403
-
         if cls.is_assigned_to_report([story_id]):
             logger.debug(f"Story with: {story_id} assigned to a report")
             return {"error": "Story is assigned to a report"}, 500
@@ -1246,8 +1220,6 @@ class Story(BaseModel):
                 return {"error": "not_found"}, 404
             source_stories_by_id: dict[str, Story] = {}
             items = {item.id: item for item in NewsItem.get_bulk(list(news_item_ids))}
-            if story.mirror_withdrawn is not None or any(item.story and item.story.mirror_withdrawn is not None for item in items.values()):
-                return {"error": "Provider story content is read-only"}, 403
             for item_id in news_item_ids:
                 StoryOperationsService.transfer_news_item_to_story(story, items.get(item_id), source_stories_by_id, user)
             processed_stories = StoryOperationsService.finalize_story_merge(
@@ -1286,8 +1258,6 @@ class Story(BaseModel):
 
             ordered_story_ids = list(story_ids)
             stories = {story.id: story for story in cls.get_bulk(ordered_story_ids)}
-            if any(story.mirror_withdrawn is not None for story in stories.values()):
-                return {"error": "Provider story content is read-only"}, 403
             first_story = stories.get(ordered_story_ids[0])
             if not first_story:
                 return {"error": "Story not found"}, 404
@@ -1333,8 +1303,6 @@ class Story(BaseModel):
         actor = cls.resolve_actor(user=user, actor=actor)
         try:
             story = cls.get(story_id)
-            if story and story.mirror_withdrawn is not None:
-                return {"error": "Provider story content is read-only"}, 403
             if ReportItemStory.is_assigned(story_id):
                 db.session.rollback()
                 return {"error": "Story is assigned to a report"}, 400
@@ -1376,8 +1344,6 @@ class Story(BaseModel):
         try:
             removable_items: dict[str, tuple[NewsItem, Story]] = {}
             for news_item in NewsItem.get_bulk(newsitem_ids):
-                if news_item.story and news_item.story.mirror_withdrawn is not None:
-                    return {"error": "Provider story content is read-only"}, 403
                 if not news_item.story or not user:
                     continue
                 if not news_item.allowed_with_acl(user, True):
@@ -1601,9 +1567,7 @@ class Story(BaseModel):
     ) -> dict[str, Any]:
         data = super().to_dict()
         if user is not None:
-            data["can_triage"] = self.allowed_to_triage(user, writable_sources=writable_sources)
-            data["can_edit"] = data["can_triage"] and self.mirror_withdrawn is None
-            data["provider_withdrawn"] = bool(self.mirror_withdrawn)
+            data["can_edit"] = self.allowed_to_update(user, writable_sources=writable_sources)
             data["bookmarked"] = bookmarked if bookmarked is not None else self.id in StoryBookmark.bookmarked_story_ids([self.id], user)
         data.pop("news_item_order", None)
         data["tlp_level"] = self.tlp_level.value

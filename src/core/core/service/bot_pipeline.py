@@ -62,8 +62,6 @@ class BotPipelineService:
             stories = {story.id: story for story in Story.get_bulk(list(revisions))}
             if len(stories) != len(revisions) or any(stories[story_id].revision != revision for story_id, revision in revisions.items()):
                 raise StaleBotRun
-            if any(story.mirror_withdrawn is not None for story in stories.values()):
-                raise InvalidBotRun
             allowed_items = {item.id for story in stories.values() for item in story.news_items}
             affected_story_ids: set[str] = set()
             for stage in stages:

@@ -3,17 +3,19 @@
 from datetime import UTC
 
 from models.taranis_connector import Group, PublishedStory, Removal, Source
+from models.types import TLPLevel
 from sqlalchemy.orm.attributes import flag_modified
 
 from core.managers.db_manager import db
 from core.model.comment import Comment
+from core.model.ioc import IOC
 from core.model.news_item import NewsItem
 from core.model.news_item_attribute import NewsItemAttribute
 from core.model.news_item_tag import NewsItemTag, NewsItemTagCluster
 from core.model.osint_source import OSINTSource, OSINTSourceGroup
 from core.model.report_item import ReportItem
 from core.model.story import Story, StoryBookmarkStory
-from core.model.taranis_connector import MirroredEnrichment, MirroredObject
+from core.model.taranis_connector import MirroredObject
 from core.service.report_story_sync import ReportStorySyncService
 from core.service.story_operations import StoryOperationsService
 
@@ -33,16 +35,16 @@ def _mapping(kind, remote_id):
     return db.session.get(MirroredObject, (kind, str(remote_id)))
 
 
-def _claim(kind, remote_id, model, builtin=None):
+def _claim(kind, remote_id, model, existing=None):
     key = str(remote_id)
     mapping = _mapping(kind, key)
     if mapping:
         mapping.withdrawn = False
         return model.get(mapping.local_id)
-    if model.get(key) and (builtin is None or builtin.id != key):
+    if model.get(key) and (existing is None or existing.id != key):
         raise SyncConflict(kind, key)
-    db.session.add(MirroredObject(kind=kind, remote_id=key, local_id=builtin.id if builtin else key))
-    return builtin
+    db.session.add(MirroredObject(kind=kind, remote_id=key, local_id=existing.id if existing else key))
+    return existing
 
 
 def _source(record):
@@ -112,17 +114,19 @@ def _story(record):
     story.attributes = _attributes(record, story.attributes)
     wanted = {str(article.id) for article in record.articles}
     tag_keys = set()
+    local_items = [item for item in story.ordered_news_items if item.id not in wanted and not _mapping("article", item.id)]
     for previous in list(story.news_items):
         tag_keys.update(previous.get_tag_summary_keys())
-        if previous.id not in wanted:
+        if previous.id not in wanted and previous not in local_items:
             story.news_items.remove(previous)
             db.session.delete(previous)
     for article in record.articles:
         item_id = str(article.id)
-        item = NewsItem.get(item_id)
         duplicate = NewsItem.get_by_hash(article.hash)
-        if (item and not MirroredObject.owns("story", item.story_id)) or (duplicate and duplicate.id != item_id):
+        if duplicate and duplicate.id != item_id:
             raise SyncConflict("news item", item_id)
+        existing = duplicate if duplicate and MirroredObject.owns("story", duplicate.story_id) else None
+        item = _claim("article", item_id, NewsItem, existing)
         mapping = _mapping("source", article.osint_source_id) if article.osint_source_id else None
         if article.osint_source_id and not mapping:
             raise SyncConflict("source reference", article.osint_source_id)
@@ -148,11 +152,24 @@ def _story(record):
             db.session.delete(tag)
         item.tags.extend(NewsItemTag(tag.name, tag.tag_type) for tag in article.tags if not tag.tag_type.lower().startswith("report_"))
         tag_keys.update(item.get_tag_summary_keys())
-    story.news_item_order = [str(article.id) for article in record.articles]
+    story.news_item_order = [str(article.id) for article in record.articles] + [item.id for item in local_items]
     for result in record.enrichments:
-        db.session.merge(MirroredEnrichment(id=result.value, data=result.model_dump(mode="json")))
+        row = IOC.get_by_value(result.value)
+        updated = _utc(result.updated_at)
+        if row and updated and row.updated_at >= updated:
+            continue
+        if row is None:
+            row = IOC()
+            db.session.add(row)
+        row.ioc_type, row.value, row.status = result.ioc_type, result.value, result.status
+        row.analyzers, row.errors = result.analyzers, result.errors
+        row.submitted_at, row.completed_at = _utc(result.submitted_at), _utc(result.completed_at)
+        row.updated_at = updated or Story.utcnow()
     db.session.flush()
     db.session.expire(story, ["news_items"])
+    if local_items:
+        tlp = TLPLevel.get_most_restrictive_tlp([story.tlp_level, *(item.tlp_level for item in local_items)])
+        story.upsert_attribute(NewsItemAttribute("TLP", tlp.value))
     story.recompute_relevance()
     story.record_revision(note="Provider synchronization")
     ReportStorySyncService.clear_product_renders(ReportItem.get_for_stories([story.id]))
@@ -161,7 +178,7 @@ def _story(record):
 
 def _remove(record):
     mapping = _mapping(record.entity, record.id)
-    if not mapping:
+    if not mapping or mapping.withdrawn:
         return
     mapping.withdrawn = True
     if record.entity == "group":
@@ -172,13 +189,20 @@ def _remove(record):
     if record.entity != "story" or not record.successors:
         return
     old = Story.get(mapping.local_id)
+    if not old:
+        return
     targets = Story.get_bulk([str(key) for key in record.successors])
-    by_id = {row.id: row for row in targets if row.mirror_withdrawn is not None}
-    if not old or len(by_id) != len(record.successors):
+    by_id = {row.id: row for row in targets if MirroredObject.owns("story", row.id)}
+    if len(by_id) != len(record.successors):
         raise SyncConflict("regrouped story", record.id)
     target = by_id[str(record.successors[0])]
     other_targets = [by_id[str(key)] for key in record.successors[1:]]
 
+    for item in list(old.ordered_news_items):
+        if not _mapping("article", item.id):
+            StoryOperationsService.transfer_news_item_to_story(target, item, {})
+            tlp = TLPLevel.get_most_restrictive_tlp([target.tlp_level, old.tlp_level, item.tlp_level])
+            target.upsert_attribute(NewsItemAttribute("TLP", tlp.value))
     reports = ReportStorySyncService.keep_memberships_after_merge(target, [old], [old.id])
     for report in reports:
         additions = [row for row in other_targets if row not in report.stories]

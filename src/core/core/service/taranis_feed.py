@@ -16,7 +16,7 @@ from core.model.news_item_tag import NewsItemTag
 from core.model.osint_source import OSINTSource, OSINTSourceGroup
 from core.model.settings import Settings
 from core.model.story import Story
-from core.model.taranis_connector import FeedRecord, MirroredObject, PendingEnrichment, TaranisConnector
+from core.model.taranis_connector import FeedRecord, PendingEnrichment, TaranisConnector
 
 
 def _attributes(rows):
@@ -81,8 +81,7 @@ def _catalog(state):
     source_ids = set()
     for kind, model in (("source", OSINTSource), ("group", OSINTSourceGroup)):
         seen = set()
-        builtin = OSINTSource.key == "manual" if kind == "source" else OSINTSourceGroup.default.is_(True)
-        for row in db.session.scalars(db.select(model).where(or_(builtin, model.id.not_in(MirroredObject.local_ids(kind))))):
+        for row in db.session.scalars(db.select(model)):
             seen.add(row.id)
             if isinstance(row, OSINTSource):
                 source_ids.add(row.id)
@@ -117,7 +116,7 @@ def _catalog(state):
 def _publish_stories(state, ids, successors):
     removals = {}
     for story_id in sorted(ids):
-        if PendingEnrichment.get(story_id) or MirroredObject.owns("story", story_id):
+        if PendingEnrichment.get(story_id):
             continue
         if story := Story.get(story_id):
             payload = _story_payload(story)

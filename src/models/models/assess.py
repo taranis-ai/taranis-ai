@@ -287,8 +287,6 @@ class MispAutoUpdatePayload(TaranisBaseModel):
 
 class Story(TaranisBaseModel):
     can_edit: bool = False
-    can_triage: bool = False
-    provider_withdrawn: bool = False
     tlp_level: TLPLevel | None = None
 
     _core_endpoint = "/assess/stories"

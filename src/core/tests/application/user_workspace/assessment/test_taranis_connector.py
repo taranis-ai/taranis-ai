@@ -3,6 +3,7 @@ from uuid import uuid4
 
 from models.taranis_connector import FeedPage
 
+from core.model.ioc import IOC
 from core.model.news_item import NewsItem
 from core.model.osint_source import OSINTSource, OSINTSourceGroup
 from core.model.story import Story
@@ -50,6 +51,7 @@ def test_provider_window_publication_and_independent_subscribers(client, session
     records, pos = pull(tokens[0], 7)
     assert [str(row.id) for row in records if row.kind == "story"] == [story.id]
     snapshot = next(row for row in records if row.kind == "story")
+    assert {"read", "important", "vote", "likes", "dislikes"}.isdisjoint(snapshot.model_dump())
     assert len(snapshot.articles) == 2 and snapshot.articles[0].published == old
     assert not any(row.kind == "story" for row in pull(tokens[1], 0)[0])
     session.add(PendingEnrichment(id=story.id, generation=str(uuid4())))
@@ -125,7 +127,7 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
         "relevance_override": 2,
         "attributes": [{"key": "TLP", "value": "clear"}],
         "articles": [article],
-        "enrichments": [],
+        "enrichments": [{"ioc_type": "cve", "value": "CVE-123", "status": "success", "updated_at": stamp}],
     }
     page = {
         "version": 1,
@@ -162,22 +164,29 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     assert receive(page, None).status_code == 409
     mirrored = Story.get(story)
     assert mirrored and mirrored.revision == 1 and mirrored.ordered_news_items[0].updated == now
+    assert IOC.get_by_value("CVE-123").updated_at == now
     assert mirrored.news_items[0].osint_source.groups[0].name == "Provider Group"
     assert not mirrored.news_items[0].osint_source.enabled
     admin_user = session.merge(admin_user)
-    assert Story.update(story, {"title": "Local overwrite"}, user=admin_user)[1] == 403
-    assert Story.update(story, {"important": True}, user=admin_user)[1] == 200
-    assert mirrored.updated == now
+    assert mirrored.to_detail_dict(admin_user)["can_edit"]
+    update = {"title": "Local edit", "read": True, "important": True, "vote": "like"}
+    assert client.patch(f"/api/assess/stories/{story}", headers=auth_header, json=update).status_code == 200
+    assert mirrored.title == "Local edit"
     assert story in [row["id"] for row in Story.get_by_filter({"group": [group]}, admin_user)[0]]
-    assert not Story.get_for_worker({"story_ids": [story]})
+    assert [row["id"] for row in Story.get_for_worker({"story_ids": [story]})] == [story]
+    local_item = NewsItem(title="Local context")
+    mirrored.news_items.append(local_item)
+    session.commit()
     snapshot["summary"] = "Updated enrichment"
     next_pos = {**pos, "after": 4}
     assert receive({**page, "records": [snapshot], "position": next_pos}, pos).status_code == 200
-    assert mirrored.summary == "Updated enrichment" and mirrored.important
+    assert mirrored.title == "Story" and mirrored.summary == "Updated enrichment"
+    assert mirrored.important and mirrored.read and mirrored.likes == 1
+    assert [row.id for row in mirrored.ordered_news_items] == [item, local_item.id]
     assert (
         receive(
             {**page, "records": [{"kind": "remove", "entity": "story", "id": story}], "position": {**pos, "after": 5}}, next_pos
         ).status_code
         == 200
     )
-    assert Story.get(story).to_detail_dict(admin_user)["provider_withdrawn"]
+    assert Story.get(story).to_detail_dict(admin_user)["can_edit"]

@@ -105,10 +105,6 @@ class StoryService:
     @classmethod
     def delete_all(cls) -> tuple[dict, int]:
         story_ids = db.session.execute(db.select(Story.id)).scalars().all()
-        from core.model.taranis_connector import MirroredObject
-
-        if db.session.scalar(db.select(db.exists(MirroredObject.local_ids("story")))):
-            return {"error": "Provider stories are read-only"}, 403
         db.session.info.setdefault("feed_stories", set()).update(story_ids)
         result = Story.delete_all()
         if result[1] == 200:
