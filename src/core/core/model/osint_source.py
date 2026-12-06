@@ -642,7 +642,7 @@ class OSINTSource(BaseModel):
         return {"message": "OSINT Source state updated", "id": osint_source.id}, 200
 
     @classmethod
-    def update(cls, osint_source_id: str, data: dict[str, Any], *, patch: bool = False) -> "OSINTSource|None":
+    def update(cls, osint_source_id: str, data: dict[str, Any], patch: bool = False) -> "OSINTSource|None":
         osint_source = cls.get(osint_source_id)
         if not osint_source:
             return None

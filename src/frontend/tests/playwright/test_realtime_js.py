@@ -17,7 +17,6 @@ VENDOR_JS_PATH = Path(__file__).parents[2] / "frontend/static/vendor/vendor.bund
 
 def _load_realtime(
     page: Page,
-    *,
     enabled: bool = True,
     page_target: str = "",
     fast_reconnect: bool = False,

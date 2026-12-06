@@ -195,7 +195,7 @@ def _bot_for_config(bot_config: dict):
     return bot_class()
 
 
-def _execute_by_config(bot_config: dict, filter: dict | None = None, *, bot=None, batch_state: dict | None = None, save_batch_state=None):
+def _execute_by_config(bot_config: dict, filter: dict | None = None, bot=None, batch_state: dict | None = None, save_batch_state=None):
     bot = bot or _bot_for_config(bot_config)
     bot_type = bot_config["type"]
     bot_params: dict[str, Any] = effective_parameter_values(bot_type, bot_config.get("parameters", {}))
