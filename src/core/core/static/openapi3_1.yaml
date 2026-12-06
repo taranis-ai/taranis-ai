@@ -57,6 +57,166 @@ security:
 - APIKey: []
 - UserAuth: []
 paths:
+  /taranis-connector/settings:
+    get:
+      tags: [config]
+      operationId: taranis_connector.settings.get
+      summary: Read connector mode and synchronization status
+      security:
+      - UserAuth: []
+      responses:
+        '200':
+          description: Read connector mode and synchronization status
+          content:
+            application/json:
+              schema: {type: object}
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+    put:
+      tags: [config]
+      operationId: taranis_connector.configure.put
+      summary: Set connector mode, initial history and synchronization interval
+      security:
+      - UserAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              properties:
+                mode: {type: string, enum: ["off", provider, subscriber]}
+                provider_url: {type: string}
+                token: {type: string, writeOnly: true}
+                lookback_days: {type: [integer, "null"], minimum: 0, maximum: 365000}
+                interval_minutes: {type: integer, minimum: 1, maximum: 525600, default: 5}
+      responses:
+        '200':
+          description: Set connector mode, initial history and synchronization interval
+          content:
+            application/json:
+              schema: {type: object}
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+  /taranis-connector/subscribers:
+    post:
+      tags: [config]
+      operationId: taranis_connector.issue.post
+      summary: Issue a full-feed subscriber credential
+      security:
+      - UserAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 160}
+      responses:
+        '201':
+          description: Issue a full-feed subscriber credential
+          content:
+            application/json:
+              schema: {type: object}
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+  /taranis-connector/subscribers/{key_id}:
+    delete:
+      tags: [config]
+      operationId: taranis_connector.revoke.delete
+      summary: Revoke a subscriber credential
+      security:
+      - UserAuth: []
+      parameters:
+      - in: path
+        name: key_id
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Revoke a subscriber credential
+          content:
+            application/json:
+              schema: {type: object}
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+  /taranis-connector/sync:
+    post:
+      tags: [config]
+      operationId: taranis_connector.sync.post
+      summary: Queue a subscriber pull
+      security:
+      - UserAuth: []
+      responses:
+        '202':
+          description: Queue a subscriber pull
+          content:
+            application/json:
+              schema: {type: object}
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+  /taranis-connector/v1/feed:
+    get:
+      tags: [config]
+      operationId: taranis_connector.feed.get
+      summary: Read an ordered page of provider content
+      security:
+      - SubscriberCredential: []
+      parameters:
+      - in: query
+        name: days
+        description: Initial collection lookback in days. Omit for all history. Zero starts with future changes.
+        schema: {type: integer, minimum: 0, maximum: 365000}
+      - in: query
+        name: position
+        description: JSON-encoded position returned by the preceding page.
+        schema: {type: string}
+      responses:
+        '200':
+          description: Read an ordered page of provider content
+          content:
+            application/json:
+              schema: {type: object}
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+  /taranis-connector/worker:
+    get:
+      tags: [config]
+      operationId: taranis_connector.worker_config.get
+      summary: Read private subscriber job configuration
+      security:
+      - APIKey: []
+      responses:
+        '200':
+          description: Read private subscriber job configuration
+          content:
+            application/json:
+              schema: {type: object}
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+    post:
+      tags: [config]
+      operationId: taranis_connector.receive.post
+      summary: Apply a provider page and advance the local cursor atomically
+      security:
+      - APIKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Apply a provider page and advance the local cursor atomically
+          content:
+            application/json:
+              schema: {type: object}
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
   /auth/login:
     post:
       tags:
@@ -12436,6 +12596,10 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    SubscriberCredential:
+      type: http
+      scheme: bearer
+      description: Revocable read access to the complete provider feed
     RealtimeProxyKey:
       type: apiKey
       in: header

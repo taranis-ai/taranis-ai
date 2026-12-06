@@ -74,3 +74,5 @@ The Assess page shows up to six bookmark collections in a compact bar. Use **All
 ### Story Edit Advanced View
 
 The Story Edit view can expose AI assisted actions when advanced story options are enabled in user settings. Available actions include generating a summary and title, and running sentiment analysis. When sentiment attributes are present, the advanced view shows the story sentiment status.
+
+Stories received through the [Taranis AI Connector](../admin/connectors.md#taranis-ai-connector) use the ordinary source, group and date filters. You can triage, bookmark, discuss and report on them locally. Their content, article order and enrichment follow the provider. A **Withdrawn by provider** label identifies a retained copy.

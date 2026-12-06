@@ -7,6 +7,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm.exc import StaleDataError
 
 import core.api as core_api
+from core.api import taranis_connector
 from core.audit import init_app as init_audit
 from core.log import logger
 from core.managers.db_manager import db
@@ -31,6 +32,7 @@ def initialize(app):
     core_api.chat.initialize(app)
     core_api.config.initialize(app)
     core_api.connectors.initialize(app)
+    taranis_connector.initialize(app)
     core_api.dashboard.initialize(app)
     core_api.discussion.initialize(app)
     core_api.health.initialize(app)

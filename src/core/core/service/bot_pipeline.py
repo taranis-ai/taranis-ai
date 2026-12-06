@@ -14,6 +14,7 @@ from core.model.ioc import IOC
 from core.model.news_item import NewsItem
 from core.model.news_item_attribute import NewsItemAttribute
 from core.model.story import Story
+from core.model.taranis_connector import PendingEnrichment
 from core.model.task import Task
 from core.service.misp_auto_update import refresh_misp_auto_update_jobs
 
@@ -61,6 +62,8 @@ class BotPipelineService:
             stories = {story.id: story for story in Story.get_bulk(list(revisions))}
             if len(stories) != len(revisions) or any(stories[story_id].revision != revision for story_id, revision in revisions.items()):
                 raise StaleBotRun
+            if any(story.mirror_withdrawn is not None for story in stories.values()):
+                raise InvalidBotRun
             allowed_items = {item.id for story in stories.values() for item in story.news_items}
             affected_story_ids: set[str] = set()
             for stage in stages:
@@ -82,6 +85,11 @@ class BotPipelineService:
                 run = Task.get_by_job_id(submission.id)
                 assert run is not None
                 cls.record_stage_results(run)
+                if submission.status == "SUCCESS" and not any(stage["result"].get("errors") for stage in stages):
+                    for story_id, generation in ((data.get("filter") or {}).get("feed_generations") or {}).items():
+                        pending = PendingEnrichment.get(story_id)
+                        if pending and pending.generation == generation:
+                            db.session.delete(pending)
             db.session.commit()
         except StaleBotRun:
             db.session.rollback()

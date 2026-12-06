@@ -289,6 +289,7 @@ class BotPipelineStories(MethodView):
                     days = Settings.get_settings()["default_bot_lookback_days"]
                     if days > 0:
                         filter_args["timefrom"] = (Story.utcnow() - timedelta(days=days)).isoformat()
+                filter_args["worker"] = True
                 query = Story._add_paging_to_query(filter_args, Story._add_sorting_to_query(filter_args, Story.get_filter_query(filter_args)))
                 selected[bot_id] = list(dict.fromkeys(db.session.execute(query.with_only_columns(Story.id)).scalars()))
         except (TypeError, ValueError):

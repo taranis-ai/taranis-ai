@@ -10,6 +10,7 @@ from core.model.news_item import NewsItem
 from core.model.news_item_attribute import NewsItemAttribute
 from core.model.news_item_tag import NewsItemTag, NewsItemTagCluster
 from core.model.story import Story
+from core.model.taranis_connector import MirroredObject
 from core.service.misp_auto_update import refresh_misp_auto_update_jobs
 
 
@@ -141,7 +142,7 @@ class NewsItemTagService:
         stories_by_id: dict[str, Story] = {}
 
         for news_item_id, tags in found_tags.items():
-            if (news_item := NewsItem.get(news_item_id)) and (story := news_item.story):
+            if (news_item := NewsItem.get(news_item_id)) and (story := news_item.story) and story.mirror_withdrawn is None:
                 stories_by_id[story.id] = story
                 tag_counts_by_story[story.id] = tag_counts_by_story.get(story.id, 0) + len(tags)
 
@@ -157,11 +158,12 @@ class NewsItemTagService:
     @classmethod
     def delete_tags_by_name(cls, tag_name: str):
         # TODO: Record StoryRevision entries for affected stories before bulk tag deletion.
-        story_ids = (
-            db.session.execute(db.select(NewsItem.story_id).join(NewsItemTag).where(NewsItemTag.name == tag_name).distinct()).scalars().all()
-        )
+        local_items = db.select(NewsItem.id).where(NewsItem.story_id.not_in(MirroredObject.local_ids("story")))
+        query = db.select(NewsItem.story_id).join(NewsItemTag).where(NewsItemTag.name == tag_name, NewsItem.id.in_(local_items))
+        story_ids = set(db.session.scalars(query.distinct()))
+        db.session.info.setdefault("feed_stories", set()).update(story_ids)
         tag_keys = NewsItemTag.get_summary_keys_for_name(tag_name)
-        db.session.execute(db.delete(NewsItemTag).where(NewsItemTag.name == tag_name))
+        db.session.execute(db.delete(NewsItemTag).where(NewsItemTag.name == tag_name, NewsItemTag.news_item_id.in_(local_items)))
         NewsItemTagCluster.refresh_for_keys(tag_keys)
         db.session.commit()
         refresh_misp_auto_update_jobs(story_ids)
@@ -169,6 +171,9 @@ class NewsItemTagService:
     @classmethod
     def delete_all(cls) -> tuple[dict[str, Any], int]:
         story_ids = db.session.execute(db.select(NewsItem.story_id).join(NewsItemTag).distinct()).scalars().all()
+        if any(MirroredObject.owns("story", story_id) for story_id in story_ids):
+            return {"error": "Provider story tags are read-only"}, 403
+        db.session.info.setdefault("feed_stories", set()).update(filter(None, story_ids))
         result = NewsItemTag.delete_all()
         if result[1] == 200:
             refresh_misp_auto_update_jobs(story_ids)

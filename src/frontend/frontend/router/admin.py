@@ -1,7 +1,8 @@
-from flask import Blueprint, Flask, request
+from flask import Blueprint, Flask, render_template, request
 from flask.views import MethodView
 
 from frontend.auth import admin_required
+from frontend.core_api import CoreApi
 from frontend.views import (
     ACLView,
     AdminDashboardView,
@@ -134,6 +135,59 @@ class ReportItemTypeGroupItemAPI(MethodView):
         return ReportItemTypeView.get_report_item_type_group_items_view(group_index, attribute_index)
 
 
+class TaranisConnectorView(MethodView):
+    endpoint = "/taranis-connector"
+
+    @admin_required()
+    def get(self):
+        return self.render()
+
+    def render(self, error=None, message=None, token=None):
+        state = CoreApi().api_get(f"{self.endpoint}/settings")
+        return render_template(
+            "connector/taranis.html",
+            state=state or {"mode": "off"},
+            error=error or ("Unable to load settings." if state is None else None),
+            message=message,
+            token=token,
+        )
+
+    @admin_required()
+    def post(self):
+        api = CoreApi()
+        form = request.form
+        match form.get("action"):
+            case "save":
+                response = api.api_put(
+                    f"{self.endpoint}/settings",
+                    {
+                        "mode": form.get("mode"),
+                        "provider_url": form.get("provider_url", ""),
+                        "lookback_days": form.get("lookback_days") or None,
+                        "interval_minutes": form.get("interval_minutes", 5),
+                        "token": form.get("token") or None,
+                    },
+                )
+            case "issue":
+                response = api.api_post(f"{self.endpoint}/subscribers", {"name": form.get("name")})
+            case "revoke":
+                from uuid import UUID
+
+                try:
+                    key_id = UUID(form.get("id", ""))
+                except ValueError:
+                    return self.render(error="Invalid subscriber ID."), 400
+                response = api.api_delete(f"{self.endpoint}/subscribers/{key_id}")
+            case "sync":
+                response = api.api_post(f"{self.endpoint}/sync")
+            case _:
+                return self.render(error="Invalid connector action."), 400
+        payload = response.json() if response.headers.get("Content-Type", "").startswith("application/json") else {}
+        if not response.ok:
+            return self.render(error=payload.get("error", "Connector request failed.")), response.status_code
+        return self.render(message=payload.get("message", "Saved."), token=payload.get("token"))
+
+
 class ConnectorParameterAPI(MethodView):
     @admin_required()
     def get(self, connector_id: str):
@@ -176,6 +230,7 @@ def init(app: Flask):
     admin_bp.add_url_rule("/acls/<string:acl_id>", view_func=ACLView.as_view("edit_acl"))
     admin_bp.add_url_rule("/acl/item_ids", view_func=ACLItemAPI.as_view("acl_item_ids"))
 
+    admin_bp.add_url_rule("/connectors/taranis", view_func=TaranisConnectorView.as_view("taranis_connector"))
     admin_bp.add_url_rule("/connectors", view_func=ConnectorView.as_view("connectors"))
     admin_bp.add_url_rule("/connectors/<string:connector_id>", view_func=ConnectorView.as_view("edit_connector"))
     admin_bp.add_url_rule("/connector_parameters/<string:connector_id>", view_func=ConnectorParameterAPI.as_view("connector_parameters"))

@@ -180,6 +180,7 @@ class StoryOperationsService:
         if absorbed_story_ids:
             from core.model.comment import Comment
 
+            db.session.info.setdefault("feed_successors", {}).update({story_id: [target_story.id] for story_id in absorbed_story_ids})
             db.session.execute(db.update(Comment).where(Comment.story_id.in_(absorbed_story_ids)).values(story_id=target_story.id))
         cls.merge_votes_into_story(target_story, absorbed_story_ids)
         # Absorbed stories are deleted below; ON DELETE CASCADE would otherwise drop their report links.

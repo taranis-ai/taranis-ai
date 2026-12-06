@@ -1,0 +1,173 @@
+from datetime import timedelta
+from uuid import uuid4
+
+from models.taranis_connector import FeedPage
+
+from core.model.news_item import NewsItem
+from core.model.osint_source import OSINTSource, OSINTSourceGroup
+from core.model.story import Story
+from core.model.taranis_connector import PendingEnrichment, TaranisConnector
+from core.service.taranis_feed import feed_page
+
+
+ROOT = "/api/taranis-connector"
+
+
+def test_provider_window_publication_and_independent_subscribers(client, session, auth_header, api_header):
+    now = Story.utcnow()
+    source = OSINTSource("Provider RSS", "Example", "RSS_COLLECTOR", parameters={"FEED_URL": "https://example.test/secret"}, enabled=False)
+    group = OSINTSourceGroup("Advisories")
+    group.osint_sources = [source]
+    session.add_all([source, group])
+    session.flush()
+    old = now - timedelta(days=100)
+    items = [
+        NewsItem(title=f"Article {n}", content="Security advisory", osint_source_id=source.id, published=old, collected=date)
+        for n, date in enumerate([old, now, old])
+    ]
+    story = Story(title="Enriched", news_items=items[:2], summary="Summary", created=old)
+    earlier = Story(title="Outside window", news_items=items[2:])
+    session.add_all([story, earlier])
+    session.commit()
+    assert client.put(ROOT + "/settings", json={"mode": "provider"}, headers=auth_header).status_code == 200
+    tokens = [client.post(ROOT + "/subscribers", json={"name": name}, headers=auth_header).json["token"] for name in ("One", "Two")]
+    assert client.get(ROOT + "/v1/feed", headers=api_header).status_code == 401
+    assert client.post(ROOT + "/v1/feed", headers=auth_header, json={}).status_code == 405
+
+    def pull(token, days):
+        query = {"days": days}
+        records = []
+        while True:
+            response = client.get(ROOT + "/v1/feed", headers={"Authorization": f"Bearer {token}"}, query_string=query)
+            assert response.status_code == 200
+            assert b"example.test/secret" not in response.data
+            page = FeedPage.model_validate(response.json)
+            records.extend(page.records)
+            if page.caught_up:
+                return records, page.position
+            query = {"position": page.position.model_dump_json()}
+
+    records, pos = pull(tokens[0], 7)
+    assert [str(row.id) for row in records if row.kind == "story"] == [story.id]
+    snapshot = next(row for row in records if row.kind == "story")
+    assert len(snapshot.articles) == 2 and snapshot.articles[0].published == old
+    assert not any(row.kind == "story" for row in pull(tokens[1], 0)[0])
+    session.add(PendingEnrichment(id=story.id, generation=str(uuid4())))
+    story.summary = "In progress"
+    session.commit()
+    state = TaranisConnector.current()
+    assert feed_page(state, pos, None).records == []
+    session.delete(PendingEnrichment.get(story.id))
+    story.summary = "Complete"
+    session.commit()
+    assert feed_page(state, pos, None).records[0].summary == "Complete"
+    key = client.get(ROOT + "/settings", headers=auth_header).json["subscribers"][0]["id"]
+    client.delete(f"{ROOT}/subscribers/{key}", headers=auth_header)
+    assert client.get(ROOT + "/v1/feed", headers={"Authorization": f"Bearer {tokens[0]}"}).status_code == 401
+
+
+def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_header, api_header, admin_user):
+    from core.model.base_model import BaseModel
+
+    # The API intentionally rolls back conflicting pages. Isolate those rollbacks
+    # inside the fixture's test transaction, as they would be across real requests.
+    session.remove()
+    session.configure(join_transaction_mode="create_savepoint")
+    session.get_bind().exec_driver_sql("BEGIN")
+    state = TaranisConnector()
+    state.mode = "subscriber"
+    state.provider_url = "https://provider.test"
+    state.interval_minutes, state.lookback_days = 17, 9
+    session.add(state)
+    session.commit()
+    now = BaseModel.utcnow().replace(microsecond=0)
+    stamp = now.isoformat()
+    source, group, story, item, provider = (str(uuid4()) for _ in range(5))
+    pos = {"phase": "changes", "after": 3, "baseline": 3, "cutoff": None, "skip_history": False, "provider": provider}
+    article = {
+        "id": item,
+        "hash": "provider-hash",
+        "tlp_level": "clear",
+        "title": "Original title",
+        "review": "",
+        "author": "Author",
+        "source": "Newsroom",
+        "link": "https://example.test/item",
+        "language": "en",
+        "content": "Original content",
+        "last_change": "bot",
+        "published": stamp,
+        "collected": stamp,
+        "updated": stamp,
+        "osint_source_id": source,
+        "attributes": [],
+        "tags": [{"name": "CVE-123", "tag_type": "cve"}],
+    }
+    snapshot = {
+        "kind": "story",
+        "id": story,
+        "title": "Story",
+        "description": "",
+        "summary": "Provider summary",
+        "last_change": "bot",
+        "created": stamp,
+        "updated": stamp,
+        "relevance_override": 2,
+        "attributes": [{"key": "TLP", "value": "clear"}],
+        "articles": [article],
+        "enrichments": [],
+    }
+    page = {
+        "version": 1,
+        "position": pos,
+        "caught_up": True,
+        "records": [
+            {
+                "kind": "source",
+                "id": source,
+                "manual": False,
+                "name": "Provider Newsroom",
+                "description": "",
+                "rank": 4,
+                "type": "rss_collector",
+                "tlp": "clear",
+                "icon": None,
+            },
+            {"kind": "group", "id": group, "name": "Provider Group", "description": "", "default": False, "sources": [source]},
+            snapshot,
+        ],
+    }
+
+    def receive(page, previous):
+        return client.post(ROOT + "/worker", headers=api_header, json={"page": page, "generation": state.generation, "previous": previous})
+
+    conflict = OSINTSource("Provider Newsroom", "", "RSS_COLLECTOR", enabled=False)
+    session.add(conflict)
+    session.commit()
+    assert receive(page, None).status_code == 409
+    assert state.position is None and not Story.get(story)
+    conflict.name = "Local newsroom"
+    session.commit()
+    assert receive(page, None).status_code == 200
+    assert receive(page, None).status_code == 409
+    mirrored = Story.get(story)
+    assert mirrored and mirrored.revision == 1 and mirrored.ordered_news_items[0].updated == now
+    assert mirrored.news_items[0].osint_source.groups[0].name == "Provider Group"
+    assert not mirrored.news_items[0].osint_source.enabled
+    admin_user = session.merge(admin_user)
+    assert Story.update(story, {"title": "Local overwrite"}, user=admin_user)[1] == 403
+    assert Story.update(story, {"important": True}, user=admin_user)[1] == 200
+    assert mirrored.updated == now
+    assert story in [row["id"] for row in Story.get_by_filter({"group": [group]}, admin_user)[0]]
+    assert not Story.get_for_worker({"story_ids": [story]})
+    snapshot["summary"] = "Updated enrichment"
+    next_pos = {**pos, "after": 4}
+    assert receive({**page, "records": [snapshot], "position": next_pos}, pos).status_code == 200
+    assert mirrored.summary == "Updated enrichment" and mirrored.important
+    assert (
+        receive(
+            {**page, "records": [{"kind": "remove", "entity": "story", "id": story}], "position": {**pos, "after": 5}}, next_pos
+        ).status_code
+        == 200
+    )
+    assert Story.get(story).to_detail_dict(admin_user)["provider_withdrawn"]

@@ -92,6 +92,7 @@ TASK_MAP = {
     "bot_pipeline_task": "worker.bots.bot_tasks.bot_pipeline_task",
     "presenter_task": "worker.presenters.presenter_tasks.presenter_task",
     "publisher_task": "worker.publishers.publisher_tasks.publisher_task",
+    "taranis_connector_pull": "worker.connectors.taranis_connector.pull",
     "connector_task": "worker.connectors.connector_tasks.connector_task",
     "gather_word_list": "worker.misc.misc_tasks.gather_word_list",
     "cleanup_token_blacklist": "worker.misc.misc_tasks.cleanup_token_blacklist",
@@ -268,6 +269,13 @@ class QueueManager:
             spec = bot.get_cron_spec()
             specs[spec.job_id] = spec
 
+        from core.api.taranis_connector import cron_spec
+        from core.model.taranis_connector import TaranisConnector
+
+        state = TaranisConnector.current()
+        if state and state.mode == "subscriber":
+            spec = cron_spec(state)
+            specs[spec.job_id] = spec
         specs |= self._get_housekeeping_cron_specs()
         return specs
 
@@ -807,6 +815,10 @@ class QueueManager:
         if source_id is None:
             sources = OSINTSource.get_all_for_collector()
         elif source := OSINTSource.get(source_id):
+            from core.model.taranis_connector import MirroredObject
+
+            if source.key != "manual" and MirroredObject.owns("source", source.id):
+                return {"error": "Provider sources are read-only"}, 403
             sources = [source]
         else:
             return {"error": "OSINT source not found"}, 404
@@ -1261,9 +1273,17 @@ class QueueManager:
         if not post_collection_bots:
             return {"message": "No post collection bots found"}, 200
 
+        from core.model.taranis_connector import PendingEnrichment
+
+        generations = {row.id: row.generation for row in PendingEnrichment.get_bulk(story_ids)}
         if not self._enqueue_bot_graph(
             post_collection_bots,
-            filter={"SOURCE": source_id, "STORY_IDS": story_ids, "skip_processed": True},
+            filter={
+                "SOURCE": source_id,
+                "STORY_IDS": story_ids,
+                "skip_processed": True,
+                **({"feed_generations": generations} if generations else {}),
+            },
             job_suffix=source_id,
             user_id=user_id,
         ):

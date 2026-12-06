@@ -10,9 +10,11 @@ from pydantic import ValidationError
 
 from core.log import logger
 from core.managers.db_manager import db
+from core.model.bot import Bot
 from core.model.news_item import NewsItem
 from core.model.osint_source import OSINTSource
 from core.model.story import Story
+from core.model.taranis_connector import MirroredObject, PendingEnrichment
 from core.service.misp_auto_update import refresh_misp_auto_update_jobs
 
 
@@ -71,6 +73,8 @@ class CollectionService:
         ).scalar_one_or_none()
         if source is None:
             return {"error": "OSINT source not found"}, 400
+        if source.key != "manual" and MirroredObject.owns("source", source.id):
+            return {"error": "Provider sources are read-only"}, 403
         if source.key == "manual":
             result, status = Story.add_from_news_item(payload)
             if status == 409:
@@ -100,6 +104,8 @@ class CollectionService:
 
     @classmethod
     def _update_item(cls, item: NewsItem, payload: AssessNewsItem, now: datetime) -> tuple[dict, int]:
+        if item.story and item.story.mirror_withdrawn is not None:
+            return {"error": "Provider article content is read-only"}, 409
         published = payload.published or now
         if item.published and published < item.published:
             return {"action": "stale"}, 200
@@ -114,6 +120,7 @@ class CollectionService:
         )
         if not changed:
             if published != item.published:
+                db.session.info.setdefault("feed_stories", set()).add(item.story_id)
                 db.session.execute(db.update(NewsItem).where(NewsItem.id == item.id).values(published=published, updated=item.updated))
             return {"action": "unchanged"}, 200
 
@@ -135,7 +142,7 @@ class CollectionService:
         story = None
         if match:
             story = db.session.execute(db.select(Story).where(Story.id == match[1]).with_for_update()).scalar_one_or_none()
-            if story and any(attribute.key == "rt_id" for attribute in story.attributes):
+            if story and (story.mirror_withdrawn is not None or any(attribute.key == "rt_id" for attribute in story.attributes)):
                 story = None
 
         order = [entry.id for entry in story.ordered_news_items] if story else []
@@ -169,4 +176,6 @@ class CollectionService:
         Story.refresh_tag_summaries_for_news_items([item])
         story.update_status(change=actor)
         story.record_revision(note=f"collection_{action}")
+        if Bot.get_collector_run_graph()[0]:
+            db.session.merge(PendingEnrichment(id=story.id, generation=story.uuid7_str()))
         return {"action": action, "story_id": story.id, "news_item_ids": [item.id]}, 200
