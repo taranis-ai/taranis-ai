@@ -618,7 +618,17 @@ class TestEndToEndUser(BaseE2ETest):
             news_item_card.get_by_role("button", name="Add tag").click()
             news_item_card.get_by_test_id("news-item-tag-name-input").nth(1).fill("tag 2")
             news_item_card.get_by_test_id("news-item-tag-value-input").nth(1).fill("value2")
-            page.get_by_role("button", name="Save tags").click()
+            with_htmx_wait(page, page.get_by_role("button", name="Save tags").click)
+            # Saving tags advanced the Story revision while the main form had unsaved text.
+            with page.expect_response(lambda response: response.status == 409 and f"/story/{story_id}/edit" in response.url):
+                page.get_by_role("button", name="Save changes", exact=True).click()
+            expect(page.get_by_role("link", name="Open latest Story in a new tab")).to_be_visible()
+            expect(page.get_by_role("textbox", name="Title")).to_have_value(edited_title)
+            expect(page.get_by_role("textbox", name="Summary")).to_have_value("Test summary")
+            page.reload()
+            expect(page.get_by_role("textbox", name="Title")).to_have_value(title)
+            page.get_by_role("textbox", name="Title").fill(edited_title)
+            page.get_by_role("textbox", name="Summary").fill("Test summary")
             page.get_by_role("button", name="Add attribute").click()
             attribute_key = page.get_by_test_id("attribute-key-input").nth(1)
             for reserved_key in ("TLP", "tlp_override"):
@@ -1028,16 +1038,7 @@ class TestEndToEndUser(BaseE2ETest):
             order_panel.get_by_test_id("save-news-item-order").click()
             expect(page.locator("#news-item-order-status")).to_have_text("News item order saved")
             expect(page.get_by_role("textbox", name="Summary")).to_have_value("Unsaved analyst draft")
-            core_request_client.patch(f"/assess/stories/{story_id}", json_data={"summary": "Saved in another editor"})
-            with page.expect_response(lambda response: response.status == 409 and f"/story/{story_id}/edit" in response.url):
-                page.get_by_role("button", name="Save changes", exact=True).click()
-            expect(page.get_by_role("link", name="Open latest Story in a new tab")).to_be_visible()
-            expect(page.get_by_role("textbox", name="Summary")).to_have_value("Unsaved analyst draft")
-            with pytest.raises(AssertionError, match=r"HTMX response error .* for POST .*/story/.*/edit.* returned 409"):
-                wait_for_htmx_settled(page)
-            reset_htmx_state(page)
             page.reload()
-            expect(page.get_by_role("textbox", name="Summary")).to_have_value("Saved in another editor")
             expect(rows.first).to_have_attribute("data-order-item", original_order[1])
 
             rows.first.get_by_role("button", name="down", exact=False).focus()
