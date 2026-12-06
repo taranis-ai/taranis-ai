@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% from "dashboard/cards.html" import dashboard_card, trending_card with context %}
+{% block content %}
+  <section class="p-6 space-y-4">
+    <div class="flex justify-between gap-3 items-center">
+      <h1 class="text-3xl font-bold">{{ board.name }}</h1>
+      {% if board.owned %}<a class="btn btn-primary"
+                             href="{{ url_for('base.library.editor', item_id=board.id) }}">Edit dashboard</a>{% endif %}
+    </div>
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+      {% for card in board.cards %}
+        {% if card.kind in ["assess", "analyze", "publish", "connectors"] %}
+          {% if data %}
+            {% set workflow_kind = card.kind %}
+            {% include "dashboard/workflow_card.html" %}
+          {% else %}
+            <p class="bg-base-100 p-4">{{ card.name }} statistics unavailable.</p>
+          {% endif %}
+        {% elif card.kind == "pizzint" %}
+          {% if current_user.profile.dashboard.show_pizzint %}
+            {% include "dashboard/pizzint_placeholder.html" %}
+          {% else %}
+            <p class="bg-base-100 p-4">Enable PizzINT in <a class="link"
+                                                            href="{{ url_for('base.edit_dashboard_view') }}">Dashboard settings</a> to see this signal.</p>
+          {% endif %}
+        {% elif card.kind == "tag" %}
+          {% if card.cluster %}{% call trending_card(card.cluster) %}{% endcall %}{% else %}<p class="bg-base-100 p-4">{{ card.name }} · No recently active tags.</p>{% endif %}
+        {% elif card.kind in ["search", "bookmark"] %}
+          {% call dashboard_card(card.name, url_for('base.library.card', item_id=board.id, key=card.key)) %}
+            {% if card.kind == "bookmark" %}{{ card.count }} visible stories{% else %}Open saved search in Assess{% endif %}
+          {% endcall %}
+        {% else %}
+          <p class="bg-base-100 p-4">Unavailable card</p>
+        {% endif %}
+      {% else %}
+        <p>This dashboard has no cards to display.</p>
+      {% endfor %}
+    </div>
+  </section>
+{% endblock content %}

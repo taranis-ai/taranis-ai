@@ -8,6 +8,18 @@ The Dashboard is the starting page after login. It brings together workflow stat
 
 ![Dashboard overview](../images/dashboard.png)
 
+## Personal and shared dashboards
+
+**Overview** remains the landing page. Use the menu button at the top left to open or close its sidebar. Choose **New dashboard**, enter a name, and add workflow cards, individual trending tag types, saved searches, bookmark collections, or PizzINT. Move cards up or down to set their reading order, then choose **Save dashboard**. Adding PizzINT respects each reader’s own opt-in setting.
+
+![Personal dashboard editor with two ordered workflow cards](../images/dashboard-editor.png)
+
+For example, build a **Morning watch** dashboard with an unread CVE search, a handover bookmark collection, and Country trends. Use **Edit dashboard** to update the selection later.
+
+Dashboards start private. Select **Share this dashboard** to let signed-in colleagues find it under **Browse shared**. Search by item name or owner, filter by type, and select **Pin** to add a live item to your sidebar. The owner controls edits. Pinned searches also appear in Assess **Saved filters**, and pinned collections appear in **Bookmarks**.
+
+Sharing a dashboard lets readers open its included private searches and bookmark collections through that dashboard. Each reader sees only the Stories they can access. To list a search or collection in the directory independently, open **Sharing** on that item in Assess. Removing a card or withdrawing dashboard sharing ends access through that dashboard. Withdrawing standalone sharing removes its pins and disables that reference on other owners’ dashboards.
+
 ## Workflow cards
 
 Select a card's title to open the corresponding workspace.

@@ -2,6 +2,7 @@ from flask import Blueprint, Flask, request
 from flask.views import MethodView
 from flask_jwt_extended import current_user
 
+from core.api.dashboard_library import library
 from core.config import Config
 from core.managers.auth_manager import auth_required
 from core.model.news_item_tag import NewsItemTag
@@ -95,4 +96,5 @@ def initialize(app: Flask):
     dashboard_bp.add_url_rule("/build-info", view_func=BuildInfo.as_view("build-info"))
     dashboard_bp.add_url_rule("/delete-tag/<string:tag_name>", view_func=DeleteTag.as_view("delete-tag"))
 
+    dashboard_bp.register_blueprint(library)
     app.register_blueprint(dashboard_bp)

@@ -4,9 +4,11 @@ description: Save private Story collections for follow-up work.
 weight: 20
 ---
 
-Bookmarks let each user keep private collections of Stories without changing the Stories themselves. They are useful for follow-up queues, handovers, and temporary research sets.
+Bookmarks let each user keep personal collections of Stories without changing the Stories themselves. They are useful for follow-up queues, handovers, and temporary research sets.
 
 ![Bookmark collections](../images/bookmarks-page.png)
+
+Collections start private. Choose **Sharing** on a collection to list it under **Browse shared**. Colleagues can pin it in Bookmarks and the Dashboard sidebar, and read the Stories their permissions allow. The owner manages collection membership and the quick-save default remains personal.
 
 ## From Assess
 

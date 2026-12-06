@@ -21,11 +21,13 @@ Use the sidebar to combine:
 
 ## Saved filters
 
-Saved filters store the current Assess sidebar state in the user's profile. They are private to the user and are useful for recurring queues such as shift review, unread important Stories, or language-specific monitoring.
+Saved filters store the current Assess sidebar state in the user's profile. They start private and are useful for recurring queues such as shift review, unread important Stories, or language-specific monitoring.
 
 ![Saved filters dialog](../images/assess-saved-filters.png)
 
 Open **Saved filters** from the Assess sidebar. Saving requires at least one active filter. Saving with an existing saved-filter name updates it; saving duplicate filter criteria under another name is rejected.
+
+Choose **Sharing** on a saved search to let colleagues browse and pin it. A pinned search appears here and in the Dashboard sidebar. Opening it applies the owner’s latest criteria to the reader’s own Assess view.
 
 One saved filter can be marked as the default. When a default exists, opening `/assess` without query parameters opens that queue automatically. Use `/assess?reset=true` to bypass the default and open the unfiltered Assess list.
 

@@ -59,6 +59,9 @@
       </div>
     </form>
 
+    {% with kind="search" %}
+      {% include "dashboard/assess_pins.html" %}
+    {% endwith %}
     <h4 class="font-semibold mb-2">Saved searches</h4>
     {% if saved_filters %}
       {{ saved_filter_cards(saved_filters, show_management_actions=true, scroll=true) }}

@@ -4,7 +4,7 @@ Load for: Bookmark collections, `/bookmarks`, Assess bookmark bar/dialog, story 
 
 ## Contracts
 
-- Collections are private per user, with unique names and user-defined positions. Reordering posts `bookmark_ids` to `/assess/bookmarks/order`; core scopes IDs to the current user.
+- Collections start private per user, with unique names and user-defined positions. Reordering posts `bookmark_ids` to `/assess/bookmarks/order`; core scopes IDs to the current user.
 - The searchable picker adds/removes multiple collection memberships and creates an optional collection in one Core transaction. Fully shared memberships start checked; partially shared memberships start indeterminate and stay unchanged unless toggled. Frontend derives removals from initially fully selected collections and explicit partial removals; filtering the picker never removes hidden choices. Failures keep the dialog and inputs open; standalone retries also restore explicit partial removals and determinate choices.
 - Quick-save uses `ProfileSettings.default_bookmark_id`, independently of collection order. An absent/deleted/inaccessible default falls back to the user's literal `Bookmarks` collection (creating it if needed) and persists that choice. Default updates validate collection ownership. Deleting the default clears the preference. No schema migration is needed.
 - Story list/detail `bookmarked` state is private to the requesting user; lists and embedded stories in collection details batch the membership query. Saved card actions remove the story from all of the user's collections in one membership update. Collection management remains available through the selection bar's picker and quick-save feedback's Change action. Successful changes return OOB action replacements and the Assess collection bar, preserving selection, filters, and scroll. Quick-save feedback names the destination and offers Change plus Undo only when this request added the membership. Undo removes only that collection membership.
@@ -16,6 +16,8 @@ Load for: Bookmark collections, `/bookmarks`, Assess bookmark bar/dialog, story 
 - Quick-save feedback's Change and Undo actions display failed requests in the notification bar; failed Change requests replace the notification instead of appending a dialog.
 - Query cards through the canonical Assess collection using the bookmark's ordered story IDs. Embedded bookmark `stories` lack Assess enrichment such as `in_reports_count`.
 - Core rejects ungrouping report-assigned stories. Eligible ungrouping replaces bookmark membership with the new standalone stories in the same transaction; partial ACL-limited ungrouping also retains a non-empty original story.
+
+See [Dashboard Cards](dashboard-cards.md#dashboard-library) for standalone sharing, pins, and dashboard-scoped reads.
 
 ## Entry Points
 

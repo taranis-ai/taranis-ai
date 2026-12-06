@@ -148,3 +148,16 @@ class NewsItemConflict(TaranisBaseModel):
     existing_story_id: str
     incoming_story: dict[str, Any]
     misp_address: str | None = None
+
+
+class DashboardLayoutInput(BaseModel):
+    name: str = Field(min_length=1, max_length=120, pattern=r"\S")
+    cards: list[str] = Field(max_length=100)
+    shared: bool = False
+
+    @model_validator(mode="after")
+    def unique_cards(self) -> Self:
+        self.name = self.name.strip()
+        if len(set(self.cards)) != len(self.cards):
+            raise ValueError("Choose each card only once")
+        return self
