@@ -6,7 +6,6 @@
           class="flex items-center gap-2 text-sm"
           hx-get="{{ url_for('assess.url_import_status', fetch_id=fetch_id) }}"
           hx-trigger="realtime:task.changed from:document, realtime:resync from:document, every 3s"
-          hx-params="none"
           hx-target="#url-import-controls"
           hx-swap="outerHTML"
           hx-status:4xx="swap:outerHTML"

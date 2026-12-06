@@ -215,8 +215,12 @@ def test_rss_publish_error_propagates(rss_collector, requests_mock, monkeypatch)
 
     rss_collector.affected_story_ids.clear()
     saved = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"story_ids": ["first-story"]})
-    monkeypatch.setattr(rss_collector, "_capture_images", Mock(side_effect=[[], JobTimeoutException()]))
-    items = [NewsItem(osint_source_id="source-1", title=title) for title in ("First", "Second")]
+    requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items/known-images", json={"urls": {}, "at_capacity": False})
+    monkeypatch.setattr(rss_collector, "fetch_image", Mock(side_effect=JobTimeoutException()))
+    items = [
+        NewsItem(osint_source_id="source-1", title="First"),
+        NewsItem(osint_source_id="source-1", title="Second", image_candidates={"https://example.com/image.png": None}),
+    ]
     with pytest.raises(RuntimeError, match="Cannot add news items"):
         rss_collector.publish(items, {"id": "source-1", "parameters": {"COLLECT_IMAGES": True}})
     assert saved.call_count == 1
