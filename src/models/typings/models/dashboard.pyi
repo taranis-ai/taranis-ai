@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel
 
@@ -81,7 +81,74 @@ class Cluster(TaranisBaseModel):
     name: str
     size: int | None = ...
 
-class DashboardLayoutInput(BaseModel):
+DASHBOARD_LIBRARY_ENDPOINT: str
+
+class DashboardLibraryResource(TaranisBaseModel):
+    _model_name = ...
+    _cache_timeout = ...
+    _cache_revalidate: ClassVar[bool] = ...
+
+class DashboardLibrarySummary(BaseModel):
+    id: str
+    kind: Literal["dashboard", "search", "bookmark"]
     name: str
-    cards: list[str]
+    owner: str
+    owned: bool
+    pinned: bool
+
+class DashboardNavigation(DashboardLibraryResource):
+    _core_endpoint = ...
+    items: list[DashboardLibrarySummary]
+
+class DashboardDirectory(DashboardNavigation):
+    _core_endpoint = ...
+    page: int
+    more: bool
+
+class DashboardCardOption(BaseModel):
+    key: str
+    name: str
+    private: bool = ...
+
+class DashboardCardOptions(DashboardLibraryResource):
+    _core_endpoint = ...
+    items: list[DashboardCardOption]
+
+class DashboardSourceSharing(DashboardLibraryResource):
+    _core_endpoint = ...
+    name: str
+    shared: bool
+
+class DashboardCard(BaseModel):
+    key: str
+    name: str
+    kind: Literal["assess", "analyze", "publish", "connectors", "pizzint", "tag", "search", "bookmark", "unavailable"]
+    count: int | None = ...
+    cluster: TrendingCluster | None = ...
+
+class DashboardBookmarkStory(BaseModel):
+    id: str
+    title: str
+
+class DashboardLibraryDetail(DashboardLibraryResource):
+    _core_endpoint = ...
+    _cache_revalidate = ...
+    kind: Literal["dashboard", "search", "bookmark"]
+    name: str
+    id: str | None = ...
+    owned: bool = ...
+    shared: bool = ...
+    cards: list[DashboardCard] = ...
+    filters: dict[str, Any] = ...
+    stories: list[DashboardBookmarkStory] = ...
+    page: int = ...
+    more: bool = ...
+
+class DashboardSaved(BaseModel):
+    id: str
+
+class DashboardLayoutInput(TaranisBaseModel):
+    _core_endpoint = ...
+    name: str = ...
+    cards: list[str] = ...
     shared: bool = ...

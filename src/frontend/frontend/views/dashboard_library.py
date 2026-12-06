@@ -1,60 +1,81 @@
 from urllib.parse import quote
 
-from flask import Blueprint, abort, redirect, render_template, request, url_for
-from requests import RequestException
+from flask import Blueprint, abort, current_app, redirect, render_template, request, url_for
+from models.dashboard import (
+    Dashboard,
+    DashboardCardOptions,
+    DashboardDirectory,
+    DashboardLayoutInput,
+    DashboardLibraryDetail,
+    DashboardNavigation,
+    DashboardSaved,
+    DashboardSourceSharing,
+)
+from pydantic import ValidationError
+from requests import HTTPError, RequestException
+from werkzeug.exceptions import default_exceptions
 
 from frontend.auth import auth_required
-from frontend.core_api import CoreApi
+from frontend.data_persistence import DataPersistenceLayer
 from frontend.log import logger
 from frontend.utils.router_helpers import is_htmx_request
 
 
 library = Blueprint("library", __name__, url_prefix="/dashboard/library")
-ROOT = "/dashboard/library"
 
 
+@library.errorhandler(ValidationError)
 @library.errorhandler(RequestException)
-def library_unavailable(_error):
-    logger.exception("Could not reach the dashboard library")
+def library_unavailable(error):
+    if isinstance(error, HTTPError) and error.response is not None and error.response.status_code in {400, 401, 403, 404, 409}:
+        return current_app.handle_http_exception(default_exceptions[error.response.status_code]())
+
+    logger.warning(f"Dashboard library request failed ({type(error).__name__})")
     return render_template("notification/index.html", notification={"message": "Dashboard library unavailable.", "error": True}), 502
 
 
-def _get(path, params=None):
-    response = CoreApi().api_get_response(ROOT + path, params=params)
-    if not response.ok:
-        abort(response.status_code if response.status_code in {400, 401, 403, 404, 409} else 502)
-    return response.json()
+def _navigation():
+    try:
+        return DataPersistenceLayer().get_required_object(DashboardNavigation)
+    except (RequestException, ValidationError) as exc:
+        if isinstance(exc, RequestException) and exc.response is not None and exc.response.status_code in {401, 403}:
+            abort(exc.response.status_code)
+        logger.warning("Could not load dashboard navigation")
+        return None
 
 
 def navigation_context():
-    # Sharing decisions must be checked against Core on every navigation.
-    result = CoreApi().api_get(ROOT + "/navigation")
+    navigation = _navigation()
     return {
         "_show_sidebar": True,
         "templates": {"sidebar_template": "dashboard/sidebar.html"},
-        "library_items": (result or {}).get("items", []),
-        "library_unavailable": result is None,
+        "library_items": navigation.items if navigation else [],
+        "library_unavailable": navigation is None,
     }
 
 
 @library.get("/browse")
 @auth_required()
 def browse():
-    result = _get("/directory", request.args)
-    return render_template("dashboard/directory.html", directory=result, **navigation_context())
+    params = {key: request.args[key] for key in ("q", "kind", "page") if request.args.get(key)}
+    directory = DataPersistenceLayer().get_required_object(DashboardDirectory, params=params)
+    return render_template("dashboard/directory.html", directory=directory, **navigation_context())
 
 
 def assess_pins(kind):
-    data = CoreApi().api_get(ROOT + "/navigation")
-    return [item for item in (data or {}).get("items", []) if item["kind"] == kind]
+    navigation = _navigation()
+    return [item for item in navigation.items if item.kind == kind] if navigation else []
 
 
 @library.post("/items/<uuid:item_id>/pin")
 @auth_required()
 def pin(item_id):
-    endpoint = f"{ROOT}/items/{item_id}/pin"
-    api = CoreApi()
-    response = api.api_delete(endpoint) if request.form.get("remove") else api.api_put(endpoint)
+    persistence = DataPersistenceLayer()
+    pin_id = f"{item_id}/pin"
+    if request.form.get("remove"):
+        response = persistence.delete_object(DashboardLibraryDetail, pin_id)
+    else:
+        response = persistence.update_object(DashboardLibraryDetail, pin_id)
     if not response.ok:
         abort(404 if response.status_code == 404 else 502)
     back = request.form.get("back")
@@ -72,38 +93,46 @@ def pin(item_id):
 @library.route("/sources/<any(search,bookmark):kind>/<source_id>", methods=["GET", "POST"])
 @auth_required("ASSESS_ACCESS")
 def sharing(kind, source_id):
-    endpoint = f"/sources/{kind}/{quote(source_id, safe='')}"
+    source_key = f"{kind}/{quote(source_id, safe='')}"
+    persistence = DataPersistenceLayer()
     if request.method == "POST":
-        api = CoreApi()
-        response = api.api_put(ROOT + endpoint) if "shared" in request.form else api.api_delete(ROOT + endpoint)
+        if "shared" in request.form:
+            response = persistence.update_object(DashboardSourceSharing, source_key)
+        else:
+            response = persistence.delete_object(DashboardSourceSharing, source_key)
         if not response.ok:
             abort(404 if response.status_code == 404 else 502)
         return redirect(url_for("base.library.sharing", kind=kind, source_id=source_id), 303)
-    return render_template("dashboard/sharing.html", source=_get(endpoint), kind=kind, **navigation_context())
+    return render_template(
+        "dashboard/sharing.html",
+        source=persistence.get_required_object(DashboardSourceSharing, source_key),
+        kind=kind,
+        **navigation_context(),
+    )
 
 
 @library.get("/items/<uuid:item_id>")
 @library.get("/items/<uuid:item_id>/card", endpoint="card")
 @auth_required()
 def item(item_id):
-    from models.dashboard import Dashboard
-
-    from frontend.data_persistence import DataPersistenceLayer
     from frontend.views.analyst_review_views import AnalystReviewView
     from frontend.views.story_views import StoryView
 
-    path = f"/items/{item_id}"
+    persistence = DataPersistenceLayer()
+    source_key = str(item_id)
+    params: dict[str, int | str] = {"page": request.args.get("page", 1, type=int)}
     if request.endpoint == "base.library.card":
-        path += "/card"
-    detail = _get(path, request.args)
-    if detail["kind"] == "search":
-        return redirect(StoryView.get_saved_filter_links([detail])[0]["url"])
+        source_key += "/card"
+        params["key"] = request.args.get("key", "")
+    detail = persistence.get_required_object(DashboardLibraryDetail, source_key, params)
+    if detail.kind == "search":
+        return redirect(StoryView.get_saved_filter_links([detail.model_dump()])[0]["url"])
     context = navigation_context()
-    if detail["kind"] == "bookmark":
+    if detail.kind == "bookmark":
         return render_template("dashboard/collection.html", collection=detail, **context)
     data = None
-    if any(c["kind"] in {"assess", "analyze", "publish", "connectors"} for c in detail["cards"]):
-        stats = DataPersistenceLayer().get_objects(Dashboard)
+    if any(card.kind in {"assess", "analyze", "publish", "connectors"} for card in detail.cards):
+        stats = persistence.get_objects(Dashboard)
         if stats:
             data = stats[0]
     return render_template(
@@ -115,29 +144,37 @@ def item(item_id):
 @library.route("/items/<uuid:item_id>/edit", methods=["GET", "POST"])
 @auth_required()
 def editor(item_id=None):
-    path = f"/items/{item_id}" if item_id else "/items"
-    board = _get(path) if item_id else {"name": "", "cards": [], "shared": False, "owned": True}
-    if not board.get("owned") or (item_id and board.get("kind") != "dashboard"):
+    persistence = DataPersistenceLayer()
+    board = persistence.get_required_object(DashboardLibraryDetail, str(item_id)) if item_id else None
+    if board and (not board.owned or board.kind != "dashboard"):
         abort(404)
-    choices = {card["key"]: card for card in _get("/options")["items"]}
-    for card in board["cards"]:
-        choices.setdefault(card["key"], card)
-    selected = [card["key"] for card in board["cards"]]
+    options = persistence.get_required_object(DashboardCardOptions)
+    choices = {card.key: card.model_dump() for card in options.items}
+    selected = []
+    if board:
+        for card in board.cards:
+            selected.append(card.key)
+            choices.setdefault(card.key, card.model_dump())
+    name = board.name if board else ""
+    shared = board.shared if board else False
     error = None
     if request.method == "POST":
         selected = request.form.getlist("card")
-        board.update(name=request.form.get("name", ""), shared="shared" in request.form)
-        payload = {"name": board["name"], "cards": selected, "shared": board["shared"]}
-        api = CoreApi()
-        response = api.api_put(ROOT + path, payload) if item_id else api.api_post(ROOT + path, payload)
-        if response.ok:
-            return redirect(url_for("base.library.item", item_id=response.json()["id"]), 303)
-        if response.status_code != 400:
-            abort(404 if response.status_code == 404 else 502)
-        error = "Could not save this dashboard. Check its name and selected cards."
+        name, shared = request.form.get("name", ""), "shared" in request.form
+        try:
+            layout = DashboardLayoutInput(name=name, shared=shared, cards=selected)
+        except ValidationError:
+            error = "Could not save this dashboard. Check its name and selected cards."
+        else:
+            response = persistence.update_object(layout, str(item_id)) if item_id else persistence.store_object(layout)
+            if response.ok:
+                return redirect(url_for("base.library.item", item_id=DashboardSaved.model_validate(response.json()).id), 303)
+            if response.status_code != 400:
+                abort(404 if response.status_code == 404 else 502)
+            error = "Could not save this dashboard. Check its name and selected cards."
     return render_template(
         "dashboard/editor.html",
-        board=board,
+        board={"id": item_id, "name": name, "shared": shared},
         choices=choices,
         selected=[key for key in selected if key in choices],
         error=error,
@@ -148,7 +185,7 @@ def editor(item_id=None):
 @library.post("/items/<uuid:item_id>/delete")
 @auth_required()
 def delete_board(item_id):
-    response = CoreApi().api_delete(f"{ROOT}/items/{item_id}")
+    response = DataPersistenceLayer().delete_object(DashboardLibraryDetail, str(item_id))
     if not response.ok:
         abort(404 if response.status_code == 404 else 502)
     return redirect(url_for("base.dashboard"), 303)

@@ -145,6 +145,35 @@ class DataPersistenceLayer:
         logger.warning(f"Failed to fetch object from: {endpoint}")
         return None
 
+    def get_required_object(self, object_model: type[T], object_id: str | None = None, params: dict | None = None) -> T:
+        """Read a typed response envelope, preserving HTTP failures and query-specific cache identity."""
+        path = self.get_endpoint(object_model)
+        if object_id is not None:
+            path = f"{path}/{object_id}"
+        cache_key = self.make_detail_cache_key(object_model, self._make_filter_key([path, params or {}]))
+        cached = None
+        etag = None
+        if entry := cache.get(cache_key):
+            try:
+                cached = object_model.model_validate(entry["value"])
+                if not getattr(object_model, "_cache_revalidate", False):
+                    return cached
+                etag = entry.get("etag")
+            except KeyError, TypeError, ValidationError:
+                cache.delete(cache_key)
+
+        response = self.api.api_get_response(path, params=params, etag=etag)
+        if response.status_code == 304 and etag and cached is not None:
+            return cached
+        response.raise_for_status()
+        value = object_model.model_validate(response.json())
+        cache.set(
+            key=cache_key,
+            value={"value": value.model_dump(mode="json"), "etag": response.headers.get("ETag")},
+            timeout=getattr(object_model, "_cache_timeout", None),
+        )
+        return value
+
     def get_core_health(self) -> CoreHealth | None:
         cache_key = self.make_detail_cache_key(CoreHealth)
         cached_object = self._load_cached_object(cache_key, CoreHealth)
@@ -239,9 +268,9 @@ class DataPersistenceLayer:
         endpoint = self.get_endpoint(object_model)
         return self.api.api_delete(f"{endpoint}/{object_id}", params=params)
 
-    def update_object(self, object: TaranisBaseModel, object_id: str) -> Response:
+    def update_object(self, object: TaranisBaseModel | type[TaranisBaseModel], object_id: str) -> Response:
         endpoint = self.get_endpoint(object)
-        payload = object.model_dump(mode="json")
+        payload = {} if isinstance(object, type) else object.model_dump(mode="json")
         if getattr(object, "_parameter_patch", False):
             return self.api.api_patch(f"{endpoint}/{object_id}", json_data=payload)
         return self.api.api_put(f"{endpoint}/{object_id}", json_data=payload)

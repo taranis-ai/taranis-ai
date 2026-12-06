@@ -6,6 +6,7 @@ from core.api.dashboard_library import library
 from core.config import Config
 from core.managers.auth_manager import auth_required
 from core.model.news_item_tag import NewsItemTag
+from core.service.cache_invalidation import SCOPE_TRENDING_CLUSTERS, invalidate_frontend_cache_on_success
 from core.service.dashboard import DashboardService
 from core.service.news_item_tag import NewsItemTagService
 from core.service.pizzint import get_pizzint_status
@@ -72,6 +73,7 @@ class DeleteTag(MethodView):
     @auth_required("ADMIN_OPERATIONS")
     def delete(self, tag_name: str):
         NewsItemTagService.delete_tags_by_name(tag_name)
+        invalidate_frontend_cache_on_success(200, scopes=(SCOPE_TRENDING_CLUSTERS,))
         return {"message": "Cluster deleted"}, 200
 
 

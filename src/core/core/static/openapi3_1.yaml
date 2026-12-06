@@ -5804,6 +5804,10 @@ paths:
       summary: Read a dashboard, saved search, or visible page of a bookmark collection.
       security:
       - UserAuth: []
+      parameters:
+      - name: If-None-Match
+        in: header
+        schema: {type: string}
       responses:
         '200':
           description: Success
@@ -5811,6 +5815,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DashboardLibraryDetail'
+        '304':
+          description: The authorized representation still matches If-None-Match.
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '404':
@@ -5884,6 +5890,10 @@ paths:
       summary: Open a referenced Assess item through a readable dashboard.
       security:
       - UserAuth: []
+      parameters:
+      - name: If-None-Match
+        in: header
+        schema: {type: string}
       responses:
         '200':
           description: Success
@@ -5891,6 +5901,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DashboardLibraryDetail'
+        '304':
+          description: The authorized representation still matches If-None-Match.
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':

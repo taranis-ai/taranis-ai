@@ -1,12 +1,15 @@
+import fakeredis
+
 from core.model.role import Role
 from core.model.role_based_access import ItemType
+from core.service.cache_invalidation import Config, cache_invalidation_service
 from tests.application.support.rbac import create_rbac_source_story, grant_acl
 
 
 ROOT = "/api/dashboard/library"
 
 
-def test_board_sharing_resolves_cards_as_viewer_and_revokes_access(client, session, auth_header, auth_header_user_permissions):
+def test_board_sharing_resolves_cards_as_viewer_and_revokes_access(client, session, auth_header, auth_header_user_permissions, monkeypatch):
     owner, viewer = auth_header, auth_header_user_permissions
     _, hidden, _ = create_rbac_source_story("hidden from dashboard reader")
     allowed, visible, _ = create_rbac_source_story("visible in dashboard")
@@ -35,12 +38,22 @@ def test_board_sharing_resolves_cards_as_viewer_and_revokes_access(client, sessi
     assert client.get(board + "/card", headers=viewer, query_string={"key": key}).json["stories"] == [
         {"id": visible.id, "title": visible.title}
     ]
-    assert client.get(board + "/card?key=search:watch", headers=viewer).json["filters"] == criteria
+    search_url = board + "/card?key=search:watch"
+    search_response = client.get(search_url, headers=viewer)
+    assert search_response.json["filters"] == criteria
+    conditional = viewer | {"If-None-Match": search_response.headers["ETag"]}
+    assert client.get(search_url, headers=conditional).status_code == 304
     assert client.get(f"{bookmarks}/{collection}", headers=viewer).status_code == 404
     assert not client.get(f"{ROOT}/directory?kind=search", headers=viewer).json["items"]
     assert client.put(board, headers=owner, json=layout | {"shared": True, "cards": [key]}).status_code == 200
-    assert client.get(board + "/card?key=search:watch", headers=viewer).status_code == 404
+    assert client.get(search_url, headers=conditional).status_code == 404
+    cache = fakeredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr(cache_invalidation_service, "_client", cache)
+    monkeypatch.setattr(Config, "CACHE_ENABLED", True)
+    cached_navigation = f"{Config.CACHE_KEY_PREFIX}:user:reader:model:dashboard_library:detail:navigation"
+    cache.set(cached_navigation, "shared board")
     assert client.put(board, headers=owner, json=layout).status_code == 200
+    assert not cache.exists(cached_navigation)
     assert client.get(board + "/card", headers=viewer, query_string={"key": key}).status_code == 404
     assert not client.get(f"{ROOT}/navigation", headers=viewer).json["items"]
 

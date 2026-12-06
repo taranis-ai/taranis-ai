@@ -18,7 +18,7 @@
       <button class="btn btn-primary">Search</button>
     </form>
     <ul class="divide-y divide-base-300 bg-base-100">
-      {% for item in directory['items'] %}
+      {% for item in directory.items %}
         <li class="p-4 flex items-center justify-between gap-4">
           <div>
             <a class="link font-semibold" href="{{ url_for('base.library.item', item_id=item.id) }}">{{ item.name }}</a>
