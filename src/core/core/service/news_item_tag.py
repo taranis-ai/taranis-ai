@@ -121,7 +121,7 @@ class NewsItemTagService:
         return largest_tag_types
 
     @staticmethod
-    def set_found_bot_tags(found_tags: dict[str, Any], *, actor: str | None = None) -> set[str]:
+    def set_found_bot_tags(found_tags: dict[str, Any], actor: str | None = None) -> set[str]:
         story_ids = set()
         for news_item_id, tags in found_tags.items():
             if not tags:
@@ -135,7 +135,7 @@ class NewsItemTagService:
         return story_ids
 
     @staticmethod
-    def set_worker_execution_attribute(*, worker_type: str, worker_id: str, found_tags: dict[str, Any]) -> set[str]:
+    def set_worker_execution_attribute(worker_type: str, worker_id: str, found_tags: dict[str, Any]) -> set[str]:
         now = datetime.now(UTC).isoformat()
         tag_counts_by_story: dict[str, int] = {}
         stories_by_id: dict[str, Story] = {}

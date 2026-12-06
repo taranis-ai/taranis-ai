@@ -169,7 +169,10 @@ class UpdateNewsItemAttributes(MethodView):
     def put(self, news_item_id: str):
         actor = story.Story.last_change_for_user(current_user)
         response, status = NewsItemService.update_attributes(news_item_id, request.json, actor=actor, user=current_user)
-        invalidate_frontend_cache_on_success(status, scopes=(SCOPE_ASSESS_VIEWS,), object_ids={"news_item": news_item_id})
+        # Attributes can change the Story's TLP, and so who may read it in Reports and Products.
+        invalidate_frontend_cache_on_success(
+            status, scopes=(SCOPE_ASSESS_VIEWS, SCOPE_STORY_REPORT_VIEWS), object_ids={"news_item": news_item_id}
+        )
         return response, status
 
 

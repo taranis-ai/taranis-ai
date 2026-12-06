@@ -147,7 +147,7 @@ class SourceView(AdminBaseView):
         ]
 
     @classmethod
-    def get_osint_source_parameters_view(cls, osint_source_id: str, collector_type: str, *, bulk: bool = False):
+    def get_osint_source_parameters_view(cls, osint_source_id: str, collector_type: str, bulk: bool = False):
         if not osint_source_id and not collector_type:
             logger.warning("No OSINT source ID or collector type provided.")
 

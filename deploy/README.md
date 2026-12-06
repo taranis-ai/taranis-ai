@@ -18,6 +18,10 @@ Always required:
 - When multiple deployments share a domain, set a unique `JWT_COOKIE_SUFFIX` such as `_q` for each deployment and keep it aligned between core and frontend. Helm exposes the same setting as `config.jwtCookieSuffix`.
 - The raw manifest keeps the public realtime endpoint at `/sse`; ingress rewrites it to Centrifugo's `/connection/uni_sse`.
 
+## Report revision history upgrade
+
+Stop older Core writers and back up PostgreSQL before starting the upgraded Core. On startup it converts embedded Stories to IDs and removes metadata from Story choices in saved report revisions. To roll back to the old snapshot format, restore the pre-upgrade backup with the previous Core and frontend images. Use a fresh database for SQLite tests across this upgrade.
+
 ## Shared LLM endpoint upgrade
 
 Deploy matching Core, frontend, and worker images. Inference needs an amd64 or arm64 node with capacity for its 6 GiB memory request and 12 GiB limit; model loading can take several minutes. See [bundled inference](../docker/README.md#bundled-llm-inference).

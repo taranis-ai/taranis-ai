@@ -14,7 +14,6 @@ INSTANCE_URL = "https://mastodon.example"
 
 def source(
     timeline: str,
-    *,
     collection_mode: str = "complete",
     hashtag: str = "security",
     account: str = "alice@example.social",
@@ -42,7 +41,6 @@ def source(
 
 def status(
     status_id: int | str,
-    *,
     content: str = "<p>Status content</p>",
     account_id: str = "account-1",
     account_name: str = "Alice",

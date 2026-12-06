@@ -450,6 +450,7 @@ class StoryNewsItemOrderPayload(TaranisBaseModel):
 class StoryUpdatePayload(TaranisBaseModel):
     model_config = ConfigDict(extra="ignore")
 
+    revision: int | None = Field(default=None, ge=0, strict=True)
     vote: Literal["like", "dislike", ""] | None = None
     important: bool | None = None
     read: bool | None = None
@@ -466,6 +467,8 @@ class StoryUpdatePayload(TaranisBaseModel):
     def validate_update_fields(cls, value: Any) -> Any:
         if not isinstance(value, dict):
             return value
+        if "revision" in value and value["revision"] is None:
+            raise ValueError("Revision must be a non-negative integer.")
         if "comments" in value:
             raise ValueError("To add a Story comment, POST to /api/discussions/story/{story_id} with a body field.")
         normalized = dict(value)

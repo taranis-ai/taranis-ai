@@ -108,7 +108,7 @@ def _extract_bearer_token() -> str | None:
     return provided_token or None
 
 
-def _has_valid_api_key(*, log_failures: bool = False) -> bool:
+def _has_valid_api_key(log_failures: bool = False) -> bool:
     if not (provided_token := _extract_bearer_token()):
         if log_failures:
             logger.store_auth_error_activity("Missing Authorization Bearer")

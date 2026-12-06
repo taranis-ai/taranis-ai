@@ -34,7 +34,7 @@ def parse_datetime(value: str) -> datetime.datetime | None:
 
 
 class HTTPNotModifiedError(NoChangeError):
-    def __init__(self, url: str, *, primary_resource: bool):
+    def __init__(self, url: str, primary_resource: bool):
         super().__init__(f"{url} was not modified")
         self.url = url
         self.primary_resource = primary_resource
@@ -87,7 +87,7 @@ class BaseWebCollector(BaseCollector):
     def _source_get(self, url: str, **kwargs) -> requests.Response:
         return http_request("GET", url, external=True, proxies=self.proxies, source_cookies=self.source_cookies, **kwargs)
 
-    def configure_primary_http_resource(self, source: dict, url: str, *, manual: bool) -> None:
+    def configure_primary_http_resource(self, source: dict, url: str, manual: bool) -> None:
         self.http_validators = {"url": url, "etag": None, "last_modified": None}
         stored_validators = source.get("http_validators")
         if isinstance(stored_validators, dict) and stored_validators.get("url") == url:
@@ -165,7 +165,7 @@ class BaseWebCollector(BaseCollector):
             return parse_datetime(last_attempted)
         return None
 
-    async def _fetch_icon(self, icon_url: str, *, source_url: str | None = None) -> requests.Response:
+    async def _fetch_icon(self, icon_url: str, source_url: str | None = None) -> requests.Response:
         source_origin = urlparse(source_url or icon_url)[:2]
 
         def strip_source_headers(request: requests.PreparedRequest | requests.Response) -> None:
@@ -180,7 +180,7 @@ class BaseWebCollector(BaseCollector):
                 icon_url, headers=self.headers, proxies=self.proxies, timeout=5, hooks={"pre_request": [strip_source_headers]}
             )
 
-    def update_favicon(self, web_url: str, osint_source_id: str, *, icon_urls: list[str] | None = None):
+    def update_favicon(self, web_url: str, osint_source_id: str, icon_urls: list[str] | None = None):
         for icon_content in asyncio.run(self._discover_icons(web_url, icon_urls or [])):
             if self.core_api.update_osint_source_icon(osint_source_id, icon_content) is not None:
                 return

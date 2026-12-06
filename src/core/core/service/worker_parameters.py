@@ -25,7 +25,6 @@ def set_parameters(
     worker_type: str,
     current: dict[str, Any] | None,
     submitted: dict[str, Any] | None,
-    *,
     patch: bool,
     complete: bool = True,
 ) -> dict[str, Any]:

@@ -93,7 +93,6 @@ def _persist_and_return_result(
     job,
     core_api: CoreApi,
     result_message: str,
-    *,
     worker_id: str | None = None,
     worker_type: str | None = None,
     meta_status: str | None = None,

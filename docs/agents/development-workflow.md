@@ -46,6 +46,7 @@ Keep test/lint results, counts, commands, CI status, and signoff details out of 
 
 ## Development Conventions
 
+- Omit the bare `*` from Python function and method signatures by default. Keep it only when keyword-only arguments serve a concrete purpose, and explain why in that function's docstring. This rule also applies to test helpers. Variadic `*args` and `**kwargs` are unaffected.
 - Before PR work, read [Contributing](../../CONTRIBUTING.md). Apply the human contributor’s status and review rules from [AGENTS.md](../../AGENTS.md#pull-requests); core members are exempt from the outside-contributor process.
 - Follow [AGENTS.md](../../AGENTS.md#security-and-git) for root README and CODEOWNERS edits. On `master`, require Code Owner review and dismiss stale approvals. Ownership applies once CODEOWNERS reaches the base branch. GitHub cannot accept self-approval; PRs authored by Ben require his explicit manual decision.
 - Keep changes simple and focused. Prefer flat settings JSON and direct values; avoid forced DRY abstractions, unnecessary metadata, and compatibility aliases or migrations for unreleased branch-only behavior.

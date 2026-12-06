@@ -618,7 +618,17 @@ class TestEndToEndUser(BaseE2ETest):
             news_item_card.get_by_role("button", name="Add tag").click()
             news_item_card.get_by_test_id("news-item-tag-name-input").nth(1).fill("tag 2")
             news_item_card.get_by_test_id("news-item-tag-value-input").nth(1).fill("value2")
-            page.get_by_role("button", name="Save tags").click()
+            with_htmx_wait(page, page.get_by_role("button", name="Save tags").click)
+            # Saving tags advanced the Story revision while the main form had unsaved text.
+            with page.expect_response(lambda response: response.status == 409 and f"/story/{story_id}/edit" in response.url):
+                page.get_by_role("button", name="Save changes", exact=True).click()
+            expect(page.get_by_role("link", name="Open latest Story in a new tab")).to_be_visible()
+            expect(page.get_by_role("textbox", name="Title")).to_have_value(edited_title)
+            expect(page.get_by_role("textbox", name="Summary")).to_have_value("Test summary")
+            page.reload()
+            expect(page.get_by_role("textbox", name="Title")).to_have_value(title)
+            page.get_by_role("textbox", name="Title").fill(edited_title)
+            page.get_by_role("textbox", name="Summary").fill("Test summary")
             page.get_by_role("button", name="Add attribute").click()
             attribute_key = page.get_by_test_id("attribute-key-input").nth(1)
             for reserved_key in ("TLP", "tlp_override"):
@@ -1215,7 +1225,7 @@ class TestEndToEndUser(BaseE2ETest):
                     dialog.locator('[data-test-id="ungroup-cancel"]').click()
                     expect(dialog).to_have_count(0)
                     report = core_request_client.json_request("GET", f"/analyze/report-items/{report_id}")
-                    assert [story["id"] for story in report["stories"]] == [story_id]
+                    assert report["stories"] == [story_id]
             ungroup_url = url_for("assess.ungroup", story_id=story_id, _external=True)
             page.route(
                 ungroup_url,
@@ -1235,7 +1245,7 @@ class TestEndToEndUser(BaseE2ETest):
             expect(dialog).to_be_visible()
             expect(confirm_button).to_be_enabled()
             report = core_request_client.json_request("GET", f"/analyze/report-items/{report_id}")
-            assert [story["id"] for story in report["stories"]] == [story_id]
+            assert report["stories"] == [story_id]
             ungroup_posts.clear()
             with page.expect_navigation(url=re.compile(r"/assess(\?|$)")):
                 dialog.locator('[data-test-id="ungroup-confirm"]').dblclick()

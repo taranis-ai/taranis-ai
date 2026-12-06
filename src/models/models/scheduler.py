@@ -47,7 +47,7 @@ class JobFilter(BaseModel):
         except ValidationError:
             raise PydanticUseDefault from None
 
-    def paginate(self, jobs: list[dict[str, Any]], *, default_order: str) -> dict[str, Any]:
+    def paginate(self, jobs: list[dict[str, Any]], default_order: str) -> dict[str, Any]:
         if search := (self.search or "").strip().lower():
             jobs = [
                 job

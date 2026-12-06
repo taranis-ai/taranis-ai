@@ -52,7 +52,12 @@ def http_request(
     source_cookies: RequestsCookieJar | None = None,
     **kwargs: Any,
 ) -> niquests.Response:
-    """An explicit source cookie jar follows article and image GETs across transport fallback."""
+    """Require named options because swapping external and follow_redirects can
+    enable redirects on a service request.
+
+    Credentials and proxies remain request-local. Only an explicit source cookie
+    jar carries cookies between article and image GETs across transport fallback.
+    """
     with http_session_scope() as sessions:
 
         def send(pool: str) -> niquests.Response:

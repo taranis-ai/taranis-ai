@@ -158,7 +158,7 @@ def test_user_tasks_page_live_jobs_together_with_history(app, client, session, r
             assert seen == [f"mixed-task-{index}" for index in expected]
 
 
-def _task_payload(job_id: str, *, user_id: str | None, status: str = "SUCCESS", worker_type: str = "presenter_task"):
+def _task_payload(job_id: str, user_id: str | None, status: str = "SUCCESS", worker_type: str = "presenter_task"):
     return {
         "id": job_id,
         "task": "user_task",
