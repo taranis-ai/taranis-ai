@@ -30,7 +30,7 @@ def create_app(initial_setup: bool = True, db_setup: bool = False) -> Flask:
     return app
 
 
-def initialize_data_managers(app: Flask, *, initial_setup: bool, skip_current_build: bool = False):
+def initialize_data_managers(app: Flask, initial_setup: bool, skip_current_build: bool = False):
     db_manager.initialize(app)
     if not initial_setup:
         queue_manager.initialize(app, initial_setup=False)

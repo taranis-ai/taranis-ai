@@ -21,7 +21,7 @@ core_bootstrap = Table("core_bootstrap", MetaData(), Column("build", Text, prima
 TRANSACTION_ERRORS = (OperationalError, StaleDataError)
 
 
-def initial_database_setup(engine: Engine, *, fresh: bool | None = None):
+def initial_database_setup(engine: Engine, fresh: bool | None = None):
     import_module("core.model.chat")
     import_module("core.model.ioc")
 
@@ -67,7 +67,7 @@ def startup_transaction():
     yield None
 
 
-def setup_postgresql_build(coordinator: Connection, build: str, *, skip_current_build: bool) -> bool:
+def setup_postgresql_build(coordinator: Connection, build: str, skip_current_build: bool) -> bool:
     """Called under the startup advisory lock. Only publish the build on success."""
     fresh_install = f"initializing:{build}"
     if not inspect(coordinator).has_table(core_bootstrap.name):

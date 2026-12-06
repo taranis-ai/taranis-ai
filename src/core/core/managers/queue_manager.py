@@ -178,7 +178,7 @@ class QueueManager:
         if not self.restore_runtime_state(purge_stale_runs=False):
             raise RuntimeError("Could not initialize queue runtime state")
 
-    def restore_for_build(self, build: str, *, force: bool):
+    def restore_for_build(self, build: str, force: bool):
         if self._redis is None:
             return
         key = "taranis:core:queue-bootstrap"
@@ -194,7 +194,7 @@ class QueueManager:
                 raise RuntimeError("Could not reconcile queue schedules")
             schedule_all(only_missing_or_failed=True)
 
-    def restore_runtime_state(self, *, purge_stale_runs: bool = True) -> bool:
+    def restore_runtime_state(self, purge_stale_runs: bool = True) -> bool:
         """Rebuild disposable Redis state from the database without clearing queued work."""
         if not Config.QUEUE_ENABLED or self._redis is None:
             return False
@@ -228,7 +228,7 @@ class QueueManager:
             return False
 
     @batch_task_changes()
-    def reschedule_all(self, *, purge_stale_runs: bool = True) -> bool:
+    def reschedule_all(self, purge_stale_runs: bool = True) -> bool:
         """Reconcile Redis cron definitions with the currently enabled sources and bots."""
         if self.error or self._redis is None:
             return False
@@ -504,7 +504,7 @@ class QueueManager:
         if self.error or self._redis is None:
             return
 
-        def enqueue_if_inactive(pipe, *, word_list_id: str):
+        def enqueue_if_inactive(pipe, word_list_id: str):
             job_id = f"gather_word_list_{word_list_id}"
             pipe.watch(Job.key_for(job_id))
             if active_job_status(pipe, job_id) is not None:

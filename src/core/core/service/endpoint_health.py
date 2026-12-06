@@ -109,7 +109,7 @@ def schedule_check(kind: str, endpoint_id: str) -> None:
         logger.exception("Failed to schedule endpoint check for %s %s", kind, endpoint_id)
 
 
-def schedule_all(*, only_missing_or_failed: bool = False) -> None:
+def schedule_all(only_missing_or_failed: bool = False) -> None:
     from core.model.settings import Settings
 
     for endpoint_id, config in Settings.get_settings()["llm_endpoints"].items():
