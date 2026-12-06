@@ -2,17 +2,19 @@
   <button id="collect-url-submit" type="submit" class="btn btn-primary" {% if fetch_id %}disabled{% endif %}>Create from URL</button>
   <a href="{{ url_for('assess.assess') }}" class="btn btn-ghost">{{ "Back to Assess" if fetch_id else "Cancel" }}</a>
   {% if fetch_id %}
-    <span role="status"
-          class="flex items-center gap-2 text-sm"
-          hx-get="{{ url_for('assess.url_import_status', fetch_id=fetch_id) }}"
-          hx-trigger="realtime:task.changed from:document, realtime:resync from:document, every 3s"
-          hx-target="#url-import-controls"
-          hx-swap="outerHTML"
-          hx-status:4xx="swap:outerHTML"
-          hx-status:5xx="swap:outerHTML">
+    <span role="status" class="flex items-center gap-2 text-sm">
       <span class="loading loading-spinner loading-sm" aria-hidden="true"></span>
-      {{ "Status unavailable. Retrying…" if status_unavailable else "Collecting articles…" }}
+      {{ "Could not check import status." if status_unavailable else "Collecting articles…" }}
     </span>
+    <button type="button"
+            class="btn btn-sm"
+            {% if not status_unavailable %}data-realtime-fallback{% endif %}
+            hx-get="{{ url_for('assess.url_import_status', fetch_id=fetch_id) }}"
+            hx-trigger="{% if not status_unavailable %}load, {% endif %}click, realtime:task.changed from:document, realtime:connected from:document, realtime:resync from:document"
+            hx-target="#url-import-controls"
+            hx-swap="outerHTML"
+            hx-status:4xx="swap:outerHTML"
+            hx-status:5xx="swap:outerHTML">Check status</button>
   {% else %}
     {% if message %}<span role="status">{{ message }}</span>{% endif %}
     <span id="collect-url-progress" class="htmx-indicator text-sm" role="status">Submitting…</span>

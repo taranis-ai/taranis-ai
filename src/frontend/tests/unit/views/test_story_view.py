@@ -1546,6 +1546,7 @@ def test_create_news_item_from_url_posts_simple_web_collector_payload(authentica
     fetch_id = "0e1cdd45-33ee-4720-bd82-505ca74b68e1"
     endpoint = f"{Config.TARANIS_CORE_URL}/assess/news-items/fetch"
     responses_mock.post(endpoint, status=202, json={"id": fetch_id})
+    responses_mock.get(f"{endpoint}/{fetch_id}", status=503)
     responses_mock.get(f"{endpoint}/{fetch_id}", json={"story_ids": ["story-1"], "warning": "Some articles were skipped."})
 
     response = authenticated_client.post(
@@ -1563,6 +1564,11 @@ def test_create_news_item_from_url_posts_simple_web_collector_payload(authentica
     assert response.status_code == 202
     status_url = html.fromstring(response.text).xpath(".//@hx-get")[0]
     assert status_url == url_for("assess.url_import_status", fetch_id=fetch_id)
+    unavailable = authenticated_client.get(status_url, headers={"HX-Request": "true"})
+    assert unavailable.status_code == 503
+    retry_button = html.fromstring(unavailable.text).xpath("//button[@hx-get]")[0]
+    assert retry_button.text == "Check status"
+    assert "load" not in retry_button.get("hx-trigger")
     result = authenticated_client.get(status_url, headers={"HX-Request": "true"})
     assert result.headers["HX-Redirect"] == url_for("assess.story_edit", story_id="story-1")
     with authenticated_client.session_transaction() as browser_session:
