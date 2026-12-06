@@ -309,8 +309,11 @@ class Product(BaseModel):
 
     @classmethod
     def update_render_for_id(cls, product_id: str, render_result: str, render_revision: str):
+        # Render invalidation writes this same Product. SQLite needs a write to acquire the lock.
+        if db.engine.dialect.name == "sqlite":
+            db.session.execute(db.update(cls).where(cls.id == product_id).values(last_rendered=cls.last_rendered))
         db.session.expire_all()
-        if not (product := db.session.get(cls, product_id)):
+        if not (product := db.session.get(cls, product_id, with_for_update=True)):
             db.session.rollback()
             return {"error": "Product not found"}, 404
         if render_revision != product.to_worker_dict()["render_revision"]:
