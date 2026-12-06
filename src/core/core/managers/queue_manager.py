@@ -233,8 +233,9 @@ class QueueManager:
         if self.error or self._redis is None:
             return False
         try:
-            managed_specs = self._get_managed_cron_specs()
+            # Only prune registrations that existed before we read the configured schedules.
             saved_specs = TypeAdapter(dict[str, bytes]).validate_python(self._redis.hgetall(CRON_DEFS_KEY))
+            managed_specs = self._get_managed_cron_specs()
             stale_ids = sorted(saved_specs.keys() - managed_specs.keys())
 
             registered = 0
