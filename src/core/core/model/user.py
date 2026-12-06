@@ -24,6 +24,7 @@ from werkzeug.security import generate_password_hash
 from core.log import logger
 from core.managers.db_manager import db
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
+from core.model.dashboard_library import LibraryItem
 from core.model.organization import Organization
 from core.model.role import Role, TLPLevel
 from core.model.settings import Settings
@@ -184,6 +185,8 @@ class User(BaseModel):
             except ValidationError as exc:
                 return ProfileSettings.validation_error_response(exc, prefix="Invalid profile settings"), 400
             user.profile = profile.model_dump(mode="json")
+            if "assess_saved_filters" in profile_update:
+                LibraryItem.sync_searches(user.id, user.profile["assess_saved_filters"])
         if organization := data.pop("organization", None):
             if isinstance(organization, dict):
                 organization = organization.get("id") or organization.get("name")
@@ -280,6 +283,8 @@ class User(BaseModel):
             return ProfileSettings.validation_error_response(exc, prefix="Invalid profile settings"), 400
 
         user.profile = validated.model_dump(mode="json")
+        if "assess_saved_filters" in data:
+            LibraryItem.sync_searches(user.id, user.profile["assess_saved_filters"])
 
         db.session.commit()
         return {"message": "Profile updated", "id": user.id, "user_profile": user.get_profile_dict()}, 200

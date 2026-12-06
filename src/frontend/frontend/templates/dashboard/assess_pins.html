@@ -1,0 +1,13 @@
+{% from "dashboard/library_controls.html" import pin with context %}
+<section id="assess-pins" class="space-y-2 my-3">
+  <div class="flex flex-wrap gap-3 items-center">
+    <h3 class="font-semibold">{{ 'Pinned searches' if kind == 'search' else 'Pinned collections' }}</h3>
+    <a class="link text-sm" href="{{ url_for('base.library.browse', kind=kind) }}">Browse shared</a>
+  </div>
+  {% for item in pins %}
+    <div class="flex gap-2 items-center">
+      <a class="link" href="{{ url_for('base.library.item', item_id=item.id) }}">{{ item.name }} · {{ item.owner }}</a>
+      {{ pin(item, kind) }}
+    </div>
+  {% endfor %}
+</section>

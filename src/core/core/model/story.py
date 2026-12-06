@@ -21,6 +21,7 @@ from sqlalchemy.sql.expression import false, true
 from core.log import logger
 from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
+from core.model.dashboard_library import LibraryItem
 from core.model.news_item import NewsItem
 from core.model.news_item_attribute import NewsItemAttribute
 from core.model.news_item_conflict import NewsItemConflict
@@ -1866,6 +1867,8 @@ class StoryBookmark(BaseModel):
         try:
             if data.get("name") is not None:
                 bookmark.name = cls._clean_name(data["name"])
+                if shared := LibraryItem.owned_source(user.id, "bookmark", bookmark_id):
+                    shared.name = bookmark.name
             if data.get("is_default"):
                 cls.set_default(user, bookmark.id)
             bookmark.touch()
@@ -1907,11 +1910,15 @@ class StoryBookmark(BaseModel):
 
     @classmethod
     def delete_for_api(cls, bookmark_id: str, user: User | None) -> tuple[dict[str, Any], int]:
-        bookmark = cls.get_for_user(bookmark_id, user)
-        if bookmark is None or user is None:
+        if user is None:
+            return {"error": "Bookmark collection not found"}, 404
+        bookmark = db.session.scalar(select(cls).filter_by(id=bookmark_id, user_id=user.id).with_for_update())
+        if bookmark is None:
             return {"error": "Bookmark collection not found"}, 404
         if user.profile.get("default_bookmark_id") == bookmark.id:
             cls.set_default(user, None)
+        if shared := LibraryItem.owned_source(user.id, "bookmark", bookmark_id):
+            db.session.delete(shared)
         db.session.delete(bookmark)
         db.session.commit()
         return {"message": "Bookmark collection deleted"}, 200

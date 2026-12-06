@@ -28,6 +28,7 @@ Load for: Assess sidebar/search/default filters, `/assess`, `/api/assess/filter-
 - List refreshes after non-GET actions restore the active query from `HX-Current-URL`, including DELETE story actions. Deleting the last matching story leaves the filtered result empty; it must not show unfiltered stories while the sidebar still displays active filters.
 - Cards retain/highlight active tag-name/type matches when collapsed or compact. Mutation replacements recover tags from Assess `HX-Current-URL`, including PUT. Expansion stays local; details show all tags. Coverage: Assess E2E and story view tests.
 - Source icons on story cards add that source through a native Assess link, preserving repeated filter values and existing sources while clearing pagination. Assess list GETs use the requested filters, since `HX-Current-URL` still describes the previous search during an HTMX filter change. Card replacements and detail returns retain the Assess filter context.
+- Standalone shared searches and pins follow the [dashboard library](dashboard-cards.md#dashboard-library) contract.
 - Dashboard shortcuts reuse saved-filter normalization, delete routes, and Assess URLs. Show the first three by default, with the rest behind Show more.
 - Omnisearch fetches filter lists lazily, only for value resolution/suggestions.
 - Paged navigation replaces `#story-list` and out-of-band `#story-pagination`, scrolls to the top, and keeps the sticky top bar mounted. Errors notify without replacing/appending stories. Stable search-input IDs preserve focus.

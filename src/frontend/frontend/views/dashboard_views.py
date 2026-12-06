@@ -18,6 +18,7 @@ from frontend.utils.form_data_parser import parse_formdata
 from frontend.utils.router_helpers import is_htmx_request, parse_paging_data
 from frontend.views.analyst_review_views import AnalystReviewView
 from frontend.views.base_view import BaseView
+from frontend.views.dashboard_library import navigation_context
 from frontend.views.story_views import StoryView
 
 
@@ -45,8 +46,8 @@ class DashboardView(BaseView):
             return render_template("errors/404.html", error="No Dashboard items found"), 404
 
         try:
-            trending_clusters = DataPersistenceLayer().get_objects(TrendingCluster)
             dashboard_config = current_user.profile.dashboard
+            trending_clusters = DataPersistenceLayer().get_objects(TrendingCluster) if dashboard_config.show_trending_clusters else []
         except HTTPException:
             raise
         except Exception:
@@ -63,6 +64,7 @@ class DashboardView(BaseView):
                 dashboard_config=dashboard_config,
                 saved_filters=saved_filters,
                 can_start_analyst_review=AnalystReviewView.has_permissions(),
+                **navigation_context(),
             ),
             200,
         )

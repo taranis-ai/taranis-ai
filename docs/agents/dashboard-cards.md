@@ -16,6 +16,14 @@ Source distribution respects per-user `show_charts` and `source_distribution_lim
 
 The source query caps its SQL limit at the total news-item count, so even configured integers beyond the database's binding range show all available sources without overflowing. No fixed product maximum applies.
 
+## Dashboard library
+
+The built-in Overview retains the profile dashboard settings. Personal dashboards store ordered card keys. Searches and bookmark collections remain authoritative in the owner’s profile and bookmark table. The library stores references for standalone shares and user-specific pins. Synchronize directory names/deletions in the source transaction.
+
+Dashboard library routes delegate to `DashboardLibraryService` with an explicit viewer. Frontend reads and writes go through DataPersistence using the contracts in `models/dashboard.py`. The user-scoped 30-second library cache includes the endpoint and query in its keys. Sharing, pin, layout, profile, bookmark, tag and access changes invalidate the affected library cache across users. Item and card reads revalidate cached content with Core using ETags. Core authorizes and renders the current representation before returning 304. Core checks both dashboard membership and item ownership or standalone sharing on each card read. Owner-relative references can be private inside the shared dashboard. A foreign reference requires its live standalone share. Bookmark counts and story lists use the viewer’s Assess ACL/TLP query. Sharing grants read access only.
+
+The [dashboard roadmap](../dashboard-roadmap.md) tracks planned integrations and layout work.
+
 ## Code and Tests
 
 `src/core/core/service/dashboard.py`, `src/models/models/dashboard.py`, `src/frontend/frontend/templates/dashboard/user_item_cards.html`.
