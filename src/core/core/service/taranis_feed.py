@@ -5,7 +5,7 @@ from datetime import timedelta
 
 from models.cti import normalize_ioc_type, normalize_ioc_value
 from models.taranis_connector import Article, Attribute, FeedPage, Group, Position, PublishedStory, Removal, Source
-from sqlalchemy import event, inspect, or_
+from sqlalchemy import event, inspect, or_, text
 from sqlalchemy.orm import Session
 
 from core.managers.db_manager import db
@@ -115,14 +115,49 @@ def _catalog(state):
 
 
 def _publish_stories(state, ids, successors):
-    for story_id in sorted(ids, key=lambda key: (key in successors, key)):
+    removals = {}
+    for story_id in sorted(ids):
         if PendingEnrichment.get(story_id) or MirroredObject.owns("story", story_id):
             continue
         if story := Story.get(story_id):
             payload = _story_payload(story)
             _publish(state, "story", story.id, payload, max((item.collected for item in payload.articles), default=None))
         else:
-            _publish(state, "story", story_id, Removal(entity="story", id=story_id, successors=successors.get(story_id, [])))
+            removals[story_id] = successors.get(story_id, [])
+
+    # A partial bot run may have merged a story into a still-unpublished survivor.
+    # Retain the old snapshot until the subscriber can apply the entire regrouping.
+    pending = db.select(FeedRecord).where(FeedRecord.replaced.is_(None), FeedRecord.pending_successors.is_not(None))
+    for previous in db.session.scalars(pending):
+        removals[previous.object_id] = successors.get(previous.object_id, previous.pending_successors)
+    for story_id, targets in removals.items():
+        remaining = list(targets)
+        seen = set()
+        survivors = []
+        while remaining:
+            target = remaining.pop(0)
+            if target not in seen:
+                seen.add(target)
+                if target in removals:
+                    remaining.extend(removals[target])
+                else:
+                    survivors.append(target)
+        if any(PendingEnrichment.get(target) for target in survivors):
+            previous = db.session.scalar(
+                db.select(FeedRecord).where(FeedRecord.kind == "story", FeedRecord.object_id == story_id, FeedRecord.replaced.is_(None))
+            )
+            if previous:
+                previous.pending_successors = survivors
+        else:
+            _publish(state, "story", story_id, Removal(entity="story", id=story_id, successors=survivors))
+
+
+def publication_barrier(exclusive=False):
+    # Activation scans a baseline while other transactions may already have written
+    # their stories. Serialize their commit-time mode check with that scan.
+    if db.engine.dialect.name == "postgresql":
+        operation = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
+        db.session.execute(text(f"SELECT {operation}('taranis_connector'::regclass::oid::bigint)"))
 
 
 def activate(state):
@@ -158,7 +193,8 @@ def _publish_changes(session):
     iocs = session.info.get("feed_iocs")
     if not (ids or catalog or iocs):
         return
-    state = TaranisConnector.current()
+    publication_barrier()
+    state = db.session.get(TaranisConnector, "instance", populate_existing=True)
     if not state or state.mode != "provider":
         return
     state = TaranisConnector.current(lock=True)

@@ -32,6 +32,7 @@ class CollectionService:
         item_ids: list[str] = []
         error = {}
         status = 200
+        has_post_collection_bots = None
         try:
             for payload in payloads:
                 result, status = CollectionService.ingest_item(payload)
@@ -39,8 +40,13 @@ class CollectionService:
                     db.session.rollback()
                     error = result
                     break
-                db.session.commit()
                 action = result["action"]
+                if action in ("created", "updated", "grouped"):
+                    if has_post_collection_bots is None:
+                        has_post_collection_bots = bool(Bot.get_collector_run_graph()[0])
+                    if has_post_collection_bots:
+                        db.session.merge(PendingEnrichment(id=result["story_id"], generation=Story.uuid7_str()))
+                db.session.commit()
                 counts[action] += 1
                 if action in ("created", "updated", "grouped"):
                     story_ids.append(result["story_id"])
@@ -176,6 +182,4 @@ class CollectionService:
         Story.refresh_tag_summaries_for_news_items([item])
         story.update_status(change=actor)
         story.record_revision(note=f"collection_{action}")
-        if Bot.get_collector_run_graph()[0]:
-            db.session.merge(PendingEnrichment(id=story.id, generation=story.uuid7_str()))
         return {"action": action, "story_id": story.id, "news_item_ids": [item.id]}, 200

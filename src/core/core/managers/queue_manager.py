@@ -1261,7 +1261,9 @@ class QueueManager:
 
     def post_collection_bots(self, source_id: str, story_ids: list[str], user_id: str | None = None):
         """Run post-collection bots"""
+        from core.managers.db_manager import db
         from core.model.bot import Bot
+        from core.model.taranis_connector import PendingEnrichment
 
         if error := self.queue_action_error():
             return error
@@ -1271,9 +1273,10 @@ class QueueManager:
 
         post_collection_bots, _ = Bot.get_collector_run_graph()
         if not post_collection_bots:
+            for pending in PendingEnrichment.get_bulk(story_ids):
+                db.session.delete(pending)
+            db.session.commit()
             return {"message": "No post collection bots found"}, 200
-
-        from core.model.taranis_connector import PendingEnrichment
 
         generations = {row.id: row.generation for row in PendingEnrichment.get_bulk(story_ids)}
         if not self._enqueue_bot_graph(

@@ -18,7 +18,7 @@ from core.managers.db_manager import db
 from core.managers.realtime_publisher import realtime_publisher
 from core.model.taranis_connector import SubscriberKey, TaranisConnector
 from core.service.cache_invalidation import invalidate_frontend_cache_on_success
-from core.service.taranis_feed import activate, feed_page
+from core.service.taranis_feed import activate, feed_page, publication_barrier
 from core.service.taranis_subscriber import SyncConflict, apply_page
 
 
@@ -80,6 +80,7 @@ def initialize(app):
             values = ConnectorSettings.model_validate(request.get_json(silent=True))
         except ValidationError:
             return {"error": "Invalid connector settings. Check the HTTPS URL, lookback and sync interval."}, 400
+        publication_barrier(exclusive=True)
         state = TaranisConnector.current(lock=True)
         if not state:
             state = TaranisConnector()

@@ -61,6 +61,16 @@ def test_provider_window_publication_and_independent_subscribers(client, session
     story.summary = "Complete"
     session.commit()
     assert feed_page(state, pos, None).records[0].summary == "Complete"
+    before_merge = feed_page(state, pos, None).position
+    session.add(PendingEnrichment(id=story.id, generation=str(uuid4())))
+    session.commit()
+    assert Story.group_stories([story.id, earlier.id])[1] == 200
+    assert feed_page(state, before_merge, None).records == []
+    session.delete(PendingEnrichment.get(story.id))
+    session.commit()
+    survivor, absorbed = feed_page(state, before_merge, None).records
+    assert survivor.id == absorbed.successors[0] and len(survivor.articles) == 3
+
     key = client.get(ROOT + "/settings", headers=auth_header).json["subscribers"][0]["id"]
     client.delete(f"{ROOT}/subscribers/{key}", headers=auth_header)
     assert client.get(ROOT + "/v1/feed", headers={"Authorization": f"Bearer {tokens[0]}"}).status_code == 401

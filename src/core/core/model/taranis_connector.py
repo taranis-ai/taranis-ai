@@ -28,6 +28,9 @@ class TaranisConnector(BaseModel):
 
     @classmethod
     def current(cls, lock=False):
+        if lock and db.engine.dialect.name == "sqlite":
+            # SQLite ignores FOR UPDATE. Acquire its write lock before comparing a cursor.
+            db.session.execute(db.update(cls).where(cls.id == "instance").values(head=cls.head))
         return db.session.get(cls, "instance", with_for_update=lock or None, populate_existing=lock)
 
 
@@ -46,12 +49,21 @@ class FeedRecord(BaseModel):
     """replaced bounds the lifetime of a snapshot for resumable initial downloads."""
 
     __tablename__ = "taranis_feed_record"
-    __table_args__ = (db.Index("ix_taranis_record_object", "kind", "object_id", "replaced"),)
+    __table_args__ = (
+        db.Index("ix_taranis_record_object", "kind", "object_id", "replaced"),
+        db.Index(
+            "ix_taranis_pending_removal",
+            "object_id",
+            postgresql_where=db.text("pending_successors IS NOT NULL AND replaced IS NULL"),
+            sqlite_where=db.text("pending_successors IS NOT NULL AND replaced IS NULL"),
+        ),
+    )
     seq: Mapped[int] = db.Column(db.BigInteger, primary_key=True, autoincrement=False)
     kind: Mapped[str] = db.Column(db.String, nullable=False)
     object_id: Mapped[str] = db.Column(db.String(36), nullable=False)
     replaced: Mapped[int | None] = db.Column(db.BigInteger)
     collected: Mapped[datetime | None] = db.Column(db.DateTime)
+    pending_successors: Mapped[list[str] | None] = db.Column(db.JSON(none_as_null=True))
     removed: Mapped[bool] = db.Column(db.Boolean, nullable=False, default=False)
     payload: Mapped[dict] = db.Column(db.JSON, nullable=False)
 
