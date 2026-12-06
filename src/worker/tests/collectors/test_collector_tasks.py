@@ -433,6 +433,9 @@ def test_fetch_single_news_item_accepts_simple_web_source_payload_and_persists_s
     from tests.testdata import web_collector_result_title, web_collector_url
 
     requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
+    published = requests_mock.post(
+        f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"story_ids": ["story-1"], "news_item_ids": ["item-1"]}
+    )
     result = collector_tasks.fetch_single_news_item(
         {
             "id": "manual",
@@ -447,10 +450,11 @@ def test_fetch_single_news_item_accepts_simple_web_source_payload_and_persists_s
             },
         }
     )
-    assert len(result) == 1
-    assert result[0]["title"] == web_collector_result_title
-    assert result[0]["link"] == web_collector_url
-    assert result[0]["attributes"] == [{"key": "TLP", "value": "green"}]
+    assert result["story_ids"] == ["story-1"]
+    (item,) = published.last_request.json()
+    assert item["title"] == web_collector_result_title
+    assert item["link"] == web_collector_url
+    assert item["attributes"] == [{"key": "TLP", "value": "green"}]
     if browser_mode in (True, "true"):
         browser_web_collector_mock.fetch_content_with_js.assert_called_once_with(web_collector_url, "")
         browser_web_collector_mock.stop_playwright_if_needed.assert_called_once()

@@ -382,35 +382,26 @@ def fetch_single_news_item(parameters: dict[str, Any]):
     task_description = f"Fetching news item from {web_url} ({job.id if job else 'preview'})"
     logger.info(f"Starting collector task: {task_description}")
     core_api = CoreApi()
-    status = "SUCCESS"
+    result: dict[str, Any]
     with collector_log_fmt(logger, formatter):
         try:
             parameters = {**parameters, "parameters": effective_parameter_values(worker_type, collector_parameters)}
-            if parameters["parameters"].get("COLLECT_IMAGES"):
-                try:
-                    with collector.open_source(parameters):
-                        preview_result = collector.publish_with_images(
-                            collector.collect_news(), parameters, parameters["parameters"].get("TLP_LEVEL")
-                        )
-                except CollectionPublishError as exc:
-                    if not exc.story_ids:
-                        raise
-                    status = "WARNING"
-                    warning = "Collection stopped before all articles were saved."
-                    preview_result = {
-                        "message": f"Collected {len(exc.story_ids)} stories. {warning}",
-                        "warning": warning,
-                        "story_ids": exc.story_ids,
-                        "news_item_ids": exc.news_item_ids,
-                    }
-                else:
-                    if collector.affected_story_ids:
-                        core_api.run_post_collection_bots(parameters["id"], sorted(collector.affected_story_ids))
-            else:
-                preview_result = collector.preview_collector(parameters)
-                if tlp := parameters["parameters"].get("TLP_LEVEL"):
-                    for item in preview_result:
-                        item["attributes"] = (item.get("attributes") or []) + [{"key": "TLP", "value": tlp}]
+            try:
+                with collector.open_source(parameters):
+                    collector.configure_primary_http_resource(parameters, collector.web_url, manual=True)
+                    result = collector.publish_articles(collector.collect_news(), parameters, parameters["parameters"].get("TLP_LEVEL"))
+                if collector.collect_images and collector.affected_story_ids:
+                    core_api.run_post_collection_bots(parameters["id"], sorted(collector.affected_story_ids))
+            except CollectionPublishError as exc:
+                if not exc.story_ids:
+                    raise
+                warning = "Collection stopped before all articles were saved."
+                result = {
+                    "message": f"Collected {len(exc.story_ids)} stories. {warning}",
+                    "warning": warning,
+                    "story_ids": exc.story_ids,
+                    "news_item_ids": exc.news_item_ids,
+                }
         except NoChangeError as e:
             logger.info(f"No changes detected: {e}")
             result_message = "No changes detected."
@@ -434,7 +425,7 @@ def fetch_single_news_item(parameters: dict[str, Any]):
                     ),
                 )
 
-            return result_message
+            return {"message": result_message}
         except Exception:
             logger.exception("Failed to fetch news items from URL")
             message = "Failed to fetch news items. Check the URL and collection settings, or see worker logs for details."
@@ -453,16 +444,15 @@ def fetch_single_news_item(parameters: dict[str, Any]):
                 )
             raise RuntimeError(message) from None
     if job:
-        message = preview_result.get("message") if isinstance(preview_result, dict) else None
         core_api.save_task_result(
             job.id,
             "collector_task",
-            status,
+            "WARNING" if result.get("warning") else "SUCCESS",
             worker_id=worker_id,
             worker_type=worker_type,
             result=build_success_task_result(
-                default_message=message if isinstance(message, str) else f"Fetched news item from {worker_id}",
-                data=preview_result,
+                default_message=result["message"],
+                data=result,
             ),
         )
-    return preview_result
+    return result

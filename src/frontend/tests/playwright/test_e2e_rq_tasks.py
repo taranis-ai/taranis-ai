@@ -441,7 +441,7 @@ def test_url_news_item_creation(logged_in_page, worker_process, core_request_cli
     headers.fill('{"X-Collection-Test": "browser-workflow"}')
     with page.expect_response(submit_url, timeout=60000) as response_info:
         form.get_by_role("button", name="Create from URL", exact=True).click()
-    assert response_info.value.ok
+    assert response_info.value.status == 202
     page.wait_for_url("**/story/*/edit")
     story_id = page.url.split("/story/")[1].split("/")[0]
     try:
@@ -536,15 +536,12 @@ def test_emergency_collector_stop(logged_in_page, worker_process, rq_harness: Rq
     try:
         with editor.expect_response(url_for("assess.create_news_item", _external=True)) as submission:
             editor.locator("#collect-url-submit").click()
-            deadline = time.monotonic() + 10
-            while not any(job_id.startswith("fetch_single_news_item_") for job_id in collectors.job_ids):
-                assert time.monotonic() < deadline, "The URL request was not admitted before Stop"
-                page.wait_for_timeout(50)
-            # The sources page still shows running controls until its user refreshes.
-            dashboard.get_by_role("button", name="Stop collectors", exact=True).click()
-            expect(dashboard.locator(".swal2-popup")).to_contain_text("until an administrator selects Resume collectors")
-            dashboard.locator(".swal2-confirm").click()
-        assert submission.value.status == 409
+        assert submission.value.status == 202
+        expect(editor.locator("#url-import-controls")).to_contain_text("Collecting articles")
+        dashboard.get_by_role("button", name="Stop collectors", exact=True).click()
+        expect(dashboard.locator(".swal2-popup")).to_contain_text("until an administrator selects Resume collectors")
+        dashboard.locator(".swal2-confirm").click()
+        expect(editor.locator("#url-import-controls")).to_contain_text("Collection is stopped", timeout=15000)
         active.latest_result(timeout=15)
         assert active.is_stopped
         # Hold a registry entry until both open pages have observed a pending interruption.

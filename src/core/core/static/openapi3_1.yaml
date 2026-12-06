@@ -6496,7 +6496,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: handle news items fetch
+      description: Queue a URL import for the authenticated user
       operationId: assess.news_item_fetch.post
       requestBody:
         required: true
@@ -6505,28 +6505,78 @@ paths:
             schema:
               type: object
       responses:
-        '200':
-          description: success
+        '202':
+          description: Queued URL import
           content:
             application/json:
               schema:
                 type: object
-        '201':
-          description: created
-          content:
-            application/json:
-              schema:
-                type: object
+                required: [id]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
         '400':
-          description: invalid request
+          description: Invalid URL
         '409':
           description: Collection is stopped
+        '503':
+          description: Collector queue unavailable
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
-          description: forbidden
+          description: Forbidden
+  /assess/news-items/fetch/{fetch_id}:
+    get:
+      security:
+      - UserAuth: []
+      tags:
+      - assess
+      description: Read progress and saved story IDs for your URL import
+      operationId: assess.news_item_fetch_status.get
+      parameters:
+      - name: fetch_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Import completed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  story_ids:
+                    type: array
+                    items:
+                      type: string
+                  news_item_ids:
+                    type: array
+                    items:
+                      type: string
+                  warning:
+                    type: [string, 'null']
+        '202':
+          description: Queued or running
+        '400':
+          description: Import failed
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: Import interrupted
+        '502':
+          description: The worker returned an invalid import result
+        '503':
+          description: Collector queue unavailable
   /assess/news-items/ungroup:
     put:
       security:

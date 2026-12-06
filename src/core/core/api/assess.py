@@ -104,11 +104,13 @@ class NewsItemFetch(MethodView):
         if not self._is_supported_web_url(url):
             return {"error": "A valid http or https URL is required"}, 400
 
-        response, status = StoryService.fetch_and_create_story(parameters, user_id=current_user.id)
-        if 200 <= status < 300:
-            realtime_publisher.assess_changed()
-            invalidate_frontend_cache_on_success(status, scopes=(SCOPE_ASSESS_VIEWS, SCOPE_STORY_REPORT_VIEWS))
-        return response, status
+        return queue_manager.queue_manager.fetch_single_news_item(parameters, current_user.id)
+
+
+class NewsItemFetchStatus(MethodView):
+    @auth_required("ASSESS_CREATE")
+    def get(self, fetch_id):
+        return queue_manager.queue_manager.get_url_import(fetch_id, current_user.id)
 
 
 class NewsItem(MethodView):
@@ -681,6 +683,7 @@ def initialize(app: Flask):
     assess_bp.add_url_rule("/news-items", view_func=NewsItems.as_view("news_items"))
     assess_bp.add_url_rule("/images/<string:image_id>", view_func=ImageContent.as_view("image_content"))
     assess_bp.add_url_rule("/news-items/fetch", view_func=NewsItemFetch.as_view("news_item_fetch"))
+    assess_bp.add_url_rule("/news-items/fetch/<uuid:fetch_id>", view_func=NewsItemFetchStatus.as_view("news_item_fetch_status"))
     assess_bp.add_url_rule("/news-items/<string:item_id>", view_func=NewsItem.as_view("news_item"))
     assess_bp.add_url_rule("/news-items/<string:item_id>/cti", view_func=NewsItemCTI.as_view("news_item_cti"))
     assess_bp.add_url_rule(

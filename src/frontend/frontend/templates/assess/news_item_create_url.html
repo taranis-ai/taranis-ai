@@ -1,7 +1,7 @@
 <form id="news-item-create-from-url-form"
       class="card border border-base-200 bg-base-100 shadow-sm"
       hx-post="{{ url_for('assess.create_news_item') }}"
-      hx-target="main"
+      hx-target="#url-import-controls"
       hx-status:400="target:#notification-bar"
       hx-status:4xx="target:#notification-bar"
       hx-status:5xx="target:#notification-bar"
@@ -118,12 +118,6 @@
       </div>
     </details>
 
-    <div class="flex flex-wrap items-center gap-3">
-      <button id="collect-url-submit" type="submit" class="btn btn-primary">Create from URL</button>
-      <a href="{{ url_for('assess.assess') }}" class="btn btn-ghost">Cancel</a>
-      <span id="collect-url-progress" class="htmx-indicator flex items-center gap-2 text-sm" role="status">
-        <span class="loading loading-spinner loading-sm" aria-hidden="true"></span>Collecting articles…
-      </span>
-    </div>
+    {% include "assess/url_import_controls.html" %}
   </div>
 </form>

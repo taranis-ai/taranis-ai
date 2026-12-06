@@ -1543,10 +1543,10 @@ def test_create_news_item_from_file_validates_json_content(authenticated_client,
 
 
 def test_create_news_item_from_url_posts_simple_web_collector_payload(authenticated_client, responses_mock):
-    responses_mock.post(
-        f"{Config.TARANIS_CORE_URL}/assess/news-items/fetch",
-        json={"story_ids": ["story-1"], "news_item_ids": ["news-1"], "message": "1 News items added successfully"},
-    )
+    fetch_id = "0e1cdd45-33ee-4720-bd82-505ca74b68e1"
+    endpoint = f"{Config.TARANIS_CORE_URL}/assess/news-items/fetch"
+    responses_mock.post(endpoint, status=202, json={"id": fetch_id})
+    responses_mock.get(f"{endpoint}/{fetch_id}", json={"story_ids": ["story-1"], "warning": "Some articles were skipped."})
 
     response = authenticated_client.post(
         url_for("assess.create_news_item"),
@@ -1560,8 +1560,13 @@ def test_create_news_item_from_url_posts_simple_web_collector_payload(authentica
         },
     )
 
-    assert response.status_code == 200
-    assert response.headers["HX-Redirect"] == url_for("assess.story_edit", story_id="story-1")
+    assert response.status_code == 202
+    status_url = html.fromstring(response.text).xpath(".//@hx-get")[0]
+    assert status_url == url_for("assess.url_import_status", fetch_id=fetch_id)
+    result = authenticated_client.get(status_url, headers={"HX-Request": "true"})
+    assert result.headers["HX-Redirect"] == url_for("assess.story_edit", story_id="story-1")
+    with authenticated_client.session_transaction() as browser_session:
+        assert ("warning", "Some articles were skipped.") in browser_session["_flashes"]
     assert responses_mock.calls[0].request.url == f"{Config.TARANIS_CORE_URL}/assess/news-items/fetch"
     assert responses_mock.calls[0].request.body
     assert json.loads(responses_mock.calls[0].request.body) == {

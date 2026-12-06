@@ -124,7 +124,7 @@ class BaseCollector:
             captures.append(image)
         return captures
 
-    def publish_with_images(self, items: Iterable[NewsItem], source: dict, tlp: str | None = None) -> dict:
+    def publish_articles(self, items: Iterable[NewsItem], source: dict, tlp: str | None = None) -> dict:
         news_item_ids = []
         skipped_items = 0
         images_at_capacity = 0
@@ -145,9 +145,9 @@ class BaseCollector:
                     candidates = {
                         url: alt for url, alt in candidates.items() if (bool(alt) and not known[url] if url in known else not at_capacity)
                     }
-                # Leave room for the JSON envelope within Core's 50 MiB request limit.
-                remaining = 49 * 1024 * 1024 - len(json.dumps(payload).encode())
-                payload["captured_images"] = self._capture_images(candidates, remaining)
+                    # Leave room for the JSON envelope within Core's 50 MiB request limit.
+                    remaining = 49 * 1024 * 1024 - len(json.dumps(payload).encode())
+                    payload["captured_images"] = self._capture_images(candidates, remaining)
                 result = self.core_api.add_news_items([payload])
                 if result:
                     self.affected_story_ids.update(result.get("story_ids", []))
@@ -159,9 +159,9 @@ class BaseCollector:
                 images_at_capacity += result.get("images_at_capacity", 0)
                 images_on_duplicates += result.get("images_on_duplicates", 0)
         except Exception:
-            if self.affected_story_ids:
+            if source.get("parameters", {}).get("COLLECT_IMAGES") and self.affected_story_ids:
                 self.core_api.run_post_collection_bots(source["id"], sorted(self.affected_story_ids))
-            logger.exception("Could not publish collected article with images")
+            logger.exception("Could not publish collected article")
             raise CollectionPublishError(self.affected_story_ids, news_item_ids) from None
         message = f"Collected {len(self.affected_story_ids)} stories" if self.affected_story_ids else "All news items were skipped"
         if self.skipped_images:
@@ -178,7 +178,7 @@ class BaseCollector:
 
     def publish(self, news_items: Iterable[NewsItem], source: dict):
         if source.get("parameters", {}).get("COLLECT_IMAGES"):
-            result = self.publish_with_images(news_items, source)
+            result = self.publish_articles(news_items, source)
             if not self.affected_story_ids:
                 raise NoChangeError(result["message"])
             return result["message"]

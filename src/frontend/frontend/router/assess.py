@@ -79,6 +79,7 @@ def init(app: Flask):
         endpoint="update_news_item_tags",
     )
     assess_bp.add_url_rule("/news-item", view_func=StoryView.create_news_item, methods=["POST"], endpoint="create_news_item")
+    assess_bp.add_url_rule("/news-item/fetch/<uuid:fetch_id>", view_func=StoryView.url_import_status, methods=["GET"])
     assess_bp.add_url_rule("/news-item/<string:news_item_id>", view_func=StoryView.news_item_view, methods=["GET"], endpoint="get_news_item")
     assess_bp.add_url_rule(
         "/news-item/<string:news_item_id>/cti", view_func=StoryView.news_item_cti_dialog, methods=["GET"], endpoint="news_item_cti"

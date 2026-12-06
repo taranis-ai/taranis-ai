@@ -11,11 +11,9 @@ from sqlalchemy.orm import joinedload, selectinload
 from sqlalchemy.sql import Select
 
 from core.log import logger
-from core.managers import queue_manager
 from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.model.news_item import NewsItem
 from core.model.news_item_attribute import NewsItemAttribute
-from core.model.osint_source import OSINTSource
 from core.model.revision import StoryRevision
 from core.model.story import Story
 from core.model.user import User
@@ -322,20 +320,6 @@ class StoryService:
         story.record_revision(note="update_story_attributes")
         db.session.commit()
         refresh_misp_auto_update_jobs([story.id])
-
-    @staticmethod
-    def fetch_and_create_story(parameters: dict[str, Any], user_id: str | None = None) -> tuple[dict[str, Any], int]:
-        parameters = {**parameters, "id": OSINTSource.get_manual().id}
-        result = queue_manager.queue_manager.fetch_single_news_item(parameters=parameters, user_id=user_id)
-        if isinstance(result, tuple):
-            return result
-        if isinstance(result, list):
-            return Story.add_news_items(result)
-        if isinstance(result, dict):
-            return result, 400 if "error" in result else 200
-        if isinstance(result, str):
-            return {"message": result}, 200
-        return {"error": "Couldn't create News Item"}, 400
 
     @staticmethod
     def _import_story_list(json_data: list[dict[str, Any]], user: User) -> Response:
