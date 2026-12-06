@@ -30,20 +30,6 @@ class ReportStorySyncService:
         refresh_misp_auto_update_jobs(story.id for story in stories)
 
     @classmethod
-    def update_affected_stories(cls, stories: Iterable[Story], flush: bool = True) -> list[Story]:
-        stories = list(stories)
-        if not stories:
-            return []
-
-        if flush:
-            db.session.flush()
-
-        for story in stories:
-            story.recompute_relevance()
-
-        return stories
-
-    @classmethod
     def _clear_detached_story_attributes(cls, report: ReportItem, stories: Iterable[Story]) -> None:
         detached_story_ids = {story.id for story in stories if story.id}
         if not detached_story_ids:
@@ -71,28 +57,32 @@ class ReportStorySyncService:
             attribute.value = ",".join(dict.fromkeys(replaced_ids))
 
     @classmethod
-    def sync_report_membership(cls, report: ReportItem, stories: Iterable[Story], action: ReportStoryAction) -> list[Story]:
+    def sync_report_membership(
+        cls,
+        report: ReportItem,
+        stories: Iterable[Story],
+        action: ReportStoryAction,
+        *,
+        user: User | None = None,
+        record_revision: bool = True,
+    ) -> None:
         stories = list(stories)
         if not stories:
-            return []
-
-        if action == "attach":
-            for story in stories:
-                StoryService.add_report_attribute(story, report)
-            # Stored renders lack the new stories, so manual publishing must not reuse them.
-            cls.clear_product_renders([report])
-            cls.update_affected_stories(stories)
-            return stories
+            return
 
         if action == "detach":
             cls._clear_detached_story_attributes(report, stories)
-            cls.clear_product_renders([report])
-            for story in stories:
+        for story in stories:
+            if action == "attach":
+                StoryService.add_report_attribute(story, report)
+            else:
                 StoryService.remove_report_attribute(story, report.id)
-            cls.update_affected_stories(stories)
-            return stories
 
-        raise ValueError(f"Unsupported report story sync action: {action}")
+        db.session.flush()
+        for story in stories:
+            story.recompute_relevance()
+            if record_revision:
+                story.record_revision(user, note=f"report_{action}")
 
     @classmethod
     def keep_memberships_after_merge(
@@ -110,24 +100,16 @@ class ReportStorySyncService:
 
         story_ids = [target_story.id, *(story.id for story in source_stories)]
         absorbed = set(absorbed_story_ids)
-        reports = ReportItem.lock_for_stories(story_ids)
+        reports = ReportItem.get_for_stories(story_ids)
         for report in reports:
             cls._replace_absorbed_story_attributes(report, absorbed, target_story.id)
             remaining = [story for story in report.stories if story.id not in absorbed]
             if len(remaining) != len(report.stories) and target_story not in remaining:
                 report.stories = [*remaining, target_story]
-                cls.sync_report_membership(report, [target_story], "attach")
+                cls.sync_report_membership(report, [target_story], "attach", record_revision=False)
             else:
                 report.stories = remaining
         return reports
-
-    @staticmethod
-    def lock_reports(report_ids: Iterable[str]) -> None:
-        """Lock Report rows in ID order before touching their Products."""
-        from core.model.report_item import ReportItem
-
-        if ids := sorted(set(report_ids)):
-            db.session.execute(db.select(ReportItem.id).where(ReportItem.id.in_(ids)).order_by(ReportItem.id).with_for_update()).all()
 
     @classmethod
     def clear_product_renders(cls, reports: Iterable[ReportItem]) -> None:
@@ -135,7 +117,6 @@ class ReportStorySyncService:
         from core.model.product import Product, ProductReportItem
 
         if report_ids := [report.id for report in reports]:
-            cls.lock_reports(report_ids)
             product_ids = db.select(ProductReportItem.product_id).where(ProductReportItem.report_item_id.in_(report_ids))
             db.session.execute(db.update(Product).where(Product.id.in_(product_ids)).values(render_result=None, last_rendered=None))
 

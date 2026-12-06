@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime
 
 import pytest
+from sqlalchemy.orm.exc import StaleDataError
 
 from core.managers.db_manager import db
 from core.model.news_item import NewsItem
@@ -82,6 +83,13 @@ def test_story_revisions_are_created_on_updates(admin_user):
     assert revisions[-1].data["description"] == "Changed description"
     assert revisions[-1].note == "update"
     assert revisions[-1].created_by_id == admin_user.id
+
+    db.session.connection().execute(db.update(Story).where(Story.id == story.id).values(revision=4))
+    with pytest.raises(StaleDataError), db.session.begin_nested():
+        Story.update(story.id, {"revision": 3, "vote": "like", "title": "Stale title"}, admin_user)
+    assert story.title == "Updated Title"
+    assert story.likes == 0
+    assert len(_fetch_story_revisions(story.id)) == 3
 
 
 @pytest.mark.usefixtures("session")
@@ -445,96 +453,6 @@ def test_report_revisions_keep_story_ids_and_show_deleted_stories_by_id(sample_r
 
 
 @pytest.mark.usefixtures("session")
-def test_story_revision_uses_database_parent_value_when_instance_is_stale(admin_user):
-    story = _create_story()
-
-    db.session.execute(db.text("UPDATE story SET revision = 5 WHERE id = :story_id"), {"story_id": story.id})
-    story.record_revision(admin_user, note="stale-sync")
-    db.session.flush()
-
-    db.session.refresh(story)
-    revisions = _fetch_story_revisions(story.id)
-    assert story.revision == 6
-    assert revisions[-1].revision == 6
-    assert revisions[-1].note == "stale-sync"
-
-
-@pytest.mark.usefixtures("session")
-def test_report_revision_uses_database_parent_value_when_instance_is_stale(sample_report_type, admin_user):
-    payload = {
-        "title": "Initial Report",
-        "completed": False,
-        "report_item_type_id": sample_report_type.id,
-        "stories": [],
-    }
-    report_item, status = ReportItem.add(payload, admin_user)
-    assert isinstance(report_item, ReportItem)
-    assert status == 200
-
-    db.session.execute(db.text("UPDATE report_item SET revision = 5 WHERE id = :report_id"), {"report_id": report_item.id})
-    report_item.record_revision(admin_user, note="stale-sync")
-    db.session.flush()
-
-    db.session.refresh(report_item)
-    revisions = _fetch_report_revisions(report_item.id)
-    assert report_item.revision == 6
-    assert revisions[-1].revision == 6
-    assert revisions[-1].note == "stale-sync"
-
-
-@pytest.mark.usefixtures("session")
-def test_story_update_votes_before_single_commit(monkeypatch, admin_user):
-    story = _create_story()
-    story.revision = 1
-    db.session.flush()
-    events: list[str] = []
-
-    original_record_revision = Story.record_revision
-
-    def record_revision_spy(self, *args, **kwargs):
-        events.append("record_revision")
-        return original_record_revision(self, *args, **kwargs)
-
-    def commit_spy():
-        events.append("commit")
-        raise RuntimeError("stop-after-commit")
-
-    monkeypatch.setattr(Story, "record_revision", record_revision_spy)
-    monkeypatch.setattr(db.session, "commit", commit_spy)
-
-    with pytest.raises(RuntimeError, match="stop-after-commit"):
-        Story.update(story.id, {"vote": "like", "title": "Updated Title"}, admin_user)
-
-    assert events == ["record_revision", "commit"]
-
-
-@pytest.mark.usefixtures("session")
-def test_story_update_attributes_before_single_commit(monkeypatch, admin_user):
-    story = _create_story()
-    story.revision = 1
-    db.session.flush()
-    events: list[str] = []
-
-    original_record_revision = Story.record_revision
-
-    def record_revision_spy(self, *args, **kwargs):
-        events.append("record_revision")
-        return original_record_revision(self, *args, **kwargs)
-
-    def commit_spy():
-        events.append("commit")
-        raise RuntimeError("stop-after-commit")
-
-    monkeypatch.setattr(Story, "record_revision", record_revision_spy)
-    monkeypatch.setattr(db.session, "commit", commit_spy)
-
-    with pytest.raises(RuntimeError, match="stop-after-commit"):
-        Story.update(story.id, {"attributes": [{"key": "threat_actor", "value": "APT29"}]}, admin_user)
-
-    assert events == ["record_revision", "commit"]
-
-
-@pytest.mark.usefixtures("session")
 def test_report_rename_updates_existing_story_attribute(sample_report_type, admin_user):
     story = _create_story()
     payload = {
@@ -550,10 +468,13 @@ def test_report_rename_updates_existing_story_attribute(sample_report_type, admi
     attribute = story.find_attribute_by_key(key)
     assert attribute is not None
     attribute_id = attribute.id
+    opened_revision = story.revision
 
     assert ReportItem.update_report_item(report_item.id, {"title": "Renamed Report"}, admin_user)[1] == 200
     db.session.expire_all()
     attribute = story.find_attribute_by_key(key)
     assert attribute is not None
     assert (attribute.id, attribute.value) == (attribute_id, "Renamed Report")
+    assert story.revision == opened_revision + 1
+    assert Story.update(story.id, {"attributes": [], "revision": opened_revision}, admin_user)[1] == 409
     assert _fetch_report_revisions(report_item.id)[-1].data["title"] == "Renamed Report"

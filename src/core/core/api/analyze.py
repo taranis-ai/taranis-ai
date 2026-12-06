@@ -1,17 +1,13 @@
-from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
-
 from flask import Blueprint, Flask, abort, jsonify, make_response, request
 from flask.views import MethodView
 from flask_jwt_extended import current_user
-from psycopg.errors import DeadlockDetected, LockNotAvailable, SerializationFailure
-from sqlalchemy.exc import OperationalError
 
 from core.api.utils import request_id_list
 from core.config import Config
 from core.log import logger
 from core.managers import asset_manager, queue_manager
 from core.managers.auth_manager import auth_required
-from core.managers.db_manager import db
+from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.managers.realtime_publisher import realtime_publisher
 from core.model import report_item, report_item_type
 from core.model.revision import ReportRevision
@@ -86,6 +82,8 @@ class ReportItem(MethodView):
             new_report_item, status = report_item.ReportItem.add(request.json, current_user)
             if status != 200 or not isinstance(new_report_item, report_item.ReportItem):
                 return make_response(jsonify(new_report_item), status)
+        except TRANSACTION_ERRORS:
+            raise
         except Exception as ex:
             logger.exception("Error adding report item: %s", ex)
             return {"error": "Error adding report item"}, 400
@@ -260,16 +258,6 @@ class ReportItemRevisionData(MethodView):
 
 def initialize(app: Flask):
     analyze_bp = Blueprint("analyze", __name__, url_prefix=f"{Config.APPLICATION_ROOT}api/analyze")
-
-    @analyze_bp.errorhandler(OperationalError)
-    def handle_database_error(error: OperationalError):
-        db.session.rollback()
-        pg_conflict = isinstance(error.orig, (LockNotAvailable, DeadlockDetected, SerializationFailure))
-        sqlite_code = getattr(error.orig, "sqlite_errorcode", 0) & 0xFF
-        if pg_conflict or sqlite_code in (SQLITE_BUSY, SQLITE_LOCKED):
-            return {"error": "Another edit is in progress. Retry the save."}, 409
-        logger.exception("Analyze database operation failed")
-        return {"error": "Database operation failed."}, 500
 
     analyze_bp.add_url_rule("/report-types", view_func=ReportTypes.as_view("report_types"))
     analyze_bp.add_url_rule("/report-editors/<string:report_item_id>", view_func=ReportEditor.as_view("report_editor"))

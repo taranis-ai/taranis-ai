@@ -309,11 +309,8 @@ class Product(BaseModel):
 
     @classmethod
     def update_render_for_id(cls, product_id: str, render_result: str, render_revision: str):
-        # Report invalidation updates this same row. SQLite needs a write to acquire the lock.
-        if db.engine.dialect.name == "sqlite":
-            db.session.execute(db.update(cls).where(cls.id == product_id).values(last_rendered=cls.last_rendered))
         db.session.expire_all()
-        if not (product := db.session.get(cls, product_id, with_for_update=True)):
+        if not (product := db.session.get(cls, product_id)):
             db.session.rollback()
             return {"error": "Product not found"}, 404
         if render_revision != product.to_worker_dict()["render_revision"]:
@@ -348,14 +345,6 @@ class Product(BaseModel):
             return {"error": "Product not found"}, 404
         if user and not product.product_type.allowed_with_acl(user, require_write_access=False):
             return {"error": "User is not allowed to access product"}, 403
-
-        from core.service.report_story_sync import ReportStorySyncService
-
-        # Lock Reports before the first Product write, the order every Report write uses.
-        ReportStorySyncService.lock_reports([report.id for report in product.report_items] + list(data.get("report_items") or []))
-        # A relink may have committed while we waited; check access against the current links.
-        db.session.expire(product, ["report_items"])
-        ReportStorySyncService.lock_reports(report.id for report in product.report_items)
 
         if restriction := product.get_access_restriction(user):
             locked_values = {

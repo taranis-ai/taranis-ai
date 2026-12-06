@@ -6768,6 +6768,11 @@ paths:
           application/json:
             schema:
               type: object
+              properties:
+                revision:
+                  type: integer
+                  minimum: 0
+                  description: Revision shown when the editor opened.
       responses:
         '200':
           description: success
@@ -6777,6 +6782,8 @@ paths:
                 type: object
         '400':
           description: invalid request
+        '409':
+          description: Story changed while editing. Reload before reapplying the draft.
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -6796,6 +6803,11 @@ paths:
           application/json:
             schema:
               type: object
+              properties:
+                revision:
+                  type: integer
+                  minimum: 0
+                  description: Revision shown when the editor opened.
       responses:
         '200':
           description: success
@@ -6805,6 +6817,8 @@ paths:
                 type: object
         '400':
           description: invalid request
+        '409':
+          description: Story changed while editing. Reload before reapplying the draft.
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':

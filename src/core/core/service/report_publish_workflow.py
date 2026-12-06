@@ -4,7 +4,7 @@ from typing import Any, cast
 
 from core.log import logger
 from core.managers import asset_manager, queue_manager
-from core.managers.db_manager import db
+from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.managers.realtime_publisher import realtime_publisher
 from core.model.product import Product
 from core.model.product_type import ProductType
@@ -40,6 +40,8 @@ class ReportPublishWorkflowService:
             product = cast(Product, product_result)
 
             db.session.commit()
+        except TRANSACTION_ERRORS:
+            raise
         except Exception:
             db.session.rollback()
             logger.exception("Failed to create report and product workflow")
@@ -78,7 +80,6 @@ class ReportPublishWorkflowService:
             return {"error": "Invalid report payload"}, 400
 
         story_ids = sanitized_report.pop("stories", [])
-        Story.lock_for_write(story_ids)
         stories, missing_story_ids = Story.get_visible_bulk(story_ids, user)
         if missing_story_ids:
             return {"error": "Story ids not found", "story_ids": missing_story_ids}, 400
@@ -102,7 +103,7 @@ class ReportPublishWorkflowService:
         db.session.add(report_item)
         db.session.flush()
         if stories:
-            ReportStorySyncService.sync_report_membership(report_item, stories, "attach")
+            ReportStorySyncService.sync_report_membership(report_item, stories, "attach", user=user)
         report_item.record_revision(user, note="created")
 
         return report_item, 200

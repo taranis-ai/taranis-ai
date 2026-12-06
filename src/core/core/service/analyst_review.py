@@ -3,7 +3,7 @@ from typing import Any
 from models.assess import AnalystReviewActionPayload
 
 from core.log import logger
-from core.managers.db_manager import db
+from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.model.report_item import ReportItem
 from core.model.story import Story
 from core.model.user import User
@@ -16,19 +16,19 @@ class AnalystReviewService:
         report = None
         story_attached = False
         try:
-            story = Story.lock_for_write([payload.story_id]).get(payload.story_id)
-            if not story or not story.allowed_to_read(user):
+            story = db.session.scalar(Story.visible_query(user).where(Story.id == payload.story_id))
+            if not story:
                 return {"error": "Story not found"}, 404
             if not story.allowed_to_update(user):
                 return {"error": "User is not allowed to update story"}, 403
             if payload.action == "add":
-                report, error, status = ReportItem.lock_and_check_write_access(payload.report_id or "", user)
+                report, error, status = ReportItem.get_for_write(payload.report_id or "", user)
                 if error or not report:
                     db.session.rollback()
                     return error, status
             if report and story not in report.stories:
                 report.stories.append(story)
-                ReportStorySyncService.sync_report_membership(report, [story], "attach")
+                ReportStorySyncService.sync_report_membership(report, [story], "attach", record_revision=False)
                 story_attached = True
 
             story.read = True
@@ -38,8 +38,11 @@ class AnalystReviewService:
             story.recompute_relevance()
             story.record_revision(user, note=f"analyst_review_{payload.action}")
             if report and story_attached:
+                ReportStorySyncService.clear_product_renders([report])
                 report.record_revision(user, note="analyst_review_add")
             db.session.commit()
+        except TRANSACTION_ERRORS:
+            raise
         except Exception:
             db.session.rollback()
             logger.exception("Failed to apply analyst review action for story %s", payload.story_id)

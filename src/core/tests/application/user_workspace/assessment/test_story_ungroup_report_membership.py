@@ -123,7 +123,8 @@ def test_confirmed_ungroup_without_report_write_access_changes_nothing(
     item_ids = _news_item_ids(report_story.id)
     notes_before = _report_revision_notes(report.id)
 
-    # Keep the older classification in memory while the database already requires red clearance.
+    # Exercise the same identity map as the ungroup operation.
+    report = db.session.get(ReportItem, report.id)
     tlp = next(attr for attr in report.attributes if attr.attribute_type == AttributeType.TLP)
     db.session.connection().execute(db.update(ReportItemAttribute).where(ReportItemAttribute.id == tlp.id).values(value="red"))
     assert report.access_allowed(user, True)

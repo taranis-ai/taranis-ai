@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from sqlalchemy import func, inspect, or_
 from sqlalchemy.orm import Mapped, joinedload, lazyload, relationship, selectinload
@@ -14,7 +14,7 @@ from core.managers.db_manager import db
 from core.model.attribute import AttributeEnum, AttributeType
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
 from core.model.report_item_type import AttributeGroup, AttributeGroupItem, ReportItemType
-from core.model.revision import ReportRevision
+from core.model.revision import ReportRevision, advance_revision, check_edit_revision
 from core.model.role_based_access import ItemType, RoleBasedAccess
 from core.model.story import ReportItemStory, Story
 from core.model.user import User
@@ -34,6 +34,7 @@ class ReportItem(BaseModel):
     last_updated: Mapped[datetime] = db.Column(db.DateTime, default=BaseModel.utcnow)
     completed: Mapped[bool] = db.Column(db.Boolean, default=False)
     revision: Mapped[int] = db.Column(db.Integer, nullable=False, default=0)
+    __mapper_args__: ClassVar[dict] = {"version_id_col": revision, "version_id_generator": False}
 
     user_id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), db.ForeignKey("user.id"), nullable=True)
     user: Mapped[User] = relationship("User")
@@ -247,34 +248,27 @@ class ReportItem(BaseModel):
         data["stories"] = [story.to_worker_dict() for story in self.stories if story]
         return data
 
-    def record_revision(self, user: User | None = None, note: str | None = None) -> ReportRevision | None:
-        if not self.id:
-            return None
-
+    def record_revision(self, user: User | None = None, note: str | None = None, *, number: int | None = None) -> ReportRevision | None:
         state = inspect(self)
-        if not state:
-            return None
-        if state.deleted or state.detached or self in db.session.deleted:
+        if not self.id or not state or state.deleted or state.detached or self in db.session.deleted:
             return None
 
-        created_by_id = user.id if isinstance(user, User) else getattr(user, "id", None)
-        return ReportRevision.create_from_report(self, created_by_id=created_by_id, note=note)
+        revision = ReportRevision()
+        revision.report_item_id = self.id
+        revision.revision = number if number is not None else advance_revision(self)
+        revision.created_by_id = getattr(user, "id", None)
+        revision.note = note
+        revision.data = self.to_detail_dict()
+        db.session.add(revision)
+        return revision
 
     @classmethod
-    def _locked_query(cls, report_ids: list[str] | Select) -> Select:
-        scope = cls.id.in_(report_ids)
-        if db.engine.dialect.name == "sqlite":
-            # SQLite ignores FOR UPDATE. Reserve the write lock before reading report permissions.
-            db.session.execute(db.update(cls).where(scope).values(id=cls.id).execution_options(synchronize_session=False))
-        return db.select(cls).where(scope).order_by(cls.id).with_for_update().execution_options(populate_existing=True)
-
-    @classmethod
-    def lock_for_stories(cls, story_ids: list[str]) -> list[ReportItem]:
-        """Lock affected reports in ID order, then load their current attributes and story memberships."""
+    def get_for_stories(cls, story_ids: list[str]) -> list[ReportItem]:
+        """Load the current reports and memberships affected by a Story change."""
         if not story_ids:
             return []
         report_ids = db.select(ReportItemStory.report_item_id).where(ReportItemStory.story_id.in_(story_ids))
-        query = cls._locked_query(report_ids).options(selectinload(cls.stories))
+        query = db.select(cls).where(cls.id.in_(report_ids)).options(selectinload(cls.stories)).execution_options(populate_existing=True)
         return list(db.session.execute(query).scalars())
 
     def get_revision_count(self) -> int:
@@ -402,7 +396,6 @@ class ReportItem(BaseModel):
             report_item.user_id = user.id
 
         if story_ids:
-            Story.lock_for_write(story_ids)
             initial_stories, missing_story_ids = Story.get_visible_bulk(story_ids, user)
             if user and missing_story_ids:
                 return cls._stories_not_found_error(missing_story_ids)
@@ -412,7 +405,7 @@ class ReportItem(BaseModel):
         db.session.add(report_item)
         db.session.flush()
         if stories := list(report_item.stories):
-            ReportStorySyncService.sync_report_membership(report_item, stories, "attach")
+            ReportStorySyncService.sync_report_membership(report_item, stories, "attach", user=user)
         report_item.record_revision(user, note="created")
         db.session.commit()
         ReportStorySyncService.refresh_auto_update_jobs(stories)
@@ -540,8 +533,8 @@ class ReportItem(BaseModel):
         return cls.get_filtered(query)
 
     @classmethod
-    def lock_and_check_write_access(cls, report_id: str, user: User) -> tuple[ReportItem | None, dict, int]:
-        if not (report_item := cls.get_first(cls._locked_query([report_id]))):
+    def get_for_write(cls, report_id: str, user: User) -> tuple[ReportItem | None, dict, int]:
+        if not (report_item := db.session.get(cls, report_id, populate_existing=True)):
             return None, {"error": "Report Item not Found"}, 404
 
         if not report_item.access_allowed(user, True):
@@ -557,7 +550,7 @@ class ReportItem(BaseModel):
     @classmethod
     def add_stories(cls, report_id: str, story_ids: list[str], user: User) -> tuple[dict, int]:
         normalized_ids = cls._extract_story_ids(story_ids)
-        report_item, err, status = cls.lock_and_check_write_access(report_id, user)
+        report_item, err, status = cls.get_for_write(report_id, user)
         if err or not report_item:
             return err, status
 
@@ -565,13 +558,15 @@ class ReportItem(BaseModel):
             return {"error": "stories must be a list of story ids"}, 400
         existing_ids = {story.id for story in report_item.stories}
         new_ids = [story_id for story_id in normalized_ids if story_id not in existing_ids]
-        Story.lock_for_write(new_ids, nowait=True)
         stories, missing_story_ids = Story.get_visible_bulk(new_ids, user)
         if missing_story_ids:
             return cls._stories_not_found_error(missing_story_ids)
+        number = advance_revision(report_item)
         report_item.stories.extend(stories)
-        ReportStorySyncService.sync_report_membership(report_item, stories, "attach")
-        report_item.record_revision(user, note="add_stories")
+        ReportStorySyncService.sync_report_membership(report_item, stories, "attach", user=user)
+        if stories:
+            ReportStorySyncService.clear_product_renders([report_item])
+        report_item.record_revision(user, note="add_stories", number=number)
         db.session.commit()
         ReportStorySyncService.refresh_auto_update_jobs(stories)
 
@@ -580,16 +575,18 @@ class ReportItem(BaseModel):
 
     @classmethod
     def remove_stories(cls, report_id: str, story_ids: list[str], user: User) -> tuple[dict, int]:
-        report_item, err, status = cls.lock_and_check_write_access(report_id, user)
+        report_item, err, status = cls.get_for_write(report_id, user)
         if err or not report_item:
             return err, status
 
         selected_ids = set(story_ids)
         stories_to_remove = [story for story in report_item.stories if story.id in selected_ids]
-        Story.lock_for_write((story.id for story in stories_to_remove), nowait=True)
+        number = advance_revision(report_item)
         report_item.stories = [story for story in report_item.stories if story not in stories_to_remove]
-        ReportStorySyncService.sync_report_membership(report_item, stories_to_remove, "detach")
-        report_item.record_revision(user, note="remove_stories")
+        ReportStorySyncService.sync_report_membership(report_item, stories_to_remove, "detach", user=user)
+        if stories_to_remove:
+            ReportStorySyncService.clear_product_renders([report_item])
+        report_item.record_revision(user, note="remove_stories", number=number)
         db.session.commit()
         ReportStorySyncService.refresh_auto_update_jobs(stories_to_remove)
 
@@ -604,16 +601,11 @@ class ReportItem(BaseModel):
 
     @classmethod
     def update_report_item(cls, report_id: str, data: dict, user: User) -> tuple[dict, int]:
-        report_item, err, status = cls.lock_and_check_write_access(report_id, user)
+        report_item, err, status = cls.get_for_write(report_id, user)
         if err or not report_item:
             return err, status
-        if "revision" in data:
-            revision = data["revision"]
-            if type(revision) is not int or revision < 0:
-                return {"error": "Revision must be a non-negative integer."}, 400
-            if revision != report_item.revision:
-                db.session.rollback()
-                return {"error": "This Report has changed since you opened it. Open the latest version and reapply your changes."}, 409
+        if conflict := check_edit_revision(report_item, data):
+            return conflict
 
         current = {story.id: story for story in report_item.stories}
         raw_ids = data.get("story_ids", data.get("stories"))
@@ -625,13 +617,12 @@ class ReportItem(BaseModel):
         removed = [story for story_id, story in current.items() if story_id not in selected_ids]
         title = data.get("title") or report_item.title
         renamed = title != report_item.title
-        # A merge may already hold a Story and be waiting for this Report. Fail this save on contention.
         affected = list(current.values()) if renamed else removed
-        Story.lock_for_write([*new_ids, *(story.id for story in affected)], nowait=True)
         added, missing = Story.get_visible_bulk(new_ids, user)
         if missing:
             return cls._stories_not_found_error(missing)
 
+        number = advance_revision(report_item)
         completed = data.get("completed")
         content_changed = renamed or (completed is not None and completed != report_item.completed)
         if renamed:
@@ -646,18 +637,18 @@ class ReportItem(BaseModel):
                 db.session.rollback()
                 return {"error": "TLP is above your clearance"}, 403
 
-        if content_changed:
-            ReportStorySyncService.clear_product_renders([report_item])
-
         for story in removed:
             report_item.stories.remove(story)
         if renamed:
             for story in report_item.stories:
                 StoryService.add_report_attribute(story, report_item)
+                story.record_revision(user, note="report_renamed")
         report_item.stories.extend(added)
-        ReportStorySyncService.sync_report_membership(report_item, removed, "detach")
-        ReportStorySyncService.sync_report_membership(report_item, added, "attach")
-        report_item.record_revision(user, note="update")
+        ReportStorySyncService.sync_report_membership(report_item, removed, "detach", user=user)
+        ReportStorySyncService.sync_report_membership(report_item, added, "attach", user=user)
+        if content_changed or removed or added:
+            ReportStorySyncService.clear_product_renders([report_item])
+        report_item.record_revision(user, note="update", number=number)
         db.session.commit()
         ReportStorySyncService.refresh_auto_update_jobs([*affected, *added])
         return report_item.to_detail_dict(), 200
@@ -677,7 +668,7 @@ class ReportItem(BaseModel):
     def delete(cls, report_id: str, user: User | None = None) -> tuple[dict[str, Any], int]:
         from core.model.product import ProductReportItem
 
-        report = cls.get_first(cls._locked_query([report_id]))
+        report = db.session.get(cls, report_id, populate_existing=True)
         if not report:
             logger.warning(f"Attempted to delete Report Item {report_id} which does not exist")
             return {"error": "Report not found"}, 404
@@ -689,9 +680,8 @@ class ReportItem(BaseModel):
             return {"error": "Report is used in a product"}, 409
 
         affected_stories = list(report.stories)
-        Story.lock_for_write((story.id for story in affected_stories), nowait=True)
         report.stories = []
-        ReportStorySyncService.sync_report_membership(report, affected_stories, "detach")
+        ReportStorySyncService.sync_report_membership(report, affected_stories, "detach", user=user)
         db.session.delete(report)
         db.session.commit()
         ReportStorySyncService.refresh_auto_update_jobs(affected_stories)
@@ -700,6 +690,7 @@ class ReportItem(BaseModel):
     @classmethod
     def delete_all(cls) -> tuple[dict[str, Any], int]:
         reports = list(db.session.execute(db.select(cls)).scalars())
+        ReportStorySyncService.clear_product_renders(reports)
         affected_stories = []
         for report in reports:
             report_stories = list(report.stories)

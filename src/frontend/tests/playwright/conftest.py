@@ -617,9 +617,12 @@ def forward_console_and_page_errors_publisher_validation(request, logged_in_page
 def forward_console_and_page_errors_non_admin(request, non_admin_logged_in_page):
     allow_patterns = [
         r"(?i)\[console\.error\].*/admin/attributes.*Failed to load resource: the server responded with a status of 403 \(forbidden\)",
-        r"(?i)\[console\.error\].*/story/[^/]+/news-item-order.*Failed to load resource: the server responded with a status of 409 \(conflict\)",
         r"\[console\.error\].*htmx:oobErrorNoTarget, #notification-bar",
     ]
+    if request.node.name == "test_news_item_order":
+        allow_patterns.append(
+            r"(?i)\[console\.error\].*/story/[^/]+/(?:news-item-order|edit).*Failed to load resource: the server responded with a status of 409 \(conflict\)"
+        )
     if request.node.name == "test_story_bookmarks":
         # The picker deliberately creates a duplicate collection to verify retry behavior.
         allow_patterns.append(

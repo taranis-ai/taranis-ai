@@ -564,7 +564,7 @@ class TestAssessStories(BaseTest):
         def fail_report_revision(*_args, **_kwargs):
             raise RuntimeError("revision failure")
 
-        monkeypatch.setattr("core.model.revision.ReportRevision.create_from_report", fail_report_revision)
+        monkeypatch.setattr(ReportItem, "record_revision", fail_report_revision)
 
         try:
             response = client.post(
@@ -638,7 +638,8 @@ class TestAssessStories(BaseTest):
         assess_changed = Mock()
         monkeypatch.setattr("core.api.assess.realtime_publisher.assess_changed", assess_changed)
         story_url = f"/api/assess/stories/{stories[0]}"
-        original_read = client.get(story_url, headers=auth_header).get_json()["read"]
+        original = client.get(story_url, headers=auth_header).get_json()
+        original_read = original["read"]
 
         for key in ("TLP", "tlp_override"):
             response = client.patch(story_url, json={"attributes": [{"key": key, "value": "invalid"}]}, headers=auth_header)
@@ -651,9 +652,13 @@ class TestAssessStories(BaseTest):
         assess_changed.assert_not_called()
 
         try:
-            response = client.patch(story_url, json={"read": not original_read}, headers=auth_header)
-
+            response = client.patch(story_url, json={"read": not original_read, "revision": original["revision"]}, headers=auth_header)
             assert response.status_code == 200
+            stale = client.put(story_url, json={"read": original_read, "revision": original["revision"]}, headers=auth_header)
+            assert stale.status_code == 409
+            latest = client.get(story_url, headers=auth_header).get_json()
+            assert latest["read"] != original_read
+            assert latest["revision"] == original["revision"] + 1
             assess_changed.assert_called_once_with()
         finally:
             client.patch(story_url, json={"read": original_read}, headers=auth_header)
