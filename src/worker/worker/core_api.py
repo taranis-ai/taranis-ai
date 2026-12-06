@@ -22,7 +22,6 @@ IconFile = dict[str, tuple[str, bytes | None]]
 
 def build_task_result(
     message: str,
-    *,
     reason: str | None = None,
     retryable: bool = False,
     data: Any = None,
@@ -36,7 +35,6 @@ def build_task_result(
 
 
 def build_success_task_result(
-    *,
     default_message: str,
     output: Any = _MISSING_RESULT,
     data: Any = _MISSING_RESULT,
@@ -86,7 +84,6 @@ def build_success_task_result(
 
 def build_failure_task_result(
     message: str,
-    *,
     reason: str | None = None,
     retryable: bool = False,
     data: Any = None,
@@ -202,7 +199,6 @@ class CoreApi:
         job_id: str,
         task_name: str,
         status: str,
-        *,
         user_id: str | None = None,
         name: str | None = None,
         worker_id: str | None = None,

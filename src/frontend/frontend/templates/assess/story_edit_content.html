@@ -226,12 +226,17 @@
             method="post"
             action="{{ form_action }}"
             hx-post="{{ form_action }}"
+            hx-status:409="target:#story-edit-conflict"
             hx-target="#{{ card_id }}"
             hx-swap="outerHTML"
             hx-status:400="target:#notification-bar"
             hx-status:4xx="target:#notification-bar"
             hx-status:5xx="target:#notification-bar">
         <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
+        {% if story.revision is defined and story.revision is not none %}
+          <input type="hidden" name="revision" value="{{ story.revision }}">
+        {% endif %}
+        {% include "assess/story_edit_conflict.html" %}
         <fieldset class="card-body space-y-1" {% if not story.can_edit %}disabled{% endif %}>
           <header class="flex items-center justify-between">
             <h2 class="card-title text-xl">Editor</h2>

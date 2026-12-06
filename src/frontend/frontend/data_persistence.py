@@ -55,7 +55,6 @@ class DataPersistenceLayer:
         cache_key: str,
         object_model: type[T],
         paging_data: PagingData | None = None,
-        *,
         collection: bool = False,
     ) -> Any | None:
         cached_payload = cache.get(key=cache_key)
@@ -76,7 +75,6 @@ class DataPersistenceLayer:
     def _post_cache_invalidation(
         self,
         mode: str,
-        *,
         model: str | None = None,
         object_id: str | None = None,
     ) -> Response:
@@ -129,7 +127,7 @@ class DataPersistenceLayer:
             links=links,
         )
 
-    def get_object(self, object_model: type[T], object_id: str | None = None, *, use_cache: bool = True) -> T | None:
+    def get_object(self, object_model: type[T], object_id: str | None = None, use_cache: bool = True) -> T | None:
         endpoint = self.get_endpoint(object_model)
         cache_key = self.make_detail_cache_key(object_model, object_id)
         cached_object = self._load_cached_object(cache_key, object_model) if use_cache else None
@@ -197,7 +195,7 @@ class DataPersistenceLayer:
             )
         raise ValueError(f"Failed to fetch {object_model._model_name} from: {endpoint}")
 
-    def get_objects(self, object_model: type[T], paging_data: PagingData | None = None, *, use_cache: bool = True) -> CacheObject[T]:
+    def get_objects(self, object_model: type[T], paging_data: PagingData | None = None, use_cache: bool = True) -> CacheObject[T]:
         if paging_data is None:
             paging_data = PagingData().set_fetch_all()
         endpoint = self.get_endpoint(object_model)

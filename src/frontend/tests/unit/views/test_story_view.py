@@ -601,12 +601,22 @@ def test_story_edit_standard_post_updates_and_redirects(authenticated_client, au
 
     response = authenticated_client.post(
         url_for("assess.story_edit", story_id="story-1"),
-        data={"title": "Updated Story"},
+        data={"title": "Updated Story", "revision": "2"},
     )
 
     assert response.status_code == 302
     assert response.headers["Location"] == url_for("assess.story", story_id="story-1")
-    assert json.loads(responses_mock.calls[0].request.body) == {"title": "Updated Story"}
+    assert json.loads(responses_mock.calls[0].request.body) == {"title": "Updated Story", "revision": 2}
+
+    mock_story_for_edit(responses_mock, {**story_with_news_item_tags(), "revision": 3})
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}/assess/bookmarks", json={"items": [], "total_count": 0})
+    responses_mock.replace("PATCH", f"{Config.TARANIS_CORE_URL}/assess/stories/story-1", json={"error": "Story changed"}, status=409)
+    draft = authenticated_client.post(url_for("assess.story_edit", story_id="story-1"), data={"revision": "2", "title": "My draft"})
+    assert draft.status_code == 409
+    form = html.fromstring(draft.data)
+    assert form.xpath('//input[@name="revision"]/@value') == ["2"]
+    assert form.xpath('//input[@name="title"]/@value') == ["My draft"]
+    assert form.xpath('//*[@id="story-edit-conflict"]//a/@href') == [url_for("assess.story_edit", story_id="story-1")]
 
 
 def _render_news_item_card(story: Story) -> str:

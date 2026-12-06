@@ -29,7 +29,7 @@ class LLMConfigurationError(RuntimeError):
 
 
 class LLMTaskError(RuntimeError):
-    def __init__(self, public_message: str, reason: str, *, retryable: bool = False):
+    def __init__(self, public_message: str, reason: str, retryable: bool = False):
         self.public_message = public_message
         self.reason = reason
         self.retryable = retryable
@@ -113,14 +113,14 @@ def run_llm_task[T](task: Coroutine[Any, Any, T]) -> T:
         raise LLMTaskError("LLM processing failed. Check the worker logs for details.", "llm_processing_failed") from None
 
 
-def _record_response[T](response: dict, *, parser: Callable[[dict], T], saved: dict, recovered: bool = False) -> T:
+def _record_response[T](response: dict, parser: Callable[[dict], T], saved: dict, recovered: bool = False) -> T:
     result = parser(response)
     saved.update(response=response, recovered=recovered)
     return result
 
 
 def run_llm_tasks[T](
-    tasks: list[LLMTask[T]], client: LLMClient, parameters: dict, *, on_result: Callable[[int, T], None] | None = None
+    tasks: list[LLMTask[T]], client: LLMClient, parameters: dict, on_result: Callable[[int, T], None] | None = None
 ) -> list[T] | Retry:
     state = parameters.get("_llm_batch_state", {})
     save_state = parameters.get("_save_llm_batch_state") or (lambda: None)

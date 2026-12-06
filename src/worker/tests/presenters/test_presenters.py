@@ -108,7 +108,8 @@ def test_pdf_presenter_no_data(pdf_presenter, fixed_datetime, monkeypatch):
 
 
 def test_pandoc_presenter_succesful_render(pandoc_presenter, fixed_datetime, monkeypatch):
-    def fake_convert_text(input_text, to_format, *, format, outputfile):
+    def fake_convert_text(input_text, to_format, format, *, outputfile):
+        """Require outputfile by name because pypandoc takes extra_args in the fourth positional slot."""
         assert to_format == "docx"
         assert format == "html"
         assert outputfile.endswith(".docx")
@@ -129,10 +130,7 @@ def test_pandoc_presenter_succesful_render(pandoc_presenter, fixed_datetime, mon
 
 
 def test_pandoc_presenter_failed_render(pandoc_presenter, fixed_datetime, monkeypatch):
-    def fake_convert_text(input_text, to_format, *, format, outputfile):
-        raise RuntimeError("Serious Error!")
-
-    monkeypatch.setattr(pandocp.pypandoc, "convert_text", fake_convert_text, raising=True)
+    monkeypatch.setattr(pandocp.pypandoc, "convert_text", Mock(side_effect=RuntimeError("Serious Error!")))
 
     product = {"title": "A Test Report"}
     template = "<h1>{{ data.title }}</h1><small>{{ data.current_date }}</small>"
@@ -144,10 +142,7 @@ def test_pandoc_presenter_failed_render(pandoc_presenter, fixed_datetime, monkey
 
 
 def test_pandoc_presenter_no_data(pandoc_presenter, fixed_datetime, monkeypatch):
-    def fake_convert_text(input_text, to_format, *, format, outputfile):
-        return ""
-
-    monkeypatch.setattr(pandocp.pypandoc, "convert_text", fake_convert_text, raising=True)
+    monkeypatch.setattr(pandocp.pypandoc, "convert_text", Mock(return_value=""))
 
     product = {"title": "A Test Report"}
     template = "<h1>{{ data.title }}</h1><small>{{ data.current_date }}</small>"

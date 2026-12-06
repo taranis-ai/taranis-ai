@@ -106,7 +106,9 @@ class RecordingCoreApi:
     def publish_product_to_taranis(self, product_id: str):
         return self.api_post(f"/worker/products/{product_id}/publish")
 
-    def save_task_result(self, job_id, task_name, status, *, worker_id=None, worker_type=None, result=None, **task_kwargs):
+    def save_task_result(
+        self, job_id, task_name, status, user_id=None, name=None, worker_id=None, worker_type=None, result=None, **task_kwargs
+    ):
         self.put_calls.append(
             {
                 "url": "/tasks",

@@ -51,7 +51,7 @@ class IOC(BaseModel):
         return {row.value: row for row in rows}
 
     @classmethod
-    def upsert_many(cls, enrichments: list[dict[str, Any]], *, commit: bool = True) -> None:
+    def upsert_many(cls, enrichments: list[dict[str, Any]], commit: bool = True) -> None:
         normalized: dict[str, tuple[str, dict[str, Any]]] = {}
         for payload in enrichments:
             if not (ioc_type := normalize_ioc_type(payload.get("ioc_type"))):

@@ -24,7 +24,7 @@ from worker.rq_failure_bridge import rq_failure_exception_handler, rq_work_horse
 from worker.task_events import TaskEventForkWorker, TaskEventSpawnWorker
 
 
-def get_redis_connection(redis_url: str, redis_password: str | None, *, decode_responses: bool = False):
+def get_redis_connection(redis_url: str, redis_password: str | None, decode_responses: bool = False):
     """Get Redis connection from config."""
     return redis.from_url(
         redis_url,

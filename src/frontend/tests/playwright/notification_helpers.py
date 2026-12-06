@@ -4,7 +4,6 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 def dismiss_notifications(
     page: Page,
-    *,
     settle_timeout_ms: int = 100,
     appear_timeout_ms: int = 1000,
     modal_timeout_ms: int = 5000,

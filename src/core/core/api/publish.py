@@ -119,13 +119,15 @@ class ProductsRender(MethodView):
             return {"error": "Product not found"}, 404
         if not selected_product.product_type or not selected_product.product_type.allowed_with_acl(current_user, require_write_access=False):
             return {"error": "User is not allowed to read product"}, 403
-        return ProductService.get_render(product_id)
+        return ProductService.get_render(selected_product, current_user)
 
 
 class AutoRenderProducts(MethodView):
     @auth_required("PUBLISH_ACCESS")
     def get(self, report_item_id: str):
-        products = ProductService.autopublish_product(report_item_id, user_id=current_user.id)
+        products, error = ProductService.autopublish_product(report_item_id, current_user)
+        if error:
+            return error
         product_list = [product.to_dict() for product in products]
         return {"products": product_list}, 200
 

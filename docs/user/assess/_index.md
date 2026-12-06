@@ -63,7 +63,7 @@ Stories are the primary transfer format. Existing standalone News Item JSON can 
 
 ### Version history
 
-Stories keep a revision history. Use **Version History** from the Story actions menu to inspect saved revisions and compare the changes between adjacent revisions. Revision diffs are intended for audit and troubleshooting; they do not currently provide rollback.
+If a Story changes while you edit it, the editor keeps your draft. Open the latest Story in a new tab to reapply your changes. Stories keep a revision history. Use **Version History** from the Story actions menu to inspect saved revisions and compare the changes between adjacent revisions. Revision diffs are intended for audit and troubleshooting; they do not currently provide rollback.
 
 ### Bookmarks
 

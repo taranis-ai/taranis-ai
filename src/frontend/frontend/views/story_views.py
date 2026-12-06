@@ -36,7 +36,7 @@ from pydantic import ValidationError
 from requests import RequestException
 from requests import Response as RequestsResponse
 from werkzeug.datastructures import FileStorage, ImmutableMultiDict
-from werkzeug.exceptions import HTTPException
+from werkzeug.exceptions import Forbidden, HTTPException
 
 from frontend.auth import auth_required, update_current_user_cache
 from frontend.cache import add_model_to_cache, get_model_from_cache
@@ -1033,10 +1033,14 @@ class StoryView(BaseView):
         context["_show_sidebar"] = False
         bookmark_id = cls._get_bookmark_id()
         context["bookmark_id"] = bookmark_id
-        form_url = url_for("assess.story_edit", story_id=object_id, assess_url=context["assess_return_url"])
-        if bookmark_id:
-            form_url = url_for("assess.story_edit", story_id=object_id, bookmark_id=bookmark_id, return_to_bookmark="1")
-        context["form_action"] = form_url
+        context["form_action"] = url_for(
+            "assess.story_edit",
+            story_id=object_id,
+            layout=request.args.get("layout"),
+            bookmark_id=bookmark_id or None,
+            return_to_bookmark="1" if bookmark_id else None,
+            assess_url=None if bookmark_id else context["assess_return_url"],
+        )
         story = context.get("story")
 
         if isinstance(story, Story):
@@ -1296,7 +1300,6 @@ class StoryView(BaseView):
     def _handle_news_item_response(
         cls,
         core_response: Any,
-        *,
         content_builder: Callable[[str], str] | None = None,
         redirect_on_story: bool = False,
         status_override: int | None = None,
@@ -1756,11 +1759,28 @@ class StoryView(BaseView):
     def patch_story(cls, story_id: str):
         try:
             form_data = parse_formdata(request.form)
+            if "revision" in form_data:
+                form_data["revision"] = request.form.get("revision", type=int)
             story_update = StoryUpdatePayload(**form_data)
         except ValidationError as exc:
             return cls._validation_error_notification(exc, StoryUpdatePayload)
 
-        response = CoreApi().api_patch(f"/assess/stories/{story_id}", json_data=story_update.model_dump(mode="json"))
+        payload = story_update.model_dump(mode="json")
+        response = CoreApi().api_patch(f"/assess/stories/{story_id}", json_data=payload)
+        if response.status_code == 409 and request.endpoint == cls.edit_route:
+            latest_url = url_for("assess.story_edit", story_id=story_id, layout=request.args.get("layout"))
+            if is_htmx_request():
+                return render_template("assess/story_edit_conflict.html", latest_url=latest_url), 409
+            # Rebuild the native form from submitted fields, keeping the revision the analyst actually edited.
+            DataPersistenceLayer().invalidate_model_cache_locally(Story, story_id)
+            context: dict[str, Any]
+            try:
+                context = cls.get_item_context(story_id)
+            except Forbidden:
+                context = {"story_id": story_id}
+            story = context.get("story") or Story(id=story_id, news_items=[], attributes=[])
+            context["story"] = story.model_copy(update=payload)
+            return render_template(cls.edit_template, **context, latest_url=latest_url), 409
         if bookmark_id := cls._get_bookmark_id():
             cls._invalidate_bookmark_story_cache(bookmark_id)
             if request.args.get("return_to_bookmark") == "1" and getattr(response, "ok", False):

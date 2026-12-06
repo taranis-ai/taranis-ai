@@ -178,7 +178,6 @@ class RqE2EHarness:
 
     def create_wordlist(
         self,
-        *,
         name: str,
         link: str,
         usage: int,

@@ -9,6 +9,7 @@ from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import Column, MetaData, Table, Text, event, inspect, text
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm.exc import StaleDataError
 
 from core.log import logger
 from core.managers.db_migration_manager import perform_migration
@@ -17,6 +18,7 @@ from core.managers.db_seed_manager import pre_seed, pre_seed_update, refresh_int
 
 db: SQLAlchemy = SQLAlchemy()
 core_bootstrap = Table("core_bootstrap", MetaData(), Column("build", Text, primary_key=True))
+TRANSACTION_ERRORS = (OperationalError, StaleDataError)
 
 
 def initial_database_setup(engine: Engine, *, fresh: bool | None = None):
