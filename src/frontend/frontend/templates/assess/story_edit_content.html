@@ -2,9 +2,6 @@
 {% set news_count = story.news_items | length %}
 {% set read_badge = 'badge badge-success badge-sm' if story.read else 'badge badge-primary badge-sm' %}
 {% set important_badge = 'badge badge-warning badge-sm' if story.important else none %}
-{% set advanced_story_options = current_user.profile.advanced_story_options %}
-{% set layout = layout | default('simple') %}
-{% set column_class = 'xl:col-span-4' if layout == 'advanced' else 'xl:col-span-5' %}
 {% set card_id = 'story-' ~ story_id %}
 {% set toggled_read = (not (story.read | default(false))) | tojson %}
 {% set toggled_important = (not (story.important | default(false))) | tojson %}
@@ -87,23 +84,6 @@
               <kbd class="kbd kbd-xs">Shift+R</kbd>
             </span>
           </button>
-          <div class="join">
-            <a href="{{ url_for('assess.story_edit', story_id=story.id, layout='advanced', bookmark_id=bookmark_id or None, assess_url=assess_return_url) }}"
-               class="btn btn-sm join-item btn-outline {% if layout == 'advanced' %}btn-info btn-active{% endif %}">Advanced</a>
-            <a href="{{ url_for('assess.story_edit', story_id=story.id, layout='simple', bookmark_id=bookmark_id or None, assess_url=assess_return_url) }}"
-               class="btn btn-sm join-item btn-outline {% if layout == 'simple' %}btn-info btn-active{% endif %}">Simple</a>
-          </div>
-          {% if layout == "advanced" %}
-            <button type="button"
-                    class="btn btn-outline btn-sm"
-                    @click="mispSettingsOpen = !mispSettingsOpen"
-                    :aria-expanded="mispSettingsOpen"
-                    aria-controls="story-misp-settings">
-              {{ heroicon_mini("arrow-path", class="h-4 w-4") }}
-              <span>MISP auto-update</span>
-              {% if story.misp_auto_update and story.misp_auto_update.enabled %}<span class="badge badge-success badge-xs">On</span>{% endif %}
-            </button>
-          {% endif %}
           {{ story_edit_actions(story) }}
         </div>
 
@@ -180,46 +160,44 @@
     {% include "discussion/preview.html" %}
   {% endif %}
 
-  {% if layout == "advanced" %}
-    {% set misp_sync = story.misp_auto_update or {} %}
-    {% set proposal_url = story.attributes | selectattr('key', 'equalto', 'has_proposals') | map(attribute='value') | first | default(none) %}
-    <div id="story-misp-settings" x-show="mispSettingsOpen" x-cloak class="card bg-base-100 shadow-lg border border-base-200">
-      <div class="card-body space-y-1">
-        <h3 class="card-title text-lg">MISP auto-update</h3>
-        <p class="text-sm text-base-content/70">Push this story after five minutes without further changes.</p>
-        {% if can_manage_connectors and story.can_edit %}
-          <label class="select w-full">
-            <span class="label">MISP connector</span>
-            <select name="misp_auto_update[connector_id]" form="story-edit-form" class="select select-bordered w-full">
-              <option value="">Select connector</option>
-              {% for connector in misp_connectors | default([]) %}
-                <option value="{{ connector.id }}"
-                        {% if connector.id == misp_sync.connector_id %}selected{% endif %}>{{ connector.name }}</option>
-              {% endfor %}
-            </select>
-          </label>
-          <label class="label cursor-pointer justify-start gap-3">
-            <input type="checkbox"
-                   name="misp_auto_update[enabled]"
-                   form="story-edit-form"
-                   value="true"
-                   class="checkbox checkbox-primary"
-                   {% if misp_sync.enabled %}checked{% endif %}>
-            <span class="label-text">Enable auto-update</span>
-          </label>
-        {% else %}
-          <p class="text-sm text-base-content/70">You do not have permission to change MISP auto-update settings.</p>
-        {% endif %}
-        {% if proposal_url %}
-          <a class="badge badge-warning badge-outline" href="{{ proposal_url }}" target="_blank" rel="noopener">Blocked by MISP proposal</a>
-        {% endif %}
-      </div>
+  {% set misp_sync = story.misp_auto_update or {} %}
+  {% set proposal_url = story.attributes | selectattr('key', 'equalto', 'has_proposals') | map(attribute='value') | first | default(none) %}
+  <div id="story-misp-settings" x-show="mispSettingsOpen" x-cloak class="card bg-base-100 shadow-lg border border-base-200">
+    <div class="card-body space-y-1">
+      <h3 x-ref="mispHeading" tabindex="-1" class="card-title text-lg">MISP auto-update</h3>
+      <p class="text-sm text-base-content/70">Push this story after five minutes without further changes.</p>
+      {% if can_manage_connectors and story.can_edit %}
+        <label class="select w-full">
+          <span class="label">MISP connector</span>
+          <select name="misp_auto_update[connector_id]" form="story-edit-form" class="select select-bordered w-full">
+            <option value="">Select connector</option>
+            {% for connector in misp_connectors | default([]) %}
+              <option value="{{ connector.id }}"
+                      {% if connector.id == misp_sync.connector_id %}selected{% endif %}>{{ connector.name }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label class="label cursor-pointer justify-start gap-3">
+          <input type="checkbox"
+                 name="misp_auto_update[enabled]"
+                 form="story-edit-form"
+                 value="true"
+                 class="checkbox checkbox-primary"
+                 {% if misp_sync.enabled %}checked{% endif %}>
+          <span class="label-text">Enable auto-update</span>
+        </label>
+      {% else %}
+        <p class="text-sm text-base-content/70">You do not have permission to change MISP auto-update settings.</p>
+      {% endif %}
+      {% if proposal_url %}
+        <a class="badge badge-warning badge-outline" href="{{ proposal_url }}" target="_blank" rel="noopener">Blocked by MISP proposal</a>
+      {% endif %}
     </div>
-  {% endif %}
+  </div>
 
   <!-- Main content grid -->
   <div class="grid gap-4 grid-cols-1 xl:grid-cols-5">
-    <div class="min-w-0 space-y-6 {{ column_class }}">
+    <div class="min-w-0 space-y-6 xl:col-span-4">
       <form id="story-edit-form"
             @submit.capture="confirmDiscardCommentDraft($event)"
             class="card bg-base-100 shadow-xl border border-base-200"
@@ -321,82 +299,79 @@
       </form>
     </div>
 
-    {% if layout == "advanced" %}
-      <!-- Advanced options sidebar -->
-      <aside class="space-y-2">
-        <div class="card card-xs bg-base-100 shadow-lg border border-base-200">
-          <div class="card-body space-y-2">
-            <h3 class="card-title text-lg">Story status</h3>
-            <div class="flex flex-wrap gap-2 text-sm">
-              <span {{ bot_result_fragment('story-ai-classification', ['CYBERSEC_CLASSIFIER_BOT']) }}
-                    class="badge badge-outline badge-lg">Classification · {{ story_classification }}</span>
-              <span {{ bot_result_fragment('story-ai-sentiment', ['SENTIMENT_ANALYSIS_BOT']) }}
-                    class="{{ sentiment_chip_class }}">Sentiment · {{ story_sentiment_status }}</span>
-            </div>
+    <aside class="space-y-2">
+      <div class="card card-xs bg-base-100 shadow-lg border border-base-200">
+        <div class="card-body space-y-2">
+          <h3 class="card-title text-lg">Story status</h3>
+          <div class="flex flex-wrap gap-2 text-sm">
+            <span {{ bot_result_fragment('story-ai-classification', ['CYBERSEC_CLASSIFIER_BOT']) }}
+                  class="badge badge-outline badge-lg">Classification · {{ story_classification }}</span>
+            <span {{ bot_result_fragment('story-ai-sentiment', ['SENTIMENT_ANALYSIS_BOT']) }}
+                  class="{{ sentiment_chip_class }}">Sentiment · {{ story_sentiment_status }}</span>
           </div>
         </div>
+      </div>
 
-        <div class="card card-xs bg-base-100 shadow-lg border border-base-200">
-          <div class="card-body space-y-1">
-            <h3 class="card-title text-lg">AI assisted actions</h3>
-            <p class="text-sm text-base-content/70">Kick off automation in the background.</p>
+      <div class="card card-xs bg-base-100 shadow-lg border border-base-200">
+        <div class="card-body space-y-1">
+          <h3 class="card-title text-lg">AI assisted actions</h3>
+          <p class="text-sm text-base-content/70">Kick off automation in the background.</p>
 
-            <form class="flex flex-col"
-                  hx-post="{{ url_for('assess.story_trigger_bot', story_id=story.id) }}"
-                  hx-target="#notification-bar"
-                  hx-status:400="target:#notification-bar"
-                  hx-status:4xx="target:#notification-bar"
-                  hx-status:5xx="target:#notification-bar"
-                  hx-swap="outerHTML">
-              <input type="hidden" name="bot_id" value="summary_bot">
-              <button type="submit"
-                      class="btn btn-outline btn-accent h-auto min-h-10 whitespace-normal py-2"
-                      {% if not story.can_edit %}disabled{% endif %}>Generate summary & title</button>
-            </form>
+          <form class="flex flex-col"
+                hx-post="{{ url_for('assess.story_trigger_bot', story_id=story.id) }}"
+                hx-target="#notification-bar"
+                hx-status:400="target:#notification-bar"
+                hx-status:4xx="target:#notification-bar"
+                hx-status:5xx="target:#notification-bar"
+                hx-swap="outerHTML">
+            <input type="hidden" name="bot_id" value="summary_bot">
+            <button type="submit"
+                    class="btn btn-outline btn-accent h-auto min-h-10 whitespace-normal py-2"
+                    {% if not story.can_edit %}disabled{% endif %}>Generate summary & title</button>
+          </form>
 
-            <form class="flex flex-col"
-                  hx-post="{{ url_for('assess.story_trigger_bot', story_id=story.id) }}"
-                  hx-target="#notification-bar"
-                  hx-status:400="target:#notification-bar"
-                  hx-status:4xx="target:#notification-bar"
-                  hx-status:5xx="target:#notification-bar"
-                  hx-swap="outerHTML">
-              <input type="hidden" name="bot_id" value="generate_tags">
-              <button type="submit"
-                      class="btn btn-outline btn-accent h-auto min-h-10 whitespace-normal py-2"
-                      {% if not story.can_edit %}disabled{% endif %}>Generate Tags</button>
-            </form>
+          <form class="flex flex-col"
+                hx-post="{{ url_for('assess.story_trigger_bot', story_id=story.id) }}"
+                hx-target="#notification-bar"
+                hx-status:400="target:#notification-bar"
+                hx-status:4xx="target:#notification-bar"
+                hx-status:5xx="target:#notification-bar"
+                hx-swap="outerHTML">
+            <input type="hidden" name="bot_id" value="generate_tags">
+            <button type="submit"
+                    class="btn btn-outline btn-accent h-auto min-h-10 whitespace-normal py-2"
+                    {% if not story.can_edit %}disabled{% endif %}>Generate Tags</button>
+          </form>
 
-            <form class="flex flex-col"
-                  hx-post="{{ url_for('assess.story_trigger_bot', story_id=story.id) }}"
-                  hx-target="#notification-bar"
-                  hx-status:400="target:#notification-bar"
-                  hx-status:4xx="target:#notification-bar"
-                  hx-status:5xx="target:#notification-bar"
-                  hx-swap="outerHTML">
-              <input type="hidden" name="bot_id" value="sentiment_analysis_bot">
-              <button type="submit"
-                      class="btn btn-outline btn-accent h-auto min-h-10 whitespace-normal py-2"
-                      {% if not story.can_edit %}disabled{% endif %}>Run sentiment analysis</button>
-            </form>
+          <form class="flex flex-col"
+                hx-post="{{ url_for('assess.story_trigger_bot', story_id=story.id) }}"
+                hx-target="#notification-bar"
+                hx-status:400="target:#notification-bar"
+                hx-status:4xx="target:#notification-bar"
+                hx-status:5xx="target:#notification-bar"
+                hx-swap="outerHTML">
+            <input type="hidden" name="bot_id" value="sentiment_analysis_bot">
+            <button type="submit"
+                    class="btn btn-outline btn-accent h-auto min-h-10 whitespace-normal py-2"
+                    {% if not story.can_edit %}disabled{% endif %}>Run sentiment analysis</button>
+          </form>
 
-            <form class="flex flex-col"
-                  hx-post="{{ url_for('assess.story_trigger_bot', story_id=story.id) }}"
-                  hx-target="#notification-bar"
-                  hx-status:400="target:#notification-bar"
-                  hx-status:4xx="target:#notification-bar"
-                  hx-status:5xx="target:#notification-bar"
-                  hx-swap="outerHTML">
-              <input type="hidden" name="bot_id" value="cybersec_classifier_bot">
-              <button type="submit"
-                      class="btn btn-outline btn-accent h-auto min-h-10 whitespace-normal py-2"
-                      {% if not story.can_edit %}disabled{% endif %}>Topic classification</button>
-            </form>
+          <form class="flex flex-col"
+                hx-post="{{ url_for('assess.story_trigger_bot', story_id=story.id) }}"
+                hx-target="#notification-bar"
+                hx-status:400="target:#notification-bar"
+                hx-status:4xx="target:#notification-bar"
+                hx-status:5xx="target:#notification-bar"
+                hx-swap="outerHTML">
+            <input type="hidden" name="bot_id" value="cybersec_classifier_bot">
+            <button type="submit"
+                    class="btn btn-outline btn-accent h-auto min-h-10 whitespace-normal py-2"
+                    {% if not story.can_edit %}disabled{% endif %}>Topic classification</button>
+          </form>
 
-          </div>
         </div>
-      </aside>
-    {% endif %}
+      </div>
+    </aside>
   </div>
 
   {% include "assess/news_item_order.html" %}

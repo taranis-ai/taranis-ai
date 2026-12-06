@@ -13,8 +13,8 @@ MISP Auto-Update pushes Story changes to a selected MISP connector after five mi
 
 ## Enable it
 
-1. Open a Story for editing and select the Advanced layout.
-2. Under **MISP auto-update**, select a MISP connector and enable auto-update.
+1. Open a Story for editing and choose **Actions → MISP auto-update**.
+2. Select a MISP connector and enable auto-update.
 3. Save the Story.
 
 The initial push, and every later eligible change, is scheduled five minutes after the last change. Changing the connector reschedules the push; disabling auto-update cancels it.

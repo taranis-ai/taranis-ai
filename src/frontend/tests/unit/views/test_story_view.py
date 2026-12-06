@@ -157,14 +157,11 @@ def test_story_assess_return_navigation(authenticated_client, responses_mock, re
     tree = html.fromstring(response.text)
     assert tree.xpath('//*[@data-test-id="back-to-assess"]/@href') == [expected_return]
 
-    advanced_url = tree.xpath('//a[normalize-space()="Advanced"]/@href')[0]
-    response = authenticated_client.get(advanced_url)
-    tree = html.fromstring(response.text)
     form_action = tree.xpath('//form[@id="story-edit-form"]/@action')[0]
     response = authenticated_client.post(
         form_action,
         data={"title": "Updated title"},
-        headers={"HX-Request": "true", "HX-Current-URL": f"http://localhost{advanced_url}"},
+        headers={"HX-Request": "true", "HX-Current-URL": f"http://localhost{edit_url}"},
     )
     assert response.status_code == 200
     tree = html.fromstring(response.text)
@@ -746,7 +743,7 @@ def test_story_edit_renders_news_item_tag_editor(app, authenticated_client, resp
     assert edit_form.xpath('./input[@name="csrf_token"]/@value') == [csrf_token]
 
 
-def test_story_edit_advanced_view_renders_sentiment_status_chip(authenticated_client, responses_mock):
+def test_story_edit_renders_sentiment_status_chip(authenticated_client, responses_mock):
     story_payload = story_with_news_item_tags()
     story_payload["attributes"] = [
         {"key": "classification", "value": "vulnerability"},
@@ -754,7 +751,7 @@ def test_story_edit_advanced_view_renders_sentiment_status_chip(authenticated_cl
     ]
     mock_story_for_edit(responses_mock, story_payload)
 
-    response = authenticated_client.get(url_for("assess.story_edit", story_id=story_payload["id"], layout="advanced"))
+    response = authenticated_client.get(url_for("assess.story_edit", story_id=story_payload["id"]))
 
     assert response.status_code == 200
     assert "Story status" in response.text
@@ -762,7 +759,7 @@ def test_story_edit_advanced_view_renders_sentiment_status_chip(authenticated_cl
     assert "Sentiment · Negative" in response.text
 
     fragment = authenticated_client.get(
-        url_for("assess.story_edit", story_id=story_payload["id"], layout="advanced"),
+        url_for("assess.story_edit", story_id=story_payload["id"]),
         headers={"HX-Request": "true", "HX-Target": "story-ai-sentiment"},
     )
     assert fragment.status_code == 200
@@ -771,21 +768,20 @@ def test_story_edit_advanced_view_renders_sentiment_status_chip(authenticated_cl
     assert tree.xpath('//*[@id="story-ai-summary"]')
 
 
-def test_story_edit_misp_auto_update_is_advanced_only(authenticated_client, responses_mock):
+def test_story_edit_actions_show_misp_status_without_connector_access(authenticated_client, responses_mock):
     story_payload = story_with_news_item_tags()
     story_payload["misp_auto_update"] = {"connector_id": "connector-1", "enabled": True}
     story_payload["attributes"] = [{"key": "has_proposals", "value": "https://misp.example/event-1"}]
     assert Story(**story_payload).misp_auto_update.connector_id == "connector-1"
     mock_story_for_edit(responses_mock, story_payload)
 
-    simple_response = authenticated_client.get(url_for("assess.story_edit", story_id=story_payload["id"], layout="simple"))
-    advanced_response = authenticated_client.get(url_for("assess.story_edit", story_id=story_payload["id"], layout="advanced"))
-
-    assert "MISP auto-update" not in simple_response.text
-    assert "MISP auto-update" in advanced_response.text
-    assert "Blocked by MISP proposal" in advanced_response.text
-    assert "misp_auto_update[connector_id]" not in advanced_response.text
-    assert "You do not have permission to change MISP auto-update settings." in advanced_response.text
+    response = authenticated_client.get(url_for("assess.story_edit", story_id=story_payload["id"], layout="simple"))
+    tree = html.fromstring(response.text)
+    assert tree.xpath('//*[@data-testid="story-actions-menu"]/following-sibling::*//button[@aria-controls="story-misp-settings"]')
+    assert "Story status" in response.text
+    assert "Blocked by MISP proposal" in response.text
+    assert "misp_auto_update[connector_id]" not in response.text
+    assert "You do not have permission to change MISP auto-update settings." in response.text
     assert not any(urlparse(call.request.url).path.endswith("/assess/connectors") for call in responses_mock.calls)
 
 
@@ -828,7 +824,7 @@ def test_story_edit_misp_auto_update_controls_require_connector_access(authentic
     connector_user.permissions = ["ASSESS_UPDATE", "CONNECTOR_USER_ACCESS"]
     add_user_to_cache(connector_user.model_dump(mode="json"))
 
-    response = authenticated_client.get(url_for("assess.story_edit", story_id=story_payload["id"], layout="advanced"))
+    response = authenticated_client.get(url_for("assess.story_edit", story_id=story_payload["id"]))
 
     assert 'name="misp_auto_update[connector_id]"' in response.text
     assert 'form="story-edit-form"' in response.text

@@ -569,14 +569,6 @@ msgstr "Endloses Scrollen"
 msgid "Automatically load more results when you reach the bottom."
 msgstr "Automatisch weitere Ergebnisse laden, wenn du das Ende erreichst."
 
-#: frontend/templates/user_profile/settings_content.html:104
-msgid "Advanced story edit options"
-msgstr "Erweiterte Optionen zur Story-Bearbeitung"
-
-#: frontend/templates/user_profile/settings_content.html:105
-msgid "Expose additional actions in story edit view."
-msgstr "Zusätzliche Aktionen in der Story-Bearbeitung anzeigen."
-
 #: frontend/templates/user_profile/settings_content.html:123
 msgid "Language"
 msgstr "Sprache"

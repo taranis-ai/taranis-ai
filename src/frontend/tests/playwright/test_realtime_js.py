@@ -618,7 +618,7 @@ def test_story_bot_refresh_fetches_once_and_preserves_drafts(app, page: Page):
     assert requests == []
     with_htmx_wait(page, lambda: complete("story-1", ["NLP_BOT"]))
     assert len(requests) == 1
-    assert parse_qs(urlparse(requests[-1].url).query) == {"layout": ["advanced"], "bot_types": ["NLP_BOT"]}
+    assert parse_qs(urlparse(requests[-1].url).query) == {"bot_types": ["NLP_BOT"]}
     expect(page.locator("#card-0")).to_have_text("Updated tags")
     expect(page.locator('[name="summary"]')).to_have_value("x" * 12000)
     expect(page.locator('[name="title"]')).to_have_value("Private title draft")
@@ -626,7 +626,7 @@ def test_story_bot_refresh_fetches_once_and_preserves_drafts(app, page: Page):
 
     with_htmx_wait(page, lambda: complete("story-1", ["SUMMARY_BOT", "NLP_BOT"]))
     assert len(requests) == 2
-    assert parse_qs(urlparse(requests[-1].url).query) == {"layout": ["advanced"], "bot_types": ["SUMMARY_BOT", "NLP_BOT"]}
+    assert parse_qs(urlparse(requests[-1].url).query) == {"bot_types": ["SUMMARY_BOT", "NLP_BOT"]}
     expect(page.locator('[name="summary"]')).to_have_value("Saved summary")
     expect(page.locator('[name="title"]')).to_have_value("Saved title")
     expect(page.locator('[name="comments"]')).to_have_value("Private comment draft")
