@@ -3,11 +3,13 @@ from typing import Any
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
+import requests
 from flask import g, render_template, request, url_for
 from flask.typing import ResponseReturnValue
 from models.admin import Settings
 from models.llm import DECISIONS_FORMATS, LLM_API_FORMATS, LLM_FEATURES, OPENROUTER_DECISIONS_URL, resolve_format_base_url
 
+from frontend.config import Config
 from frontend.core_api import CoreApi
 from frontend.data_persistence import DataPersistenceLayer
 from frontend.i18n import get_timezone_options, select_timezone
@@ -75,17 +77,26 @@ class SettingsView(AdminBaseView):
             )
             view, _ = cls.static_view()
             return notification + view, 400
-        return cls.settings_action(f"/settings/export-stories?{urlencode(list(params.items(multi=True)))}")
+        return cls.settings_action(
+            f"/settings/export-stories?{urlencode(list(params.items(multi=True)))}",
+            timeout=(5.0, Config.EXPORT_REQUEST_TIMEOUT),
+        )
 
     @classmethod
-    def settings_action(cls, action_url, method="download"):
+    def settings_action(cls, action_url, method="download", timeout: tuple[float, float] | None = None):
         logger.debug(f"Calling settings action: {action_url}")
 
         if action_url.startswith("/settings/llm-endpoints") and method == "post":
             return cls.llm_endpoint_action(action_url)
 
         if method == "download":
-            response = CoreApi().api_download(action_url)
+            try:
+                response = CoreApi().api_download(action_url, timeout=timeout)
+            except requests.Timeout:
+                logger.error(f"Timed out downloading file from {action_url}")
+                notification = cls.render_response_notification({"error": "Export timed out. Try a shorter time range."})
+                static_view, _ = cls.static_view()
+                return notification + static_view, 504
             if not response.ok:
                 logger.error(f"Failed to download file from {action_url}: {response.status_code} - {response.text}")
                 notification = cls.get_notification_from_response(response)
