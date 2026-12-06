@@ -13,12 +13,14 @@ library = Blueprint("library", __name__, url_prefix="/dashboard/library")
 ROOT = "/dashboard/library"
 
 
+@library.errorhandler(RequestException)
+def library_unavailable(_error):
+    logger.exception("Could not reach the dashboard library")
+    return render_template("notification/index.html", notification={"message": "Dashboard library unavailable.", "error": True}), 502
+
+
 def _get(path, params=None):
-    try:
-        response = CoreApi().api_get_response(ROOT + path, params=params)
-    except RequestException:
-        logger.exception("Could not reach the dashboard library")
-        abort(502)
+    response = CoreApi().api_get_response(ROOT + path, params=params)
     if not response.ok:
         abort(response.status_code if response.status_code in {400, 401, 403, 404, 409} else 502)
     return response.json()

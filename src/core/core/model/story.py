@@ -1910,10 +1910,11 @@ class StoryBookmark(BaseModel):
 
     @classmethod
     def delete_for_api(cls, bookmark_id: str, user: User | None) -> tuple[dict[str, Any], int]:
-        bookmark = cls.get_for_user(bookmark_id, user)
-        if bookmark is None or user is None:
+        if user is None:
             return {"error": "Bookmark collection not found"}, 404
-        db.session.refresh(bookmark, with_for_update=True)
+        bookmark = db.session.scalar(select(cls).filter_by(id=bookmark_id, user_id=user.id).with_for_update())
+        if bookmark is None:
+            return {"error": "Bookmark collection not found"}, 404
         if user.profile.get("default_bookmark_id") == bookmark.id:
             cls.set_default(user, None)
         if shared := LibraryItem.owned_source(user.id, "bookmark", bookmark_id):

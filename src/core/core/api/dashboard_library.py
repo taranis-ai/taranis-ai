@@ -6,6 +6,7 @@ from models.base import TaranisBaseModel
 from models.dashboard import DashboardLayoutInput
 from pydantic import ValidationError
 from sqlalchemy import delete, func, or_, select
+from sqlalchemy.exc import IntegrityError
 
 from core.managers.auth_manager import auth_required
 from core.managers.db_manager import db
@@ -16,7 +17,19 @@ from core.service.news_item_tag import NewsItemTagService
 
 
 library = Blueprint("dashboard_library", __name__, url_prefix="/library")
-WORKFLOW = {"assess": "Assess", "analyze": "Analyze", "publish": "Publish", "connectors": "Connectors", "pizzint": "PizzINT / DOUGHCON"}
+BUILTIN_CARDS = {"assess": "Assess", "analyze": "Analyze", "publish": "Publish", "connectors": "Connectors", "pizzint": "PizzINT / DOUGHCON"}
+
+
+@library.after_request
+def private_response(response):
+    response.cache_control.no_store = True
+    return response
+
+
+@library.errorhandler(IntegrityError)
+def concurrent_change(_error):
+    db.session.rollback()
+    return {"error": "The item changed. Reload it and try again."}, 409
 
 
 def _can_assess():
@@ -124,7 +137,7 @@ def _source_detail(source):
 @library.get("/options")
 @auth_required()
 def options():
-    cards: list[dict[str, Any]] = [{"key": key, "name": name} for key, name in WORKFLOW.items()]
+    cards: list[dict[str, Any]] = [{"key": key, "name": name} for key, name in BUILTIN_CARDS.items()]
     cards.extend({"key": f"tag:{name}", "name": f"Trending tags · {name}"} for name in NewsItemTagService.get_tag_types())
     if _can_assess():
         own_shared = {
@@ -217,8 +230,8 @@ def open_item(item_id):
         clusters = {c["name"]: c for c in NewsItemTagService.get_largest_tag_types(days).values()}
     cards = []
     for key in item.cards:
-        if key in WORKFLOW:
-            card = {"kind": key, "name": WORKFLOW[key]}
+        if key in BUILTIN_CARDS:
+            card = {"kind": key, "name": BUILTIN_CARDS[key]}
         elif key.startswith("tag:"):
             tag = key.removeprefix("tag:")
             card = {"kind": "tag", "name": tag, "cluster": clusters.get(tag)}
@@ -258,7 +271,7 @@ def write_dashboard(item_id=None):
         return TaranisBaseModel.validation_error_response(exc, prefix="Invalid dashboard"), 400
     tag_types = set(NewsItemTagService.get_tag_types()) if any(key.startswith("tag:") for key in layout.cards) else set()
     for key in layout.cards:
-        if key in WORKFLOW or key in (board.cards or []) or (key.startswith("tag:") and key[4:] in tag_types):
+        if key in BUILTIN_CARDS or key in (board.cards or []) or (key.startswith("tag:") and key[4:] in tag_types):
             continue
         if not _resolve(current_user, key):
             abort(400, "Choose an available dashboard card.")

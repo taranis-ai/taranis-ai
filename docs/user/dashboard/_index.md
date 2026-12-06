@@ -18,6 +18,10 @@ For example, build a **Morning watch** dashboard with an unread CVE search, a ha
 
 Dashboards start private. Select **Share this dashboard** to let signed-in colleagues find it under **Browse shared**. Search by item name or owner, filter by type, and select **Pin** to add a live item to your sidebar. The owner controls edits. Pinned searches also appear in Assess **Saved filters**, and pinned collections appear in **Bookmarks**.
 
+![Shared directory showing pinned searches and bookmark collections](../images/dashboard-directory.png)
+
+![A colleague’s pinned dashboard in the sidebar](../images/dashboard-pinned.png)
+
 Sharing a dashboard lets readers open its included private searches and bookmark collections through that dashboard. Each reader sees only the Stories they can access. To list a search or collection in the directory independently, open **Sharing** on that item in Assess. Removing a card or withdrawing dashboard sharing ends access through that dashboard. Withdrawing standalone sharing removes its pins and disables that reference on other owners’ dashboards.
 
 ## Workflow cards

@@ -5708,6 +5708,10 @@ paths:
       responses:
         '200':
           description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardLibraryListing'
         '401':
           $ref: '#/components/responses/401Unauthorized'
   /dashboard/library/directory:
@@ -5733,6 +5737,10 @@ paths:
       responses:
         '200':
           description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardLibraryListing'
         '401':
           $ref: '#/components/responses/401Unauthorized'
   /dashboard/library/options:
@@ -5745,6 +5753,10 @@ paths:
       responses:
         '200':
           description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardCardOptions'
         '401':
           $ref: '#/components/responses/401Unauthorized'
   /dashboard/library/items:
@@ -5763,8 +5775,19 @@ paths:
       responses:
         '201':
           description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: {type: string, format: uuid}
+        '400':
+          description: The layout or one of its card references is invalid.
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '409':
+          description: Concurrent edit. Reload the item before retrying.
   /dashboard/library/items/{item_id}:
     parameters:
     - name: item_id
@@ -5784,6 +5807,10 @@ paths:
       responses:
         '200':
           description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardLibraryDetail'
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '404':
@@ -5803,10 +5830,21 @@ paths:
       responses:
         '200':
           description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: {type: string, format: uuid}
+        '400':
+          description: The layout or one of its card references is invalid.
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: Concurrent edit. Reload the item before retrying.
     delete:
       operationId: dashboard.dashboard_library.write_dashboard.delete
       tags: [dashboard]
@@ -5816,10 +5854,16 @@ paths:
       responses:
         '200':
           description: Success
+          content:
+            application/json:
+              schema:
+                type: object
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: Concurrent edit. Reload the item before retrying.
   /dashboard/library/items/{item_id}/card:
     parameters:
     - name: item_id
@@ -5843,8 +5887,14 @@ paths:
       responses:
         '200':
           description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardLibraryDetail'
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Assess access is required.
         '404':
           $ref: '#/components/responses/404NotFound'
   /dashboard/library/items/{item_id}/pin:
@@ -5862,10 +5912,16 @@ paths:
       responses:
         '200':
           description: Success
+          content:
+            application/json:
+              schema:
+                type: object
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: Concurrent edit. Reload the item before retrying.
     delete:
       operationId: dashboard.dashboard_library.pin_item.delete
       tags: [dashboard]
@@ -5875,10 +5931,16 @@ paths:
       responses:
         '200':
           description: Success
+          content:
+            application/json:
+              schema:
+                type: object
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: Concurrent edit. Reload the item before retrying.
   /dashboard/library/sources/{kind}/{source_id}:
     parameters:
     - name: kind
@@ -5898,8 +5960,14 @@ paths:
       responses:
         '200':
           description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardSourceSharing'
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Assess access is required.
         '404':
           $ref: '#/components/responses/404NotFound'
     put:
@@ -5911,10 +5979,18 @@ paths:
       responses:
         '200':
           description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardSourceSharing'
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Assess access is required.
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: Concurrent edit. Reload the item before retrying.
     delete:
       operationId: dashboard.dashboard_library.share_source.delete
       tags: [dashboard]
@@ -5924,10 +6000,18 @@ paths:
       responses:
         '200':
           description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardSourceSharing'
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Assess access is required.
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: Concurrent edit. Reload the item before retrying.
   /dashboard/trending-clusters:
     get:
       operationId: dashboard.trending-clusters.get
@@ -10805,6 +10889,76 @@ paths:
           $ref: '#/components/responses/404NotFound'
 components:
   schemas:
+    DashboardLibraryListing:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, kind, name, owner, owned, pinned]
+            properties:
+              id: {type: string, format: uuid}
+              kind: {type: string, enum: [dashboard, search, bookmark]}
+              name: {type: string}
+              owner: {type: string, description: Owner username}
+              owned: {type: boolean}
+              pinned: {type: boolean}
+        page: {type: integer, description: Current directory page}
+        more: {type: boolean, description: Whether another directory page exists}
+    DashboardCardOptions:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [key, name]
+            properties:
+              key: {type: string, description: Opaque card key for layout writes}
+              name: {type: string}
+              private: {type: boolean, description: Owned Assess item visible through a shared dashboard}
+    DashboardLibraryDetail:
+      type: object
+      required: [kind, name]
+      properties:
+        kind: {type: string, enum: [dashboard, search, bookmark]}
+        name: {type: string}
+        id: {type: string, format: uuid}
+        owned: {type: boolean}
+        shared: {type: boolean}
+        cards:
+          type: array
+          description: Ordered dashboard cards visible to this viewer
+          items:
+            type: object
+            required: [key, name, kind]
+            properties:
+              key: {type: string}
+              name: {type: string}
+              kind: {type: string}
+              count: {type: integer, description: Visible stories in a bookmark collection}
+              cluster: {type: [object, 'null']}
+        filters: {type: object, description: Saved Assess criteria}
+        stories:
+          type: array
+          description: Page of visible stories in a bookmark collection
+          items:
+            type: object
+            required: [id, title]
+            properties:
+              id: {type: string}
+              title: {type: string}
+        page: {type: integer}
+        more: {type: boolean}
+    DashboardSourceSharing:
+      type: object
+      required: [name, shared]
+      properties:
+        name: {type: string}
+        shared: {type: boolean}
     DashboardLayoutInput:
       type: object
       required: [name, cards]

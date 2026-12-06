@@ -152,9 +152,19 @@ class TestEndToEndUser(BaseE2ETest):
         finally:
             core_request_client.delete(f"/assess/stories/{story_id}")
 
+    def _capture_dashboard(self, page: Page, filename: str):
+        page.wait_for_function("""() => {
+            const sidebar = document.querySelector('#sidebar').getBoundingClientRect();
+            const main = document.querySelector('main').getBoundingClientRect();
+            return sidebar.width >= 255 && main.left >= sidebar.right - 1;
+        }""")
+        self.capture_screenshot(page, f"./tests/playwright/screenshots/{filename}")
+
     def test_shared_dashboard(self, browser, non_admin_logged_in_page: Page, authenticated_page_factory, completed_admin_user):
         # The login factory switches cookies in its context. Give the reader an independent session.
-        with browser.new_context(storage_state=non_admin_logged_in_page.context.storage_state()) as reader_context:
+        with browser.new_context(
+            storage_state=non_admin_logged_in_page.context.storage_state(), viewport={"width": 1500, "height": 840}
+        ) as reader_context:
             reader = reader_context.new_page()
             owner = authenticated_page_factory("admin")
             owner.goto(url_for("base.dashboard", _external=True))
@@ -177,6 +187,7 @@ class TestEndToEndUser(BaseE2ETest):
             reader.reload()
             expect(reader.locator("main [data-testid$='-card']").first).to_have_attribute("data-testid", "dashboard-analyze-card")
             expect(reader.get_by_role("link", name="Edit dashboard")).to_have_count(0)
+            self._capture_dashboard(reader, "docs_dashboard-pinned.png")
             owner.get_by_role("link", name="Edit dashboard").click()
             owner.get_by_label("Share this dashboard").uncheck()
             owner.get_by_role("button", name="Save dashboard").click()
@@ -191,7 +202,9 @@ class TestEndToEndUser(BaseE2ETest):
     def test_pinned_assess_items(
         self, browser, non_admin_logged_in_page: Page, authenticated_page_factory, completed_admin_user, core_request_client
     ):
-        with browser.new_context(storage_state=non_admin_logged_in_page.context.storage_state()) as reader_context:
+        with browser.new_context(
+            storage_state=non_admin_logged_in_page.context.storage_state(), viewport={"width": 1500, "height": 840}
+        ) as reader_context:
             reader = reader_context.new_page()
             owner = authenticated_page_factory("admin")
             owner.goto(url_for("assess.assess", search="morning-watch", _external=True))
@@ -222,6 +235,7 @@ class TestEndToEndUser(BaseE2ETest):
                 row.get_by_role("button", name="Pin", exact=True).click()
                 expect(reader.locator("#sidebar").get_by_role("link", name=name)).to_be_visible()
 
+            self._capture_dashboard(reader, "docs_dashboard-directory.png")
             reader.locator("#sidebar").get_by_role("link", name="Morning search").click()
             expect(reader.get_by_role("searchbox", name="Search stories")).to_have_value("morning-watch")
             reader.get_by_test_id("assess-saved-filters-button").click()
@@ -233,6 +247,7 @@ class TestEndToEndUser(BaseE2ETest):
             reader.locator("#assess-pins").get_by_role("link", name="Morning collection").click()
             expect(reader.get_by_text("No visible stories in this collection.")).to_be_visible()
             expect(reader.locator("#sidebar").get_by_role("link", name="Morning search")).to_have_count(0)
+            allow_requests_passthru(core_request_client.base_url)
             core_request_client.delete(f"/assess/bookmarks/{collection_id}")
             searches = core_request_client.get("/users/profile").json()["assess_saved_filters"]
             core_request_client.put("/users/profile", json_data={"assess_saved_filters": [s for s in searches if s["id"] != search_id]})
