@@ -10,7 +10,17 @@ from rq.job import JobStatus
 
 @pytest.mark.parametrize("action,outcome", [("summary_bot", "SUCCESS"), ("generate_tags", "FAILURE")])
 def test_story_task_lifecycle_is_visible_only_to_its_owner(
-    app, client, session, redis_client, api_header, auth_header, auth_header_user_permissions, monkeypatch, action, outcome
+    app,
+    client,
+    session,
+    redis_client,
+    api_header,
+    auth_header,
+    auth_header_user_permissions,
+    monkeypatch,
+    action,
+    outcome,
+    validate_task_response,
 ):
     from rq.job import Job
 
@@ -48,7 +58,10 @@ def test_story_task_lifecycle_is_visible_only_to_its_owner(
 
     with monkeypatch.context() as outage:
         outage.setattr(manager, "_live_jobs", unavailable_live_jobs)
-        history = client.get("/api/tasks/user", query_string={"search": story_id}, headers=auth_header_user_permissions).json
+        history_response = client.get("/api/tasks/user", query_string={"search": story_id}, headers=auth_header_user_permissions)
+        assert history_response.status_code == 200
+        validate_task_response(history_response)
+        history = history_response.json
         assert history["live_tasks_available"] is False
         assert [item["job_id"] for item in history["items"]] == [history_id]
 
@@ -61,7 +74,10 @@ def test_story_task_lifecycle_is_visible_only_to_its_owner(
             return fetch_many(job_ids, **kwargs)
 
         reads.setattr(Job, "fetch_many", fetch_owned)
-        own = client.get("/api/tasks/user", query_string={"search": story_id}, headers=auth_header_user_permissions).json
+        own_response = client.get("/api/tasks/user", query_string={"search": story_id}, headers=auth_header_user_permissions)
+        assert own_response.status_code == 200
+        validate_task_response(own_response)
+        own = own_response.json
         # Legacy jobs are projected once, then subsequent polls read only the owner field.
         redis_client.hdel(other.key, "taranis_user_id")
         assert manager.get_user_live_tasks(user_id)
@@ -314,11 +330,15 @@ def test_user_tasks_supports_search_sorting_and_paging(app, client, api_header, 
         _delete_tasks(app, job_ids)
 
 
-def test_user_tasks_requires_authentication(client):
-    assert client.get("/api/tasks/user").status_code == 401
+def test_user_tasks_requires_authentication(client, validate_task_response):
+    response = client.get("/api/tasks/user")
+    assert response.status_code == 401
+    validate_task_response(response)
 
 
-def test_completed_runs_includes_background_jobs_and_filters_without_exposing_payloads(app, client, api_header, auth_header_user_permissions):
+def test_completed_runs_includes_background_jobs_and_filters_without_exposing_payloads(
+    app, client, api_header, auth_header_user_permissions, validate_task_response
+):
     prefix = f"completed-{uuid.uuid4().hex}"
     job_ids = [f"{prefix}-{suffix}" for suffix in ("success", "failure", "active")]
     try:
@@ -329,6 +349,7 @@ def test_completed_runs_includes_background_jobs_and_filters_without_exposing_pa
             assert client.post("/api/tasks", json=payload, headers=api_header).status_code == 200
         response = client.get("/api/tasks/runs", query_string={"search": prefix, "limit": 1}, headers=api_header)
         assert response.status_code == 200
+        validate_task_response(response)
         assert response.json["total_count"] == 2
         assert response.json["items"][0]["job_id"] == job_ids[1]
         assert response.json["items"][0]["result"]["message"] == "The job exceeded its execution timeout."
@@ -373,7 +394,9 @@ def test_completed_runs_includes_background_jobs_and_filters_without_exposing_pa
             assert unmatched.status_code == 200
             assert unmatched.json == {"items": [], "total_count": 0, "live_tasks_available": True}
 
-        assert client.get("/api/tasks/runs", query_string={"job_ids": selected_ids}, headers=auth_header_user_permissions).status_code == 403
+        forbidden = client.get("/api/tasks/runs", query_string={"job_ids": selected_ids}, headers=auth_header_user_permissions)
+        assert forbidden.status_code == 403
+        validate_task_response(forbidden)
         assert client.get("/api/tasks/runs").status_code == 401
     finally:
         _delete_tasks(app, job_ids)

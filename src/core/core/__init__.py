@@ -1,6 +1,3 @@
-from pathlib import Path
-
-import yaml
 from flask import Flask
 from flask_openapi import OpenAPI
 from models.task import TaskErrorResponse
@@ -32,14 +29,6 @@ def create_app(initial_setup: bool = True, db_setup: bool = False) -> OpenAPI:
             initilize_database(app)
             return app
         initialize_managers(app, initial_setup)
-
-    with (Path(__file__).parent / "static/openapi3_1.yaml").open(encoding="utf-8") as stream:
-        legacy_spec = yaml.safe_load(stream)
-    generated_spec = app.api_doc
-    api_prefix = f"{Config.APPLICATION_ROOT}api"
-    legacy_spec["paths"].update({path.removeprefix(api_prefix): path_item for path, path_item in generated_spec["paths"].items()})
-    legacy_spec["components"]["schemas"].update(generated_spec["components"]["schemas"])
-    app.spec_json = legacy_spec
 
     return app
 

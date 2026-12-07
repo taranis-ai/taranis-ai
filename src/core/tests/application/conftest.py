@@ -10,6 +10,26 @@ _TEST_DATA_DIR = Path(__file__).resolve().parents[1] / "test_data"
 _STORY_LIST_PATH = _TEST_DATA_DIR / "story_list.json"
 
 
+@pytest.fixture(scope="session")
+def validate_task_response(app):
+    import schemathesis
+    from schemathesis.checks import CHECKS, load_all_checks
+
+    schema = schemathesis.openapi.from_dict(app.api_doc)
+    load_all_checks()
+    names = {"status_code_conformance", "content_type_conformance", "response_schema_conformance"}
+    checks = [check for check in CHECKS.get_all() if check.__name__ in names]
+
+    def validate(response, path=None, **path_parameters):
+        request = response.request
+        operation = schema[f"/api{path}" if path else request.path][request.method]
+        assert operation.definition.raw["responses"][str(response.status_code)]["content"]["application/json"]["schema"]
+        case = operation.Case(path_parameters=path_parameters or None)
+        case.validate_response(response, checks=checks)
+
+    return validate
+
+
 def _load_story_list() -> list[dict]:
     return json.loads(_STORY_LIST_PATH.read_text(encoding="utf-8"))
 

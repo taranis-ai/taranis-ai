@@ -951,15 +951,19 @@ class TestWorkerTaskResults:
             ({"id": "task-1", "status": "SUCCESS", "result": {"retryable": False}}, "message"),
         ],
     )
-    def test_worker_task_results_rejects_missing_or_invalid_required_fields(self, client, api_header, payload, expected_error):
+    def test_worker_task_results_rejects_missing_or_invalid_required_fields(
+        self, client, api_header, payload, expected_error, validate_task_response
+    ):
         response = client.post(self.base_uri, json=payload, headers=api_header)
 
         assert response.status_code == 400
+        validate_task_response(response)
         assert expected_error in response.get_json()["error"]
 
-    def test_task_submission_requires_api_key_before_validation(self, client, auth_header):
+    def test_task_submission_requires_api_key_before_validation(self, client, auth_header, validate_task_response):
         response = client.post(self.base_uri, json={}, headers=auth_header)
         assert response.status_code == 401
+        validate_task_response(response)
 
     def test_worker_task_results_rejects_invalid_task_field(self, client, api_header):
         response = client.post(
@@ -1178,7 +1182,7 @@ class TestWorkerTaskResults:
                 if Task.get(task_id):
                     Task.delete(task_id)
 
-    def test_tasks_get_returns_strict_canonical_rows_only(self, client, api_header, app):
+    def test_tasks_get_returns_strict_canonical_rows_only(self, client, api_header, app, validate_task_response):
         from core.model.task import Task
 
         task_id = f"strict-task-{uuid.uuid4().hex}"
@@ -1199,9 +1203,11 @@ class TestWorkerTaskResults:
         try:
             create_response = client.post(self.base_uri, json=payload, headers=api_header)
             assert create_response.status_code == 200
+            validate_task_response(create_response)
 
             history_response = client.get(self.base_uri, headers=api_header)
             assert history_response.status_code == 200
+            validate_task_response(history_response)
 
             history = history_response.get_json()
             task_row = next(item for item in history["items"] if item["job_id"] == task_id)
@@ -1209,6 +1215,7 @@ class TestWorkerTaskResults:
 
             detail_response = client.get(f"{self.base_uri}/{task_id}", headers=api_header)
             assert detail_response.status_code == 200
+            validate_task_response(detail_response, "/tasks/{task_id}", task_id=task_id)
             assert detail_response.get_json()["result"] == payload["result"]
         finally:
             with app.app_context():
@@ -1532,7 +1539,9 @@ class TestWorkerTaskResults:
         response = client.get(self.base_uri, headers=api_header)
         assert response.status_code == 200
 
-    def test_tasks_delete_allows_jwt_auth_and_invalidates_worker_status_caches(self, client, auth_header, app, monkeypatch):
+    def test_tasks_delete_allows_jwt_auth_and_invalidates_worker_status_caches(
+        self, client, auth_header, app, monkeypatch, validate_task_response
+    ):
         import fakeredis
 
         from core.model.task import Task
@@ -1572,6 +1581,21 @@ class TestWorkerTaskResults:
             response = client.delete(f"{self.base_uri}/{task_id}", headers=auth_header)
 
             assert response.status_code == 200
+            validate_task_response(response, "/tasks/{task_id}", task_id=task_id)
+
+            missing = client.get(f"{self.base_uri}/{task_id}", headers=auth_header)
+            assert missing.status_code == 404
+            assert missing.get_json() == {"status": "PENDING"}
+            validate_task_response(missing, "/tasks/{task_id}", task_id=task_id)
+
+            already_deleted = client.delete(f"{self.base_uri}/{task_id}", headers=auth_header)
+            assert already_deleted.status_code == 404
+            validate_task_response(already_deleted, "/tasks/{task_id}", task_id=task_id)
+
+            missing_id = client.delete(self.base_uri, headers=auth_header)
+            assert missing_id.status_code == 400
+            validate_task_response(missing_id)
+
             with app.app_context():
                 assert Task.get(task_id) is None
             assert set(redis_client.scan_iter(match="*")) == {

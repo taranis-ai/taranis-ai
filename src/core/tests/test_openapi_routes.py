@@ -1,8 +1,18 @@
 import re
 from collections import Counter, defaultdict
 
+import pytest
+import yaml
+
 
 IGNORED_PATHS = {"/"}
+
+
+@pytest.fixture(scope="module")
+def published_openapi(client):
+    response = client.get("/api/static/openapi3_1.yaml")
+    assert response.status_code == 200
+    return yaml.safe_load(response.data)
 
 
 def _canonical_path(path: str) -> str:
@@ -11,9 +21,7 @@ def _canonical_path(path: str) -> str:
     return re.sub(r"\{[^}]+\}", "{}", path)
 
 
-def _load_openapi_paths(app) -> dict[str, set[str]]:
-    spec = app.api_doc
-
+def _load_openapi_paths(spec) -> dict[str, set[str]]:
     paths: dict[str, set[str]] = defaultdict(set)
     for path, operations in spec["paths"].items():
         canonical = _canonical_path(path)
@@ -25,9 +33,7 @@ def _load_openapi_paths(app) -> dict[str, set[str]]:
     return paths
 
 
-def _load_openapi_operations(app) -> tuple[dict[tuple[str, str], str], list[str], list[tuple[str, str]]]:
-    spec = app.api_doc
-
+def _load_openapi_operations(spec) -> tuple[dict[tuple[str, str], str], list[str], list[tuple[str, str]]]:
     operations: dict[tuple[str, str], str] = {}
     operation_ids: list[str] = []
     missing_operation_ids: list[tuple[str, str]] = []
@@ -91,8 +97,8 @@ def _load_route_endpoints(app) -> dict[tuple[str, str], str]:
     return endpoints
 
 
-def test_openapi_covers_app_routes(app):
-    spec_paths = _load_openapi_paths(app)
+def test_openapi_covers_app_routes(app, published_openapi):
+    spec_paths = _load_openapi_paths(published_openapi)
     app_routes = _load_routes(app)
 
     missing_paths = sorted(path for path in app_routes if path not in spec_paths)
@@ -112,8 +118,8 @@ def test_openapi_covers_app_routes(app):
     )
 
 
-def test_openapi_operation_ids_match_view_funcs(app):
-    spec_operations, operation_ids, missing_operation_ids = _load_openapi_operations(app)
+def test_openapi_operation_ids_match_view_funcs(app, published_openapi):
+    spec_operations, operation_ids, missing_operation_ids = _load_openapi_operations(published_openapi)
     route_endpoints = _load_route_endpoints(app)
 
     mismatches = sorted(
@@ -135,9 +141,15 @@ def test_openapi_operation_ids_match_view_funcs(app):
     )
 
 
-def test_openapi_uses_generated_task_submission_schema(app):
-    submission = app.api_doc["paths"]["/tasks"]["post"]
+def test_generated_task_openapi_matches_published_operation_ids(app, published_openapi):
+    generated_paths = app.api_doc["paths"]
+    submission = generated_paths["/api/tasks"]["post"]
     assert submission["requestBody"]["content"]["application/json"]["schema"]["$ref"] == "#/components/schemas/TaskSubmission"
+    published_paths = published_openapi["paths"]
+    for path in ("/tasks", "/tasks/{task_id}", "/tasks/runs", "/tasks/user"):
+        expected = {method: operation["operationId"] for method, operation in published_paths[path].items() if method != "parameters"}
+        actual = {method: operation["operationId"] for method, operation in generated_paths[f"/api{path}"].items() if method != "parameters"}
+        assert actual == expected
 
 
 def _format_failure(

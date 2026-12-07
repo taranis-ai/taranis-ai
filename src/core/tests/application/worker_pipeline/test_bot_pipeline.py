@@ -7,7 +7,7 @@ from sqlalchemy import select
 from tests.application.support.builders import build_news_item_payload, create_osint_source, create_story
 
 
-def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, client, api_header, session, monkeypatch):
+def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, client, api_header, session, monkeypatch, validate_task_response):
     with app.app_context():
         if session.get_bind().dialect.name == "sqlite":
             session.get_bind().exec_driver_sql("BEGIN")
@@ -205,4 +205,5 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         revision = Story.get(first.id).revision
         stale = client.post("/api/tasks", json={**payload, "id": str(uuid.uuid4())}, headers=api_header)
         assert stale.status_code == 409
+        validate_task_response(stale)
         assert Story.get(first.id).revision == revision

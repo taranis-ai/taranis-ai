@@ -40,6 +40,17 @@ def _require_json_object(view):
     return wrapper
 
 
+def _task_operation_id(*, bp_name: str, name: str, path: str, method: str) -> str:
+    # Keep the published operation IDs stable for generated clients.
+    resource = {
+        "": "tasks",
+        "/runs": "completed_runs",
+        "/user": "user_tasks",
+        "/<string:task_id>": "task",
+    }[path]
+    return f"{bp_name}.{resource}.{method.lower()}"
+
+
 def initialize(app: OpenAPI):
     worker_or_user = [{"APIKey": []}, {"UserAuth": []}]
     task_bp = APIBlueprint(
@@ -47,12 +58,12 @@ def initialize(app: OpenAPI):
         __name__,
         url_prefix=f"{Config.APPLICATION_ROOT}api/tasks",
         abp_responses={400: TaskErrorResponse, 401: TaskErrorResponse},
+        operation_id_callback=_task_operation_id,
     )
 
     @task_bp.get(
         "",
         endpoint="tasks",
-        operation_id="tasks.tasks.get",
         summary="List task history and statistics",
         tags=[{"name": "config"}],
         security=worker_or_user,
@@ -66,7 +77,6 @@ def initialize(app: OpenAPI):
     @task_bp.post(
         "",
         endpoint="tasks_post",
-        operation_id="tasks.tasks.post",
         summary="Submit a worker task result",
         tags=[{"name": "config"}],
         security=[{"APIKey": []}],
@@ -82,7 +92,6 @@ def initialize(app: OpenAPI):
     @task_bp.delete(
         "",
         endpoint="tasks_delete",
-        operation_id="tasks.tasks.delete",
         summary="Reject task deletion without a task ID",
         tags=[{"name": "config"}],
         security=worker_or_user,
@@ -95,7 +104,6 @@ def initialize(app: OpenAPI):
     @task_bp.get(
         "/runs",
         endpoint="completed_runs",
-        operation_id="tasks.completed_runs.get",
         summary="List completed runs",
         description="List completed jobs and committed pipeline steps. Private result data is omitted and failure messages are curated.",
         tags=[{"name": "tasks"}],
@@ -110,7 +118,6 @@ def initialize(app: OpenAPI):
     @task_bp.get(
         "/user",
         endpoint="user_tasks",
-        operation_id="tasks.user_tasks.get",
         summary="List the authenticated user's tasks",
         description="List queued, running, and completed tasks triggered by the authenticated user.",
         tags=[{"name": "tasks"}],
@@ -125,7 +132,6 @@ def initialize(app: OpenAPI):
     @task_bp.get(
         "/<string:task_id>",
         endpoint="task",
-        operation_id="tasks.task.get",
         summary="Get a task result",
         tags=[{"name": "config"}],
         security=worker_or_user,
@@ -139,7 +145,6 @@ def initialize(app: OpenAPI):
     @task_bp.delete(
         "/<string:task_id>",
         endpoint="task_delete",
-        operation_id="tasks.task.delete",
         summary="Delete a task result",
         tags=[{"name": "config"}],
         security=worker_or_user,
