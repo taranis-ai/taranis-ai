@@ -2,12 +2,14 @@ from datetime import timedelta
 from uuid import uuid4
 
 from models.taranis_connector import FeedPage
+from sqlalchemy import select
 
+from core.managers import queue_manager
 from core.model.ioc import IOC
 from core.model.news_item import NewsItem
 from core.model.osint_source import OSINTSource, OSINTSourceGroup
 from core.model.story import Story
-from core.model.taranis_connector import PendingEnrichment, TaranisConnector
+from core.model.taranis_connector import PULL_TASK, PendingEnrichment, TaranisConnector, TaranisSubscriber
 from core.service.taranis_feed import feed_page
 
 
@@ -38,18 +40,28 @@ def test_provider_window_publication_and_independent_subscribers(client, session
     old = now - timedelta(days=100)
     with session.no_autoflush:
         items = [
-            NewsItem(title=f"Article {n}", content="Security advisory", osint_source_id=source.id, published=old, collected=date)
+            NewsItem(
+                title=f"Article {n}",
+                content="Security advisory",
+                source=source.parameters["FEED_URL"],
+                osint_source_id=source.id,
+                published=old,
+                collected=date,
+            )
             for n, date in enumerate([old, now, old])
         ]
         story = Story(title="Enriched", news_items=items[:2], summary="Summary", created=old)
         earlier = Story(title="Outside window", news_items=items[2:])
         session.add_all([story, earlier])
     session.commit()
-    assert client.put(ROOT + "/settings", json={"mode": "provider"}, headers=auth_header).status_code == 200
+    assert client.put(ROOT + "/settings", json={"mode": "provider", "source_group_id": group.id}, headers=auth_header).status_code == 200
     tokens = [client.post(ROOT + "/subscribers", json={"name": name}, headers=auth_header).json["token"] for name in ("One", "Two")]
     assert client.get(ROOT + "/v1/feed", headers=api_header).status_code == 401
     assert client.post(ROOT + "/v1/feed", headers=auth_header, json={}).status_code == 405
 
+    assert all(row.token_digest not in tokens and len(row.token_digest) == 64 for row in session.scalars(select(TaranisSubscriber)))
+    first_page = client.get(ROOT + "/v1/feed", headers={"Authorization": f"Bearer {tokens[0]}"}, query_string={"days": 0, "limit": 1})
+    assert first_page.json["position"]["baseline"] == 1
     records, pos = _pull_history(client, tokens[0], 7)
     assert [str(row.id) for row in records if row.kind == "story"] == [story.id]
     snapshot = next(row for row in records if row.kind == "story")
@@ -62,11 +74,16 @@ def test_provider_window_publication_and_independent_subscribers(client, session
     assert feed_page(state, pos, None).records == []
     with session.no_autoflush:
         added = NewsItem(title="Genuinely new article", osint_source_id=source.id)
-        story.news_items.append(added)
-    session.add(PendingEnrichment(id=story.id, generation=str(uuid4())))
+        queued_story = Story(title="Waiting for bot", news_items=[added])
+        session.add(queued_story)
+    session.flush()
+    pending = PendingEnrichment(id=added.id, generation=str(uuid4()))
+    session.add(pending)
     session.commit()
     assert feed_page(state, pos, None).records == []
-    session.delete(PendingEnrichment.get(story.id))
+    assert Story.group_stories([story.id, queued_story.id])[1] == 200
+    assert feed_page(state, pos, None).records == []
+    pending.marked_at = Story.utcnow() - PendingEnrichment.MAX_AGE
     session.commit()
     page = feed_page(state, pos, None)
     assert len(page.records) == 1
@@ -84,14 +101,14 @@ def test_provider_window_publication_and_independent_subscribers(client, session
     assert client.get(ROOT + "/v1/feed", headers={"Authorization": f"Bearer {tokens[1]}"}, query_string={"limit": 0}).status_code == 400
 
 
-def test_provider_excludes_misp_rt_and_orphaned_articles(client, session, auth_header):
+def test_provider_shares_only_the_selected_group(client, session, auth_header):
     source = OSINTSource("Provider RSS", "", "RSS_COLLECTOR", enabled=False)
     group = OSINTSourceGroup("Shared group")
     misp = OSINTSource("private MISP source", "", "MISP_COLLECTOR", enabled=False)
     rt = OSINTSource("private RT source", "", "RT_COLLECTOR", enabled=False)
     hidden_group = OSINTSourceGroup("private RT group")
     hidden_group.osint_sources = [rt]
-    group.osint_sources = [source, misp]
+    group.osint_sources = [source]
     session.add_all([source, group, misp, rt, hidden_group])
     session.flush()
     with session.no_autoflush:
@@ -114,7 +131,14 @@ def test_provider_excludes_misp_rt_and_orphaned_articles(client, session, auth_h
         safe = Story(title="Public story", news_items=[NewsItem(title="Public article", osint_source_id=source.id)])
         session.add(safe)
     session.commit()
-    assert client.put(ROOT + "/settings", json={"mode": "provider"}, headers=auth_header).status_code == 200
+    assert client.put(ROOT + "/settings", json={"mode": "provider", "source_group_id": group.id}, headers=auth_header).status_code == 200
+    assert client.put(ROOT + "/settings", json={"mode": "provider"}, headers=auth_header).status_code == 400
+    assert (
+        client.put(
+            ROOT + "/settings", json={"mode": "provider", "source_group_id": OSINTSourceGroup.get_default().id}, headers=auth_header
+        ).status_code
+        == 400
+    )
     token = client.post(ROOT + "/subscribers", json={"name": "Reader"}, headers=auth_header).json["token"]
     records, position = _pull_history(client, token)
     private_ids = (misp.id, rt.id, hidden_group.id, mixed.id, ticket.id, marked.id, orphan.id)
@@ -124,6 +148,16 @@ def test_provider_excludes_misp_rt_and_orphaned_articles(client, session, auth_h
     safe.news_items.append(NewsItem(title="Private ticket", osint_source_id=rt.id))
     session.commit()
     assert feed_page(TaranisConnector.current(), position, None).records == []
+    assert not any(row.kind == "story" for row in _pull_history(client, token)[0])
+    changed = client.put(f"/api/config/osint-source-groups/{group.id}", json={"osint_sources": [source.id, misp.id]}, headers=auth_header)
+    assert changed.status_code == 201 and "MISP" in changed.json["warning"]
+    chosen = client.put(ROOT + "/settings", json={"mode": "provider", "source_group_id": group.id}, headers=auth_header)
+    assert "Request Tracker" in chosen.json["warning"]
+    records, _ = _pull_history(client, token)
+    assert {str(row.id) for row in records if row.kind == "source"} == {source.id, misp.id}
+    assert [str(row.id) for row in records if row.kind == "story"] == [mixed.id]
+    changed = client.put(f"/api/config/osint-source-groups/{group.id}", json={"osint_sources": [source.id]}, headers=auth_header)
+    assert "warning" not in changed.json
     assert not any(row.kind == "story" for row in _pull_history(client, token)[0])
 
 
@@ -140,13 +174,19 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     saved = client.put(ROOT + "/settings", json={**settings, "token": token}, headers=auth_header)
     assert saved.status_code == 200 and token.encode() not in saved.data
     assert client.put(ROOT + "/settings", json=settings, headers=auth_header).status_code == 200
+    redis_client.hdel(queue_manager.CRON_DEFS_KEY, PULL_TASK)
+    redis_client.zrem(queue_manager.CRON_NEXT_KEY, PULL_TASK)
+    assert client.post(ROOT + "/sync", headers=auth_header).status_code == 202
+    assert redis_client.hexists(queue_manager.CRON_DEFS_KEY, PULL_TASK)
+    scheduled, status = queue_manager.queue_manager.get_scheduled_jobs({"limit": 100})
+    assert status == 200 and any(job["id"] == PULL_TASK and job["next_run_time"] for job in scheduled["items"])
     assert client.get(ROOT + "/worker", headers=auth_header).status_code == 401
     config = client.get(ROOT + "/worker", headers=api_header)
     assert config.json["token"] == token and config.cache_control.no_store
     now = BaseModel.utcnow().replace(microsecond=0)
     stamp = now.isoformat()
     source, group, story, item, provider = (str(uuid4()) for _ in range(5))
-    pos = {"after": 3, "baseline": 3, "cutoff": None, "skip_history": False, "provider": provider}
+    pos = {"scope": "", "initializing": False, "after": 3, "baseline": 3, "cutoff": None, "skip_history": False, "provider": provider}
     article = {
         "id": item,
         "hash": "provider-hash",
@@ -157,7 +197,7 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
         "source": "Newsroom",
         "link": "https://example.test/item",
         "language": "en",
-        "content": "Original content",
+        "content": "Use <main> &amp; examples",
         "last_change": "bot",
         "published": stamp,
         "collected": stamp,
@@ -221,6 +261,13 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     assert receive(page, None).status_code == 200
     assert receive(page, None).status_code == 409
     mirrored = Story.get(story)
+    assert (
+        client.put(
+            ROOT + "/settings", json={**settings, "provider_url": "https://replacement.test", "token": token}, headers=auth_header
+        ).status_code
+        == 409
+    )
+    assert mirrored.ordered_news_items[0].content == article["content"]
     assert mirrored and mirrored.revision == 1 and mirrored.ordered_news_items[0].updated == now
     assert IOC.get_by_value("CVE-123").updated_at == now
     assert mirrored.news_items[0].osint_source.groups[0].name == "Provider Group"

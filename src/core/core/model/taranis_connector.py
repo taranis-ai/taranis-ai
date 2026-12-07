@@ -1,5 +1,4 @@
-import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from models.admin import CronSpec
 from sqlalchemy.orm import Mapped
@@ -19,6 +18,7 @@ class TaranisConnector(BaseModel):
     identity: Mapped[str] = db.Column(db.String(36), nullable=False, default=BaseModel.uuid7_str)
     mode: Mapped[str] = db.Column(db.String, nullable=False, default="off")
     head: Mapped[int] = db.Column(db.BigInteger, nullable=False, default=0)
+    source_group_id: Mapped[str | None] = db.Column(db.String(36), db.ForeignKey("osint_source_group.id", ondelete="SET NULL"))
     provider_url: Mapped[str] = db.Column(db.String, nullable=False, default="")
     credential: Mapped[str | None] = db.Column(db.Text)
     lookback_days: Mapped[int | None] = db.Column(db.Integer)
@@ -49,11 +49,11 @@ class TaranisSubscriber(BaseModel):
     __tablename__ = "taranis_subscriber"
     id: Mapped[str] = db.Column(db.String(36), primary_key=True, default=BaseModel.uuid7_str)
     name: Mapped[str] = db.Column(db.String, nullable=False)
-    token: Mapped[str] = db.Column(db.String(64), nullable=False, unique=True)
+    token_digest: Mapped[str] = db.Column(db.String(64), nullable=False, unique=True)
 
-    def __init__(self, name: str):
+    def __init__(self, name: str, token_digest: str):
         self.name = name
-        self.token = secrets.token_urlsafe(32)
+        self.token_digest = token_digest
 
 
 class FeedRecord(BaseModel):
@@ -84,12 +84,15 @@ class PublishedArticle(BaseModel):
 
 class PendingEnrichment(BaseModel):
     __tablename__ = "taranis_pending_enrichment"
-    id: Mapped[str] = db.Column(db.String(36), db.ForeignKey("story.id", ondelete="CASCADE"), primary_key=True)
+    MAX_AGE = timedelta(hours=24)
+    id: Mapped[str] = db.Column(db.String(36), db.ForeignKey("news_item.id", ondelete="CASCADE"), primary_key=True)
     generation: Mapped[str] = db.Column(db.String(36), nullable=False)
+    marked_at: Mapped[datetime] = db.Column(db.DateTime, nullable=False, index=True)
 
     def __init__(self, id: str, generation: str):
         self.id = id
         self.generation = generation
+        self.marked_at = self.utcnow()
 
 
 class MirroredObject(BaseModel):

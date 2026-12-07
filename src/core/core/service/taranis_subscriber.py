@@ -1,6 +1,7 @@
 """Insert a page of new records inside the transaction that advances the cursor."""
 
 from datetime import UTC, datetime
+from html import escape
 
 from models.taranis_connector import Attribute, FeedPage, Group, PublishedStory, Source
 
@@ -48,31 +49,43 @@ def _catalog_identity(record, model, builtin) -> tuple[str, str | None]:
 
 
 def _source(record: Source) -> None:
-    builtin = OSINTSource.get_manual() if record.manual else None
-    name, key = _catalog_identity(record, OSINTSource, builtin)
-    row = builtin
-    if row is None:
-        row = OSINTSource(name, record.description or "", "MANUAL_COLLECTOR", id=str(record.id), enabled=False)
-        row.type, row.rank, row.key = record.type, record.rank, key
-        row.parameters = {"TLP_LEVEL": record.tlp}
-        if record.icon:
-            row.icon = row._parse_icon(record.icon)
-        db.session.add(row)
-    db.session.add(MirroredObject("source", str(record.id), row.id))
+    existing = _mapping("source", record.id)
+    if existing:
+        row = OSINTSource.get(existing.local_id)
+        if row is None:
+            raise SyncConflict("source reference", record.id)
+    else:
+        builtin = OSINTSource.get_manual() if record.manual else None
+        name, key = _catalog_identity(record, OSINTSource, builtin)
+        row = builtin
+        if row is None:
+            row = OSINTSource(name, record.description or "", "MANUAL_COLLECTOR", id=str(record.id), enabled=False)
+            row.type, row.rank, row.key = record.type, record.rank, key
+            row.parameters = {"TLP_LEVEL": record.tlp}
+            if record.icon:
+                row.icon = row._parse_icon(record.icon)
+            db.session.add(row)
+        db.session.add(MirroredObject("source", str(record.id), row.id))
     for group_id in record.groups:
         if (mapping := _mapping("group", group_id)) and (group := OSINTSourceGroup.get(mapping.local_id)) and group not in row.groups:
             row.groups.append(group)
 
 
 def _group(record: Group) -> None:
-    builtin = OSINTSourceGroup.get_default() if record.default else None
-    name, key = _catalog_identity(record, OSINTSourceGroup, builtin)
-    row = builtin
-    if row is None:
-        row = OSINTSourceGroup(name, record.description or "", id=str(record.id))
-        row.key = key
-        db.session.add(row)
-    db.session.add(MirroredObject("group", str(record.id), row.id))
+    existing = _mapping("group", record.id)
+    if existing:
+        row = OSINTSourceGroup.get(existing.local_id)
+        if row is None:
+            raise SyncConflict("group reference", record.id)
+    else:
+        builtin = OSINTSourceGroup.get_default() if record.default else None
+        name, key = _catalog_identity(record, OSINTSourceGroup, builtin)
+        row = builtin
+        if row is None:
+            row = OSINTSourceGroup(name, record.description or "", id=str(record.id))
+            row.key = key
+            db.session.add(row)
+        db.session.add(MirroredObject("group", str(record.id), row.id))
     for source_id in record.sources:
         if (mapping := _mapping("source", source_id)) and (source := OSINTSource.get(mapping.local_id)) and source not in row.osint_sources:
             row.osint_sources.append(source)
@@ -115,13 +128,14 @@ def _story(record: PublishedStory):
             raise SyncConflict("source reference", article.osint_source_id)
         item = NewsItem(
             id=item_id,
-            title=article.title or "",
-            content=article.content or "",
+            # NewsItem accepts HTML input; the wire fields already contain plain text.
+            title=escape(article.title or ""),
+            content=escape(article.content or ""),
             osint_source_id=mapping.local_id if mapping else "manual",
             author=article.author or "",
             link=article.link or "",
             review=article.review or "",
-            source=article.source or "",
+            source="",
             language=article.language or "",
             last_change=article.last_change,
         )
@@ -154,12 +168,10 @@ def _story(record: PublishedStory):
 
 def apply_page(page: FeedPage):
     for record in page.records:
-        if _mapping(record.kind, record.id):
-            continue
         if isinstance(record, Source):
             _source(record)
         elif isinstance(record, Group):
             _group(record)
-        else:
+        elif not _mapping(record.kind, record.id):
             _story(record)
         db.session.flush()

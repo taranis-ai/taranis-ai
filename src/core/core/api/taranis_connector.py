@@ -1,8 +1,12 @@
+import hashlib
+import secrets
+
 from flask import Blueprint, Flask, request
 from flask.views import MethodView
-from models.taranis_connector import ConnectorSettings, FeedPage, Position
+from models.taranis_connector import INTEGRATION_WARNING, ConnectorSettings, FeedPage, Position
 from psycopg.errors import SerializationFailure
 from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from core.config import Config
@@ -11,17 +15,30 @@ from core.managers import queue_manager
 from core.managers.auth_manager import api_key_required, auth_required
 from core.managers.db_manager import db
 from core.managers.realtime_publisher import realtime_publisher
+from core.model.osint_source import OSINTSource, OSINTSourceGroup
 from core.model.taranis_connector import PULL_TASK, TaranisConnector, TaranisSubscriber
 from core.service.cache_invalidation import invalidate_frontend_cache_on_success
-from core.service.taranis_feed import feed_page
+from core.service.taranis_feed import INTEGRATION_COLLECTORS, feed_page
 from core.service.taranis_subscriber import SyncConflict, apply_page
 
 
 def _status(state: TaranisConnector | None):
+    integration_sources = OSINTSourceGroup.osint_sources.any(OSINTSource.type.in_(INTEGRATION_COLLECTORS))
+    groups = db.session.execute(
+        select(OSINTSourceGroup.id, OSINTSourceGroup.name, integration_sources.label("has_integrations"))
+        .where(OSINTSourceGroup.default.is_(False))
+        .order_by(OSINTSourceGroup.name)
+    ).mappings()
+    options = [dict(group) for group in groups]
     if not state:
-        return {"mode": "off", "interval_minutes": 5}
+        return {"mode": "off", "interval_minutes": 5, "source_groups": options}
     return {
         "mode": state.mode,
+        "source_groups": options,
+        "warning": INTEGRATION_WARNING
+        if state.mode == "provider" and any(g["id"] == state.source_group_id and g["has_integrations"] for g in options)
+        else None,
+        "source_group_id": state.source_group_id,
         "provider_url": state.provider_url,
         "lookback_days": state.lookback_days,
         "interval_minutes": state.interval_minutes,
@@ -56,7 +73,14 @@ class Settings(MethodView):
                 if state is None:
                     raise
         previous = state.mode
+        if values.mode == "provider":
+            group = OSINTSourceGroup.get(str(values.source_group_id)) if values.source_group_id else None
+            if group is None or group.default:
+                return {"error": "Select a non-default OSINT source group to publish."}, 400
+            state.source_group_id = group.id
         if values.mode == "subscriber":
+            if state.position and values.provider_url != state.provider_url:
+                return {"error": "This subscription has started. Keep its original provider URL."}, 409
             if not values.provider_url or not (values.token or state.credential):
                 return {"error": "Enter a provider URL and subscriber credential."}, 400
             if state.provider_url and state.provider_url != values.provider_url and not values.token:
@@ -70,6 +94,9 @@ class Settings(MethodView):
         state.mode = values.mode
         state.generation = state.uuid7_str()
         db.session.commit()
+        # Serialize Redis updates against later saves and manual syncs using the latest committed mode.
+        state = TaranisConnector.current(lock=True)
+        assert state is not None
         queue = queue_manager.queue_manager
         if state.mode == "subscriber":
             scheduled = queue.register_cron_job(state.get_cron_spec())
@@ -84,10 +111,11 @@ class Settings(MethodView):
 class Sync(MethodView):
     @auth_required("ADMIN_OPERATIONS")
     def post(self):
-        state = TaranisConnector.current()
+        state = TaranisConnector.current(lock=True)
         if not state or state.mode != "subscriber":
             return {"error": "Subscriber mode is required."}, 409
-        if not queue_manager.queue_manager.enqueue_task("connectors", PULL_TASK):
+        queue = queue_manager.queue_manager
+        if not queue.register_cron_job(state.get_cron_spec(), preserve_next=True) or not queue.enqueue_task("connectors", PULL_TASK):
             return {"error": "The connector queue is unavailable."}, 503
         return {"message": "Pull queued."}, 202
 
@@ -96,16 +124,17 @@ class Subscribers(MethodView):
     @auth_required("ADMIN_OPERATIONS")
     def post(self):
         state = TaranisConnector.current(lock=True)
-        if not state or state.mode != "provider":
-            return {"error": "Provider mode is required."}, 409
+        if not state or state.mode != "provider" or not state.source_group_id:
+            return {"error": "Select a publishing OSINT source group in Provider mode first."}, 409
         body = request.get_json(silent=True)
         name = body.get("name") if isinstance(body, dict) else None
         if not isinstance(name, str) or not name.strip() or len(name) > 160:
             return {"error": "Enter a subscriber name of up to 160 characters."}, 400
-        subscriber = TaranisSubscriber(name=name.strip())
+        token = secrets.token_urlsafe(32)
+        subscriber = TaranisSubscriber(name=name.strip(), token_digest=hashlib.sha256(token.encode()).hexdigest())
         db.session.add(subscriber)
         db.session.commit()
-        return {"token": subscriber.token}, 201
+        return {"token": token}, 201
 
     @auth_required("ADMIN_OPERATIONS")
     def delete(self, key_id):
@@ -133,10 +162,12 @@ class Feed(MethodView):
         if db.engine.dialect.name == "postgresql":
             # Use one snapshot for the source checks, story membership and serialized content.
             db.session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-        if not db.session.scalar(db.select(TaranisSubscriber.id).where(TaranisSubscriber.token == token)):
+        if not db.session.scalar(
+            db.select(TaranisSubscriber.id).where(TaranisSubscriber.token_digest == hashlib.sha256(token.encode()).hexdigest())
+        ):
             return {"error": "Feed access denied."}, 401
         state = TaranisConnector.current(lock=True)
-        if not state or state.mode != "provider":
+        if not state or state.mode != "provider" or not state.source_group_id:
             return {"error": "Feed access denied."}, 401
         try:
             raw = request.args.get("position")

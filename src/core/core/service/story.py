@@ -339,6 +339,12 @@ class StoryService:
         if isinstance(result, tuple):
             return result
         if isinstance(result, list):
+            # URL extraction can succeed without a document title. Use the same preview as collection.
+            from core.service.collection import CollectionService
+
+            for item in result:
+                if isinstance(item, dict) and not item.get("title") and isinstance(item.get("content"), str):
+                    item["title"] = CollectionService.fallback_title(item["content"])
             return Story.add_news_items(result)
         if isinstance(result, dict):
             return result, 400 if "error" in result else 200

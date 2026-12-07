@@ -45,7 +45,8 @@ class CollectionService:
                     if has_post_collection_bots is None:
                         has_post_collection_bots = bool(Bot.get_collector_run_graph()[0])
                     if has_post_collection_bots:
-                        db.session.merge(PendingEnrichment(id=result["story_id"], generation=Story.uuid7_str()))
+                        for item_id in result["news_item_ids"]:
+                            db.session.merge(PendingEnrichment(id=item_id, generation=Story.uuid7_str()))
                 db.session.commit()
                 counts[action] += 1
                 if action in ("created", "updated", "grouped"):
@@ -113,7 +114,7 @@ class CollectionService:
             return {"action": "stale"}, 200
         incoming = {
             "content": payload.content or item.content,
-            "title": payload.title or (item.title if item.title.strip() else cls._fallback_title(payload.content or "")),
+            "title": payload.title or (item.title if item.title.strip() else cls.fallback_title(payload.content or "")),
             "author": payload.author or item.author,
             "language": payload.language or item.language,
         }
@@ -150,7 +151,7 @@ class CollectionService:
         item = NewsItem.from_payload(payload)
         item.hash = collection_hash
         if not item.title:
-            item.title = cls._fallback_title(item.content)
+            item.title = cls.fallback_title(item.content)
         if story:
             story.news_items.append(item)
             db.session.flush()
@@ -164,7 +165,7 @@ class CollectionService:
         return cls._record_change(item, story, action)
 
     @staticmethod
-    def _fallback_title(content: str) -> str:
+    def fallback_title(content: str) -> str:
         return " ".join(content.split())[:20].rstrip()
 
     @staticmethod

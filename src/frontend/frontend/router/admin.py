@@ -1,8 +1,10 @@
 from flask import Blueprint, Flask, render_template, request
 from flask.views import MethodView
+from models.taranis_connector import INTEGRATION_WARNING
 
 from frontend.auth import admin_required
 from frontend.core_api import CoreApi
+from frontend.utils.router_helpers import is_htmx_request
 from frontend.views import (
     ACLView,
     AdminDashboardView,
@@ -142,11 +144,14 @@ class TaranisConnectorView(MethodView):
     def get(self):
         return self.render()
 
-    def render(self, error=None, message=None, token=None):
+    def render(self, error=None, message=None, token=None, submitted=None):
         state = CoreApi().api_get(f"{self.endpoint}/settings")
         return render_template(
             "connector/taranis.html",
             state=state or {"mode": "off"},
+            values=(state or {"mode": "off"}) | (submitted or {}),
+            fragment=is_htmx_request(),
+            integration_warning=INTEGRATION_WARNING,
             error=error or ("Unable to load settings." if state is None else None),
             message=message,
             token=token,
@@ -156,17 +161,20 @@ class TaranisConnectorView(MethodView):
     def post(self):
         api = CoreApi()
         form = request.form
+        submitted = None
         match form.get("action"):
             case "save":
+                submitted = {"mode": form.get("mode")}
+                if submitted["mode"] == "provider":
+                    submitted["source_group_id"] = form.get("source_group_id") or None
+                elif submitted["mode"] == "subscriber":
+                    submitted.update(
+                        provider_url=form.get("provider_url", ""),
+                        lookback_days=form.get("lookback_days") or None,
+                        interval_minutes=form.get("interval_minutes", "5"),
+                    )
                 response = api.api_put(
-                    f"{self.endpoint}/settings",
-                    {
-                        "mode": form.get("mode"),
-                        "provider_url": form.get("provider_url", ""),
-                        "lookback_days": form.get("lookback_days") or None,
-                        "interval_minutes": form.get("interval_minutes", 5),
-                        "token": form.get("token") or None,
-                    },
+                    f"{self.endpoint}/settings", {**submitted, "token": form.get("token") if submitted["mode"] == "subscriber" else None}
                 )
             case "issue":
                 response = api.api_post(f"{self.endpoint}/subscribers", {"name": form.get("name")})
@@ -184,7 +192,9 @@ class TaranisConnectorView(MethodView):
                 return self.render(error="Invalid connector action."), 400
         payload = response.json() if response.headers.get("Content-Type", "").startswith("application/json") else {}
         if not response.ok:
-            return self.render(error=payload.get("error", "Connector request failed.")), response.status_code
+            return self.render(
+                error=payload.get("error", "Connector request failed."), submitted=submitted if response.status_code in (400, 409) else None
+            ), response.status_code
         return self.render(message=payload.get("message", "Saved."), token=payload.get("token"))
 
 

@@ -1257,6 +1257,7 @@ class QueueManager:
         """Run post-collection bots"""
         from core.managers.db_manager import db
         from core.model.bot import Bot
+        from core.model.news_item import NewsItem
         from core.model.taranis_connector import PendingEnrichment
 
         if error := self.queue_action_error():
@@ -1266,13 +1267,13 @@ class QueueManager:
             return {"message": "No changed stories found"}, 200
 
         post_collection_bots, _ = Bot.get_collector_run_graph()
+        pending_items = PendingEnrichment.id.in_(db.select(NewsItem.id).where(NewsItem.story_id.in_(story_ids)))
         if not post_collection_bots:
-            for pending in PendingEnrichment.get_bulk(story_ids):
-                db.session.delete(pending)
+            db.session.execute(db.delete(PendingEnrichment).where(pending_items))
             db.session.commit()
             return {"message": "No post collection bots found"}, 200
 
-        generations = {row.id: row.generation for row in PendingEnrichment.get_bulk(story_ids)}
+        generations = list(db.session.scalars(db.select(PendingEnrichment.generation).where(pending_items)))
         if not self._enqueue_bot_graph(
             post_collection_bots,
             filter={
@@ -1509,6 +1510,21 @@ class QueueManager:
 
             all_jobs.extend(OSINTSource.get_enabled_schedule_entries())
             all_jobs.extend(Bot.get_enabled_schedule_entries())
+            state = TaranisConnector.current()
+            if state and state.mode == "subscriber":
+                spec = state.get_cron_spec()
+                next_run = self._redis.zscore(CRON_NEXT_KEY, spec.job_id)
+                all_jobs.append(
+                    {
+                        "id": spec.job_id,
+                        "name": spec.meta["name"],
+                        "queue": spec.queue_name,
+                        "type": "cron",
+                        "schedule": f"Every {state.interval_minutes} minutes",
+                        "last_success": state.last_success,
+                        "next_run_time": datetime.fromtimestamp(next_run, UTC) if next_run is not None else None,
+                    }
+                )
 
             all_jobs.append(
                 self._build_housekeeping_schedule_entry(
@@ -1632,7 +1648,7 @@ class QueueManager:
             logger.exception(f"Failed to get scheduled jobs: {e}")
             return {"error": "Failed to get scheduled jobs"}, 500
 
-    def register_cron_job(self, spec: CronSpec, saved_definition: bytes | None = None) -> bool:
+    def register_cron_job(self, spec: CronSpec, saved_definition: bytes | None = None, preserve_next: bool = False) -> bool:
         if self.error or not self._redis:
             logger.error("QueueManager not initialized, cannot register cron job")
             return False
@@ -1649,7 +1665,7 @@ class QueueManager:
                 p.hset(CRON_DEFS_KEY, spec.job_id, payload)
                 if next_ts is not None:
                     # During recovery an unchanged job may already be due or advancing in cron.
-                    p.zadd(CRON_NEXT_KEY, {spec.job_id: next_ts}, nx=saved_definition == payload)
+                    p.zadd(CRON_NEXT_KEY, {spec.job_id: next_ts}, nx=preserve_next or saved_definition == payload)
                 p.xadd(CRON_EVENTS_KEY, {"op": "upsert", "job_id": spec.job_id})
                 p.execute()
                 notify_task_change()
@@ -1734,6 +1750,19 @@ class QueueManager:
                     "name": "Cleanup Task History",
                 }
             )
+            state = TaranisConnector.current()
+            if state and state.mode == "subscriber":
+                spec = state.get_cron_spec()
+                cron_jobs.append(
+                    {
+                        "task": spec.func_path,
+                        "queue": spec.queue_name,
+                        "args": [],
+                        "interval": spec.interval,
+                        "task_id": spec.job_id,
+                        "name": spec.meta["name"],
+                    }
+                )
             return {"cron_jobs": cron_jobs}, 200
         except Exception:
             logger.exception("Failed to get cron job configurations")

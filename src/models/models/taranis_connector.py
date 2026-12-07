@@ -11,10 +11,17 @@ from models.cti import CTIEnrichment
 from models.types import COLLECTOR_TYPES, TLPLevel
 
 
+INTEGRATION_WARNING = (
+    "This publishing group contains MISP or Request Tracker sources. Sharing their content can disclose private events or tickets "
+    "and cause duplicate records or conflicts on subscribers."
+)
+
+
 class ConnectorSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mode: Literal["off", "provider", "subscriber"]
+    source_group_id: UUID | None = None
     provider_url: str = ""
     token: SecretStr | None = None
     lookback_days: int | None = Field(default=None, ge=0, le=365000)
@@ -74,7 +81,6 @@ class Article(BaseModel):
     title: str | None
     review: str | None
     author: str | None
-    source: str | None
     link: str | None
     language: str | None
     content: str | None
@@ -108,6 +114,8 @@ Record = Annotated[Source | Group | PublishedStory, Field(discriminator="kind")]
 
 class Position(BaseModel):
     after: int = Field(default=0, ge=0)
+    scope: str = ""
+    initializing: bool = False
     baseline: int = Field(ge=0)
     cutoff: datetime | None = None
     skip_history: bool = False

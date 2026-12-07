@@ -66,7 +66,7 @@ paths:
       - UserAuth: []
       responses:
         '200':
-          description: Read connector mode and synchronization status
+          description: Connector settings, available publishing groups and any warning for the selected group
           content:
             application/json:
               schema: {type: object}
@@ -85,15 +85,23 @@ paths:
             schema:
               type: object
               required: [mode]
+              if:
+                properties:
+                  mode: {const: provider}
+              then:
+                required: [source_group_id]
+                properties:
+                  source_group_id: {type: string}
               properties:
                 mode: {type: string, enum: ["off", provider, subscriber]}
+                source_group_id: {type: [string, "null"], format: uuid, description: Non-default OSINT source group required in provider mode.}
                 provider_url: {type: string}
                 token: {type: string, writeOnly: true}
                 lookback_days: {type: [integer, "null"], minimum: 0, maximum: 365000}
                 interval_minutes: {type: integer, minimum: 1, maximum: 525600, default: 5}
       responses:
         '200':
-          description: Set connector mode, initial history and synchronization interval
+          description: Saved settings and any MISP or Request Tracker warning for the selected publishing group
           content:
             application/json:
               schema: {type: object}
@@ -103,7 +111,7 @@ paths:
     post:
       tags: [config]
       operationId: taranis_connector.subscribers.post
-      summary: Issue a full-feed subscriber credential
+      summary: Issue a credential for the provider’s publishing group
       security:
       - UserAuth: []
       requestBody:
@@ -117,7 +125,7 @@ paths:
                 name: {type: string, minLength: 1, maxLength: 160}
       responses:
         '201':
-          description: Issue a full-feed subscriber credential
+          description: Issue a credential for the provider’s publishing group
           content:
             application/json:
               schema: {type: object}
@@ -5448,8 +5456,17 @@ paths:
       security:
       - UserAuth: []
       responses:
-        '200':
-          description: success
+        '201':
+          description: Updated group and any MISP or Request Tracker warning when publishing its members
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, message]
+                properties:
+                  id: {type: string, format: uuid}
+                  message: {type: string}
+                  warning: {type: string}
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '404':
@@ -12602,7 +12619,7 @@ components:
     SubscriberCredential:
       type: http
       scheme: bearer
-      description: Revocable read access to the complete provider feed
+      description: Revocable read access to stories and sources in the publishing group
     RealtimeProxyKey:
       type: apiKey
       in: header

@@ -1,99 +1,97 @@
-<div class="p-5 space-y-5" id="taranis-connector">
-  <h1 class="text-2xl font-bold">Taranis AI Connector</h1>
-  {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
-  {% if message %}<p role="status">{{ message }}</p>{% endif %}
-  {% if token %}
-    <label class="form-control">
-      Subscriber credential · copy now
-      <input class="input w-full" readonly value="{{ token }}" autocomplete="off">
-    </label>
-  {% endif %}
-  {% set endpoint = url_for('admin.taranis_connector') %}
-  {% macro form_fields(action) %}
-    <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
-    <input type="hidden" name="action" value="{{ action }}">
-  {% endmacro %}
-  <form method="post"
-        action="{{ endpoint }}"
-        hx-post="{{ endpoint }}"
-        hx-target="#taranis-connector"
-        hx-swap="outerHTML"
-        hx-status:4xx="target:#taranis-connector"
-        hx-status:5xx="target:#taranis-connector"
-        class="space-y-4"
-        x-data="{ mode: '{{ state.mode }}' }">
-    {{ form_fields("save") }}
-    <label class="block">
-      Mode
-      <select class="select" name="mode" x-model="mode">
-        {% for value, label in [('off', 'Off'), ('provider', 'Provider'), ('subscriber', 'Subscriber')] %}
-          <option value="{{ value }}" {% if state.mode == value %}selected{% endif %}>{{ label }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    <fieldset x-show="mode === 'subscriber'" class="space-y-3">
-      <label class="block">
-        Provider base URL
-        <input class="input w-full"
-               name="provider_url"
-               type="url"
-               placeholder="https://taranis.example"
-               value="{{ state.provider_url or '' }}">
+{% if not fragment %}
+  {% extends "base.html" %}
+{% endif %}
+{% block content %}
+  <div class="p-5 space-y-5" id="taranis-connector">
+    <h1 class="text-2xl font-bold">Taranis AI Connector</h1>
+    {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+    {% if message %}<p role="status">{{ message }}</p>{% endif %}
+    {% if token %}
+      <label class="form-control">
+        Subscriber credential · copy now
+        <input class="input w-full" readonly value="{{ token }}" autocomplete="off">
       </label>
-      <label class="block">
-        Subscriber credential
-        <input class="input" type="password" name="token" autocomplete="new-password" placeholder="Leave blank to keep stored credential">
-      </label>
-      <label class="block">
-        Initial history in days
-        <input class="input"
-               type="number"
-               min="0"
-               max="365000"
-               name="lookback_days"
-               placeholder="All history"
-               value="{{ state.lookback_days if state.lookback_days is number else '' }}"
-               {% if state.initialized %}readonly{% endif %}>
-      </label>
-      <p class="text-sm">Leave blank for all history or enter 0 for newly published articles. Uses article collection time.</p>
-      <label class="block">
-        Sync interval in minutes
-        <input class="input" type="number" min="1" max="525600" name="interval_minutes" value="{{ state.interval_minutes or 5 }}" required>
-      </label>
-    </fieldset>
-    <button class="btn btn-primary" type="submit">Save settings</button>
-  </form>
-  {% if state.mode == "subscriber" %}
-    <p>Last successful sync · {{ state.last_success or 'Waiting for first sync' }}</p>
-    {% if state.provider_id %}<p>Provider ID · {{ state.provider_id }}</p>{% endif %}
-    {% if state.sync_error %}<p role="alert" class="alert alert-error">{{ state.sync_error }}</p>{% endif %}
+    {% endif %}
+    {% set endpoint = url_for('admin.taranis_connector') %}
+    {% macro form_fields(action) %}
+      <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
+      <input type="hidden" name="action" value="{{ action }}">
+    {% endmacro %}
     <form method="post"
           action="{{ endpoint }}"
           hx-post="{{ endpoint }}"
           hx-target="#taranis-connector"
           hx-swap="outerHTML"
           hx-status:4xx="target:#taranis-connector"
-          hx-status:5xx="target:#taranis-connector">
-      {{ form_fields("sync") }}<button class="btn" type="submit">Sync now</button>
-    </form>
-  {% elif state.mode == "provider" %}
-    <h2 class="text-lg font-semibold">Subscribers</h2>
-    <p>Each credential grants read access to the eligible feed, including restricted TLP content. MISP and Request Tracker stories are excluded.</p>
-    <form method="post"
-          action="{{ endpoint }}"
-          hx-post="{{ endpoint }}"
-          hx-target="#taranis-connector"
-          hx-swap="outerHTML"
-          hx-status:4xx="target:#taranis-connector"
-          hx-status:5xx="target:#taranis-connector">
-      {{ form_fields("issue") }}
-      <label>
-        Subscriber name
-        <input class="input" name="name" maxlength="160" required>
+          hx-status:5xx="target:#taranis-connector"
+          class="space-y-4"
+          novalidate
+          :novalidate="false"
+          x-data="{{ {'mode': values.mode, 'group': values.source_group_id or '', 'risky': state.source_groups | default([]) | selectattr('has_integrations') | map(attribute='id') | list} | tojson | forceescape }}">
+      {{ form_fields("save") }}
+      <label class="block">
+        Mode
+        <select class="select" name="mode" x-model="mode">
+          {% for value, label in [('off', 'Off'), ('provider', 'Provider'), ('subscriber', 'Subscriber')] %}
+            <option value="{{ value }}" {% if values.mode == value %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
       </label>
-      <button class="btn" type="submit">Issue credential</button>
+      <fieldset x-show="mode === 'provider'" :disabled="mode !== 'provider'" class="space-y-3">
+        <label class="block">
+          Publishing OSINT source group
+          <select class="select" name="source_group_id" x-model="group" required>
+            <option value="">Select a group</option>
+            {% for option in state.source_groups %}
+              <option value="{{ option.id }}" {% if values.source_group_id == option.id %}selected{% endif %}>{{ option.name }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <p class="text-sm">Only stories whose articles all belong to sources in this group are shared. The automatically populated default group cannot be selected.</p>
+        <p role="alert" class="alert alert-warning" x-show="risky.includes(group)" x-cloak>{{ integration_warning }}</p>
+        {% if state.warning %}
+          <noscript>
+            <p role="alert" class="alert alert-warning">{{ state.warning }}</p>
+          </noscript>
+        {% endif %}
+      </fieldset>
+      <fieldset x-show="mode === 'subscriber'" :disabled="mode !== 'subscriber'" class="space-y-3">
+        <label class="block">
+          Provider base URL
+          <input class="input w-full"
+                 name="provider_url"
+                 type="url"
+                 placeholder="https://taranis.example"
+                 value="{{ values.provider_url or '' }}"
+                 {% if state.initialized %}readonly{% endif %}>
+        </label>
+        <label class="block">
+          Subscriber credential
+          <input class="input" type="password" name="token" autocomplete="new-password" placeholder="Leave blank to keep stored credential">
+        </label>
+        <label class="block">
+          Initial history in days
+          <input class="input"
+                 type="number"
+                 min="0"
+                 max="365000"
+                 name="lookback_days"
+                 placeholder="All history"
+                 value="{{ values.lookback_days if values.lookback_days is defined and values.lookback_days is not none else '' }}"
+                 {% if state.initialized %}readonly{% endif %}>
+        </label>
+        <p class="text-sm">Leave blank for all history or enter 0 for newly published articles. Uses article collection time.</p>
+        <label class="block">
+          Sync interval in minutes
+          <input class="input" type="number" min="1" max="525600" name="interval_minutes" value="{{ values.interval_minutes or 5 }}" required>
+        </label>
+      </fieldset>
+      <button class="btn btn-primary" type="submit">Save settings</button>
     </form>
-    {% for subscriber in state.subscribers %}
+    {% if state.mode == "subscriber" %}
+      <p>Last successful sync · {{ state.last_success or 'Waiting for first sync' }}</p>
+      {% if state.provider_id %}<p>Provider ID · {{ state.provider_id }}</p>{% endif %}
+      {% if state.sync_error %}<p role="alert" class="alert alert-error">{{ state.sync_error }}</p>{% endif %}
       <form method="post"
             action="{{ endpoint }}"
             hx-post="{{ endpoint }}"
@@ -101,10 +99,41 @@
             hx-swap="outerHTML"
             hx-status:4xx="target:#taranis-connector"
             hx-status:5xx="target:#taranis-connector">
-        {{ form_fields("revoke") }}<input type="hidden" name="id" value="{{ subscriber.id }}">
-        {{ subscriber.name }}
-        <button class="btn btn-sm" type="submit">Revoke</button>
+        {{ form_fields("sync") }}<button class="btn" type="submit">Sync now</button>
       </form>
-    {% endfor %}
-  {% endif %}
-</div>
+    {% elif state.mode == "provider" %}
+      <h2 class="text-lg font-semibold">Subscribers</h2>
+      {% if not state.source_group_id %}
+        <p role="alert" class="alert alert-warning">Publishing is paused. Select a publishing OSINT source group to resume downloads.</p>
+      {% endif %}
+      <p>Each credential grants read access to the publishing group, including restricted TLP content.</p>
+      <form method="post"
+            action="{{ endpoint }}"
+            hx-post="{{ endpoint }}"
+            hx-target="#taranis-connector"
+            hx-swap="outerHTML"
+            hx-status:4xx="target:#taranis-connector"
+            hx-status:5xx="target:#taranis-connector">
+        {{ form_fields("issue") }}
+        <label>
+          Subscriber name
+          <input class="input" name="name" maxlength="160" required>
+        </label>
+        <button class="btn" type="submit" {% if not state.source_group_id %}disabled{% endif %}>Issue credential</button>
+      </form>
+      {% for subscriber in state.subscribers %}
+        <form method="post"
+              action="{{ endpoint }}"
+              hx-post="{{ endpoint }}"
+              hx-target="#taranis-connector"
+              hx-swap="outerHTML"
+              hx-status:4xx="target:#taranis-connector"
+              hx-status:5xx="target:#taranis-connector">
+          {{ form_fields("revoke") }}<input type="hidden" name="id" value="{{ subscriber.id }}">
+          {{ subscriber.name }}
+          <button class="btn btn-sm" type="submit">Revoke</button>
+        </form>
+      {% endfor %}
+    {% endif %}
+  </div>
+{% endblock content %}

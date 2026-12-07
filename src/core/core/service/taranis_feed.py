@@ -2,6 +2,7 @@
 
 from base64 import b64encode
 from datetime import timedelta
+from hashlib import sha256
 
 from models.cti import normalize_ioc_type, normalize_ioc_value
 from models.taranis_connector import Article, Attribute, FeedPage, Group, Position, PublishedStory, Source
@@ -13,14 +14,13 @@ from core.managers.db_manager import db
 from core.model.base_model import BaseModel
 from core.model.ioc import IOC
 from core.model.news_item import NewsItem
-from core.model.news_item_attribute import NewsItemAttribute
-from core.model.osint_source import OSINTSource, OSINTSourceGroup
+from core.model.osint_source import OSINTSource, OSINTSourceGroup, OSINTSourceGroupOSINTSource
 from core.model.story import Story
 from core.model.taranis_connector import FeedRecord, PendingEnrichment, PublishedArticle, TaranisConnector
 
 
-EXCLUDED_COLLECTORS = (COLLECTOR_TYPES.MISP_COLLECTOR, COLLECTOR_TYPES.RT_COLLECTOR)
-PRIVATE_ATTRIBUTES = ("rt_id", "misp_event_uuid", "misp_object_uuid", "has_proposals")
+INTEGRATION_COLLECTORS = (COLLECTOR_TYPES.MISP_COLLECTOR, COLLECTOR_TYPES.RT_COLLECTOR)
+INTEGRATION_ATTRIBUTES = ("rt_id", "misp_event_uuid", "misp_object_uuid", "has_proposals")
 
 
 def _attributes(rows):
@@ -33,7 +33,7 @@ def _attributes(rows):
             binary_value=b64encode(row.binary_data).decode() if row.binary_data else None,
         )
         for row in rows
-        if not row.key.startswith("report_")
+        if not row.key.startswith("report_") and row.key not in INTEGRATION_ATTRIBUTES
     ]
 
 
@@ -70,34 +70,33 @@ def _story_payload(story: Story, items: list[NewsItem], publication_id: str) -> 
     )
 
 
-def _shareable_story():
-    private_attr = NewsItemAttribute.key.in_(PRIVATE_ATTRIBUTES)
-    private_item = or_(~NewsItem.osint_source.has(OSINTSource.type.not_in(EXCLUDED_COLLECTORS)), NewsItem.attributes.any(private_attr))
-    return ~Story.attributes.any(private_attr) & ~Story.news_items.any(private_item)
+def _shareable_story(member_ids):
+    # A summary can describe every article in a cluster.
+    return ~Story.news_items.any(or_(NewsItem.osint_source_id.is_(None), NewsItem.osint_source_id.not_in(member_ids)))
 
 
-def _publish_new(state: TaranisConnector) -> None:
-    # Called under the instance row lock. Unseen IDs include rows committed out of UUID/date order.
-    def unseen(kind, column):
-        return ~db.exists().where(FeedRecord.kind == kind, FeedRecord.object_id == column)
-
-    for kind, model in (("source", OSINTSource), ("group", OSINTSourceGroup)):
-        ids = db.select(model.id).where(unseen(kind, model.id)).order_by(model.id)
-        if kind == "source":
-            ids = ids.where(OSINTSource.type.not_in(EXCLUDED_COLLECTORS))
-        else:
-            ids = ids.where(OSINTSourceGroup.osint_sources.any(OSINTSource.type.not_in(EXCLUDED_COLLECTORS)))
-        for object_id in db.session.scalars(ids):
+def _publish_new(state: TaranisConnector, member_ids, limit: int) -> bool:
+    """Append at most one page under the provider lock. Return whether another batch may be needed."""
+    start = state.head
+    for kind, ids in (
+        ("group", db.select(OSINTSourceGroup.id).where(OSINTSourceGroup.id == state.source_group_id)),
+        ("source", db.select(OSINTSource.id).where(OSINTSource.id.in_(member_ids))),
+    ):
+        column = ids.selected_columns.id
+        ids = ids.where(~db.exists().where(FeedRecord.kind == kind, FeedRecord.object_id == column))
+        for object_id in db.session.scalars(ids.order_by(column).limit(limit - (state.head - start))):
             state.head += 1
             db.session.add(FeedRecord(seq=state.head, kind=kind, object_id=object_id))
+        if state.head - start == limit:
+            return True
 
     new_items = db.select(NewsItem.story_id).where(~db.exists().where(PublishedArticle.id == NewsItem.id))
     stories = (
         db.select(Story)
         .where(
             Story.id.in_(new_items),
-            ~db.exists().where(PendingEnrichment.id == Story.id),
-            _shareable_story(),
+            ~Story.news_items.any(NewsItem.id.in_(db.select(PendingEnrichment.id))),
+            _shareable_story(member_ids),
         )
         .options(
             selectinload(Story.attributes),
@@ -106,8 +105,9 @@ def _publish_new(state: TaranisConnector) -> None:
             ),
         )
         .order_by(Story.id)
+        .limit(limit - (state.head - start))
     )
-    for story in db.session.scalars(stories.execution_options(yield_per=100)):
+    for story in db.session.scalars(stories):
         ordered = story.ordered_news_items
         seen = set(
             db.session.scalars(
@@ -132,25 +132,26 @@ def _publish_new(state: TaranisConnector) -> None:
             )
         )
         db.session.execute(db.insert(PublishedArticle), [{"id": item.id, "publication_seq": state.head} for item in items])
+    return state.head - start == limit
 
 
-def _records(rows: list[FeedRecord]):
+def _records(rows: list[FeedRecord], group_id: str, member_ids, members: set[str]):
     # Recheck current provenance before releasing even an earlier, already enriched snapshot.
     excluded = set(
         db.session.scalars(
             db.select(PublishedArticle.publication_seq)
             .outerjoin(NewsItem, NewsItem.id == PublishedArticle.id)
-            .where(PublishedArticle.publication_seq.in_([row.seq for row in rows]), ~NewsItem.story.has(_shareable_story()))
+            .where(PublishedArticle.publication_seq.in_([row.seq for row in rows]), ~NewsItem.story.has(_shareable_story(member_ids)))
             .distinct()
         )
     )
     for row in rows:
         if row.payload:
-            if row.seq not in excluded:
+            if row.seq not in excluded and all(article["osint_source_id"] in members for article in row.payload["articles"]):
                 yield PublishedStory.model_validate(row.payload)
         elif row.kind == "source":
             source = OSINTSource.get(row.object_id)
-            if source and source.type not in EXCLUDED_COLLECTORS:
+            if source and source.id in members:
                 yield Source(
                     id=source.id,
                     key=source.key,
@@ -161,25 +162,44 @@ def _records(rows: list[FeedRecord]):
                     type=source.type,
                     tlp=source.tlp_level,
                     icon=b64encode(source.icon).decode() if source.icon else None,
-                    groups=[group.id for group in source.groups],
+                    groups=[group_id],
                 )
-        elif group := OSINTSourceGroup.get(row.object_id):
-            sources = [source.id for source in group.osint_sources if source.type not in EXCLUDED_COLLECTORS]
-            if sources:
-                yield Group(
-                    id=group.id, name=group.name, description=group.description, key=group.key, default=group.default, sources=sources
-                )
+        elif row.object_id == group_id and (group := OSINTSourceGroup.get(group_id)):
+            yield Group(
+                id=group.id, name=group.name, description=group.description, key=group.key, default=group.default, sources=sorted(members)
+            )
 
 
 def feed_page(state: TaranisConnector, position: Position | None, days: int | None, limit: int = 50) -> FeedPage:
     if position and (str(position.provider) != state.identity or max(position.after, position.baseline) > state.head):
         raise ValueError("Invalid feed position")
-    if position is None or position.after == state.head:
-        _publish_new(state)
-        db.session.flush()
+    group_id = state.source_group_id
+    if not group_id:
+        raise ValueError("A publishing source group is required")
+    membership = OSINTSourceGroupOSINTSource
+    member_ids = db.select(membership.osint_source_id).where(membership.osint_source_group_id == group_id)
+    members = set(db.session.scalars(member_ids))
+    # Revisit previously withheld records if the operator edits the group. Imports are idempotent.
+    scope = sha256("|".join([group_id, *sorted(members)]).encode()).hexdigest()
     if position is None:
         cutoff = BaseModel.utcnow() - timedelta(days=days) if days else None
-        position = Position(provider=state.identity, baseline=state.head, cutoff=cutoff, skip_history=days == 0)
+        position = Position(
+            provider=state.identity, baseline=state.head, cutoff=cutoff, skip_history=days == 0, initializing=days is not None, scope=scope
+        )
+        if days is None:
+            return FeedPage(version=1, records=[], position=position, caught_up=False)
+    elif position.scope != scope:
+        position = position.model_copy(update={"after": 0, "scope": scope})
+
+    checked_backlog = position.initializing or position.after == state.head
+    more = False
+    if checked_backlog:
+        db.session.execute(db.delete(PendingEnrichment).where(PendingEnrichment.marked_at <= BaseModel.utcnow() - PendingEnrichment.MAX_AGE))
+        more = _publish_new(state, member_ids, limit)
+        db.session.flush()
+    if position.initializing:
+        # Establish the history boundary in bounded transactions without sending pre-existing articles to future-only subscribers.
+        position = position.model_copy(update={"baseline": state.head, "initializing": more})
         return FeedPage(version=1, records=[], position=position, caught_up=False)
     query = db.select(FeedRecord).where(FeedRecord.seq > position.after)
     if position.skip_history or position.cutoff:
@@ -188,6 +208,11 @@ def feed_page(state: TaranisConnector, position: Position | None, days: int | No
             included = or_(included, FeedRecord.collected >= position.cutoff)
         query = query.where(included)
     rows = list(db.session.scalars(query.order_by(FeedRecord.seq).limit(limit)))
-    caught_up = len(rows) < limit or rows[-1].seq == state.head
-    position = position.model_copy(update={"after": state.head if caught_up else rows[-1].seq})
-    return FeedPage(version=1, records=list(_records(rows)), position=position, caught_up=caught_up)
+    end = len(rows) < limit or rows[-1].seq == state.head
+    position = position.model_copy(update={"after": state.head if end else rows[-1].seq})
+    return FeedPage(
+        version=1,
+        records=list(_records(rows, group_id, member_ids, members)),
+        position=position,
+        caught_up=end and checked_backlog and not more,
+    )

@@ -1010,6 +1010,17 @@ class OSINTSourceGroups(MethodView):
         if not (data := request.json):
             return {"error": "No data provided"}, 400
         response, status = osint_source.OSINTSourceGroup.update(group_id, data)
+        if status < 300:
+            from models.taranis_connector import INTEGRATION_WARNING
+
+            from core.model.taranis_connector import TaranisConnector
+            from core.service.taranis_feed import INTEGRATION_COLLECTORS
+
+            state = TaranisConnector.current()
+            if state and state.mode == "provider" and state.source_group_id == response["id"]:
+                group = osint_source.OSINTSourceGroup.get(response["id"])
+                if group and any(source.type in INTEGRATION_COLLECTORS for source in group.osint_sources):
+                    response["warning"] = INTEGRATION_WARNING
         _invalidate_admin_cache(status)
         return response, status
 

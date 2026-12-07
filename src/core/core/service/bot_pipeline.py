@@ -84,10 +84,13 @@ class BotPipelineService:
                 assert run is not None
                 cls.record_stage_results(run)
                 if submission.status == "SUCCESS" and not any(stage["result"].get("errors") for stage in stages):
-                    for story_id, generation in ((data.get("filter") or {}).get("feed_generations") or {}).items():
-                        pending = PendingEnrichment.get(story_id)
-                        if pending and pending.generation == generation:
-                            db.session.delete(pending)
+                    generations = (data.get("filter") or {}).get("feed_generations") or []
+                    if generations:
+                        db.session.execute(
+                            db.delete(PendingEnrichment).where(
+                                PendingEnrichment.id.in_(allowed_items), PendingEnrichment.generation.in_(generations)
+                            )
+                        )
             db.session.commit()
         except StaleBotRun:
             db.session.rollback()
