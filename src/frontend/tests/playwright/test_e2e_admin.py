@@ -452,9 +452,9 @@ class TestEndToEndAdmin(BaseE2ETest):
         dismiss_notifications(page)
         page.get_by_role("button", name="Change creation method").click()
         page.get_by_role("button", name="Manually", exact=True).click()
-        title_input.fill("")
+        title_input.fill("Manual news item")
         page.locator('input[name="language"]').fill("")
-        page.locator('textarea[name="content"]').fill("A content-only manual news item")
+        page.locator('textarea[name="content"]').fill("Manual article content")
         page.locator('input[name="link"]').fill("")
         with page.expect_response(create_news_item_url) as response_info:
             page.get_by_role("button", name="Create news item", exact=True).click()
@@ -465,7 +465,7 @@ class TestEndToEndAdmin(BaseE2ETest):
         try:
             story = core_request_client.json_request("GET", f"/assess/stories/{story_id}")
             news_item = story["news_items"][0]
-            assert news_item["content"] == "A content-only manual news item"
+            assert news_item["content"] == "Manual article content"
             assert news_item["published"]
             page.goto(url_for("assess.get_news_item", news_item_id=news_item["id"], _external=True))
             expect(page.locator("#news-item-form")).to_be_visible()

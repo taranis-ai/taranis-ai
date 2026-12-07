@@ -20,9 +20,12 @@ def pull():
     if not config["enabled"]:
         return
     position = config["position"]
+    limit = 50
     while True:
         params = {"position": json.dumps(position)} if position else {"days": config["days"]}
+        params["limit"] = str(limit)
         request_state = {"generation": config["generation"], "previous": position}
+        page = None
         try:
             with http_request(
                 "GET",
@@ -34,17 +37,27 @@ def pull():
                 external=True,
                 follow_redirects=False,
             ) as response:
-                if response.status_code != 200:
+                status = response.status_code
+                if status == 200:
+                    page = response.json()
+                    if not isinstance(page, dict) or not page.get("position") or (page["position"] == position and not page.get("caught_up")):
+                        raise ValueError
+                elif status != 413:
                     raise ValueError
-                page = response.json()
-            if not isinstance(page, dict) or not page.get("position") or (page["position"] == position and not page.get("caught_up")):
-                raise ValueError
-        except (RequestException, ValueError):
+            if page is not None:
+                with core.api_post_response(endpoint, {**request_state, "page": page}) as applied:
+                    status = applied.status_code
+                    if status == 200:
+                        if applied.json()["caught_up"]:
+                            return
+                        position = page["position"]
+                        continue
+        except (RequestException, KeyError, ValueError):
             core.api_post(endpoint, {**request_state, "failed": True})
             raise RuntimeError("Unable to read provider feed") from None
-        result = core.api_post(endpoint, {**request_state, "page": page})
-        if result is None:
+        if status != 413:
             raise RuntimeError("Pull interrupted. See connector status.")
-        if result.get("caught_up"):
-            return
-        position = page["position"]
+        if limit == 1:
+            core.api_post(endpoint, {**request_state, "failed": "too_large"})
+            raise RuntimeError("One feed record exceeds the transfer size limit.")
+        limit = 10 if limit == 50 else 1

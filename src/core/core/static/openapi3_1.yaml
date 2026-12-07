@@ -168,12 +168,16 @@ paths:
       parameters:
       - in: query
         name: days
-        description: Initial collection lookback in days. Omit for all history. Zero starts with future changes.
+        description: Initial collection lookback in days. Omit for all history. Zero starts with newly published articles.
         schema: {type: integer, minimum: 0, maximum: 365000}
       - in: query
         name: position
         description: JSON-encoded position returned by the preceding page.
         schema: {type: string}
+      - in: query
+        name: limit
+        description: Maximum publications per page. Retry the same position with a smaller limit after HTTP 413.
+        schema: {type: integer, minimum: 1, maximum: 50, default: 50}
       responses:
         '200':
           description: Read an ordered page of provider content
@@ -11712,6 +11716,7 @@ components:
           type: string
         title:
           type: string
+          minLength: 1
         review:
           type: string
         source:
@@ -11736,11 +11741,8 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/news_item_tag"
-      anyOf:
-      - required:
-        - title
-      - required:
-        - content
+      required:
+      - title
     news_item_update:
       type: object
       additionalProperties: false
@@ -11749,6 +11751,7 @@ components:
           type: string
         title:
           type: string
+          minLength: 1
         review:
           type: string
         link:

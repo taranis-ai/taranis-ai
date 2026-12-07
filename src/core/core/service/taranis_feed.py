@@ -1,22 +1,26 @@
-"""Publish transactionally consistent Assess snapshots for authenticated pull requests."""
+"""Append the first eligible copy of each article to the provider feed."""
 
 from base64 import b64encode
 from datetime import timedelta
 
 from models.cti import normalize_ioc_type, normalize_ioc_value
-from models.taranis_connector import Article, Attribute, FeedPage, Group, Position, PublishedStory, Record, Removal, Source
-from sqlalchemy import event, inspect, or_, text
-from sqlalchemy.orm import Session
+from models.taranis_connector import Article, Attribute, FeedPage, Group, Position, PublishedStory, Source
+from models.types import COLLECTOR_TYPES
+from sqlalchemy import or_
+from sqlalchemy.orm import selectinload
 
 from core.managers.db_manager import db
 from core.model.base_model import BaseModel
 from core.model.ioc import IOC
 from core.model.news_item import NewsItem
-from core.model.news_item_tag import NewsItemTag
+from core.model.news_item_attribute import NewsItemAttribute
 from core.model.osint_source import OSINTSource, OSINTSourceGroup
-from core.model.settings import Settings
 from core.model.story import Story
-from core.model.taranis_connector import FeedRecord, PendingEnrichment, TaranisConnector
+from core.model.taranis_connector import FeedRecord, PendingEnrichment, PublishedArticle, TaranisConnector
+
+
+EXCLUDED_COLLECTORS = (COLLECTOR_TYPES.MISP_COLLECTOR, COLLECTOR_TYPES.RT_COLLECTOR)
+PRIVATE_ATTRIBUTES = ("rt_id", "misp_event_uuid", "misp_object_uuid", "has_proposals")
 
 
 def _attributes(rows):
@@ -33,10 +37,10 @@ def _attributes(rows):
     ]
 
 
-def _story_payload(story):
+def _story_payload(story: Story, items: list[NewsItem], publication_id: str) -> PublishedStory:
     articles = []
     iocs: set[tuple[str, str]] = set()
-    for item in story.ordered_news_items:
+    for item in items:
         tags = [tag.to_dict() for tag in item.tags if not (tag.tag_type or "").lower().startswith("report_")]
         for tag in tags:
             if kind := normalize_ioc_type(tag["tag_type"]):
@@ -50,203 +54,140 @@ def _story_payload(story):
                 }
             )
         )
-    return PublishedStory.model_validate(
-        {
-            **{
-                name: getattr(story, name)
-                for name in ("id", "title", "description", "summary", "last_change", "created", "updated", "relevance_override")
-            },
-            "attributes": _attributes(story.attributes),
-            "articles": articles,
-            "enrichments": [row.to_cti_model() for row in IOC.get_for_iocs(iocs).values()],
-        }
+    complete_story = len(items) == len(story.news_items)
+    return PublishedStory(
+        id=publication_id,
+        title=story.title if complete_story else items[0].title,
+        created=story.created if complete_story else min(item.published for item in items),
+        updated=story.updated if complete_story else max(item.updated for item in items),
+        last_change=story.last_change if complete_story else items[0].last_change,
+        summary=story.summary if complete_story else None,
+        description=story.description if complete_story else None,
+        relevance_override=story.relevance_override if complete_story else 0,
+        attributes=_attributes(attr for attr in story.attributes if complete_story or attr.key in {"TLP", "tlp_override"}),
+        articles=articles,
+        enrichments=[row.to_cti_model() for row in IOC.get_for_iocs(iocs).values()],
     )
 
 
-def _publish(state, payload: Record, collected=None):
-    kind = payload.entity if isinstance(payload, Removal) else payload.kind
-    object_id = str(payload.id)
-    prev = db.session.scalar(
-        db.select(FeedRecord).where(FeedRecord.kind == kind, FeedRecord.object_id == object_id, FeedRecord.replaced.is_(None))
-    )
-    data = payload.model_dump(mode="json")
-    removed = isinstance(payload, Removal)
-    if (prev and prev.payload == data) or (removed and (not prev or prev.removed)):
-        return
-    state.head += 1
-    if prev:
-        prev.replaced = state.head
-    db.session.add(FeedRecord(seq=state.head, kind=kind, object_id=object_id, collected=collected, payload=data, removed=removed))
+def _shareable_story():
+    private_attr = NewsItemAttribute.key.in_(PRIVATE_ATTRIBUTES)
+    private_item = or_(~NewsItem.osint_source.has(OSINTSource.type.not_in(EXCLUDED_COLLECTORS)), NewsItem.attributes.any(private_attr))
+    return ~Story.attributes.any(private_attr) & ~Story.news_items.any(private_item)
 
 
-def _catalog(state):
+def _publish_new(state: TaranisConnector) -> None:
+    # Called under the instance row lock. Unseen IDs include rows committed out of UUID/date order.
+    def unseen(kind, column):
+        return ~db.exists().where(FeedRecord.kind == kind, FeedRecord.object_id == column)
+
     for kind, model in (("source", OSINTSource), ("group", OSINTSourceGroup)):
-        seen = set()
-        for row in db.session.scalars(db.select(model)):
-            seen.add(row.id)
-            if isinstance(row, OSINTSource):
-                payload = Source(
-                    id=row.id,
-                    key=row.key,
-                    manual=row.key == "manual",
-                    name=row.name,
-                    description=row.description,
-                    rank=row.rank,
-                    type=row.type,
-                    tlp=row.tlp_level.value,
-                    icon=b64encode(row.icon).decode() if row.icon else None,
-                )
-            else:
-                payload = Group(
-                    id=row.id,
-                    key=row.key,
-                    name=row.name,
-                    description=row.description,
-                    default=row.default,
-                    sources=sorted(source.id for source in row.osint_sources),
-                )
-            _publish(state, payload)
-        for missing in db.session.scalars(
-            db.select(FeedRecord.object_id).where(FeedRecord.kind == kind, FeedRecord.replaced.is_(None), FeedRecord.removed.is_(False))
-        ):
-            if missing not in seen:
-                _publish(state, Removal(entity=kind, id=missing))
-
-
-def _publish_stories(state, ids, successors):
-    removals = {}
-    for story_id in sorted(ids):
-        if PendingEnrichment.get(story_id):
-            continue
-        if story := Story.get(story_id):
-            payload = _story_payload(story)
-            _publish(state, payload, max((item.collected for item in payload.articles), default=None))
+        ids = db.select(model.id).where(unseen(kind, model.id)).order_by(model.id)
+        if kind == "source":
+            ids = ids.where(OSINTSource.type.not_in(EXCLUDED_COLLECTORS))
         else:
-            removals[story_id] = successors.get(story_id, [])
+            ids = ids.where(OSINTSourceGroup.osint_sources.any(OSINTSource.type.not_in(EXCLUDED_COLLECTORS)))
+        for object_id in db.session.scalars(ids):
+            state.head += 1
+            db.session.add(FeedRecord(seq=state.head, kind=kind, object_id=object_id))
 
-    # A partial bot run may have merged a story into a still-unpublished survivor.
-    # Retain the old snapshot until the subscriber can apply the entire regrouping.
-    pending = db.select(FeedRecord).where(FeedRecord.replaced.is_(None), FeedRecord.pending_successors.is_not(None))
-    for previous in db.session.scalars(pending):
-        removals[previous.object_id] = successors.get(previous.object_id, previous.pending_successors)
-    for story_id, targets in removals.items():
-        remaining = list(targets)
-        seen = set()
-        survivors = []
-        while remaining:
-            target = remaining.pop(0)
-            if target not in seen:
-                seen.add(target)
-                if target in removals:
-                    remaining.extend(removals[target])
-                else:
-                    survivors.append(target)
-        if any(PendingEnrichment.get(target) for target in survivors):
-            previous = db.session.scalar(
-                db.select(FeedRecord).where(FeedRecord.kind == "story", FeedRecord.object_id == story_id, FeedRecord.replaced.is_(None))
-            )
-            if previous:
-                previous.pending_successors = survivors
-        else:
-            _publish(state, Removal(entity="story", id=story_id, successors=survivors))
-
-
-def publication_barrier(exclusive=False):
-    # Activation scans a baseline while other transactions may already have written
-    # their stories. Serialize their commit-time mode check with that scan.
-    if db.engine.dialect.name == "postgresql":
-        operation = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
-        db.session.execute(text(f"SELECT {operation}('taranis_connector'::regclass::oid::bigint)"))
-
-
-def activate(state):
-    _catalog(state)
-    ids = db.select(Story.id).union(db.select(FeedRecord.object_id).where(FeedRecord.kind == "story", FeedRecord.replaced.is_(None)))
-    for batch in db.session.scalars(ids).partitions(100):
-        _publish_stories(state, batch, {})
-
-
-@event.listens_for(Session, "after_flush")
-def _track_changes(session, _context):
-    for row in session.new | session.dirty | session.deleted:
-        if isinstance(row, (Story, PendingEnrichment)) and row.id:
-            session.info.setdefault("feed_stories", set()).add(row.id)
-        elif isinstance(row, NewsItem):
-            ids = {row.story_id, *inspect(row).attrs.story_id.history.deleted} - {None}
-            session.info.setdefault("feed_stories", set()).update(ids)
-        elif isinstance(row, (OSINTSource, OSINTSourceGroup, Settings)):
-            session.info["feed_catalog"] = True
-        elif isinstance(row, IOC):
-            session.info.setdefault("feed_iocs", set()).add(row.value)
-
-
-@event.listens_for(Session, "before_commit")
-def _publish_changes(session):
-    if session.in_nested_transaction() or not (
-        session.new or session.dirty or session.deleted or any(k.startswith("feed_") for k in session.info)
-    ):
-        return
-    session.flush()
-    ids = session.info.get("feed_stories", set())
-    catalog = session.info.get("feed_catalog")
-    iocs = session.info.get("feed_iocs")
-    if not (ids or catalog or iocs):
-        return
-    publication_barrier()
-    state = db.session.get(TaranisConnector, "instance", populate_existing=True)
-    if not state or state.mode != "provider":
-        return
-    state = TaranisConnector.current(lock=True)
-    if not state or state.mode != "provider":
-        return
-    # Bulk relationship writes and cascades must be read back from this transaction.
-    session.expire_all()
-    if catalog:
-        _catalog(state)
-    if iocs:
-        ids.update(
-            session.scalars(db.select(NewsItem.story_id).join(NewsItemTag).where(NewsItemTag.name.in_(iocs), NewsItem.story_id.is_not(None)))
+    new_items = db.select(NewsItem.story_id).where(~db.exists().where(PublishedArticle.id == NewsItem.id))
+    stories = (
+        db.select(Story)
+        .where(
+            Story.id.in_(new_items),
+            ~db.exists().where(PendingEnrichment.id == Story.id),
+            _shareable_story(),
         )
-    _publish_stories(state, ids, session.info.get("feed_successors", {}))
+        .options(
+            selectinload(Story.attributes),
+            selectinload(Story.news_items).options(
+                selectinload(NewsItem.osint_source), selectinload(NewsItem.tags), selectinload(NewsItem.attributes)
+            ),
+        )
+        .order_by(Story.id)
+    )
+    for story in db.session.scalars(stories.execution_options(yield_per=100)):
+        ordered = story.ordered_news_items
+        seen = set(
+            db.session.scalars(
+                db.select(PublishedArticle.id).join(NewsItem, NewsItem.id == PublishedArticle.id).where(NewsItem.story_id == story.id)
+            )
+        )
+        items = [item for item in ordered if item.id not in seen]
+        if not items:
+            continue
+        publication_id = story.id
+        if db.session.scalar(db.select(FeedRecord.seq).where(FeedRecord.kind == "story", FeedRecord.object_id == story.id)):
+            publication_id = Story.uuid7_str()
+        payload = _story_payload(story, items, publication_id)
+        state.head += 1
+        db.session.add(
+            FeedRecord(
+                seq=state.head,
+                kind="story",
+                object_id=publication_id,
+                collected=max(item.collected for item in items),
+                payload=payload.model_dump(mode="json"),
+            )
+        )
+        db.session.execute(db.insert(PublishedArticle), [{"id": item.id, "publication_seq": state.head} for item in items])
 
 
-@event.listens_for(Session, "after_transaction_end")
-def _clear_changes(session, transaction):
-    if transaction.parent is None:
-        for key in ("feed_stories", "feed_catalog", "feed_iocs", "feed_successors"):
-            session.info.pop(key, None)
+def _records(rows: list[FeedRecord]):
+    # Recheck current provenance before releasing even an earlier, already enriched snapshot.
+    excluded = set(
+        db.session.scalars(
+            db.select(PublishedArticle.publication_seq)
+            .outerjoin(NewsItem, NewsItem.id == PublishedArticle.id)
+            .where(PublishedArticle.publication_seq.in_([row.seq for row in rows]), ~NewsItem.story.has(_shareable_story()))
+            .distinct()
+        )
+    )
+    for row in rows:
+        if row.payload:
+            if row.seq not in excluded:
+                yield PublishedStory.model_validate(row.payload)
+        elif row.kind == "source":
+            source = OSINTSource.get(row.object_id)
+            if source and source.type not in EXCLUDED_COLLECTORS:
+                yield Source(
+                    id=source.id,
+                    key=source.key,
+                    manual=source.key == "manual",
+                    name=source.name,
+                    description=source.description,
+                    rank=source.rank,
+                    type=source.type,
+                    tlp=source.tlp_level,
+                    icon=b64encode(source.icon).decode() if source.icon else None,
+                    groups=[group.id for group in source.groups],
+                )
+        elif group := OSINTSourceGroup.get(row.object_id):
+            sources = [source.id for source in group.osint_sources if source.type not in EXCLUDED_COLLECTORS]
+            if sources:
+                yield Group(
+                    id=group.id, name=group.name, description=group.description, key=group.key, default=group.default, sources=sources
+                )
 
 
-def feed_page(state, position, days):
+def feed_page(state: TaranisConnector, position: Position | None, days: int | None, limit: int = 50) -> FeedPage:
+    if position and (str(position.provider) != state.identity or max(position.after, position.baseline) > state.head):
+        raise ValueError("Invalid feed position")
+    if position is None or position.after == state.head:
+        _publish_new(state)
+        db.session.flush()
     if position is None:
-        cutoff = None if days is None else BaseModel.utcnow() - timedelta(days=days)
+        cutoff = BaseModel.utcnow() - timedelta(days=days) if days else None
         position = Position(provider=state.identity, baseline=state.head, cutoff=cutoff, skip_history=days == 0)
         return FeedPage(version=1, records=[], position=position, caught_up=False)
-    if str(position.provider) != state.identity or max(position.after, position.baseline) > state.head:
-        raise ValueError("Invalid feed position")
     query = db.select(FeedRecord).where(FeedRecord.seq > position.after)
-    if position.phase != "changes":
-        query = query.where(
-            FeedRecord.kind == position.phase,
-            FeedRecord.seq <= position.baseline,
-            FeedRecord.removed.is_(False),
-            or_(FeedRecord.replaced.is_(None), FeedRecord.replaced > position.baseline),
-        )
-        if position.phase == "story" and position.cutoff is not None:
-            query = query.where(FeedRecord.collected >= position.cutoff)
-    else:
-        query = query.where(FeedRecord.seq <= state.head)
-    rows = list(db.session.scalars(query.order_by(FeedRecord.seq).limit(51)))
-    page = rows[:50]
-    caught_up = False
-    if len(rows) > 50:
-        position = position.model_copy(update={"after": page[-1].seq})
-    elif position.phase == "changes":
-        position = position.model_copy(update={"after": state.head})
-        caught_up = True
-    else:
-        phase = {"source": "group", "group": "story", "story": "changes"}[position.phase]
-        if phase == "story" and position.skip_history:
-            phase = "changes"
-        position = position.model_copy(update={"phase": phase, "after": position.baseline if phase == "changes" else 0})
-    return FeedPage(version=1, records=[row.payload for row in page], position=position, caught_up=caught_up)
+    if position.skip_history or position.cutoff:
+        included = or_(FeedRecord.seq > position.baseline, FeedRecord.kind != "story")
+        if position.cutoff:
+            included = or_(included, FeedRecord.collected >= position.cutoff)
+        query = query.where(included)
+    rows = list(db.session.scalars(query.order_by(FeedRecord.seq).limit(limit)))
+    caught_up = len(rows) < limit or rows[-1].seq == state.head
+    position = position.model_copy(update={"after": state.head if caught_up else rows[-1].seq})
+    return FeedPage(version=1, records=list(_records(rows)), position=position, caught_up=caught_up)

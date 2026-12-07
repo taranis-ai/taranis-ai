@@ -105,7 +105,6 @@ class StoryService:
     @classmethod
     def delete_all(cls) -> tuple[dict, int]:
         story_ids = db.session.execute(db.select(Story.id)).scalars().all()
-        db.session.info.setdefault("feed_stories", set()).update(story_ids)
         result = Story.delete_all()
         if result[1] == 200:
             cancel_misp_auto_update_jobs(story_ids)

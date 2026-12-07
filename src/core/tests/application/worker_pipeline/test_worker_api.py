@@ -256,7 +256,9 @@ class TestWorkerApi:
         assert item.title == story.title == "Opening, lines. Now"
 
         manual_endpoint = "/api/assess/news-items"
-        response = client.post(manual_endpoint, json={"content": original["content"], "link": original["link"]}, headers=auth_header)
+        response = client.post(
+            manual_endpoint, json={"title": item.title, "content": original["content"], "link": original["link"]}, headers=auth_header
+        )
         assert response.status_code == 409
         assert response.json["skipped_news_item_story_id"] == story.id
 
@@ -278,7 +280,7 @@ class TestWorkerApi:
         assert story.title == "Opening, lines. Now"
 
         unlinked_item = NewsItem.get(without_url["id"])
-        response = client.post(manual_endpoint, json={"content": without_url["content"]}, headers=auth_header)
+        response = client.post(manual_endpoint, json={"title": unlinked_item.title, "content": without_url["content"]}, headers=auth_header)
         assert response.status_code == 409
         assert response.json["skipped_news_item_story_id"] == unlinked_item.story_id
 

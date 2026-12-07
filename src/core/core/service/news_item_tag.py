@@ -160,7 +160,6 @@ class NewsItemTagService:
         story_ids = (
             db.session.execute(db.select(NewsItem.story_id).join(NewsItemTag).where(NewsItemTag.name == tag_name).distinct()).scalars().all()
         )
-        db.session.info.setdefault("feed_stories", set()).update(story_ids)
         tag_keys = NewsItemTag.get_summary_keys_for_name(tag_name)
         db.session.execute(db.delete(NewsItemTag).where(NewsItemTag.name == tag_name))
         NewsItemTagCluster.refresh_for_keys(tag_keys)
@@ -170,7 +169,6 @@ class NewsItemTagService:
     @classmethod
     def delete_all(cls) -> tuple[dict[str, Any], int]:
         story_ids = db.session.execute(db.select(NewsItem.story_id).join(NewsItemTag).distinct()).scalars().all()
-        db.session.info.setdefault("feed_stories", set()).update(filter(None, story_ids))
         result = NewsItemTag.delete_all()
         if result[1] == 200:
             refresh_misp_auto_update_jobs(story_ids)

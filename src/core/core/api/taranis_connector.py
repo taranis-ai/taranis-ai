@@ -1,8 +1,9 @@
 from flask import Blueprint, Flask, request
 from flask.views import MethodView
 from models.taranis_connector import ConnectorSettings, FeedPage, Position
+from psycopg.errors import SerializationFailure
 from pydantic import ValidationError
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from core.config import Config
 from core.log import logger
@@ -12,7 +13,7 @@ from core.managers.db_manager import db
 from core.managers.realtime_publisher import realtime_publisher
 from core.model.taranis_connector import PULL_TASK, TaranisConnector, TaranisSubscriber
 from core.service.cache_invalidation import invalidate_frontend_cache_on_success
-from core.service.taranis_feed import activate, feed_page, publication_barrier
+from core.service.taranis_feed import feed_page
 from core.service.taranis_subscriber import SyncConflict, apply_page
 
 
@@ -43,12 +44,17 @@ class Settings(MethodView):
             values = ConnectorSettings.model_validate(request.get_json(silent=True))
         except ValidationError:
             return {"error": "Invalid connector settings. Check the HTTPS URL, lookback and sync interval."}, 400
-        publication_barrier(exclusive=True)
         state = TaranisConnector.current(lock=True)
         if not state:
-            state = TaranisConnector()
-            db.session.add(state)
-            db.session.flush()
+            try:
+                with db.session.begin_nested():
+                    state = TaranisConnector()
+                    db.session.add(state)
+                    db.session.flush()
+            except IntegrityError:
+                state = TaranisConnector.current(lock=True)
+                if state is None:
+                    raise
         previous = state.mode
         if values.mode == "subscriber":
             if not values.provider_url or not (values.token or state.credential):
@@ -63,8 +69,6 @@ class Settings(MethodView):
             state.interval_minutes, state.lookback_days = values.interval_minutes, values.lookback_days
         state.mode = values.mode
         state.generation = state.uuid7_str()
-        if state.mode == "provider" and previous != state.mode:
-            activate(state)
         db.session.commit()
         queue = queue_manager.queue_manager
         if state.mode == "subscriber":
@@ -114,24 +118,40 @@ class Feed(MethodView):
     def get(self):
         auth = request.authorization
         token = auth.token if auth and auth.type == "bearer" else None
-        state = TaranisConnector.current()
-        if (
-            not state
-            or state.mode != "provider"
-            or not token
-            or not db.session.scalar(db.select(TaranisSubscriber.id).where(TaranisSubscriber.token == token))
-        ):
+        if not token:
+            return {"error": "Feed access denied."}, 401
+        for attempt in range(2):
+            try:
+                return self._page(token)
+            except OperationalError as exc:
+                db.session.rollback()
+                if attempt or not isinstance(exc.orig, SerializationFailure):
+                    raise
+
+    @staticmethod
+    def _page(token):
+        if db.engine.dialect.name == "postgresql":
+            # Use one snapshot for the source checks, story membership and serialized content.
+            db.session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        if not db.session.scalar(db.select(TaranisSubscriber.id).where(TaranisSubscriber.token == token)):
+            return {"error": "Feed access denied."}, 401
+        state = TaranisConnector.current(lock=True)
+        if not state or state.mode != "provider":
             return {"error": "Feed access denied."}, 401
         try:
             raw = request.args.get("position")
+            position = Position.model_validate_json(raw) if raw else None
             days = request.args.get("days")
             lookback = int(days) if days is not None else None
-            if lookback is not None and not 0 <= lookback <= 365000:
+            limit = int(request.args.get("limit", 50))
+            if not 1 <= limit <= 50 or (lookback is not None and not 0 <= lookback <= 365000):
                 raise ValueError
-            page = feed_page(state, Position.model_validate_json(raw) if raw else None, lookback)
-            return page.model_dump(mode="json")
+            page = feed_page(state, position, lookback, limit)
         except (ValueError, OverflowError):
-            return {"error": "Invalid feed position or lookback."}, 400
+            db.session.rollback()
+            return {"error": "Invalid feed position, limit or lookback."}, 400
+        db.session.commit()
+        return page.model_dump(mode="json")
 
 
 class Worker(MethodView):
@@ -164,7 +184,11 @@ class Worker(MethodView):
         ):
             return {"error": "Subscription changed. Retry the pull."}, 409
         if data.get("failed"):
-            state.error = "Unable to read the provider feed. Check the URL, credential, TLS and provider status."
+            state.error = (
+                "One feed record exceeds the transfer size limit. Increase the request limit before retrying."
+                if data["failed"] == "too_large"
+                else "Unable to read the provider feed. Check the URL, credential, TLS and provider status."
+            )
             db.session.commit()
             return {}, 200
         try:

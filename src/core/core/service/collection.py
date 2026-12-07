@@ -79,8 +79,6 @@ class CollectionService:
         ).scalar_one_or_none()
         if source is None:
             return {"error": "OSINT source not found"}, 400
-        if source.is_provider_managed():
-            return {"error": "Provider sources are read-only"}, 403
         if source.key == "manual":
             result, status = Story.add_from_news_item(payload)
             if status == 409:
@@ -124,7 +122,6 @@ class CollectionService:
         )
         if not changed:
             if published != item.published:
-                db.session.info.setdefault("feed_stories", set()).add(item.story_id)
                 db.session.execute(db.update(NewsItem).where(NewsItem.id == item.id).values(published=published, updated=item.updated))
             return {"action": "unchanged"}, 200
 

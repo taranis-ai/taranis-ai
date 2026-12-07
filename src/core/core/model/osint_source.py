@@ -26,7 +26,6 @@ from core.model.base_model import DB_INTEGER_MAX, UUID_STR_LENGTH, BaseModel
 from core.model.role import TLPLevel
 from core.model.role_based_access import ItemType, RoleBasedAccess
 from core.model.settings import Settings
-from core.model.taranis_connector import MirroredObject
 from core.model.task import Task as TaskModel
 from core.model.word_list import WordList
 from core.service.role_based_access import RBACQuery, RoleBasedAccessService
@@ -234,9 +233,6 @@ class OSINTSource(BaseModel):
         if not key:
             return None
         return cls.get_first(db.select(cls).filter_by(key=key))
-
-    def is_provider_managed(self) -> bool:
-        return self.key != "manual" and MirroredObject.owns("source", self.id)
 
     @property
     def tlp_level(self) -> TLPLevel:
@@ -650,8 +646,6 @@ class OSINTSource(BaseModel):
         osint_source = cls.get(osint_source_id)
         if not osint_source:
             return None
-        if osint_source.is_provider_managed():
-            raise ValueError("Provider source configuration is read-only")
         validated_update = OSINTSourceUpdateModel.model_validate(data)
         update_fields = validated_update.model_fields_set
 
@@ -788,8 +782,6 @@ class OSINTSource(BaseModel):
             sources_by_id[source.id] = source
         source_ids = list(sources_by_id)
         sources = list(sources_by_id.values())
-        if any(MirroredObject.owns("source", source.id) for source in sources):
-            return {"error": "Provider source configuration is read-only"}, 403
         if any(source.key == "manual" for source in sources):
             return {"error": "The manual source cannot be deleted"}, 400
         if not force and NewsItemService.has_related_news_items(source_ids):
@@ -817,7 +809,6 @@ class OSINTSource(BaseModel):
                     .scalars()
                     .all()
                 )
-            db.session.info.setdefault("feed_stories", set()).update(filter(None, affected_story_ids + deleted_story_ids))
             for source in sources:
                 db.session.delete(source)
             db.session.commit()
@@ -1314,8 +1305,6 @@ class OSINTSourceGroup(BaseModel):
         if osint_source_group.default is True:
             return {"error": "could_not_delete_default_group"}, 400
 
-        if MirroredObject.owns("group", osint_source_group.id):
-            return {"error": "Provider group is read-only"}, 403
         if not osint_source_group.allowed_with_acl(user=user, require_write_access=True):
             return {"error": "User not allowed to update this group"}, 403
 
@@ -1329,8 +1318,6 @@ class OSINTSourceGroup(BaseModel):
         if osint_source_group is None:
             return {"error": "OSINT Source Group not found"}, 404
 
-        if not osint_source_group.default and MirroredObject.owns("group", osint_source_group.id):
-            return {"error": "Provider group is read-only"}, 403
         if not osint_source_group.allowed_with_acl(user=user, require_write_access=True):
             return {"error": "User not allowed to update this group"}, 403
 

@@ -6,7 +6,7 @@ Load for: Assess news-item creation, method selection, manual entry, URL collect
 
 The new-item route starts with a three-way chooser (From file, From URL, Manually), with no method selected. Switching methods preserves independent drafts, URL parameters, and selected files until navigation/reload. Keyboard selection moves focus to the chosen form heading. Existing-item editing has no chooser.
 
-Manual entry requires either title or content. Blank Published defaults to current UTC time. Identity and duplicate rules belong in [Fuzzy Deduplication](fuzzy-deduplication.md).
+Manual creation and editing require a title. Blank Published defaults to current UTC time. Identity and duplicate rules belong in [Fuzzy Deduplication](fuzzy-deduplication.md).
 
 From URL is disabled when collection is stopped or Core cannot report collector status. Submitting a stale form during a stop returns a 409 notification and preserves its draft. See [OSINT Source Management](osint-source-management.md#emergency-collector-stop).
 

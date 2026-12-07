@@ -60,15 +60,19 @@ Explanation of individual permissions:
 
 An administrator with **Admin Operations** opens **Admin → Connectors → Taranis AI Connector**. Select one mode per instance. The provider serves read requests. Only subscribers open connections.
 
-1. On the gathering instance, select **Provider** and save. This prepares the existing catalog and stories. Issue a named credential for each subscriber and deliver it privately. Each credential grants access to the entire feed, including restricted TLP content. Revoke a credential here to stop future downloads.
+1. On the gathering instance, select **Provider** and save. Issue a named credential for each subscriber and deliver it privately. Each credential grants access to the entire feed, including restricted TLP content. Revoke a credential here to stop future downloads.
 2. On each receiving instance, select **Subscriber**. Enter the provider’s HTTPS base URL, including any deployment base path, and its credential. The subscriber worker must trust the provider’s TLS certificate.
-3. Choose **Initial history in days**. Leave it blank for all current stories, use 0 for future changes, or enter a lookback. If any article was collected within the window, the subscriber receives its complete story. Every selection includes the source and group catalog.
+3. Choose **Initial history in days**. Leave it blank for all eligible history, use 0 for newly published articles, or enter a lookback. If any article was collected within the window, the subscriber receives its complete story. Every selection includes the source and group catalog.
 4. Choose **Sync interval in minutes** and save. The first pull starts immediately. Enable the connectors worker queue and the deployment’s RQ cron process for recurring pulls. **Sync now** also runs on demand. Check the last successful sync or the error displayed on this page.
 
-New collections become available after successful post-collection enrichment. A failed chain leaves the previously published content available. When no post-collection bots apply, publication is immediate. Source identities, group memberships, icons, source ranks, story order, article timestamps, tags and enrichment travel with the feed. Collection settings and credentials stay on the provider.
+The feed excludes MISP and Request Tracker (RT) sources. A story containing any MISP or RT article or integration marker is excluded in full, including its summary, tags and enrichment. A story is also withheld if an article's source has been deleted and its provenance can no longer be verified. Source groups list only eligible members.
 
-Subscribers can collect local sources alongside the feed. Analysts can edit, group and run bots on received stories with their usual Assess permissions. A later provider update can replace local edits to synchronized content. Read and important flags, votes, bookmarks, discussions, reports and revision history stay on each instance. A withdrawn story remains searchable. Provider merges retain local references on the surviving story.
+The provider publishes each eligible article once, after successful post-collection enrichment when bots are configured. Articles first published together arrive as one story with their original order, timestamps, tags and enrichment. A new article that later joins an already published cluster arrives in a separate story.
 
-After the first connection, pulls resume from a durable cursor. Changing the interval or temporarily disabling the connector preserves it. A collision with an existing local ID, source/group name or article hash stops the affected page. Resolve the identified conflict locally, preserving any needed local work, then use **Sync now**. The built-in Manual source and default group map to their local equivalents.
+Imported stories belong to the subscriber. Analysts can edit, group, bookmark, discuss or delete them locally. Later edits, merges and deletions on the provider leave these local decisions intact.
 
-Provider snapshots and subscriber progress live in the Core database. Back up the database and budget storage for published changes. Restrict access to the database and backups because both contain usable feed credentials. Turning the connector off stops further transfers and keeps downloaded content.
+Pulls resume from a durable cursor, including after a temporary disable. If a transfer exceeds the request size limit, the worker retries the same position with 10 records, then one. A single oversized record pauses progress and appears in connector status. After increasing the limiting proxy or Core request size, use **Sync now**.
+
+A collision with an existing local ID, source/group name or article hash stops the page. Resolve the local conflict and use **Sync now**. The built-in Manual source and default group map to their local equivalents. If a provider recreates a previously imported catalog name under a new ID, the new local name includes that ID.
+
+The Core database stores first-publication snapshots, progress and usable credentials. Restrict access to the database and backups. Turning the connector off keeps downloaded content.

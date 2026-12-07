@@ -43,6 +43,7 @@ class Source(BaseModel):
     kind: Literal["source"] = "source"
     id: UUID
     key: str | None = None
+    groups: list[UUID] = Field(default_factory=list)
     manual: bool = False
     name: str
     description: str | None
@@ -102,18 +103,10 @@ class PublishedStory(BaseModel):
     enrichments: list[CTIEnrichment]
 
 
-class Removal(BaseModel):
-    kind: Literal["remove"] = "remove"
-    entity: Literal["source", "group", "story"]
-    id: UUID
-    successors: list[UUID] = Field(default_factory=list)
-
-
-Record = Annotated[Source | Group | PublishedStory | Removal, Field(discriminator="kind")]
+Record = Annotated[Source | Group | PublishedStory, Field(discriminator="kind")]
 
 
 class Position(BaseModel):
-    phase: Literal["source", "group", "story", "changes"] = "source"
     after: int = Field(default=0, ge=0)
     baseline: int = Field(ge=0)
     cutoff: datetime | None = None

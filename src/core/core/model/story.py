@@ -4,9 +4,9 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, ClassVar
 
+from models.assess import MANUAL_NEWS_ITEM_TITLE_REQUIRED, ManualNewsItem, assess_range_bounds
 from models.assess import NewsItem as AssessNewsItem
 from models.assess import Story as StoryPayload
-from models.assess import assess_range_bounds
 from models.classification import story_classification
 from models.types import BOT_TYPES
 from pydantic import ValidationError
@@ -766,6 +766,10 @@ class Story(BaseModel):
 
     @classmethod
     def add_from_news_item(cls, news_item: AssessNewsItem, user: User | None = None) -> "tuple[dict, int]":
+        if not news_item.title:
+            source = OSINTSource.get(news_item.osint_source_id)
+            if source is None or source.key == "manual":
+                return {"error": MANUAL_NEWS_ITEM_TITLE_REQUIRED}, 400
         if news_item_obj := NewsItem.get_by_payload_identity(news_item):
             logger.warning("Identical news item found. Skipping...")
             return {
@@ -804,7 +808,8 @@ class Story(BaseModel):
     @classmethod
     def check_news_item_data(cls, news_item: dict[str, Any]) -> tuple[AssessNewsItem | None, dict[str, str] | None]:
         try:
-            return AssessNewsItem.from_input(news_item), None
+            model = ManualNewsItem if isinstance(news_item, dict) and news_item.get("osint_source_id") == "manual" else AssessNewsItem
+            return model.from_input(news_item), None
         except ValidationError as exc:
             return None, AssessNewsItem.validation_error_response(exc, prefix="Invalid news item data")
 
@@ -1315,7 +1320,6 @@ class Story(BaseModel):
                     new_story_id := cls.create_from_item(news_item, commit=False, actor=actor)
                 ):
                     new_story_ids.append(new_story_id)
-            db.session.info.setdefault("feed_successors", {})[story.id] = new_story_ids
             StoryBookmark.replace_story_after_ungroup(story, new_story_ids)
             story.update_status(change=actor)
             story.record_revision(user, note="ungroup_story")
@@ -1382,10 +1386,7 @@ class Story(BaseModel):
                 removed_titles_by_story.setdefault(story, set()).add(news_item.title)
                 story.news_items.remove(news_item)
                 processed_stories.add(story)
-                new_id = cls.create_from_item(news_item, commit=False, actor=actor)
-                if new_id:
-                    new_stories_ids.append(new_id)
-                    db.session.info.setdefault("feed_successors", {}).setdefault(story.id, []).append(new_id)
+                new_stories_ids.append(cls.create_from_item(news_item, commit=False, actor=actor))
             for story in processed_stories:
                 if story.news_items and story.title in removed_titles_by_story.get(story, set()):
                     story.title = story.ordered_news_items[0].title

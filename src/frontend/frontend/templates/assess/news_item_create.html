@@ -112,14 +112,12 @@
             hx-swap="outerHTML">
         <div class="card-body space-y-6">
           {% if not is_edit %}<h2 class="text-lg font-semibold" tabindex="-1" x-ref="manualHeading">Manually</h2>{% endif %}
-          <p id="manual-required-help"
-             class="text-sm text-base-content/70">Enter either a title or content. Neither field is individually required.</p>
           <label class="input w-full">
-            <span class="label-text font-semibold">Title</span>
+            <span class="label-text font-semibold">Title <span class="text-error" aria-hidden="true">*</span></span>
             <input type="text"
                    name="title"
                    value="{{ title }}"
-                   aria-describedby="manual-required-help"
+                   required
                    placeholder="Add a headline that summarises the article"
                    class="input input-bordered input-lg w-full"
                    {% if read_only %}readonly{% endif %}>
@@ -171,7 +169,6 @@
           <label class="floating-label w-full">
             <span class="label font-semibold">Content</span>
             <textarea name="content"
-                      aria-describedby="manual-required-help"
                       class="textarea textarea-bordered w-full"
                       placeholder="Paste the relevant excerpt or your own summary"
                       {% if read_only %}readonly{% endif %}>{{ content }}</textarea>

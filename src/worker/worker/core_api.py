@@ -136,12 +136,14 @@ class CoreApi:
         )
         return self.check_response(response, url)
 
-    def api_post(self, url, json_data=None):
+    def api_post_response(self, url, json_data=None):
         url = f"{self.api_url}{url}"
         if not json_data:
             json_data = {}
-        response = http_request("POST", url=url, headers=self.get_request_headers(), verify=self.verify, json=json_data, timeout=self.timeout)
-        return self.check_response(response, url)
+        return http_request("POST", url=url, headers=self.get_request_headers(), verify=self.verify, json=json_data, timeout=self.timeout)
+
+    def api_post(self, url, json_data=None):
+        return self.check_response(self.api_post_response(url, json_data), f"{self.api_url}{url}")
 
     def api_get(self, url: str, params=None):
         url = f"{self.api_url}{url}"

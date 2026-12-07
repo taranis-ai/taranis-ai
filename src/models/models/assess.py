@@ -274,6 +274,17 @@ class NewsItem(TaranisBaseModel):
         return _dump_core_fields(self, NEWS_ITEM_IMPORT_FIELDS)
 
 
+MANUAL_NEWS_ITEM_TITLE_REQUIRED = "A title is required for a manual news item."
+
+
+class ManualNewsItem(NewsItem):
+    @model_validator(mode="after")
+    def check_required_fields(self) -> Self:
+        if not self.title:
+            raise PydanticCustomError("manual_title_required", MANUAL_NEWS_ITEM_TITLE_REQUIRED)
+        return self
+
+
 class StoryTag(TaranisBaseModel):
     name: str
     size: int

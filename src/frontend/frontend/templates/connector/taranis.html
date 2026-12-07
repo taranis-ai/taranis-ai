@@ -55,7 +55,7 @@
                value="{{ state.lookback_days if state.lookback_days is number else '' }}"
                {% if state.initialized %}readonly{% endif %}>
       </label>
-      <p class="text-sm">Leave blank for all history or enter 0 for future changes only. Uses article collection time.</p>
+      <p class="text-sm">Leave blank for all history or enter 0 for newly published articles. Uses article collection time.</p>
       <label class="block">
         Sync interval in minutes
         <input class="input" type="number" min="1" max="525600" name="interval_minutes" value="{{ state.interval_minutes or 5 }}" required>
@@ -78,7 +78,7 @@
     </form>
   {% elif state.mode == "provider" %}
     <h2 class="text-lg font-semibold">Subscribers</h2>
-    <p>Each credential grants read access to the entire feed, including restricted TLP content.</p>
+    <p>Each credential grants read access to the eligible feed, including restricted TLP content. MISP and Request Tracker stories are excluded.</p>
     <form method="post"
           action="{{ endpoint }}"
           hx-post="{{ endpoint }}"

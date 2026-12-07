@@ -813,8 +813,6 @@ class QueueManager:
         if source_id is None:
             sources = OSINTSource.get_all_for_collector()
         elif source := OSINTSource.get(source_id):
-            if source.is_provider_managed():
-                return {"error": "Provider sources are read-only"}, 403
             sources = [source]
         else:
             return {"error": "OSINT source not found"}, 404

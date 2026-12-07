@@ -5,9 +5,9 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
 import fuzzbite
+from models.assess import ManualNewsItem, validate_bcp47
 from models.assess import NewsItem as AssessNewsItem
 from models.assess import Story as AssessStory
-from models.assess import validate_bcp47
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -529,7 +529,7 @@ class NewsItem(BaseModel):
             return {"error": "Only manual news items can be updated"}, 400
 
         try:
-            payload = AssessNewsItem.from_input(self.to_detail_dict() | data | {"osint_source_id": self.osint_source_id})
+            payload = ManualNewsItem.from_input(self.to_detail_dict() | data | {"osint_source_id": self.osint_source_id})
         except ValidationError as exc:
             return AssessNewsItem.validation_error_response(exc, prefix="Invalid news item data"), 400
 

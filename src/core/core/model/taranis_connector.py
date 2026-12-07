@@ -57,30 +57,29 @@ class TaranisSubscriber(BaseModel):
 
 
 class FeedRecord(BaseModel):
-    """replaced bounds the lifetime of a snapshot for resumable initial downloads."""
+    """One immutable publication. Sequence numbers are allocated under the connector row lock."""
 
-    __tablename__ = "taranis_feed_record"
-    __table_args__ = (
-        db.Index("ix_taranis_record_object", "kind", "object_id", "replaced"),
-        db.Index(
-            "ix_taranis_pending_removal",
-            "object_id",
-            postgresql_where=db.text("pending_successors IS NOT NULL AND replaced IS NULL"),
-            sqlite_where=db.text("pending_successors IS NOT NULL AND replaced IS NULL"),
-        ),
-    )
+    __tablename__ = "taranis_publication"
+    __table_args__ = (db.UniqueConstraint("kind", "object_id"),)
+
     seq: Mapped[int] = db.Column(db.BigInteger, primary_key=True, autoincrement=False)
     kind: Mapped[str] = db.Column(db.String, nullable=False)
     object_id: Mapped[str] = db.Column(db.String(36), nullable=False)
-    replaced: Mapped[int | None] = db.Column(db.BigInteger)
     collected: Mapped[datetime | None] = db.Column(db.DateTime)
-    pending_successors: Mapped[list[str] | None] = db.Column(db.JSON(none_as_null=True))
-    removed: Mapped[bool] = db.Column(db.Boolean, nullable=False, default=False)
-    payload: Mapped[dict] = db.Column(db.JSON, nullable=False)
+    payload: Mapped[dict | None] = db.Column(db.JSON(none_as_null=True))
 
-    def __init__(self, seq, kind, object_id, collected, payload, removed):
+    def __init__(self, seq: int, kind: str, object_id: str, collected: datetime | None = None, payload: dict | None = None):
         self.seq, self.kind, self.object_id = seq, kind, object_id
-        self.collected, self.payload, self.removed = collected, payload, removed
+        self.collected, self.payload = collected, payload
+
+
+class PublishedArticle(BaseModel):
+    """Article identity survives provider edits, deletion and regrouping."""
+
+    __tablename__ = "taranis_published_article"
+    id: Mapped[str] = db.Column(db.String(36), primary_key=True)
+
+    publication_seq: Mapped[int] = db.Column(db.BigInteger, db.ForeignKey("taranis_publication.seq"), nullable=False, index=True)
 
 
 class PendingEnrichment(BaseModel):
@@ -98,11 +97,6 @@ class MirroredObject(BaseModel):
     kind: Mapped[str] = db.Column(db.String, primary_key=True)
     remote_id: Mapped[str] = db.Column(db.String(36), primary_key=True)
     local_id: Mapped[str] = db.Column(db.String(36), nullable=False, index=True)
-    withdrawn: Mapped[bool] = db.Column(db.Boolean, nullable=False, default=False)
 
     def __init__(self, kind: str, remote_id: str, local_id: str):
         self.kind, self.remote_id, self.local_id = kind, remote_id, local_id
-
-    @classmethod
-    def owns(cls, kind, local_id):
-        return db.session.scalar(db.select(db.exists().where(cls.kind == kind, cls.local_id == local_id)))
