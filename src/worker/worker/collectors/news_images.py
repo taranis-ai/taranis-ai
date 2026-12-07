@@ -80,7 +80,13 @@ def _renditions(img: html.HtmlElement, base: str) -> dict[str, float]:
     return {}
 
 
-def markup_images(markup: str, page_url: str, xpath: str = "", enclosures: dict[str, str | None] | None = None) -> dict[str, str | None]:
+def markup_images(
+    markup: str,
+    page_url: str,
+    xpath: str = "",
+    enclosures: dict[str, str | None] | None = None,
+    displayed_images: list[str | None] | None = None,
+) -> dict[str, str | None]:
     if not markup.strip():
         return enclosures or {}
     try:
@@ -88,6 +94,12 @@ def markup_images(markup: str, page_url: str, xpath: str = "", enclosures: dict[
     except etree.ParserError:
         return enclosures or {}
     base = _image_url(page_url, doc.xpath("string((//base[@href])[1]/@href)")) or page_url
+    displayed = {}
+    if displayed_images:
+        # document.images excludes inert markup. Match before narrowing the tree to the article.
+        elements = doc.xpath("//img[not(ancestor::noscript or ancestor::template)]")
+        if len(elements) == len(displayed_images):
+            displayed = dict(zip(elements, displayed_images, strict=True))
     if xpath:
         matches = doc.xpath(xpath)
         if not matches or not isinstance(matches[0], html.HtmlElement):
@@ -111,14 +123,16 @@ def markup_images(markup: str, page_url: str, xpath: str = "", enclosures: dict[
     for img in root.iter("img"):
         if img.get("width") in {"0", "1"} or img.get("height") in {"0", "1"}:
             continue
-        if not (variants := _renditions(img, base)):
+        variants = _renditions(img, base)
+        displayed_url = _image_url(base, displayed.get(img))
+        if not variants and not displayed_url:
             continue
-        url = min(variants, key=variants.__getitem__)
         slot = next(img.iterancestors("picture"), img)
         # A linked thumbnail explicitly points to the image it opens.
         anchor = next(img.iterancestors("a"), None)
-        full_url = _image_url(base, img.get("data-full-url") or img.get("data-orig-file"))
-        if full_url:
+        if displayed_url:
+            url = displayed_url
+        elif full_url := _image_url(base, img.get("data-full-url") or img.get("data-orig-file")):
             url = full_url
         elif (
             anchor is not None
@@ -127,6 +141,8 @@ def markup_images(markup: str, page_url: str, xpath: str = "", enclosures: dict[
             and not anchor.xpath("(.//img[not(ancestor::noscript)])[2]")
         ):
             url = linked
+        else:
+            url = min(variants, key=variants.__getitem__)
         sibling = next(slot.itersiblings("*"), None)
         # A plain image may be followed by an independent noscript-only figure.
         if (

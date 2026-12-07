@@ -1,22 +1,25 @@
 from urllib.parse import urlparse
 
 from models.news_image import MAX_IMAGE_BYTES
-from playwright.sync_api import Browser, BrowserContext, Error, Page, Playwright, Request, Route, TimeoutError, sync_playwright
+from playwright.sync_api import Browser, BrowserContext, CDPSession, Error, Page, Playwright, Request, TimeoutError, sync_playwright
 
 from worker.collectors.news_images import IMAGE_TIMEOUT_SECONDS
 from worker.log import logger
 
 
 class PlaywrightManager:
-    def __init__(self, proxies: dict | None = None, headers: dict | None = None, select_images: bool = False) -> None:
+    def __init__(self, proxies: dict | None = None, headers: dict | None = None, collect_images: bool = False) -> None:
         self.proxies = proxies
         self.headers = headers if headers and None not in headers.values() else {}
         self.playwright: Playwright | None = None
         self.browser: Browser | None = None
         self.context: BrowserContext | None = None
         self.page: Page | None = None
-        self.select_images = select_images
-        self.selected_image: str | None = None
+        self.collect_images = collect_images
+        self.displayed_images: list[str | None] = []
+        self._loaded_images: dict[str, Request] = {}
+        self._cdp: CDPSession | None = None
+        self._article_headers = {k.lower(): v for k, v in self.headers.items() if k.lower() != "user-agent"}
 
     def _ensure_started(self) -> None:
         if self.playwright and self.browser and self.context and self.page:
@@ -24,18 +27,34 @@ class PlaywrightManager:
 
         self.playwright = sync_playwright().start()
         self.browser = self.playwright.chromium.launch(proxy=self.parse_proxies(self.proxies))  # type: ignore
-        self.context = self.browser.new_context(
-            user_agent=self.headers.get("User-Agent"), service_workers="block" if self.select_images else "allow"
-        )
-        if self.select_images:
-            self.context.route("**/*", self._route_article_request)
+        self.context = self.browser.new_context(user_agent=self.headers.get("User-Agent"))
         self.page = self.context.new_page()
+        if self.collect_images:
+            self._cdp = self.context.new_cdp_session(self.page)
+            self.page.on("requestfinished", self._remember_image)
+            if self._article_headers:
+                self._cdp.on("Fetch.requestPaused", self._apply_article_headers)
 
-    def _route_article_request(self, route: Route) -> None:
-        if route.request.resource_type == "image" and route.request.url != self.selected_image:
-            route.abort()
-        else:
-            route.continue_()
+    def _apply_article_headers(self, event: dict) -> None:
+        # Chromium checks the origin pattern again on each redirect hop.
+        assert self._cdp is not None
+        params = {"requestId": event["requestId"]}
+        if event["resourceType"] != "Image":
+            headers = {k.lower(): v for k, v in event["request"]["headers"].items()}
+            headers.update(self._article_headers)
+            params["headers"] = [{"name": k, "value": v} for k, v in headers.items()]
+        self._cdp.send("Fetch.continueRequest", params)
+
+    def _remember_image(self, request: Request) -> None:
+        if request.resource_type != "image" or self.page is None or request.frame != self.page.main_frame:
+            return
+        response = request.existing_response
+        if response is None or 300 <= response.status < 400:
+            return
+        original = request
+        while original.redirected_from:
+            original = original.redirected_from
+        self._loaded_images[original.url] = request
 
     def parse_proxies(self, proxies: dict | None = None) -> dict | None:
         http_proxy = proxies.get("http") if proxies else None
@@ -67,38 +86,30 @@ class PlaywrightManager:
 
     def image_bytes(self, url: str) -> bytes | None:
         page = self.page
-        assert page is not None
-
-        def matches(request: Request) -> bool:
-            if request.resource_type != "image" or request.redirected_to or request.failure:
-                return False
-            original = request
-            while original.redirected_from:
-                original = original.redirected_from
-            if original.url != url:
-                return False
-            response = request.existing_response
-            return response is None or not 300 <= response.status < 400
+        assert page is not None and self._cdp is not None
 
         try:
-            self.selected_image = url
-            page.context.set_extra_http_headers({})
-            with page.expect_event("requestfinished", predicate=matches, timeout=IMAGE_TIMEOUT_SECONDS * 1000) as loaded:
-                page.evaluate("url => { new Image().src = url }", url)
-            request = loaded.value
-            response = request.response()
-            if (
-                response
-                and response.status == 200
-                # Playwright sizes the encoded transfer, and response.body() buffers the decoded bytes.
-                and response.headers.get("content-encoding", "identity") == "identity"
-                and 0 < request.sizes()["responseBodySize"] <= MAX_IMAGE_BYTES
-            ):
-                return response.body()
+            request = self._loaded_images.get(url)
+            if request is None:
+                # Lazy images and feed enclosures may never have loaded in this page.
+                with page.expect_event(
+                    "requestfinished", predicate=lambda req: self._loaded_images.get(url) is req, timeout=IMAGE_TIMEOUT_SECONDS * 1000
+                ) as loaded:
+                    page.evaluate("url => { new Image().src = url }", url)
+                request = loaded.value
+            response = request.existing_response
+            if response is None or response.status != 200 or response.headers.get("content-encoding", "identity") != "identity":
+                return None
+            size = request.sizes()["responseBodySize"]
+            if size <= 0:
+                # Cache hits have no network transfer. Chromium records the body size in the frame's resources.
+                resources = self._cdp.send("Page.getResourceTree")["frameTree"]["resources"]
+                size = max((r.get("contentSize", 0) for r in resources if r["url"] == url and r["type"] == "Image"), default=0)
+            if 0 < size <= MAX_IMAGE_BYTES:
+                body = response.body()
+                return body if 0 < len(body) <= MAX_IMAGE_BYTES else None
         except Error:
             pass
-        finally:
-            self.selected_image = None
         return None
 
     def fetch_content_with_js(self, url: str, xpath: str = "") -> tuple[str, str | None]:
@@ -108,7 +119,13 @@ class PlaywrightManager:
             raise RuntimeError("Playwright page is not started")
         last_modified = None
         try:
-            page.context.set_extra_http_headers(self.headers)
+            self._loaded_images.clear()
+            if self._cdp and self._article_headers:
+                # Never send source headers to an image host chosen by the article.
+                origin = urlparse(url)
+                self._cdp.send("Fetch.enable", {"patterns": [{"urlPattern": f"{origin.scheme}://{origin.netloc}/*"}]})
+            elif not self.collect_images:
+                page.context.set_extra_http_headers(self.headers)
             response = page.goto(url)
             if response:
                 last_modified = response.header_value("Last-Modified")
@@ -116,11 +133,18 @@ class PlaywrightManager:
             if xpath:
                 locator = page.locator(f"xpath={xpath}")
                 locator.wait_for(state="visible")
-                return page.content() or "", last_modified
-
-            page.wait_for_load_state("networkidle")
+            else:
+                page.wait_for_load_state("networkidle")
         except TimeoutError:
             logger.error("Browser fetch timed out. Check the source and configured XPath.")
         except Error as exc:
             logger.error(f"Browser fetch failed ({type(exc).__name__})")
+        if self.collect_images:
+            # Take both from the same DOM snapshot, including images added by page scripts.
+            markup, self.displayed_images = page.evaluate("""() => [
+                document.documentElement.outerHTML,
+                Array.from(document.images, img =>
+                    img.naturalWidth > 1 && img.naturalHeight > 1 && /^https?:/.test(img.currentSrc) ? img.currentSrc : null)
+            ]""")
+            return markup, last_modified
         return page.content() or "", last_modified

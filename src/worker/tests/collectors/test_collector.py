@@ -892,19 +892,28 @@ def test_article_and_image_share_cookies(simple_web_collector, monkeypatch, brow
     def article(request):
         requested.append(request.path)
         if request.path == "/article":
+            if request.headers.get("X-Article-Only") != "article header":
+                return Response(status=403)
             response = Response(
-                '<nav><img src="/logo"></nav><article><p>Article body</p><img src="/thumb"><img srcset="/thumb 150w, /chart 960w" src="/chart"></article>',
+                '<nav><img src="/logo"></nav><article><p>Article body</p>'
+                '<img sizes="300px" srcset="/chart 320w, /large 960w" src="/large"></article>',
                 mimetype="text/html",
             )
             response.set_cookie("article", "read")
             return response
-        if request.cookies.get("article") != "read" or (request.path == "/enclosure" and "X-Article-Only" in request.headers):
+        if request.cookies.get("article") != "read" or "X-Article-Only" in request.headers:
             return Response(status=403)
-        if request.path in {"/chart", "/enclosure"}:
-            return redirect("/image.png")
+        if request.path in {"/chart", "/large", "/enclosure"}:
+            response = redirect("/image.png")
+            response.cache_control.max_age = 60
+            return response
         if request.path == "/slow.png":
             return Response(slow_body(), mimetype="image/png", headers={"Content-Length": str(len(image))})
-        return Response(image, mimetype="image/png") if request.path == "/image.png" else Response(status=404)
+        if request.path in {"/image.png", "/logo"}:
+            response = Response(image, mimetype="image/png")
+            response.cache_control.max_age = 60
+            return response
+        return Response(status=404)
 
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     with make_server("127.0.0.1", 0, article, threaded=True) as server:
@@ -919,10 +928,19 @@ def test_article_and_image_share_cookies(simple_web_collector, monkeypatch, brow
             source["parameters"]["ADDITIONAL_HEADERS"] = {"X-Article-Only": "article header"}
             with simple_web_collector.open_source(source):
                 (item,) = simple_web_collector.collect_news()
-                assert list(item.image_candidates) == [f"{origin}/chart"]
-                assert not {"/logo", "/chart", "/thumb"}.intersection(requested)
-                assert simple_web_collector.fetch_image(f"{origin}/chart") == image
-                assert requested.count("/chart") == 1 and "/thumb" not in requested
+                chosen = "/chart" if browser else "/large"
+                assert list(item.image_candidates) == [f"{origin}{chosen}"]
+                if browser:
+                    assert "/logo" in requested and requested.count("/chart") == 1 and "/large" not in requested
+                else:
+                    assert requested == ["/article"]
+                assert simple_web_collector.fetch_image(f"{origin}{chosen}") == image
+                assert requested.count(chosen) == requested.count("/image.png") == 1
+                if browser:
+                    # The next navigation renders the same rendition from Chromium's HTTP cache.
+                    (item,) = simple_web_collector.collect_news()
+                    assert simple_web_collector.fetch_image(next(iter(item.image_candidates))) == image
+                    assert requested.count(chosen) == requested.count("/image.png") == 1
                 assert simple_web_collector.fetch_image(f"{origin}/enclosure") == image
                 slow_url = f"{origin}/slow.png"
                 if browser:

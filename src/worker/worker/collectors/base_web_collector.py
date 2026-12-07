@@ -333,7 +333,8 @@ class BaseWebCollector(BaseCollector):
 
         candidates = enclosures or {}
         if self.collect_images and web_content:
-            candidates = markup_images(web_content, self.article_base_url or web_url, xpath, enclosures)
+            displayed = self.playwright_manager.displayed_images if self.playwright_manager else None
+            candidates = markup_images(web_content, self.article_base_url or web_url, xpath, enclosures, displayed)
         if not web_content or (not content and not candidates):
             return {"author": "", "title": "", "content": "", "published_date": None, "language": "", "review": "", "image_candidates": {}}
 
