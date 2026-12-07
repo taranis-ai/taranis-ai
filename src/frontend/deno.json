@@ -2,7 +2,7 @@
   "nodeModulesDir": "auto",
   "imports": {
     "@tailwindcss/cli": "npm:@tailwindcss/cli@4.3.0",
-    "alpinejs": "npm:alpinejs@^3.17.5",
+    "alpinejs": "npm:alpinejs@^3.17.6",
     "choices.js": "npm:choices.js@^11.2.4",
     "driver.js": "npm:driver.js@^1.14.0",
     "daisyui": "npm:daisyui@^5.8.3",

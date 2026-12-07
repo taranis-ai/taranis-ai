@@ -138,7 +138,7 @@ reportUnusedImport = "warning"
 config-settings = { editable_mode = "compat" }
 exclude-newer = "1 week"
 # Allow security updates to the certificate bundle without the release delay.
-exclude-newer-package = { swagger-ui-py-x = "2026-09-25T10:55:00Z", certifi = false }
+exclude-newer-package = { swagger-ui-py-x = "2026-09-25T10:55:00Z" }
 required-environments = [
   "sys_platform == 'linux' and platform_machine == 'x86_64'",
   "sys_platform == 'linux' and platform_machine == 'aarch64'",

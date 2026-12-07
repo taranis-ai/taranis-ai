@@ -15,9 +15,9 @@ Read before application edits, validation, development setup changes, or local s
 
 Run component commands from that component's directory; CI definitions are in `.github/workflows`. Read [Test Design](test-design.md) before changing tests and [Frontend E2E Harness](frontend-e2e-harness.md) for browser-stack details.
 
-- For branch-wide validation, run `./dev/testpipeline.sh` from the repository root. It syncs environments, installs the Chromium headless shell for frontend and worker tests, and runs audits, lint, unit tests, and the full isolated frontend E2E suite. Narrow targets isolate failures but do not replace signoff.
-- `certifi` and Pillow are exempt from the one-week dependency cooling period so fixes for compromised CA roots and image-decoder advisories can be locked immediately. Upgrade only the affected packages with `uv lock --upgrade-package`; keep audit checks enabled.
-- For other urgent security fixes, use a temporary package-specific upload cutoff that admits the reviewed fix while excluding later releases. Remove the cutoff once the fixed artifacts satisfy the normal one-week delay. The worker's Brotli cutoffs admit the October 22 fixes for CVE-2026-111497.
+- For documentation-only changes (`docs/` or Markdown anywhere), check the affected links, examples, and formatting. For development tooling such as scripts under `dev/`, lint and exercise the changed tool. These changes can skip E2E and local signoff when application behavior, service integration, and the E2E harness are unaffected.
+- Run `./dev/testpipeline.sh` from the repository root for branch-wide validation. It syncs environments, installs the Chromium headless shell for frontend and worker tests, and runs audits, lint, unit tests, and the full isolated frontend E2E suite. Use `./dev/testpipeline.sh --skip-e2e` or `SKIP_E2E=1 ./dev/testpipeline.sh` to skip the E2E suite.
+- For urgent security fixes, use a temporary package-specific upload cutoff that admits the reviewed fix while excluding later releases. Remove the cutoff once the fixed artifacts satisfy the normal one-week delay.
 - Lint changed components with `uv run ruff check`; use `--fix` and `uv run ruff format` as appropriate. After Python edits, run `./dev/check_pyrefly.sh` from the repository root.
 - Models has no unit tests. Worker browser-scraping tests require Playwright browsers. The spawned-worker lifecycle check runs in the existing frontend E2E worker service and shares its isolated Redis; worker unit tests use in-process Redis fakes.
 - Core tests use a per-session temporary SQLite database and in-process Redis fakes to avoid affecting concurrent test runs or running instances. Do not uncomment disabled E2E admin tests on `master` without proving they pass.
@@ -32,7 +32,7 @@ Run component commands from that component's directory; CI definitions are in `.
 
 ### Feature Signoff Loop
 
-After implementing and committing a feature, humans and agents run from the repository root:
+For changes that affect application behavior, service integration, or the E2E harness, commit the changes and run the following command from the repository root.
 
 ```bash
 ./dev/test_push_signoff.sh
@@ -40,7 +40,7 @@ After implementing and committing a feature, humans and agents run from the repo
 
 It requires a clean worktree, runs the full lint/unit/E2E pipeline, then pushes and signs off only on success. Each full E2E run uses a fresh isolated Compose stack and removes it afterward. If validation fails, fix and commit, then rerun this same script; focused E2E targets are not the feature gate.
 
-Complete this loop before creating a PR. `gh signoff` records a status on the pushed commit; it does not require an open PR. Do not pre-push or open a draft PR as a prerequisite. After the script succeeds, open a ready-for-review PR unless the user explicitly requests a draft.
+For changes that require full signoff, complete this loop before creating a PR. `gh signoff` records a status on the pushed commit; it does not require an open PR. Do not pre-push or open a draft PR as a prerequisite. After the script succeeds, open a ready-for-review PR unless the user explicitly requests a draft.
 
 Keep test/lint results, counts, commands, CI status, and signoff details out of PR titles/descriptions and commit messages. Report results through commit statuses and the task handoff.
 
