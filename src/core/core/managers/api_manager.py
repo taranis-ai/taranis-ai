@@ -1,15 +1,23 @@
+from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
+
 from flask import jsonify, request
 from flask_cors import CORS
+from psycopg.errors import DeadlockDetected, LockNotAvailable, SerializationFailure
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm.exc import StaleDataError
 
 import core.api as core_api
 from core.audit import init_app as init_audit
 from core.log import logger
+from core.managers.db_manager import db
 
 
 def initialize(app):
     CORS(app)
 
     app.url_map.strict_slashes = False
+    app.register_error_handler(OperationalError, handle_database_error)
+    app.register_error_handler(StaleDataError, handle_database_error)
     app.register_error_handler(400, handle_bad_request)
     app.register_error_handler(401, handle_unauthorized)
     app.register_error_handler(404, handle_not_found)
@@ -24,6 +32,7 @@ def initialize(app):
     core_api.config.initialize(app)
     core_api.connectors.initialize(app)
     core_api.dashboard.initialize(app)
+    core_api.discussion.initialize(app)
     core_api.health.initialize(app)
     core_api.isalive.initialize(app)
     core_api.publish.initialize(app)
@@ -33,6 +42,17 @@ def initialize(app):
     core_api.worker.initialize(app)
     core_api.static.initialize(app)
     init_audit(app)
+
+
+def handle_database_error(error: OperationalError | StaleDataError):
+    db.session.rollback()
+    if isinstance(error, StaleDataError):
+        return {"error": "This item changed during the save. Open the latest version and reapply your changes."}, 409
+    sqlite_code = getattr(error.orig, "sqlite_errorcode", 0) & 0xFF
+    if isinstance(error.orig, (DeadlockDetected, LockNotAvailable, SerializationFailure)) or sqlite_code in (SQLITE_BUSY, SQLITE_LOCKED):
+        return {"error": "Another edit is in progress. Retry the save."}, 409
+    logger.exception("Database operation failed")
+    return {"error": "Database operation failed."}, 500
 
 
 def handle_bad_request(e):

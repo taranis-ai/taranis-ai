@@ -154,7 +154,10 @@ class UpdateNewsItemAttributes(MethodView):
     def put(self, news_item_id: str):
         actor = story.Story.last_change_for_user(current_user)
         response, status = NewsItemService.update_attributes(news_item_id, request.json, actor=actor, user=current_user)
-        invalidate_frontend_cache_on_success(status, scopes=(SCOPE_ASSESS_VIEWS,), object_ids={"news_item": news_item_id})
+        # Attributes can change the Story's TLP, and so who may read it in Reports and Products.
+        invalidate_frontend_cache_on_success(
+            status, scopes=(SCOPE_ASSESS_VIEWS, SCOPE_STORY_REPORT_VIEWS), object_ids={"news_item": news_item_id}
+        )
         return response, status
 
 
@@ -392,7 +395,7 @@ class GroupAction(MethodView):
         response, code = StoryService.group_stories(story_ids, current_user, actor=actor)
         if 200 <= code < 300:
             realtime_publisher.assess_changed()
-        invalidate_frontend_cache_on_success(code, scopes=(SCOPE_STORY_VIEWS,))
+        invalidate_frontend_cache_on_success(code, scopes=(SCOPE_STORY_VIEWS, SCOPE_REPORT_VIEWS))
         return response, code
 
     @auth_required("ASSESS_UPDATE")
@@ -404,7 +407,7 @@ class GroupAction(MethodView):
         response, code = StoryService.group_stories(story_ids, current_user, actor=actor)
         if 200 <= code < 300:
             realtime_publisher.assess_changed()
-        invalidate_frontend_cache_on_success(code, scopes=(SCOPE_STORY_VIEWS,))
+        invalidate_frontend_cache_on_success(code, scopes=(SCOPE_STORY_VIEWS, SCOPE_REPORT_VIEWS))
         return response, code
 
 

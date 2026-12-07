@@ -7,8 +7,8 @@ from core.config import Config
 from core.log import logger
 from core.managers import asset_manager, queue_manager
 from core.managers.auth_manager import auth_required
+from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.managers.realtime_publisher import realtime_publisher
-from core.managers.report_item_lock_service import report_item_lock_service
 from core.model import report_item, report_item_type
 from core.model.revision import ReportRevision
 from core.service.cache_invalidation import SCOPE_PUBLISH_VIEWS, SCOPE_REPORT_VIEWS, invalidate_frontend_cache_on_success
@@ -82,6 +82,8 @@ class ReportItem(MethodView):
             new_report_item, status = report_item.ReportItem.add(request.json, current_user)
             if status != 200 or not isinstance(new_report_item, report_item.ReportItem):
                 return make_response(jsonify(new_report_item), status)
+        except TRANSACTION_ERRORS:
+            raise
         except Exception as ex:
             logger.exception("Error adding report item: %s", ex)
             return {"error": "Error adding report item"}, 400
@@ -93,7 +95,8 @@ class ReportItem(MethodView):
             invalidate_frontend_cache_on_success(status, scopes=(SCOPE_REPORT_VIEWS,))
 
         return make_response(
-            jsonify({"message": "New report item created", "id": new_report_item.id, "report": new_report_item.to_detail_dict()}), status
+            jsonify({"message": "New report item created", "id": new_report_item.id, "report": new_report_item.to_detail_dict()}),
+            status,
         )
 
     @auth_required("ANALYZE_UPDATE")
@@ -108,25 +111,27 @@ class ReportItem(MethodView):
         if status != 200:
             return make_response(jsonify(updated_report), status)
         realtime_publisher.report_item_changed(report_item_id, current_user.organization_id)
-        ProductService.autopublish_product(report_item_id, user_id=current_user.id)
+        _, publish_error = ProductService.autopublish_product(report_item_id, current_user, from_report_save=True)
         invalidate_frontend_cache_on_success(
             status,
             scopes=(SCOPE_REPORT_VIEWS, SCOPE_PUBLISH_VIEWS),
             object_ids={"report": report_item_id},
         )
 
-        return make_response(jsonify({"message": "Report item updated", "id": updated_report.get("id"), "report": updated_report}), status)
+        response = {"message": "Report item updated", "id": updated_report.get("id"), "report": updated_report}
+        if publish_error and publish_error[1] == 403:
+            response["warning"] = (
+                "Report saved. Automatic publishing was skipped for a linked product because you can't read all of its reports or stories."
+            )
+        elif publish_error:
+            response["warning"] = "Report saved. Automatic publishing could not be scheduled for all linked products."
+        return response, status
 
     @auth_required("ANALYZE_DELETE")
     def delete(self, report_item_id: str | None = None):
         if not report_item_id:
             return {"error": "No report_item_id provided"}, 400
-        selected_report = report_item.ReportItem.get(report_item_id)
-        if selected_report is None:
-            return {"error": "Report not found"}, 404
-        if not selected_report.access_allowed(current_user, require_write_access=True):
-            return {"error": "User is not allowed to delete report"}, 403
-        result, code = report_item.ReportItem.delete(report_item_id)
+        result, code = report_item.ReportItem.delete(report_item_id, current_user)
         if code == 200:
             realtime_publisher.report_item_changed(report_item_id, current_user.organization_id, "deleted")
             invalidate_frontend_cache_on_success(
@@ -193,44 +198,10 @@ class CloneReportItem(MethodView):
         return make_response(jsonify(result), status)
 
 
-class ReportItemLocks(MethodView):
-    @auth_required("ANALYZE_UPDATE")
-    def get(self, report_item_id: str):
-        return jsonify(report_item_lock_service.to_report_item_json(report_item_id))
-
-
-class ReportItemLock(MethodView):
-    @auth_required("ANALYZE_UPDATE")
-    def put(self, report_item_id: str):
-        user = current_user
-        if not user:
-            return abort(401, "User not found")
-        try:
-            response, status = report_item_lock_service.lock(report_item_id, user.id, user.organization_id)
-            return make_response(jsonify(response), status)
-        except Exception as ex:
-            logger.exception("Failed to lock report item %s: %s", report_item_id, ex)
-            return {"error": "Failed to lock report item"}, 500
-
-    @auth_required("ANALYZE_UPDATE")
-    def delete(self, report_item_id: str):
-        user = current_user
-        if not user:
-            return abort(401, "User not found")
-        try:
-            response, status = report_item_lock_service.unlock(report_item_id, user.organization_id)
-            return make_response(jsonify(response), status)
-        except Exception as ex:
-            logger.exception("Failed to unlock report item %s: %s", report_item_id, ex)
-            return {"error": "Failed to unlock report item"}, 500
-
-
 class ReportItemRevisions(MethodView):
     @auth_required("ANALYZE_ACCESS")
     def get(self, report_item_id: str):
         """Get all revisions for a report item"""
-        from core.managers.db_manager import db
-
         access_response, access_status = report_item.ReportItem.get_for_api(report_item_id, current_user)
         if access_status != 200:
             return make_response(jsonify(access_response), access_status)
@@ -263,8 +234,6 @@ class ReportItemRevisionData(MethodView):
     @auth_required("ANALYZE_ACCESS")
     def get(self, report_item_id: str, revision_number: int):
         """Get data for a specific revision"""
-        from core.managers.db_manager import db
-
         access_response, access_status = report_item.ReportItem.get_for_api(report_item_id, current_user)
         if access_status != 200:
             return access_response, access_status
@@ -281,7 +250,7 @@ class ReportItemRevisionData(MethodView):
                 "created_by": revision.created_by.username if revision.created_by else None,
                 "created_by_id": revision.created_by_id,
                 "note": revision.note,
-                "data": revision.data,
+                "data": revision.data_for_api(),
             }, 200
 
         return {"error": "Revision not found"}, 404
@@ -312,8 +281,6 @@ def initialize(app: Flask):
     )
     analyze_bp.add_url_rule("/report-items/<string:report_item_id>/clone", view_func=CloneReportItem.as_view("clone_report_item"))
     analyze_bp.add_url_rule("/report-items/<string:report_item_id>/stories", view_func=ReportStories.as_view("report_stories"))
-    analyze_bp.add_url_rule("/report-items/<string:report_item_id>/locks", view_func=ReportItemLocks.as_view("report_item_locks"))
-    analyze_bp.add_url_rule("/report-items/<string:report_item_id>/lock", view_func=ReportItemLock.as_view("report_item_lock"))
     analyze_bp.add_url_rule("/report-items/<string:report_item_id>/revisions", view_func=ReportItemRevisions.as_view("report_item_revisions"))
     analyze_bp.add_url_rule(
         "/report-items/<string:report_item_id>/revisions/<int:revision_number>",

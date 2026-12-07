@@ -91,7 +91,7 @@ class NewsItemTag(BaseModel):
         return cls.get_first(db.select(cls).filter(cls.name.ilike(tag_name)))
 
     @classmethod
-    def apply_sort(cls, query, sort_str: str, *, size_column=None, name_column=None):
+    def apply_sort(cls, query, sort_str: str, size_column=None, name_column=None):
         size_column = size_column if size_column is not None else literal_column("size")
         name_column = name_column if name_column is not None else literal_column("name")
 

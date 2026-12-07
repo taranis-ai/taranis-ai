@@ -6,7 +6,6 @@ from worker import healthcheck
 class FakeRedis:
     def __init__(
         self,
-        *,
         workers: dict[str, dict[str, str]] | None = None,
         leader: str | None = None,
     ):
@@ -20,7 +19,7 @@ class FakeRedis:
         self.ping_called = True
         return True
 
-    def scan_iter(self, *, match: str, count: int):
+    def scan_iter(self, match: str, count: int):
         self.scan_match = match
         assert count > 0
         for key in self.workers:

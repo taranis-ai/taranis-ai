@@ -1,7 +1,7 @@
 {% from "macros/variables.html" import tlp_levels %}
 {% from "macros/forms.html" import form_input_content, form_textarea %}
 
-{% macro attribute_field(attr, read_only=False, stories=[]) %}
+{% macro attribute_field(attr, read_only=False, story_ids=[], story_context={}) %}
   {% set base_name = 'attributes[' ~ attr.id ~ ']' %}
   {% set field_id = 'attribute-' ~ attr.id %}
   {% set value = attr.value | default('') %}
@@ -75,7 +75,7 @@
       </fieldset>
 
     {% elif attr.type == "TLP" %}
-      <div class="floating-label w-full">{{ tlp_levels(value, name=base_name, required=required) }}</div>
+      <div class="floating-label w-full">{{ tlp_levels(value, name=base_name, required=required, allowed=current_user.allowed_tlp_levels) }}</div>
 
       {# djlint:off #}
     {% elif attr.type in ['DATE', 'DATE_TIME', 'TIME'] %}
@@ -99,8 +99,7 @@
       </p>
 
     {% elif attr.type == 'STORY' %}
-      {% set selected_values = value.split(',') if value else [] %}
-      {% set story_choices = attr.render_data.story_choices | default([]) %}
+      {% set selected_values = dict.fromkeys(value.split(',')) if value else {} %}
       <div class="w-full">
         <input type="hidden" name="{{ base_name }}[]" value="">
         <select id="attribute_story_{{ attr.id }}"
@@ -111,8 +110,8 @@
                 data-choice-item-text="{{ _('Add Story') }}"
                 data-choices-no-results-text="{{ _('No stories found') }}"
                 data-choices-no-choices-text="{{ _('No stories to choose from') }}">
-          {% for story in story_choices %}
-            <option value="{{ story.id }}" {% if story.id in selected_values %}selected{% endif %}>{{ story.title or story.id }}</option>
+          {% for story_id in story_ids %}
+            <option value="{{ story_id }}" {% if story_id in selected_values %}selected{% endif %}>{{ story_context.get(story_id, {}).title | default(story_id, true) }}</option>
           {% endfor %}
         </select>
       </div>

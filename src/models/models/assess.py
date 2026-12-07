@@ -1,13 +1,14 @@
 import contextlib
 import hashlib
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal, Self, get_origin
 from urllib.parse import quote, unquote
 
 import language_tags
 from bs4 import BeautifulSoup
 from pydantic import BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationInfo, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 from models.base import TaranisBaseModel
 from models.classification import Classification
@@ -59,7 +60,6 @@ STORY_IMPORT_FIELDS = frozenset(
         "read",
         "important",
         "summary",
-        "comments",
         "revision",
         "attributes",
         "news_items",
@@ -75,6 +75,24 @@ def _dump_core_fields(model: TaranisBaseModel, allowed_fields: frozenset[str]) -
 
 def _utcnow() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
+
+
+def assess_range_bounds(filter_range: str, now: datetime) -> tuple[datetime, datetime | None]:
+    """Return the UTC start and exclusive calendar end of an Assess time preset; rolling presets end at now."""
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    if filter_range == "24h":
+        return now - timedelta(hours=24), None
+    if filter_range.startswith("last") and filter_range[4:].isdigit():
+        return now - timedelta(days=int(filter_range[4:])), None
+    if filter_range == "day":
+        return midnight - timedelta(days=1), None
+    if filter_range == "week":
+        start = midnight - timedelta(days=midnight.weekday())
+        return start, start + timedelta(days=7)
+    if filter_range == "month":
+        start = midnight.replace(day=1)
+        return start, (start + timedelta(days=32)).replace(day=1)
+    return midnight, midnight + timedelta(days=1)
 
 
 def _normalize_datetime(value: str | datetime | None) -> datetime | None:
@@ -161,6 +179,9 @@ class SimpleWebCollectorFetchParameters(TaranisBaseModel):
     ADDITIONAL_HEADERS: str | None = None
 
 
+NEWS_ITEM_MISSING_TEXT = "news_item_missing_text"
+
+
 class NewsItem(TaranisBaseModel):
     _core_endpoint = "/assess/news-items"
     _model_name = "news_item"
@@ -218,7 +239,7 @@ class NewsItem(TaranisBaseModel):
     @model_validator(mode="after")
     def check_required_fields(self) -> Self:
         if not self.title and not self.content:
-            raise ValueError("Either title or content must be provided.")
+            raise PydanticCustomError(NEWS_ITEM_MISSING_TEXT, "Either title or content must be provided.")
         return self
 
     @field_validator("title", "content", mode="before")
@@ -227,7 +248,8 @@ class NewsItem(TaranisBaseModel):
         if not value:
             return ""
         html = re.sub(r"(?i)(&nbsp;|\xa0)", " ", value)
-        return BeautifulSoup(html, "lxml").text
+        text = BeautifulSoup(html, "lxml").text
+        return text if text.strip() else ""
 
     @field_validator("link", mode="before")
     @classmethod
@@ -288,7 +310,6 @@ class Story(TaranisBaseModel):
     summary: str | None = None
     relevance: int | None = None
     relevance_override: int | None = None
-    comments: str | None = None
     in_reports_count: int | None = None
     bookmarked: bool = False
     tags: list[dict[str, Any]] | None = None
@@ -420,12 +441,12 @@ class StoryNewsItemOrderPayload(TaranisBaseModel):
 class StoryUpdatePayload(TaranisBaseModel):
     model_config = ConfigDict(extra="ignore")
 
+    revision: int | None = Field(default=None, ge=0, strict=True)
     vote: Literal["like", "dislike", ""] | None = None
     important: bool | None = None
     read: bool | None = None
     title: str | None = None
     description: str | None = None
-    comments: str | None = None
     summary: str | None = None
     relevance: int | None = None
     relevance_override: int | None = None
@@ -434,9 +455,13 @@ class StoryUpdatePayload(TaranisBaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def omit_unconfigured_misp_auto_update(cls, value: Any) -> Any:
+    def validate_update_fields(cls, value: Any) -> Any:
         if not isinstance(value, dict):
             return value
+        if "revision" in value and value["revision"] is None:
+            raise ValueError("Revision must be a non-negative integer.")
+        if "comments" in value:
+            raise ValueError("To add a Story comment, POST to /api/discussions/story/{story_id} with a body field.")
         normalized = dict(value)
         misp_auto_update = normalized.get("misp_auto_update")
         if isinstance(misp_auto_update, dict) and not misp_auto_update.get("connector_id") and not misp_auto_update.get("enabled"):

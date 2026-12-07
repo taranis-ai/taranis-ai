@@ -145,7 +145,7 @@ class RTCollector(BaseWebCollector):
             response = self.send_get_request(attachment_url, self.last_attempted)
             return response.json()
         except (NoChangeError, requests.exceptions.RequestException) as e:
-            logger.error(f"Failed to get attachement value from {attachment_url}. Error: {e}")
+            logger.error(f"Failed to get attachment ({type(e).__name__})")
             return {}
 
     def get_ticket_attachments(self, ticket_id: int) -> list:
@@ -158,7 +158,7 @@ class RTCollector(BaseWebCollector):
             ticket_attachments: list[dict] = response.json().get("items", [])
             attachments_content.extend(self.get_attachment_values(attachment.get("_url", "")) for attachment in ticket_attachments)
         except (NoChangeError, requests.exceptions.RequestException) as e:
-            logger.error(f"Failed to get ticket attachements from {attachments_url}. Error: {e}")
+            logger.error(f"Failed to get attachments for ticket {ticket_id} ({type(e).__name__})")
             return []
         return attachments_content or []
 
@@ -168,7 +168,7 @@ class RTCollector(BaseWebCollector):
             response = self.send_get_request(ticket_url, self.last_attempted)
             return response.json()
         except (NoChangeError, requests.exceptions.RequestException) as e:
-            logger.error(f"Failed to get ticket from {ticket_url}. Error: {e}")
+            logger.error(f"Failed to get ticket {ticket_id} ({type(e).__name__})")
             return {}
 
     def get_story_dict(self, ticket_id: int, source: dict) -> dict:

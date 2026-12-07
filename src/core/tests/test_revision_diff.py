@@ -35,7 +35,6 @@ def test_build_story_revision_diff_payload_formats_inline_and_collection_changes
                 "title": "Kill Chain im Krieg deutlich verkurzt",
                 "description": "First draft",
                 "summary": "Summary B",
-                "comments": "Comment A",
                 "likes": 3,
                 "dislikes": 1,
                 "tags": [{"name": "new-tag"}],
@@ -53,6 +52,7 @@ def test_build_story_revision_diff_payload_formats_inline_and_collection_changes
     assert any(segment.highlighted for segment in title_change.new_segments)
     assert title_change.old_segments
     assert any(change.field == "Tags Added" and change.new_value == "new-tag" for change in payload.changes)
+    assert any(change.field == "Comments" and change.old_value == "Comment A" and change.new_value is None for change in payload.changes)
     assert any(change.field == "News Items Added" and change.new_value == "New news" for change in payload.changes)
     assert any(change.field == "Likes" and change.old_value == 1 and change.new_value == 3 for change in payload.changes)
     assert any(change.field == "Dislikes" and change.old_value == 0 and change.new_value == 1 for change in payload.changes)
@@ -100,7 +100,7 @@ def test_build_report_revision_diff_payload_formats_story_and_group_changes():
             "data": {
                 "title": "Report Draft",
                 "completed": False,
-                "stories": [{"id": "story-1", "title": "Story One"}],
+                "stories": [{"id": "story-1", "title": "Old Story"}, {"title": "Missing ID"}, ["Invalid ID"]],
                 "grouped_attributes": [
                     {
                         "title": "Summary",
@@ -119,7 +119,7 @@ def test_build_report_revision_diff_payload_formats_story_and_group_changes():
             "data": {
                 "title": "Report Final",
                 "completed": True,
-                "stories": [{"id": "story-2", "title": "Story Two"}],
+                "stories": ["story-2"],
                 "grouped_attributes": [
                     {
                         "title": "Summary",
@@ -134,11 +134,11 @@ def test_build_report_revision_diff_payload_formats_story_and_group_changes():
     assert any(change.field == "Title" for change in payload.changes)
     assert any(change.field == "Completed" and change.new_value is True for change in payload.changes)
     assert any(
-        change.field == "Threat" and change.group == "Summary" and change.old_value == "Story One" and change.new_value == "Story Two"
+        change.field == "Threat" and change.group == "Summary" and change.old_value == "story-1" and change.new_value == "story-2"
         for change in payload.changes
     )
-    assert any(change.field == "Stories Added" and change.new_value == "Story Two" for change in payload.changes)
-    assert any(change.field == "Stories Removed" and change.old_value == "Story One" for change in payload.changes)
+    assert any(change.field == "Stories Added" and change.new_value == "story-2" for change in payload.changes)
+    assert any(change.field == "Stories Removed" and change.old_value == "story-1" for change in payload.changes)
 
 
 def test_build_report_revision_diff_payload_returns_no_changes_for_identical_data():

@@ -34,7 +34,10 @@ if TYPE_CHECKING:
 
 class NewsItem(BaseModel):
     __tablename__ = "news_item"
-    __table_args__ = (db.Index("ix_news_item_source_collected", "osint_source_id", "collected"),)
+    __table_args__ = (
+        db.Index("ix_news_item_source_collected", "osint_source_id", "collected"),
+        db.Index("ix_news_item_source_story", "osint_source_id", "story_id").ddl_if(dialect="postgresql"),
+    )
 
     id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), primary_key=True, default=BaseModel.uuid7_str)
     hash: Mapped[str] = db.Column(db.String(), index=True, unique=True, nullable=False)
@@ -222,9 +225,11 @@ class NewsItem(BaseModel):
 
     @classmethod
     def get_by_payload_identity(cls, payload: AssessNewsItem) -> "NewsItem | None":
-        # Collection hashes are source/URL scoped; explicit imports retain title/URL identity.
-        query = db.select(cls).where(cls.title == (payload.title or ""), cls.link == (payload.link or ""))
-        if not payload.title and not payload.link:
+        # Collection hashes are source-scoped, so explicit submissions also match by fields.
+        query = db.select(cls).where(cls.link == (payload.link or ""))
+        if payload.title:
+            query = query.where(cls.title == payload.title)
+        elif not payload.link:
             query = query.where(cls.content == (payload.content or ""))
         return cls.get_by_hash(payload.hash) or cls.get_first(query)
 

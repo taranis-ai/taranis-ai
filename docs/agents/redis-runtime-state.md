@@ -13,12 +13,14 @@ Load for: Redis configuration, persistence, restart recovery, RQ durability, or 
 - Core startup rebuilds recurring source/bot/housekeeping schedules, endpoint
   probes, and empty word-list downloads. If cron finds no `rq:cron:def`, it calls
   authenticated `POST /worker/cron-jobs` to rebuild through Core. Recovery must
-  preserve jobs already accepted into the new Redis instance. Redis/Core outages
-  retry on cron's polling interval; existing schedules retain their next-run times
-  during normal polling.
+  preserve jobs already accepted into the new Redis instance. Cron retries
+  Redis/Core outages on its polling interval. Restoring the collector gate keeps
+  saved next-run times for unchanged definitions, including already-due slots.
+- Taranis uses one suspension key per controlled RQ queue (`taranis:queue:collectors:suspension` for collectors). Core restores its stop flag and last resume time from the locked settings row. Core and cron watch it when enqueuing, and RQ watches it when promoting delayed collectors. A claimed collector checks the same generation before fetching. Unknown state leaves cron slots due. A scheduled collector already claimed by a worker retries as a delayed job with its original generation.
+- Core initializes the collector registry witness once before the first admission. An empty Redis restart loses the witness. Restoring the suspension key never reestablishes it. While stopped, an operator can confirm earlier workers have finished or restarted after the queue is reachable and its registry is empty.
 - Transient Redis failures must not permanently set the per-process queue error;
   Granian processes reconnect independently without requiring a Core restart.
-- Recurring schedules resume at the next occurrence; missed runs are not replayed.
+- After an empty Redis restart, recurring schedules resume at the next occurrence.
   Pending one-off jobs, retries, delayed MISP pushes, and unfinished bot chains are
   intentionally lost on Redis restart. Without cron, restart Core to rebuild.
   Caches refill on demand; realtime has no history recovery. See

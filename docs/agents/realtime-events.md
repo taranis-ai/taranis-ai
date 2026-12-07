@@ -4,7 +4,7 @@ Load for: Centrifugo/SSE, `/sse`, connect proxy, `REALTIME_ENABLED`, reconnects,
 
 ## Transport and Security
 
-- Centrifugo uses rolling `v6.9` images across Compose/Kubernetes/Helm and existing Redis with prefix `taranis:realtime`. `REALTIME_ENABLED=false` disables publication/EventSource without affecting REST. Generic Docker samples default off until credentials are supplied; core has no usable default secrets.
+- Centrifugo uses rolling `v6.10` images across Compose/Kubernetes/Helm and existing Redis with prefix `taranis:realtime`. `REALTIME_ENABLED=false` disables publication/EventSource without affecting REST. Generic Docker samples default off until credentials are supplied; core has no usable default secrets.
 - Public same-origin `${TARANIS_BASE_PATH}sse` proxies only to `/connection/uni_sse`, forwarding cookie/origin with buffering/cache disabled. Client transport stays deployment-internal; API/health/metrics use a separate internal port. Never proxy admin/debug/Swagger/WebSocket or management endpoints publicly.
 - Exact space-separated origin allowlists are enforced by Centrifugo before the core connect proxy. `POST ${TARANIS_BASE_PATH}api/realtime/connect` requires its dedicated secret plus a valid access cookie (type, expiry, revocation, current user) and returns global/organization/user channels. Authentication failure is terminal.
 - EventSource cannot add custom headers. Keep proxy authentication separate from browser CSRF and use distinct API, JWT, Centrifugo API, and proxy secrets. Never put credentials in SSE URLs.
@@ -60,6 +60,9 @@ Producer and consumer: `src/core/core/service/chat.py`, `src/frontend/frontend/s
 - Report locks remain process-local, serialized with a thread lock; they provide no distributed leases, expiry, ownership tokens, or lost-update protection.
 
 ## Code and Tests
+
+**Important note (17.11.2026, by lebe1):** The API call `src/core/core/managers/report_item_lock_service.py` and the according test `src/core/tests/unit/test_report_item_lock_service.py` have been removed in the [PR #1291](https://github.com/taranis-ai/taranis-ai/pull/1291).
+
 
 Core: `src/core/core/managers/realtime_publisher.py`, `src/core/core/api/realtime.py`, `src/core/core/managers/report_item_lock_service.py`. Browser: `src/frontend/frontend/static/js/realtime.js`, `src/frontend/frontend/templates/partials/realtime_notices.html`. Deployment: `src/ingress/extras/default.conf.template`, `dev/nginx.conf`, `docker/compose.yml`, `deploy/kubernetes/`, `deploy/helm/`.
 

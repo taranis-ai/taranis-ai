@@ -5,7 +5,7 @@ Read matching memories before planning or editing application behavior. Code and
 ## Operational References
 
 - [Development Workflow](development-workflow.md): setup, validation, signoff, and development conventions. Required before application changes or validation.
-- [Architecture and Boundaries](architecture-and-boundaries.md): components, API boundaries, persistence, and datetimes. Required before changes to those areas.
+- [Architecture and Boundaries](architecture-and-boundaries.md): components, API boundaries, persistence, datetimes, and the [PostgreSQL and SQLite migration policy](architecture-and-boundaries.md#database-migrations). Required before changes to those areas.
 - [Frontend Development](frontend-development.md): HTMX, Alpine, browser state, and shared UI contracts. Required before frontend changes.
 - [Test Design](test-design.md): coverage and fixture conventions. Required before test changes.
 - [Frontend E2E Harness](frontend-e2e-harness.md): isolated Compose stacks, service selection, and diagnostics.
@@ -26,7 +26,7 @@ Read matching memories before planning or editing application behavior. Code and
 - [Story Bookmarks](story-bookmarks.md): private collections, ordering, and Assess action context.
 - [Analyst Review](analyst-review.md): Shift/Unread triage and Report-to-Publish handoff.
 - [Analyze Reports](analyze-reports.md): report lists/editors, story-count sorting, lightweight publishing choices, and cache contracts.
-- [Dashboard Cards](dashboard-cards.md): workflow counts and UTC week boundaries.
+- [Dashboard Cards](dashboard-cards.md): workflow counts, UTC week boundaries, and admin collector status.
 - [PizzINT Dashboard](pizzint-dashboard.md): opt-in external signal, cache, and stale fallback.
 - [OSINT Source Management](osint-source-management.md): bulk creation/deletion, curated lists, and transactions.
 - [Collector HTTP State](collector-http-state.md): validators, request scoping, dates, and 304 handling.

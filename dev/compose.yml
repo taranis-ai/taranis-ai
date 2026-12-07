@@ -1,31 +1,27 @@
 # Core and frontend run on the host and read CHAT_ENABLED from their .env files
 # (copied from dev/env.dev; disabled by default). This stack is infrastructure only.
 services:
-  llm-inference:
-    image: "${LLM_INFERENCE_IMAGE:-ghcr.io/taranis-ai/gemma4-e4b-gguf:cpu}"
-    restart: unless-stopped
-    shm_size: 4gb
-    environment:
-      LLAMA_API_KEY: "${LLM_INFERENCE_API_KEY:-}"
-    command: ["--ctx-size", "8192", "--jinja"]
-    ports:
-      - "127.0.0.1:${LLM_INFERENCE_PORT:-8000}:8000"
-    healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8000/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 5m
-
   database:
     image: "postgres:${POSTGRES_TAG:-18-alpine}"
+    shm_size: 256mb
     ports:
       - "${TARANIS_DATABASE_PORT:-5432}:5432"
     environment:
       POSTGRES_DB: "${DB_DATABASE:-taranis}"
       POSTGRES_USER: "${DB_USER:-taranis}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-supersecret}"
-    command: ["postgres", "-c", "shared_buffers=${DB_SHARED_BUFFERS:-64MB}", "-c", "max_connections=${DB_MAX_CONNECTIONS:-1000}"]
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${DB_SHARED_BUFFERS:-128MB}
+      - -c
+      - max_connections=${DB_MAX_CONNECTIONS:-100}
+      - -c
+      - autovacuum_analyze_scale_factor=${DB_AUTOVACUUM_ANALYZE_SCALE_FACTOR:-0.05}
+      - -c
+      - wal_compression=${DB_WAL_COMPRESSION:-lz4}
+      - -c
+      - max_wal_size=${DB_MAX_WAL_SIZE:-2GB}
     healthcheck:
       test: ["CMD-SHELL", "sh -c 'pg_isready -U ${DB_USER:-taranis} -d ${DB_DATABASE:-taranis}'"]
       interval: 10s
@@ -62,7 +58,7 @@ services:
       - telemetry_data:/data
 
   centrifugo:
-    image: "centrifugo/centrifugo:v6.9"
+    image: "centrifugo/centrifugo:v6.10"
     extra_hosts:
       - "host.containers.internal:host-gateway"
     depends_on:

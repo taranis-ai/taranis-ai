@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from sqlalchemy import func, inspect, or_
 from sqlalchemy.orm import Mapped, joinedload, lazyload, relationship, selectinload
@@ -14,12 +14,13 @@ from core.managers.db_manager import db
 from core.model.attribute import AttributeEnum, AttributeType
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
 from core.model.report_item_type import AttributeGroup, AttributeGroupItem, ReportItemType
-from core.model.revision import ReportRevision
+from core.model.revision import ReportRevision, advance_revision, check_edit_revision
 from core.model.role_based_access import ItemType, RoleBasedAccess
 from core.model.story import ReportItemStory, Story
 from core.model.user import User
 from core.service.report_story_sync import ReportStorySyncService
 from core.service.role_based_access import RBACQuery, RoleBasedAccessService
+from core.service.story import StoryService
 
 
 class ReportItem(BaseModel):
@@ -33,6 +34,7 @@ class ReportItem(BaseModel):
     last_updated: Mapped[datetime] = db.Column(db.DateTime, default=BaseModel.utcnow)
     completed: Mapped[bool] = db.Column(db.Boolean, default=False)
     revision: Mapped[int] = db.Column(db.Integer, nullable=False, default=0)
+    __mapper_args__: ClassVar[dict] = {"version_id_col": revision, "version_id_generator": False}
 
     user_id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), db.ForeignKey("user.id"), nullable=True)
     user: Mapped[User] = relationship("User")
@@ -97,12 +99,8 @@ class ReportItem(BaseModel):
             return {"error": "Report Item not found"}, 404
         if user and not report_item.access_allowed(user, False):
             return {"error": "User is not allowed to read report"}, 403
-        story_ids = [story.id for story in report_item.stories]
-        if user:
-            visible_stories, _ = Story.get_visible_bulk(story_ids, user)
-            visible_ids = {story.id for story in visible_stories}
-            story_ids = [story_id for story_id in story_ids if story_id in visible_ids]
-        return {"report": {"story_ids": story_ids}}, 200
+        # Story IDs are never hidden, including those of stories the user can't read.
+        return {"report": {"story_ids": [story.id for story in report_item.stories]}}, 200
 
     @classmethod
     def get_detail_json(cls, id: str) -> dict[str, Any] | None:
@@ -160,18 +158,21 @@ class ReportItem(BaseModel):
             return {"error": "ReportItem not found"}, 404
         if not item.access_allowed(user, False):
             return {"error": "User is not allowed to read report"}, 403
-        data = BaseModel.to_dict(item)
-        data["grouped_attributes"] = item.get_grouped_attributes()
-        data["stories"] = [
-            {"id": story.id, "title": story.title, "summary": story.summary, "important": story.important, "links": story.links}
-            for story in item.stories
-        ]
-        data["used_story_ids"] = item._get_used_story_ids(item.attributes)
-        data["revision_count"] = item.get_revision_count()
+        data = item.to_detail_dict()
+        data["story_context"] = {story.id: story.to_report_dict() for story in item.get_visible_stories(user)}
         return data, 200
 
+    def get_visible_stories(self, user: User | None) -> list[Story]:
+        """Linked stories the user may read in Assess (source ACL and TLP), in report order; all of them without a user."""
+        stories = [story for story in self.stories if story]
+        if user is None:
+            return stories
+        visible_stories, _ = Story.get_visible_bulk([story.id for story in stories], user)
+        return visible_stories
+
     def get_attribute_dict(self) -> list[dict[str, Any]]:
-        story_choices = [{"id": story.id, "title": story.title or story.id} for story in self.stories if story and story.id]
+        # Story attributes only carry IDs; the frontend adds titles for the stories the user can read.
+        story_choices = [{"id": story.id} for story in self.stories if story and story.id]
 
         attributes = []
         for attribute in self.attributes:
@@ -191,7 +192,7 @@ class ReportItem(BaseModel):
         for attribute in attributes:
             if attribute.attribute_type != AttributeType.STORY:
                 continue
-            used_story_ids.extend(story_id.strip() for story_id in str(attribute.value).split(",") if story_id and story_id.strip())
+            used_story_ids.extend(ReportStorySyncService.parse_story_ids(attribute.value))
         return list(dict.fromkeys(used_story_ids))
 
     def get_grouped_attributes(self, attributes: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
@@ -206,24 +207,23 @@ class ReportItem(BaseModel):
         grouped_attributes = self.get_grouped_attributes(attributes)
         return [(group["title"] or "") for group in grouped_attributes]
 
-    def to_detail_dict(self):
+    def to_detail_dict(self) -> dict[str, Any]:
         data = super().to_dict()
-        attributes = self.get_attribute_dict()
-        data["grouped_attributes"] = self.get_grouped_attributes(attributes)
-        data["stories"] = [story.to_report_dict() for story in self.stories if story]
+        data["grouped_attributes"] = self.get_grouped_attributes()
+        data["stories"] = [story.id for story in self.stories if story]
         data["used_story_ids"] = self._get_used_story_ids(self.attributes or [])
         data["revision_count"] = self.get_revision_count()
         return data
 
     def to_supported_products_dict(self):
-        """Serialize the fields the product editor's Report Items table needs, including linked story IDs."""
+        """Serialize the fields the product editor's Report Items table needs; `stories` includes unreadable story IDs."""
         return {
             "id": self.id,
             "title": self.title,
             "type": self.report_item_type.title if self.report_item_type else "",
             "report_item_type_id": self.report_item_type_id,
             "created": self.serialize_datetime(self.created),
-            "stories": [story.id for story in self.stories],
+            "stories": [story.id for story in self.stories if story],
         }
 
     def to_product_dict(self):
@@ -248,31 +248,27 @@ class ReportItem(BaseModel):
         data["stories"] = [story.to_worker_dict() for story in self.stories if story]
         return data
 
-    def record_revision(self, user: User | None = None, note: str | None = None) -> ReportRevision | None:
-        if not self.id:
-            return None
-
+    def record_revision(self, user: User | None = None, note: str | None = None, number: int | None = None) -> ReportRevision | None:
         state = inspect(self)
-        if not state:
-            return None
-        if state.deleted or state.detached or self in db.session.deleted:
+        if not self.id or not state or state.deleted or state.detached or self in db.session.deleted:
             return None
 
-        created_by_id = user.id if isinstance(user, User) else getattr(user, "id", None)
-        return ReportRevision.create_from_report(self, created_by_id=created_by_id, note=note)
+        revision = ReportRevision()
+        revision.report_item_id = self.id
+        revision.revision = number if number is not None else advance_revision(self)
+        revision.created_by_id = getattr(user, "id", None)
+        revision.note = note
+        revision.data = self.to_detail_dict()
+        db.session.add(revision)
+        return revision
 
     @classmethod
     def get_for_stories(cls, story_ids: list[str]) -> list[ReportItem]:
-        """Return every report that contains any of the given stories."""
+        """Load the current reports and memberships affected by a Story change."""
         if not story_ids:
             return []
-        query = (
-            db.select(cls)
-            .join(ReportItemStory, ReportItemStory.report_item_id == cls.id)
-            .where(ReportItemStory.story_id.in_(story_ids))
-            .distinct()
-            .order_by(cls.id)
-        )
+        report_ids = db.select(ReportItemStory.report_item_id).where(ReportItemStory.story_id.in_(story_ids))
+        query = db.select(cls).where(cls.id.in_(report_ids)).options(selectinload(cls.stories)).execution_options(populate_existing=True)
         return list(db.session.execute(query).scalars())
 
     def get_revision_count(self) -> int:
@@ -409,7 +405,7 @@ class ReportItem(BaseModel):
         db.session.add(report_item)
         db.session.flush()
         if stories := list(report_item.stories):
-            ReportStorySyncService.sync_report_membership(report_item, stories, "attach")
+            ReportStorySyncService.sync_report_membership(report_item, stories, "attach", user=user)
         report_item.record_revision(user, note="created")
         db.session.commit()
         ReportStorySyncService.refresh_auto_update_jobs(stories)
@@ -520,7 +516,12 @@ class ReportItem(BaseModel):
 
     @classmethod
     def get_filter_query_with_acl(cls, filter_args: dict, user: User) -> Select:
-        query = cls.get_filter_query(filter_args)
+        return cls.visible_query(user, cls.get_filter_query(filter_args))
+
+    @classmethod
+    def visible_query(cls, user: User, query: Select | None = None) -> Select:
+        if query is None:
+            query = db.select(cls).outerjoin(ReportItemType, cls.report_item_type_id == ReportItemType.id)
         rbac = RBACQuery(user=user, resource_type=ItemType.REPORT_ITEM_TYPE)
         query = RoleBasedAccessService.filter_query_with_acl(query, rbac)
         return RoleBasedAccessService.filter_report_query_with_tlp(query, user)
@@ -532,8 +533,8 @@ class ReportItem(BaseModel):
         return cls.get_filtered(query)
 
     @classmethod
-    def get_report_item_and_check_permission(cls, report_id: str, user: User) -> tuple[ReportItem | None, dict, int]:
-        if not (report_item := cls.get(report_id)):
+    def get_for_write(cls, report_id: str, user: User) -> tuple[ReportItem | None, dict, int]:
+        if not (report_item := db.session.get(cls, report_id, populate_existing=True)):
             return None, {"error": "Report Item not Found"}, 404
 
         if not report_item.access_allowed(user, True):
@@ -546,31 +547,26 @@ class ReportItem(BaseModel):
         # Unknown and inaccessible stories get the same answer, so this can't be used to probe for hidden stories.
         return {"error": "One or more stories were not found", "story_ids": story_ids}, 404
 
-    def _resolve_stories_to_attach(self, story_ids: list[str], user: User | None) -> tuple[list[Story], list[str]]:
-        """Resolve stories that are not yet part of this report, considering the user's story ACL/TLP visibility.
-
-        Stories already attached to the report are skipped, so editing a report that contains
-        stories the current user cannot see does not fail; only newly attached stories must be visible.
-        """
-        existing_story_ids = {story.id for story in self.stories}
-        new_story_ids = [story_id for story_id in story_ids if story_id not in existing_story_ids]
-        return Story.get_visible_bulk(new_story_ids, user)
-
     @classmethod
     def add_stories(cls, report_id: str, story_ids: list[str], user: User) -> tuple[dict, int]:
-        report_item, err, status = cls.get_report_item_and_check_permission(report_id, user)
+        normalized_ids = cls._extract_story_ids(story_ids)
+        report_item, err, status = cls.get_for_write(report_id, user)
         if err or not report_item:
             return err, status
 
-        normalized_ids = cls._extract_story_ids(story_ids)
         if normalized_ids is None:
             return {"error": "stories must be a list of story ids"}, 400
-        stories, missing_story_ids = report_item._resolve_stories_to_attach(normalized_ids, user)
+        existing_ids = {story.id for story in report_item.stories}
+        new_ids = [story_id for story_id in normalized_ids if story_id not in existing_ids]
+        stories, missing_story_ids = Story.get_visible_bulk(new_ids, user)
         if missing_story_ids:
             return cls._stories_not_found_error(missing_story_ids)
+        number = advance_revision(report_item)
         report_item.stories.extend(stories)
-        ReportStorySyncService.sync_report_membership(report_item, stories, "attach")
-        report_item.record_revision(user, note="add_stories")
+        ReportStorySyncService.sync_report_membership(report_item, stories, "attach", user=user)
+        if stories:
+            ReportStorySyncService.clear_product_renders([report_item])
+        report_item.record_revision(user, note="add_stories", number=number)
         db.session.commit()
         ReportStorySyncService.refresh_auto_update_jobs(stories)
 
@@ -579,14 +575,18 @@ class ReportItem(BaseModel):
 
     @classmethod
     def remove_stories(cls, report_id: str, story_ids: list[str], user: User) -> tuple[dict, int]:
-        report_item, err, status = cls.get_report_item_and_check_permission(report_id, user)
+        report_item, err, status = cls.get_for_write(report_id, user)
         if err or not report_item:
             return err, status
 
-        stories_to_remove = [story for story in (Story.get(item_id) for item_id in story_ids) if story is not None]
+        selected_ids = set(story_ids)
+        stories_to_remove = [story for story in report_item.stories if story.id in selected_ids]
+        number = advance_revision(report_item)
         report_item.stories = [story for story in report_item.stories if story not in stories_to_remove]
-        ReportStorySyncService.sync_report_membership(report_item, stories_to_remove, "detach")
-        report_item.record_revision(user, note="remove_stories")
+        ReportStorySyncService.sync_report_membership(report_item, stories_to_remove, "detach", user=user)
+        if stories_to_remove:
+            ReportStorySyncService.clear_product_renders([report_item])
+        report_item.record_revision(user, note="remove_stories", number=number)
         db.session.commit()
         ReportStorySyncService.refresh_auto_update_jobs(stories_to_remove)
 
@@ -599,92 +599,81 @@ class ReportItem(BaseModel):
             return new_report, status
         return {"message": "Successfully updated Report Item", "report": new_report}, status
 
-    def update_stories(self, story_ids: list[str], stories_to_add: list[Story] | None = None):
-        """ Replace the report's stories with `story_ids`.
-        """
-        if stories_to_add is None:
-            stories_to_add, _ = self._resolve_stories_to_attach(story_ids, None)
-        new_story_ids_set = set(story_ids)
-
-        # Identify stories to remove
-        stories_to_remove = [story for story in self.stories if story.id not in new_story_ids_set]
-
-        # Add new stories and their tags
-        for story in stories_to_add:
-            self.stories.append(story)
-
-        # Remove old stories and their tags
-        for story in stories_to_remove:
-            self.stories.remove(story)
-
-        ReportStorySyncService.sync_report_membership(self, stories_to_add, "attach")
-        ReportStorySyncService.sync_report_membership(self, stories_to_remove, "detach")
-
-    def retag_stories(self):
-        ReportStorySyncService.sync_report_membership(self, self.stories, "retag")
-
     @classmethod
     def update_report_item(cls, report_id: str, data: dict, user: User) -> tuple[dict, int]:
-        report_item, err, status = cls.get_report_item_and_check_permission(report_id, user)
-        retag_stories = False
-        logger.debug(f"Updating Report Item {report_id} with data: {data}")
+        report_item, err, status = cls.get_for_write(report_id, user)
         if err or not report_item:
             return err, status
-        affected_stories = list(report_item.stories)
+        if conflict := check_edit_revision(report_item, data):
+            return conflict
 
-        # Validate stories before mutating anything, so a rejected request leaves the report untouched.
-        normalized_story_ids: list[str] | None = None
-        stories_to_attach: list[Story] = []
-        story_ids = data.get("story_ids", data.get("stories"))
-        if story_ids is not None:
-            normalized_story_ids = cls._extract_story_ids(story_ids)
-            if normalized_story_ids is None:
-                return {"error": "stories must be a list of story ids"}, 400
-            stories_to_attach, missing_story_ids = report_item._resolve_stories_to_attach(normalized_story_ids, user)
-            if missing_story_ids:
-                return cls._stories_not_found_error(missing_story_ids)
+        current = {story.id: story for story in report_item.stories}
+        raw_ids = data.get("story_ids", data.get("stories"))
+        story_ids = list(current) if raw_ids is None else cls._extract_story_ids(raw_ids)
+        if story_ids is None:
+            return {"error": "stories must be a list of story ids"}, 400
+        new_ids = [story_id for story_id in story_ids if story_id not in current]
+        selected_ids = set(story_ids)
+        removed = [story for story_id, story in current.items() if story_id not in selected_ids]
+        title = data.get("title") or report_item.title
+        renamed = title != report_item.title
+        affected = list(current.values()) if renamed else removed
+        added, missing = Story.get_visible_bulk(new_ids, user)
+        if missing:
+            return cls._stories_not_found_error(missing)
 
-        if title := data.get("title"):
-            retag_stories = True
-            report_item.title = title
-
+        number = advance_revision(report_item)
         completed = data.get("completed")
+        content_changed = renamed or (completed is not None and completed != report_item.completed)
+        if renamed:
+            report_item.title = title
         if completed is not None:
             report_item.completed = completed
 
-        if attributes_data := data.pop("attributes", None):
-            report_item.update_attributes(attributes_data)
+        if attributes_data := data.get("attributes"):
+            if report_item.update_attributes(attributes_data):
+                content_changed = True
+            if not report_item._allowed_with_tlp(user):
+                db.session.rollback()
+                return {"error": "TLP is above your clearance"}, 403
 
-        if normalized_story_ids is not None:
-            report_item.update_stories(normalized_story_ids, stories_to_attach)
-
-        if retag_stories:
-            report_item.retag_stories()
-
-        report_item.record_revision(user, note="update")
+        for story in removed:
+            report_item.stories.remove(story)
+        if renamed:
+            for story in report_item.stories:
+                StoryService.add_report_attribute(story, report_item)
+                story.record_revision(user, note="report_renamed")
+        report_item.stories.extend(added)
+        ReportStorySyncService.sync_report_membership(report_item, removed, "detach", user=user)
+        ReportStorySyncService.sync_report_membership(report_item, added, "attach", user=user)
+        if content_changed or removed or added:
+            ReportStorySyncService.clear_product_renders([report_item])
+        report_item.record_revision(user, note="update", number=number)
         db.session.commit()
-        ReportStorySyncService.refresh_auto_update_jobs([*affected_stories, *report_item.stories])
-
-        logger.debug(f"Updated Report Item {report_item.id}")
-
+        ReportStorySyncService.refresh_auto_update_jobs([*affected, *added])
         return report_item.to_detail_dict(), 200
 
-    def update_attributes(self, attributes_data: dict, commit=False):
+    def update_attributes(self, attributes_data: dict, commit=False) -> bool:
+        changed = False
         for attr in self.attributes:
             attr_id_str = str(attr.id)
-            if attr_id_str in attributes_data:
+            if attr_id_str in attributes_data and attr.value != attributes_data[attr_id_str]:
                 attr.value = attributes_data[attr_id_str]
+                changed = True
         if commit:
             db.session.commit()
+        return changed
 
     @classmethod
-    def delete(cls, report_id: str) -> tuple[dict[str, Any], int]:
+    def delete(cls, report_id: str, user: User | None = None) -> tuple[dict[str, Any], int]:
         from core.model.product import ProductReportItem
 
-        report = cls.get(report_id)
+        report = db.session.get(cls, report_id, populate_existing=True)
         if not report:
             logger.warning(f"Attempted to delete Report Item {report_id} which does not exist")
             return {"error": "Report not found"}, 404
+        if user and not report.access_allowed(user, True):
+            return {"error": "User is not allowed to delete report"}, 403
 
         if ProductReportItem.assigned(report_id):
             logger.warning(f"Attempted to delete Report Item {report_id} which is still assigned to a Product")
@@ -692,7 +681,7 @@ class ReportItem(BaseModel):
 
         affected_stories = list(report.stories)
         report.stories = []
-        ReportStorySyncService.sync_report_membership(report, affected_stories, "detach")
+        ReportStorySyncService.sync_report_membership(report, affected_stories, "detach", user=user)
         db.session.delete(report)
         db.session.commit()
         ReportStorySyncService.refresh_auto_update_jobs(affected_stories)
@@ -701,6 +690,7 @@ class ReportItem(BaseModel):
     @classmethod
     def delete_all(cls) -> tuple[dict[str, Any], int]:
         reports = list(db.session.execute(db.select(cls)).scalars())
+        ReportStorySyncService.clear_product_renders(reports)
         affected_stories = []
         for report in reports:
             report_stories = list(report.stories)
