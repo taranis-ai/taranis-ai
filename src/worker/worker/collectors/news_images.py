@@ -1,10 +1,11 @@
 """Fetch article-controlled image URLs without forwarding source credentials."""
 
+import re
 from collections.abc import Iterable
 from time import monotonic
-from urllib.parse import urldefrag, urljoin, urlsplit
+from urllib.parse import parse_qs, urldefrag, urljoin, urlsplit
 
-from bs4 import BeautifulSoup
+from lxml import etree, html
 from models.news_image import MAX_IMAGE_BYTES, MAX_IMAGE_CANDIDATES, normalize_alt_text
 from pydantic import HttpUrl
 from urllib3.exceptions import HTTPError as RequestsStreamError
@@ -13,40 +14,178 @@ from urllib3_future.exceptions import HTTPError as NiquestsStreamError
 
 IMAGE_TIMEOUT_SECONDS = 15
 
+# Aim for a readable chart without selecting a multi-megapixel original by default.
+ARTICLE_IMAGE_WIDTH = 960
+_SRCSET_URL = re.compile(r"[^,\s]\S*")
+_DESCRIPTOR = re.compile(r"(?:([0-9]+)w|([0-9]*\.?[0-9]+)x)")
+_FUTUREZONE_RENDITION = re.compile(
+    r"/images/(?:cfs_(?:landscape_)?([0-9]{1,5})w(?:_[0-9]+h)?|cfs_square_([0-9]{1,5})|facebook)/([0-9]+/[^/]+)"
+)
 
-def document_base_url(markup: str, page_url: str) -> str:
-    base = BeautifulSoup(markup, "lxml").select_one("base[href]")
+
+def _image_url(base: str, value: str | None) -> str | None:
+    if not value or not (value := value.strip()) or value.startswith("#"):
+        return None
     try:
-        return urljoin(page_url, str(base["href"])) if base else page_url
+        parsed = HttpUrl(urldefrag(urljoin(base, value)).url)
+        if parsed.username is None and parsed.password is None:
+            return str(parsed)
     except ValueError:
-        return page_url
+        pass
+    return None
 
 
-def markup_images(markup: str, article_only: bool = False) -> list[tuple[str, str | None]]:
-    soup = BeautifulSoup(markup, "lxml")
-    if article_only:
-        for element in soup.select("nav, aside, footer, body > header"):
-            element.decompose()
-    root = (soup.select_one("article") or soup.select_one("main") or soup) if article_only else soup
-    nodes = root.find_all(["img", "graphic"], src=lambda value: bool(value and value.strip()), limit=MAX_IMAGE_CANDIDATES)
-    return [(str(node["src"]), str(node.get("alt") or "")) for node in nodes]
+def _srcset(base: str, srcset: str) -> dict[str, float]:
+    variants = {}
+    pos = 0
+    # HTML consumes the URL up to whitespace. Commas inside a URL are significant.
+    while match := _SRCSET_URL.search(srcset, pos):
+        value = match[0]
+        pos = match.end()
+        descriptor = ""
+        if not value.endswith(","):
+            end = srcset.find(",", pos)
+            descriptor = srcset[pos : end if end >= 0 else len(srcset)].strip()
+            pos = end + 1 if end >= 0 else len(srcset)
+        distance = 0.0
+        if descriptor:
+            if not (size := _DESCRIPTOR.fullmatch(descriptor)):
+                continue
+            scale = float(size[1]) / ARTICLE_IMAGE_WIDTH if size[1] else float(size[2])
+            if scale <= 0:
+                continue
+            distance = abs(scale - 1)
+        if url := _image_url(base, value.rstrip(",")):
+            variants[url] = distance
+    return variants
+
+
+def _renditions(img: html.HtmlElement, base: str) -> dict[str, float]:
+    # Use a supported, unconditional picture source first. A media-specific crop
+    # requires viewport information, so prefer the img fallback over guessing.
+    picture = next(img.iterancestors("picture"), None)
+    if picture is not None:
+        for source in picture.iter("source"):
+            if source.get("media") or source.get("type", "").lower() not in {"", "image/jpeg", "image/png", "image/webp"}:
+                continue
+            if variants := _srcset(base, source.get("data-srcset") or source.get("srcset", "")):
+                return variants
+    for prefix in ("data-lazy-", "data-", ""):
+        variants = _srcset(base, img.get(f"{prefix}srcset", ""))
+        if url := _image_url(base, img.get(f"{prefix}src")):
+            # Use the fallback for display only when the responsive set is unusable.
+            variants.setdefault(url, float("inf"))
+        if variants:
+            return variants
+    return {}
+
+
+def markup_images(markup: str, page_url: str, xpath: str = "", enclosures: dict[str, str | None] | None = None) -> dict[str, str | None]:
+    if not markup.strip():
+        return enclosures or {}
+    try:
+        doc = html.document_fromstring(markup.encode("utf-8"), parser=html.HTMLParser(encoding="utf-8"))
+    except etree.ParserError:
+        return enclosures or {}
+    base = _image_url(page_url, doc.xpath("string((//base[@href])[1]/@href)")) or page_url
+    if xpath:
+        matches = doc.xpath(xpath)
+        if not matches or not isinstance(matches[0], html.HtmlElement):
+            return enclosures or {}
+        root = matches[0]
+    else:
+        for chrome in doc.xpath("//nav | //aside | //footer | /html/body/header | //*[@role='navigation' or @role='complementary']"):
+            chrome.drop_tree()
+        main = next(doc.iter("main"), doc)
+        articles = main.xpath("(.//h1/ancestor::article[1])[1]")
+        root = articles[0] if articles else main
+        if root is doc:
+            root = next(doc.iter("article"), doc)
+
+    # Work in the publisher's DOM, while lazy attributes and fallback relationships still exist.
+    for hidden in root.xpath(".//template | .//*[@hidden or @aria-hidden='true' or @role='presentation' and self::img]"):
+        hidden.drop_tree()
+    candidates = list((enclosures or {}).items())
+    preferred: dict[str, set[str]] = {}
+    paired: dict[html.HtmlElement, str] = {}
+    for img in root.iter("img"):
+        if img.get("width") in {"0", "1"} or img.get("height") in {"0", "1"}:
+            continue
+        if not (variants := _renditions(img, base)):
+            continue
+        url = min(variants, key=variants.__getitem__)
+        slot = next(img.iterancestors("picture"), img)
+        # A linked thumbnail explicitly points to the image it opens.
+        anchor = next(img.iterancestors("a"), None)
+        full_url = _image_url(base, img.get("data-full-url") or img.get("data-orig-file"))
+        if full_url:
+            url = full_url
+        elif (
+            anchor is not None
+            and (linked := _image_url(base, anchor.get("href")))
+            and urlsplit(linked).path.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
+            and not anchor.xpath("(.//img[not(ancestor::noscript)])[2]")
+        ):
+            url = linked
+        sibling = next(slot.itersiblings("*"), None)
+        # A plain image may be followed by an independent noscript-only figure.
+        if (
+            sibling is not None
+            and sibling.tag == "noscript"
+            and len(sibling.xpath(".//img")) == 1
+            and (
+                slot.tag == "picture"
+                or any(attr in img.attrib for attr in ("srcset", "data-src", "data-srcset", "data-lazy-src", "data-lazy-srcset"))
+            )
+        ):
+            paired[sibling] = url
+        fallback = next(img.iterancestors("noscript"), None)
+        if fallback is not None:
+            url = paired.get(fallback, url)
+        for variant in variants:
+            if variant != url:
+                preferred.setdefault(variant, set()).add(url)
+        candidates.append((url, img.get("alt")))
+
+    # A standalone thumbnail or an RSS enclosure may precede the srcset that identifies it.
+    # A URL claimed by several different images is ambiguous (often a shared placeholder).
+    aliases = {variant: next(iter(targets)) for variant, targets in preferred.items() if len(targets) == 1}
+    return resolve_candidates(base, ((aliases.get(url, url), alt) for url, alt in candidates))
+
+
+def _resize_source(url: str) -> tuple[str, float]:
+    parts = urlsplit(url)
+    # Futurezone keeps the asset ID, filename and version query across its CDN renditions.
+    if parts.hostname == "image.futurezone.at" and (rendition := _FUTUREZONE_RENDITION.fullmatch(parts.path)):
+        source = parts._replace(path=f"/images/{rendition[3]}").geturl()
+        width = rendition[1] or rendition[2]
+        return source, abs(int(width) - ARTICLE_IMAGE_WIDTH) if width else float("inf")
+    if parts.path.endswith("/_next/image"):
+        query = parse_qs(parts.query, keep_blank_values=True)
+        if query.keys() <= {"url", "w", "q"} and len(query.get("url", [])) == len(query.get("w", [])) == 1:
+            original, width = query["url"][0], query["w"][0]
+            if (
+                re.fullmatch(r"[1-9][0-9]{0,5}", width)
+                and original.startswith(("/", "http://", "https://"))
+                and (source := _image_url(url, original))
+            ):
+                return source, abs(int(width) - ARTICLE_IMAGE_WIDTH)
+    return url, float("inf")
 
 
 def resolve_candidates(base: str, candidates: Iterable[tuple[str, str | None]]) -> dict[str, str | None]:
-    result: dict[str, str | None] = {}
+    chosen: dict[str, tuple[str, float, str | None]] = {}
     for value, alt_text in candidates:
-        if not (value := value.strip()):
+        if not (url := _image_url(base, value)):
             continue
-        try:
-            parsed = HttpUrl(urldefrag(urljoin(base, value)).url)
-            if parsed.username is not None or parsed.password is not None:
-                continue
-            url = str(parsed)
-        except ValueError:
+        source, distance = _resize_source(url)
+        if source not in chosen and len(chosen) >= MAX_IMAGE_CANDIDATES:
             continue
-        if url in result or len(result) < MAX_IMAGE_CANDIDATES:
-            result[url] = result.get(url) or normalize_alt_text(alt_text)
-    return result
+        previous, best, caption = chosen.get(source, (url, distance, None))
+        if distance < best:
+            previous, best = url, distance
+        chosen[source] = (previous, best, caption or normalize_alt_text(alt_text))
+    return {url: alt for url, _, alt in chosen.values()}
 
 
 def _close_redirect(response, **kwargs):

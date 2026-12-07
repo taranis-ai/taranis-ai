@@ -5,7 +5,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from models.assess import NewsItem
-from models.image_match import inspect_capture, possible_article_colors, same_picture
+from models.image_capture import capture_mime_type
 from PIL import Image
 
 from worker.core_api import CoreApi
@@ -94,27 +94,18 @@ class BaseCollector:
         raise NotImplementedError
 
     def _capture_images(self, candidates: dict[str, str | None], remaining: int) -> list[dict]:
-        distinct: list[tuple[bytes, bytes, dict]] = []
+        captures = []
         for url, alt in candidates.items():
             try:
                 data = self.fetch_image(url)
                 if data is None:
                     self.skipped_images += 1
                     continue
-                _, colors = inspect_capture(data)
+                capture_mime_type(data)
             except (ValueError, OSError, EOFError, SyntaxError, IndexError, Image.DecompressionBombError):
                 self.skipped_images += 1
                 continue
-            for stored, stored_colors, image in distinct:
-                if data == stored or (possible_article_colors(colors, stored_colors) and same_picture(data, stored, stored_colors)):
-                    image["aliases"].append(url)
-                    image["alt_text"] = image["alt_text"] or alt
-                    break
-            else:
-                distinct.append((data, colors, {"source_url": url, "alt_text": alt, "aliases": []}))
-
-        captures = []
-        for data, _, image in distinct:
+            image = {"source_url": url, "alt_text": alt}
             size = 4 * ((len(data) + 2) // 3) + len(json.dumps(image)) + 64
             if size > remaining:
                 self.skipped_images += 1

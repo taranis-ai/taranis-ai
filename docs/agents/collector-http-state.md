@@ -12,7 +12,7 @@ Load for: RSS/Simple Web conditional requests, ETag/Last-Modified, 304 results, 
 
 ## Network Failures
 
-For image-enabled collection, keep the article session open until its images are captured, including between items in a digest. Session ownership and connect/read timeout policy are defined in [HTTP Client Lifetimes](http-clients.md). HTTP validators remain request-local and retain the contracts above.
+Embedded RSS image selection uses the original markup because feed sanitization removes responsive and lazy-loading attributes. Published text uses the sanitized entry. For image-enabled collection, keep the article session open until its images are captured, including between items in a digest. Session ownership and connect/read timeout policy are defined in [HTTP Client Lifetimes](http-clients.md). HTTP validators remain request-local and retain the contracts above.
 
 Connection failures, timeouts, and interrupted response bodies in `send_get_request` return static DNS/network/`PROXY_SERVER` guidance after the HTTP client's transport handling. Log the exception type at ERROR. Suppress raw transport exceptions and tracebacks that can include signed request URLs. Preserve HTTP request exception types for RT’s per-item fallback. Shared collector tests cover diagnostics/logging; RT tests cover continued collection.
 

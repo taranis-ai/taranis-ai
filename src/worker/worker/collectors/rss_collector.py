@@ -11,7 +11,7 @@ from models.assess import NEWS_ITEM_MISSING_TEXT, NewsItem
 from pydantic import ValidationError
 
 from worker.collectors.base_web_collector import BaseWebCollector, parse_datetime
-from worker.collectors.news_images import document_base_url, markup_images, resolve_candidates
+from worker.collectors.news_images import markup_images, resolve_candidates
 from worker.log import logger
 
 
@@ -200,18 +200,18 @@ class RSSCollector(BaseWebCollector):
                 media_url = media.get("href") or media.get("url")
                 if media_url and (media.get("medium") == "image" or str(media.get("type", "")).startswith("image/")):
                     candidates.append((str(media_url), media.get("alt")))
+        image_candidates = resolve_candidates(image_base, candidates)
         if self.use_feed_content:
             content = self.extract_content_from_feed(feed_entry, source)
-            if self.collect_images and content:
-                markup = self.xpath_extraction(content, self.xpath, False) if self.xpath else content
-                base_url = document_base_url(content, image_base)
-                candidates.extend(resolve_candidates(base_url, markup_images(markup or "")).items())
+            if self.collect_images:
+                markup = feed_entry.get("_image_markup")
+                image_candidates = markup_images(markup if isinstance(markup, str) else content, image_base, self.xpath, image_candidates)
 
             if self.xpath and content and (extracted := self.xpath_extraction(content, self.xpath)):
                 content = extracted
         elif link:
-            web_content = self.extract_web_content(link, self.xpath)
-            candidates.extend(web_content["image_candidates"].items())
+            web_content = self.extract_web_content(link, self.xpath, image_candidates)
+            image_candidates = web_content["image_candidates"]
             content = str(web_content.get("content") or "")
             author = author or str(web_content.get("author"))
             title = title if title.strip() else str(web_content.get("title"))
@@ -226,7 +226,6 @@ class RSSCollector(BaseWebCollector):
         if content == description:
             description = ""
 
-        image_candidates = resolve_candidates(image_base, candidates)
         if image_candidates and not any(BeautifulSoup(value, "lxml").get_text(strip=True) for value in (title, content) if value):
             title = link or next(iter(image_candidates))
 
@@ -301,7 +300,7 @@ class RSSCollector(BaseWebCollector):
             for result in self.get_urls(self.feed_url, feed_entry.get("summary"))  # type: ignore
         ]  # Flat list of URLs
 
-    def get_feed(self) -> feedparser.FeedParserDict:
+    def get_feed(self, source: dict) -> feedparser.FeedParserDict:
         """Send GET request to URL of RSS feed."""
 
         self.feed_content = self.send_get_request(self.feed_url)
@@ -330,17 +329,22 @@ class RSSCollector(BaseWebCollector):
                         suggestion = f". Suggested feed URL: {urljoin(base_url, href.strip())}"
                         break
             raise RSSCollectorError(f"No parseable RSS or Atom feed was detected at {self.feed_url}{suggestion}")
+        if self.collect_images and self.use_feed_content and not self.digest_splitting:
+            # Feedparser strips responsive and lazy attributes. Only the image selector sees raw markup.
+            raw_entries = feedparser.parse(feed_content, sanitize_html=False).entries[: self.max_entries]
+            for entry, raw in zip(feed.entries, raw_entries, strict=False):
+                entry["_image_markup"] = self.extract_content_from_feed(raw, source)
         return feed
 
     def preview_collector(self, source: dict):
         with self.open_source(source):
             self.configure_primary_http_resource(source, self.feed_url, manual=True)
-            return self.preview(self.collect_news(self.get_feed(), source), source)
+            return self.preview(self.collect_news(self.get_feed(source), source), source)
 
     def rss_collector(self, source: dict, manual: bool = False):
         self.last_attempted = self.get_last_attempted(source)
         self.configure_primary_http_resource(source, self.feed_url, manual=manual)
-        feed = self.get_feed()
+        feed = self.get_feed(source)
         self.language = feed.feed.get("language", feed.feed.get("lang", ""))  # type: ignore
 
         if not self.last_attempted and not source.get("http_validators"):

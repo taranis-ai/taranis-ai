@@ -1,23 +1,22 @@
 from urllib.parse import urlparse
-from weakref import WeakSet
 
 from models.news_image import MAX_IMAGE_BYTES
-from playwright.sync_api import Browser, BrowserContext, Error, Page, Playwright, Request, TimeoutError, sync_playwright
+from playwright.sync_api import Browser, BrowserContext, Error, Page, Playwright, Request, Route, TimeoutError, sync_playwright
 
 from worker.collectors.news_images import IMAGE_TIMEOUT_SECONDS
 from worker.log import logger
 
 
 class PlaywrightManager:
-    def __init__(self, proxies: dict | None = None, headers: dict | None = None) -> None:
+    def __init__(self, proxies: dict | None = None, headers: dict | None = None, select_images: bool = False) -> None:
         self.proxies = proxies
         self.headers = headers if headers and None not in headers.values() else {}
         self.playwright: Playwright | None = None
         self.browser: Browser | None = None
         self.context: BrowserContext | None = None
         self.page: Page | None = None
-        # A request can remain in Playwright's history after newer completions.
-        self._finished_requests: WeakSet[Request] = WeakSet()
+        self.select_images = select_images
+        self.selected_image: str | None = None
 
     def _ensure_started(self) -> None:
         if self.playwright and self.browser and self.context and self.page:
@@ -25,9 +24,18 @@ class PlaywrightManager:
 
         self.playwright = sync_playwright().start()
         self.browser = self.playwright.chromium.launch(proxy=self.parse_proxies(self.proxies))  # type: ignore
-        self.context = self.browser.new_context(user_agent=self.headers.get("User-Agent"))
+        self.context = self.browser.new_context(
+            user_agent=self.headers.get("User-Agent"), service_workers="block" if self.select_images else "allow"
+        )
+        if self.select_images:
+            self.context.route("**/*", self._route_article_request)
         self.page = self.context.new_page()
-        self.page.on("requestfinished", lambda request: self._finished_requests.add(request))
+
+    def _route_article_request(self, route: Route) -> None:
+        if route.request.resource_type == "image" and route.request.url != self.selected_image:
+            route.abort()
+        else:
+            route.continue_()
 
     def parse_proxies(self, proxies: dict | None = None) -> dict | None:
         http_proxy = proxies.get("http") if proxies else None
@@ -73,14 +81,11 @@ class PlaywrightManager:
             return response is None or not 300 <= response.status < 400
 
         try:
-            request = next((req for req in reversed(page.requests()) if matches(req)), None)
-            if request is None or request not in self._finished_requests:
-                with page.expect_event("requestfinished", predicate=matches, timeout=IMAGE_TIMEOUT_SECONDS * 1000) as loaded:
-                    if request is None:
-                        # A lazy image or enclosure uses the page cookies without custom article headers.
-                        page.context.set_extra_http_headers({})
-                        page.evaluate("url => { new Image().src = url }", url)
-                request = loaded.value
+            self.selected_image = url
+            page.context.set_extra_http_headers({})
+            with page.expect_event("requestfinished", predicate=matches, timeout=IMAGE_TIMEOUT_SECONDS * 1000) as loaded:
+                page.evaluate("url => { new Image().src = url }", url)
+            request = loaded.value
             response = request.response()
             if (
                 response
@@ -92,6 +97,8 @@ class PlaywrightManager:
                 return response.body()
         except Error:
             pass
+        finally:
+            self.selected_image = None
         return None
 
     def fetch_content_with_js(self, url: str, xpath: str = "") -> tuple[str, str | None]:

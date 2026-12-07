@@ -118,27 +118,26 @@ class CollectionService:
         if not captures:
             return [], {}, {}, 0
         limit = Settings.get_settings().get("news_item_image_limit", MAX_RETAINED_IMAGES)
-        retained = existing.copy()
+        new_images = []
         at_capacity = 0
-        by_digest = {image.digest: image for image in retained}
+        by_digest = {image.digest: image for image in existing}
         captions = {}
         aliases = {}
         for image in captures:
-            match = by_digest.get(image.digest) or next((stored for stored in retained if stored.matches(image)), None)
+            match = by_digest.get(image.digest)
             if match is None:
-                if len(retained) >= limit:
+                if len(by_digest) >= limit:
                     at_capacity += 1
                     continue
-                retained.append(image)
+                new_images.append(image)
                 by_digest[image.digest] = image
             else:
-                by_digest[image.digest] = match
-                urls = [*aliases.get(match, match.aliases), image.source_url, *image.aliases]
-                aliases[match] = list(dict.fromkeys(url for url in urls if url != match.source_url))[-MAX_IMAGE_ALIASES:]
+                urls = aliases.get(match, match.aliases)
+                if image.source_url != match.source_url and image.source_url not in urls:
+                    aliases[match] = [*urls, image.source_url][-MAX_IMAGE_ALIASES:]
                 if not match.description and image.description:
                     captions.setdefault(match, image.description)
-        changed_aliases = {image: urls for image, urls in aliases.items() if image.aliases != urls}
-        return retained[len(existing) :], captions, changed_aliases, at_capacity
+        return new_images, captions, aliases, at_capacity
 
     @staticmethod
     def _collection_hash(payload: AssessNewsItem) -> str:
@@ -217,7 +216,6 @@ class CollectionService:
         # Preserve the actual pre-change state, including items moved into this story.
         story.record_revision(note="before_collection_update")
         if new_images:
-            NewsItemImage.share_blobs(new_images)
             item.images.extend(new_images)
         for stored, description in descriptions.items():
             stored.description = description
@@ -240,7 +238,6 @@ class CollectionService:
                 story = None
 
         order = [entry.id for entry in story.ordered_news_items] if story else []
-        NewsItemImage.share_blobs(images)
         item = NewsItem.from_payload(payload)
         item.images.extend(images)
         item.hash = collection_hash

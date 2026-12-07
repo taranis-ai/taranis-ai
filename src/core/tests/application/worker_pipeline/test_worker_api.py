@@ -2011,117 +2011,47 @@ def test_capture_retains_distinct_images_and_checks_access(client, savepoint_ses
     assert len(Story.get(original_manual["story_ids"][0]).news_items[0].images) == 1
 
 
-def test_visual_image_duplicates_keep_the_original_and_remember_alternate_urls(client, savepoint_session, api_header):
-
+def test_chart_edits_and_file_identity_are_scoped_to_the_article(client, savepoint_session, api_header):
     from PIL import ImageDraw
 
-    from core.model.news_image_blob import NewsImageBlob
     from core.model.news_item_attribute import NewsItemAttribute
     from core.model.story import Story
     from tests.application.support.builders import build_news_item_payload, create_osint_source
 
-    source = create_osint_source(rank=0)
-    article = build_news_item_payload(source.id)
+    article = build_news_item_payload(create_osint_source(rank=0).id)
 
-    def ingest(*images, target=article):
-        response = client.post("/api/worker/news-items", json=[target | {"captured_images": images}], headers=api_header)
-        assert response.status_code == 200
-        return response.json
+    def ingest(target, *images):
+        return client.post("/api/worker/news-items", json=[target | {"captured_images": images}], headers=api_header)
 
-    gradient = Image.linear_gradient("L")
-    picture = Image.merge("RGB", (gradient, gradient.transpose(Image.Transpose.TRANSPOSE), gradient))
-    original = _image_capture(picture, "full.png", "PNG")
-    small = picture.resize((128, 128), Image.Resampling.LANCZOS)
-    thumbnail = _image_capture(small, "thumb.jpg", "JPEG", quality=90)
-    first_alias = "https://example.org/cdn/figure"
-    initial = ingest(original | {"aliases": [first_alias]}, thumbnail | {"alt_text": "Source figure"})
-    item = Story.get(initial["story_ids"][0]).news_items[0]
-    (image,) = item.images
-    assert image.source_url == original["source_url"]
-    assert image.description == "Source figure"
-    reencoded = _image_capture(picture, "full.webp", "WEBP", lossless=True)
-    # On a later collection only new URLs reach Core. A crop can bring its own worker-discovered alias.
-    crop = _image_capture(picture.resize((160, 128), Image.Resampling.LANCZOS, box=(0, 30, 256, 235)), "crop.jpg", "JPEG", quality=90)
-    alias = "https://example.org/cdn/crop"
-    result = ingest(reencoded | {"alt_text": "Another caption"}, crop | {"aliases": [alias]})
-    assert result["counts"]["unchanged"] == 1
-    assert result["story_ids"] == []
-    known = client.post("/api/worker/news-items/known-images", json=article, headers=api_header).json
-    assert known["urls"] == dict.fromkeys([first_alias, alias, *(c["source_url"] for c in (original, thumbnail, reencoded, crop))], True)
-    assert image.description == "Source figure"
-
-    story = Story.get(item.story_id)
-    guard = NewsItemAttribute("rt_id", "protected")
-    story.attributes.append(guard)
-    savepoint_session.commit()
-    assert ingest(original)["counts"]["unchanged"] == 1
-    blocked_alias = "https://example.org/new-alias"
-    blocked = article | {"captured_images": [original | {"source_url": blocked_alias}]}
-    assert client.post("/api/worker/news-items", json=[blocked], headers=api_header).status_code == 409
-    assert blocked_alias not in client.post("/api/worker/news-items/known-images", json=article, headers=api_header).json["urls"]
-    story.attributes.remove(guard)
-    savepoint_session.commit()
-
-    # A one-pixel edit survives even though the two color signatures look alike.
-    changed = picture.copy()
-    changed.putpixel((128, 128), (255, 255, 255))
-    translucent = picture.convert("RGBA")
-    translucent.putpixel((128, 128), (128, 128, 128, 0))
-    different_crop = picture.transpose(Image.Transpose.FLIP_LEFT_RIGHT).resize((160, 128))
-    variants = [
-        _image_capture(changed, "edit.png", "PNG"),
-        _image_capture(translucent, "alpha.png", "PNG"),
-        _image_capture(different_crop, "other.jpg", "JPEG"),
+    charts = []
+    for value in ("12", "13"):
+        chart = Image.linear_gradient("L").resize((640, 480)).convert("RGB")
+        ImageDraw.Draw(chart).text((320, 240), value, fill="black")
+        charts.append(_image_capture(chart, f"chart?value={value}", "JPEG"))
+    first, revised = charts
+    initial = ingest(article, first)
+    story = Story.get(initial.json["story_ids"][0])
+    item = story.news_items[0]
+    alias = first | {"source_url": "https://example.org/copy", "alt_text": "Original chart"}
+    assert ingest(article, alias, revised).json["counts"]["updated"] == 1
+    assert [(img.source_url, img.description) for img in item.images] == [
+        (first["source_url"], "Original chart"),
+        (revised["source_url"], None),
     ]
-    assert ingest(*variants)["counts"]["updated"] == 1
-    assert len(item.images) == 4
+    known = client.post("/api/worker/news-items/known-images", json=article, headers=api_header).json
+    assert known["urls"] == {first["source_url"]: True, alias["source_url"]: True, revised["source_url"]: False}
 
-    contrasting = Image.new("L", (256, 256))
-    contrasting.paste(255, (0, 0, 128, 256))
-    tiny = contrasting.resize((1, 1), Image.Resampling.BILINEAR)
-    assert ingest(_image_capture(tiny, "pixel.png", "PNG"), _image_capture(contrasting, "contrast.png", "PNG"))["counts"]["updated"] == 1
-    assert len(item.images) == 6
-
-    def attach(target_source, image_input, caption):
-        result = ingest(image_input | {"alt_text": caption}, target=build_news_item_payload(target_source.id))
-        linked_item = Story.get(result["story_ids"][0]).news_items[0]
-        (attachment,) = linked_item.images
-        assert attachment.description == caption
-        return linked_item, attachment
-
-    sibling, similar = attach(source, thumbnail, "Other article")
-    brighter = _image_capture(picture.point(lambda value: min(255, value + 2)), "brighter.jpg", "JPEG", quality=98)
-    assert ingest(brighter)["counts"]["unchanged"] == 1
-    _, separate = attach(source, brighter, "Different exposure")
-    assert separate.digest != image.digest
-    other_source = create_osint_source(rank=1)
-    _, foreign = attach(other_source, thumbnail, "Other publisher")
-    exact_item, exact = attach(other_source, original, "Syndicated figure")
-    assert len({image.id, similar.id, foreign.id, exact.id}) == 4
-    shared_digest = image.digest
-    assert exact.digest == shared_digest
-    assert similar.digest == foreign.digest != shared_digest
-    item.attributes.append(NewsItemAttribute("TLP", "red"))
+    story.attributes.append(NewsItemAttribute("rt_id", "protected"))
     savepoint_session.commit()
-    assert client.get(f"/api/worker/images/{image.id}", headers=api_header).status_code == 404
-    for attachment, expected in ((similar, thumbnail), (exact, original), (foreign, thumbnail)):
-        response = client.get(f"/api/worker/images/{attachment.id}", headers=api_header)
-        assert b64encode(response.data).decode() == expected["data"]
-    for holder in (item, sibling):
-        holder.delete_item()
-        savepoint_session.commit()
-        assert savepoint_session.get(NewsImageBlob, shared_digest) is not None
-    exact_item.delete_item()
-    savepoint_session.commit()
-    assert savepoint_session.get(NewsImageBlob, shared_digest) is None
-    assert b64encode(foreign.blob.data).decode() == thumbnail["data"]
+    assert ingest(article, first).json["counts"]["unchanged"] == 1
+    assert ingest(article, first | {"source_url": "https://example.org/another-copy"}).status_code == 409
 
-    logo = Image.new("RGBA", (733, 211))
-    draw = ImageDraw.Draw(logo)
-    for x in range(0, logo.width, 81):
-        draw.rectangle((x, 10, x + 36, 201), fill=(10, 35, 200, 255))
-    small_logo = logo.resize((220, 63), Image.Resampling.BICUBIC)
-    result = ingest(
-        _image_capture(logo, "logo.png", "PNG"), _image_capture(small_logo, "small.webp", "WEBP"), target=build_news_item_payload(source.id)
-    )
-    assert len(Story.get(result["story_ids"][0]).news_items[0].images) == 1
+    other = build_news_item_payload(create_osint_source(rank=1).id)
+    assert not client.post("/api/worker/news-items/known-images", json=other, headers=api_header).json["urls"]
+    foreign = ingest(other, first | {"alt_text": "Other source"})
+    (attachment,) = Story.get(foreign.json["story_ids"][0]).news_items[0].images
+    assert attachment.id != item.images[0].id and attachment.description == "Other source"
+    item.delete_item()
+    savepoint_session.commit()
+    response = client.get(f"/api/worker/images/{attachment.id}", headers=api_header)
+    assert response.status_code == 200 and b64encode(response.data).decode() == first["data"]

@@ -18,7 +18,6 @@ from core.managers.realtime_publisher import realtime_publisher
 from core.model.bot import Bot, BotIndexConflictError
 from core.model.connector import Connector
 from core.model.ioc import IOC
-from core.model.news_image_blob import NewsImageBlob
 from core.model.news_item import NewsItem
 from core.model.news_item_image import NewsItemImage
 from core.model.news_item_tag import NewsItemTag
@@ -77,8 +76,7 @@ class StoredImage(MethodView):
     def get(self, image_id: str):
         limit = request.args.get("image_max_tlp", TLPLevel.GREEN)
         query = (
-            select(NewsImageBlob.data, NewsImageBlob.mime_type)
-            .join(NewsItemImage, NewsItemImage.digest == NewsImageBlob.digest)
+            select(NewsItemImage.data, NewsItemImage.mime_type)
             .join(NewsItem, NewsItem.id == NewsItemImage.news_item_id)
             .join(Story, Story.id == NewsItem.story_id)
             .where(NewsItemImage.id == image_id, Story.within_tlp_limit(limit))

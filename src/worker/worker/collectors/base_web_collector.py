@@ -14,7 +14,7 @@ from niquests.cookies import RequestsCookieJar
 from trafilatura import extract, extract_metadata
 
 from worker.collectors.base_collector import BaseCollector, NoChangeError
-from worker.collectors.news_images import document_base_url, markup_images, read_http_image, resolve_candidates
+from worker.collectors.news_images import markup_images, read_http_image
 from worker.collectors.playwright_manager import PlaywrightManager
 from worker.config import Config
 from worker.core_api import IconFile
@@ -72,7 +72,7 @@ class BaseWebCollector(BaseCollector):
         with http_session_scope(), ExitStack() as stack:
             self.source_cookies = RequestsCookieJar() if self.collect_images else None
             if self.browser_mode:
-                self.playwright_manager = PlaywrightManager(self.proxies, self._request_headers(""))
+                self.playwright_manager = PlaywrightManager(self.proxies, self._request_headers(""), self.collect_images)
                 stack.callback(self.playwright_manager.stop_playwright_if_needed)
             try:
                 yield
@@ -323,7 +323,7 @@ class BaseWebCollector(BaseCollector):
             image_candidates=web_content["image_candidates"],
         )
 
-    def extract_web_content(self, web_url: str, xpath: str = "") -> dict[str, Any]:
+    def extract_web_content(self, web_url: str, xpath: str = "", enclosures: dict[str, str | None] | None = None) -> dict[str, Any]:
         web_content, published_date = self.fetch_article_content(web_url)
         content = ""
         if xpath and web_content:
@@ -331,18 +331,9 @@ class BaseWebCollector(BaseCollector):
         elif web_content:
             content = extract(web_content, url=web_url)
 
-        candidates = {}
+        candidates = enclosures or {}
         if self.collect_images and web_content:
-            base_url = document_base_url(web_content, self.article_base_url or web_url)
-            markup = (
-                self.xpath_extraction(web_content, xpath, False)
-                if xpath
-                else extract(web_content, url=base_url, output_format="xml", include_images=True)
-            )
-            if markup:
-                candidates = resolve_candidates(base_url, markup_images(markup))
-            elif not xpath:
-                candidates = resolve_candidates(base_url, markup_images(web_content, article_only=True))
+            candidates = markup_images(web_content, self.article_base_url or web_url, xpath, enclosures)
         if not web_content or (not content and not candidates):
             return {"author": "", "title": "", "content": "", "published_date": None, "language": "", "review": "", "image_candidates": {}}
 
