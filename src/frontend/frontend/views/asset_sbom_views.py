@@ -78,12 +78,11 @@ def upload_sbom():
 
 @auth_required("ASSETS_CREATE")
 def sbom_progress(upload_id: str):
-    api = CoreApi()
     target_id = request.args.get("asset_id")
     progress = None
     error, status = None, 200
     try:
-        response = api.session.get(f"{api.api_url}/assets/sbom-uploads/{upload_id}", timeout=api.timeout)
+        response = CoreApi().api_get_response(f"/assets/sbom-uploads/{upload_id}")
         if not response.ok:
             error, status = "SBOM processing status unavailable.", response.status_code
         else:
@@ -141,11 +140,7 @@ def preview_sbom(import_id: str):
                 return redirect(url_for(destination, asset_id=payload["id"]), code=303)
             error, status = payload.get("error", "Unable to create the asset."), response.status_code
         # Previews must always reflect current ownership and confirmation state.
-        response = api.session.get(
-            f"{api.api_url}/assets/sbom-imports/{import_id}",
-            params={"page": request.args.get("page", 1), "asset_id": target_id},
-            timeout=api.timeout,
-        )
+        response = api.api_get_response(f"/assets/sbom-imports/{import_id}", {"page": request.args.get("page", 1), "asset_id": target_id})
         payload = response.json()
         if not response.ok:
             return _render_upload(target_id=target_id, error=payload.get("error", "Preview unavailable."), status=response.status_code)
@@ -159,13 +154,8 @@ def preview_sbom(import_id: str):
 
 @auth_required("ASSETS_ACCESS")
 def asset_inventory(asset_id: str):
-    api = CoreApi()
     try:
-        response = api.session.get(
-            f"{api.api_url}/assets/{asset_id}/sbom",
-            params={"page": request.args.get("page", 1)},
-            timeout=api.timeout,
-        )
+        response = CoreApi().api_get_response(f"/assets/{asset_id}/sbom", {"page": request.args.get("page", 1)})
         payload = response.json()
         if not response.ok:
             return _render_upload(
@@ -207,7 +197,7 @@ def discovery_progress(upload_id: str):
                 endpoint, {k: v for k, v in request.form.items() if k in ("group_id", "scope", "expected_sha256", "asset_id")}
             )
         else:
-            response = api.session.get(f"{api.api_url}{endpoint}", timeout=api.timeout)
+            response = api.api_get_response(endpoint)
         return render_template("assets/discovery_progress.html", data=response.json(), upload_id=upload_id), response.status_code
     except RequestException, ValueError:
         logger.exception("Discovery receipt unavailable")
@@ -216,9 +206,8 @@ def discovery_progress(upload_id: str):
 
 @auth_required("ASSETS_ACCESS")
 def asset_services(asset_id: str):
-    api = CoreApi()
     try:
-        response = api.session.get(f"{api.api_url}/assets/{asset_id}/services", timeout=api.timeout)
+        response = CoreApi().api_get_response(f"/assets/{asset_id}/services")
         return render_template(
             "assets/services.html", data=response.json(), asset_id=asset_id, asset_name=asset_display_name(asset_id)
         ), response.status_code

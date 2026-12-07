@@ -102,25 +102,23 @@ def asset_cve_counts(asset_ids):
     return counts
 
 
-def asset_cves(asset_ids: list[str]):
-    """Yield each asset/CVE once, streaming source records and merging manual entries."""
-    manual = manual_cve_ids(asset_ids)
+def asset_cves(asset_id: str):
+    """Yield the asset's distinct CVEs, retaining both imported and manual provenance."""
+    manual = manual_cve_ids([asset_id])[asset_id]
     query = (
-        select(AssetSbomImport.asset_id, AssetSbomFinding.cve_id, AssetSbomFinding.details)
-        .join(AssetSbomFinding, AssetSbomFinding.import_id == AssetSbomImport.id)
-        .where(AssetSbomImport.asset_id.in_(asset_ids), AssetSbomFinding.cve_id != "")
-        .order_by(AssetSbomImport.asset_id, AssetSbomFinding.cve_id)
+        select(AssetSbomFinding.cve_id, AssetSbomFinding.details)
+        .join(AssetSbomImport)
+        .where(AssetSbomImport.asset_id == asset_id, AssetSbomFinding.cve_id != "")
+        .order_by(AssetSbomFinding.cve_id)
         .execution_options(yield_per=200)
     )
-    for (asset_id, cve_id), findings in groupby(db.session.execute(query), key=lambda row: (row[0], row[1])):
-        assert asset_id is not None  # The asset-ID filter excludes unconfirmed previews.
+    for cve_id, findings in groupby(db.session.execute(query), key=lambda row: row.cve_id):
         entry = imported_cve(cve_id, findings)
-        entry.manual = cve_id in manual[asset_id]
-        manual[asset_id].discard(cve_id)
-        yield asset_id, entry
-    for asset_id, values in manual.items():
-        for cve_id in sorted(values):
-            yield asset_id, AssetCve(cve_id=cve_id, manual=True)
+        entry.manual = cve_id in manual
+        manual.discard(cve_id)
+        yield entry
+    for cve_id in manual:
+        yield AssetCve(cve_id=cve_id, manual=True)
 
 
 def cve_overview(user: User, filters: AssetCveFilters) -> dict:
@@ -158,7 +156,7 @@ def cve_list(user: User, asset_id: str, filters: AssetCveFilters) -> tuple[dict,
     entries = sorted(
         (
             entry
-            for _, entry in asset_cves([asset.id])
+            for entry in asset_cves(asset.id)
             if (not filters.severity or entry.severity == filters.severity) and filters.search.casefold() in entry.cve_id.casefold()
         ),
         key=lambda entry: (CVE_SEVERITIES.index(entry.severity), -(entry.score or 0), entry.cve_id),

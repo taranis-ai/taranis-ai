@@ -305,57 +305,50 @@ def scan_batch(run: AssetMatchRun) -> None:
 
 def article_intelligence(
     matches: list[tuple[AssetArticleMatch, list[dict]]],
-    findings: list[AssetSbomFinding] | None = None,
-    item: NewsItem | None = None,
-    allowed_component_ids: set[str] | None = None,
+    findings: list[AssetSbomFinding],
+    item: NewsItem,
 ) -> dict:
     """Summarize packages and share excerpts without losing rule/component attribution."""
-    item = item or matches[0][0].news_item
     software, excerpts = {}, {}
+
+    def add_component(installed: AssetSbomComponent):
+        inventory = installed.inventory
+        identity = product_identity(inventory)
+        package = software.setdefault(identity, {"id": installed.id, "name": inventory["name"], "components": {}})
+        package["components"][installed.id] = {
+            "id": installed.id,
+            "name": inventory["name"],
+            "version": inventory["version"],
+            "purl": inventory.get("purl", ""),
+        }
+        return package["id"]
+
     for match, evidence in matches:
         trigger = match.trigger
-        component = trigger.component.inventory
-        identity = product_identity(component)
-        package = software.setdefault(identity, {"id": trigger.component_id, "name": component["name"], "components": {}})
-        package["components"][trigger.component_id] = {
-            "id": trigger.component_id,
-            "name": component["name"],
-            "version": component["version"],
-            "purl": component.get("purl", ""),
-        }
+        software_id = add_component(trigger.component)
         for reason in evidence:
             excerpt = excerpts.setdefault(
                 (reason["field"], reason["excerpt"]), {"field": reason["field"], "excerpt": reason["excerpt"], "matches": {}}
             )
             explanation = excerpt["matches"].setdefault(
-                (identity, trigger.rule.phrase, reason["matched_text"], tuple(reason["context"])),
+                (software_id, trigger.rule.phrase, reason["matched_text"], tuple(reason["context"])),
                 {
-                    "software_id": package["id"],
+                    "software_id": software_id,
                     "phrase": trigger.rule.phrase,
                     "matched_text": reason["matched_text"],
                     "context": reason["context"],
                     "triggers": [],
                 },
             )
-            explanation["triggers"].append({"id": trigger.id, "component_id": trigger.component_id, "version": component["version"]})
+            explanation["triggers"].append(
+                {"id": trigger.id, "component_id": trigger.component_id, "version": trigger.component.inventory["version"]}
+            )
 
     cve_matches = []
-    for finding in findings or []:
-        component_ids = []
+    for finding in findings:
         for installed in finding.components:
-            if allowed_component_ids is not None and installed.id not in allowed_component_ids:
-                continue
-            component = installed.inventory
-            identity = product_identity(component)
-            package = software.setdefault(identity, {"id": installed.id, "name": component["name"], "components": {}})
-            package["components"][installed.id] = {
-                "id": installed.id,
-                "name": component["name"],
-                "version": component["version"],
-                "purl": component.get("purl", ""),
-            }
-            component_ids.append(installed.id)
-        cve_matches.append({"cve_id": finding.cve_id, "finding_id": finding.id, "component_ids": sorted(component_ids)})
+            add_component(installed)
+        cve_matches.append({"cve_id": finding.cve_id, "finding_id": finding.id, "component_ids": sorted(c.id for c in finding.components)})
 
     phrase_component_ids = {match.trigger.component_id for match, _ in matches}
     cve_component_ids = {component_id for cve in cve_matches for component_id in cve["component_ids"]}
@@ -378,39 +371,34 @@ def article_intelligence(
     }
 
 
-def matching_stories(asset_ids: list[str], user: User, filters: AssessSearchFilters, story_query: Select | None = None):
+def matching_stories(import_ids: list[str], user: User, filters: AssessSearchFilters, story_query: Select):
     """Read bounded story batches and yield only current, accessible evidence."""
     visible = Story.visible_query(user, story_query).with_only_columns(Story.id).order_by(None)
     query = (
         db.select(AssetArticleMatch)
         .join(AssetTrigger)
         .join(AssetSbomComponent)
-        .join(AssetSbomImport)
         .join(NewsItem, AssetArticleMatch.news_item_id == NewsItem.id)
-        .where(AssetSbomImport.asset_id.in_(asset_ids), AssetTrigger.enabled.is_(True), NewsItem.story_id.in_(visible))
+        .where(AssetSbomComponent.import_id.in_(import_ids), AssetTrigger.enabled.is_(True), NewsItem.story_id.in_(visible))
         .options(
             selectinload(AssetArticleMatch.trigger).selectinload(AssetTrigger.component),
             selectinload(AssetArticleMatch.news_item).selectinload(NewsItem.story),
         )
         .order_by(NewsItem.story_id.desc(), NewsItem.id, AssetArticleMatch.trigger_id)
     )
-    associations = cve_tag_query(asset_ids).where(NewsItem.story_id.in_(visible))
-    if filters.asset_cve_ids:
-        associations = associations.where(AssetSbomFinding.cve_id.in_(filters.asset_cve_ids))
+    associations = cve_tag_query(import_ids).where(NewsItem.story_id.in_(visible))
+    selected_cves = filters.asset_cve_ids
+    if selected_cves:
+        associations = associations.where(AssetSbomFinding.cve_id.in_(selected_cves))
     candidate_ids = associations.with_only_columns(NewsItem.story_id).distinct()
-    requires_cve = bool(filters.asset_cve_ids) or filters.asset_cve_match == "yes"
+    requires_cve = bool(selected_cves) or filters.asset_cve_match == "yes"
     requires_cve = requires_cve or filters.asset_cvss_min is not None or filters.asset_cvss_max is not None
     if requires_cve:
         # Retain product evidence only for articles with a current CVE association.
         query = query.where(NewsItem.id.in_(associations.with_only_columns(NewsItem.id)))
     else:
         candidate_ids = candidate_ids.union(query.with_only_columns(NewsItem.story_id).order_by(None))
-    candidates = candidate_ids.subquery()
-    ordered_candidates = (
-        db.select(candidates.c.story_id).order_by(candidates.c.story_id.desc())
-        if story_query is None
-        else story_query.with_only_columns(Story.id).where(Story.id.in_(db.select(candidates.c.story_id)))
-    )
+    ordered_candidates = story_query.with_only_columns(Story.id).where(Story.id.in_(candidate_ids))
     # Stream IDs in the caller's order; permission and evidence checks precede pagination.
     for ids in db.session.scalars(ordered_candidates.execution_options(yield_per=STORY_BATCH_SIZE)).partitions(STORY_BATCH_SIZE):
         stories = {}

@@ -75,14 +75,6 @@ def compare_import(record: AssetSbomImport, asset: Asset) -> SbomComparison:
     )
 
 
-def _rule_key(trigger: AssetTrigger) -> str:
-    return trigger.rule.key
-
-
-def _rule_decision(trigger: AssetTrigger) -> tuple:
-    return trigger.enabled, trigger.analyst_edited
-
-
 def preserve_rules(previous: AssetSbomImport, incoming: AssetSbomImport) -> None:
     """Move exact-version rules; inherit unanimous package decisions for new versions."""
     old_components = {component_identity(c.inventory): c for c in previous.components}
@@ -102,11 +94,11 @@ def preserve_rules(previous: AssetSbomImport, incoming: AssetSbomImport) -> None
         decisions: dict[str, list[AssetTrigger]] = defaultdict(list)
         for sibling in siblings:
             for trigger in rules[sibling.id]:
-                decisions[_rule_key(trigger)].append(trigger)
+                decisions[trigger.rule.key].append(trigger)
         conflicts = []
         for key, candidates in decisions.items():
             original = candidates[0]
-            unanimous = len(candidates) == len(siblings) and len({_rule_decision(t) for t in candidates}) == 1
+            unanimous = len(candidates) == len(siblings) and len({(t.enabled, t.analyst_edited) for t in candidates}) == 1
             inherited = AssetTrigger(
                 component.id,
                 original.rule,
@@ -158,11 +150,13 @@ def apply_snapshot(
 ) -> tuple[Asset, bool]:
     asset = None
     if asset_id:
-        if Asset.get_for_api(asset_id, user.organization)[1] != 200:
-            raise SbomImportError("Asset not found.", 404)
         # A write also serializes replacement on SQLite, where FOR UPDATE is ignored.
-        db.session.execute(db.update(Asset).where(Asset.id == asset_id).values(name=Asset.name))
-        asset = db.session.get(Asset, asset_id)
+        visible_ids = Asset.accessible_query(user.organization).with_only_columns(Asset.id)
+        asset = db.session.scalar(
+            db.update(Asset).where(Asset.id == asset_id, Asset.id.in_(visible_ids)).values(name=Asset.name).returning(Asset)
+        )
+        if asset is None:
+            raise SbomImportError("Asset not found.", 404)
     record = owned_import(import_id, user, lock=True, discovery=discovery)
     if record.summary.get("base_inventory_sha256"):
         raise SbomImportError("A finding supplement cannot replace or create an asset inventory.", 409)

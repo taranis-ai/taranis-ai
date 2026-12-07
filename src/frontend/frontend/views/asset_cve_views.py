@@ -12,12 +12,11 @@ from frontend.log import logger
 
 @auth_required("ASSETS_ACCESS")
 def asset_cves(asset_id: str | None = None):
-    api = CoreApi()
     endpoint = f"/assets/{asset_id}/cves" if asset_id else "/assets/cves"
     data, pagination, error, status = None, None, None, 200
     try:
         # Inventory replacement and manual edits must be reflected on the next read.
-        response = api.session.get(f"{api.api_url}{endpoint}", params=request.args, timeout=api.timeout)
+        response = CoreApi().api_get_response(endpoint, request.args)
         if response.ok:
             model = AssetCveList if asset_id else AssetCveOverview
             data = model.model_validate(response.json())

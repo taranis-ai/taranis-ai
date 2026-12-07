@@ -147,8 +147,7 @@ class StoryView(BaseView):
         base_context["asset_filter_lists"] = {"assets": [], "groups": [], "tags": []}
         if request.endpoint == "assess.assess" and "ASSETS_ACCESS" in current_user.permissions:
             try:
-                api = CoreApi()
-                response = api.session.get(f"{api.api_url}/assess/asset-filter-lists", timeout=api.timeout)
+                response = CoreApi().api_get_response("/assess/asset-filter-lists")
                 if response.ok:
                     base_context["asset_filter_lists"] = response.json()
                 else:
@@ -1030,8 +1029,7 @@ class StoryView(BaseView):
         params = {key: values for key, values in params.items() if key in ASSESS_FILTER_KEYS}
         data, error, status = None, None, 200
         try:
-            api = CoreApi()
-            response = api.session.get(f"{api.api_url}/assess/stories/{story_id}/asset-matches", params=params, timeout=api.timeout)
+            response = CoreApi().api_get_response(f"/assess/stories/{story_id}/asset-matches", params)
             status = response.status_code
             if response.ok:
                 data = response.json()

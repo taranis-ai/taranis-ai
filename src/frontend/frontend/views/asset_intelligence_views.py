@@ -61,7 +61,7 @@ def asset_triggers(asset_id: str):
             else:
                 error, status = response.json().get("error", "Unable to save triggers."), response.status_code
         # Avoid cached evidence and permission decisions throughout this review workflow.
-        response = api.session.get(f"{api.api_url}/assets/{asset_id}/triggers", params=request.args, timeout=api.timeout)
+        response = api.api_get_response(f"/assets/{asset_id}/triggers", request.args)
         if response.ok:
             data = response.json()
         else:
@@ -75,8 +75,7 @@ def asset_triggers(asset_id: str):
 
 def load_scan_status(asset_id: str) -> tuple[dict | None, str | None]:
     try:
-        api = CoreApi()
-        response = api.session.get(f"{api.api_url}/assets/{asset_id}/match-runs", timeout=api.timeout)
+        response = CoreApi().api_get_response(f"/assets/{asset_id}/match-runs")
         if response.ok:
             return response.json()["run"], None
     except RequestException, ValueError:

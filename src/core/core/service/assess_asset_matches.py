@@ -3,12 +3,11 @@
 from dataclasses import dataclass
 
 from models.assess import ASSESS_FILTER_KEYS, AssessSearchFilters
-from sqlalchemy import or_, select
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.orm import contains_eager, selectinload
 from sqlalchemy.sql import Select
 
 from core.managers.db_manager import db
-from core.model.asset import Asset, AssetGroup
+from core.model.asset import Asset, AssetTag
 from core.model.asset_intelligence import AssetArticleMatch
 from core.model.asset_sbom import AssetSbomFinding, AssetSbomImport
 from core.model.news_item import NewsItem
@@ -46,10 +45,9 @@ def matches_choice(choice: str, present: bool) -> bool:
 
 
 def qualify_article_asset(item, asset, matches, findings, filters: AssessSearchFilters) -> ArticleAssetMatch | None:
-    if filters.asset_cve_ids:
-        findings = [finding for finding in findings if finding.cve_id in filters.asset_cve_ids]
-        if not findings:
-            return None
+    # The tag query already limits findings to the selected CVEs.
+    if not findings and filters.asset_cve_ids:
+        return None
     ratings = {finding.id: finding_cvss_ratings(finding) for finding in findings}
     if filters.asset_cvss_missing:
         findings = [finding for finding in findings if not ratings[finding.id]]
@@ -77,29 +75,18 @@ def qualifying_story_associations(matches, tagged, imports: dict[str, Asset], fi
             pair = pairs.setdefault((item.id, asset.id), {"item": item, "asset": asset, "matches": [], "findings": []})
             pair["findings"].append(finding)
     associations = [association for pair in pairs.values() if (association := qualify_article_asset(**pair, filters=filters))]
-    if filters.asset_cve_ids:
+    if selected_cves := filters.asset_cve_ids:
         # Clustered stories may cover a host's CVEs in separate articles; never borrow another host's CVE.
         asset_cves: dict[str, set[str]] = {}
         for association in associations:
             asset_cves.setdefault(association.asset.id, set()).update(f.cve_id for f in association.findings)
-        associations = [a for a in associations if filters.asset_cve_ids.issubset(asset_cves[a.asset.id])]
+        associations = [a for a in associations if selected_cves.issubset(asset_cves[a.asset.id])]
     return associations
 
 
-def accessible_assets(user: User) -> list[Asset]:
-    return list(
-        db.session.scalars(
-            select(Asset)
-            .join(AssetGroup)
-            .where(or_(AssetGroup.organization_id == user.organization.id, AssetGroup.id == AssetGroup.get_default_group().id))
-            .options(joinedload(Asset.asset_group), selectinload(Asset.asset_tags))
-            .order_by(Asset.name, Asset.id)
-        )
-    )
-
-
 def asset_filter_lists(user: User) -> dict:
-    assets = accessible_assets(user)
+    query = Asset.accessible_query(user.organization).options(contains_eager(Asset.asset_group), selectinload(Asset.asset_tags))
+    assets = db.session.scalars(query.order_by(Asset.name, Asset.id)).all()
     groups = {a.asset_group_id: {"id": a.asset_group_id, "name": a.asset_group.name} for a in assets}
     return {
         "assets": [{"id": a.id, "name": a.name, "group_id": a.asset_group_id} for a in assets],
@@ -109,23 +96,17 @@ def asset_filter_lists(user: User) -> dict:
 
 
 def matching_asset_stories(user: User, filters: AssessSearchFilters, story_query: Select):
-    assets = {
-        a.id: a
-        for a in accessible_assets(user)
-        if (not filters.asset_id or a.id == filters.asset_id)
-        and (not filters.asset_group_id or a.asset_group_id == filters.asset_group_id)
-        and (not filters.asset_tag or any(tag.name == filters.asset_tag for tag in a.asset_tags))
-    }
-    if not assets:
+    query = Asset.accessible_query(user.organization).join(AssetSbomImport).add_columns(AssetSbomImport.id)
+    if filters.asset_id:
+        query = query.where(Asset.id == filters.asset_id)
+    if filters.asset_group_id:
+        query = query.where(Asset.asset_group_id == filters.asset_group_id)
+    if filters.asset_tag:
+        query = query.where(Asset.asset_tags.any(AssetTag.name == filters.asset_tag))
+    imports = {import_id: asset for asset, import_id in db.session.execute(query.options(contains_eager(Asset.asset_group)))}
+    if not imports:
         return
-    imports = {
-        import_id: assets[asset_id]
-        for import_id, asset_id in db.session.execute(
-            select(AssetSbomImport.id, AssetSbomImport.asset_id).where(AssetSbomImport.asset_id.in_(assets))
-        )
-        if asset_id is not None
-    }
-    for matches, tagged in matching_stories(list(assets), user, filters, story_query):
+    for matches, tagged in matching_stories(list(imports), user, filters, story_query):
         if associations := qualifying_story_associations(matches, tagged, imports, filters):
             yield associations[0].item.story_id, associations
 

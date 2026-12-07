@@ -19,8 +19,7 @@ def asset_display_name(asset_id: str | None) -> str | None:
         return None
     try:
         # Read current access rather than reuse a cached name after group changes.
-        api = CoreApi()
-        response = api.session.get(f"{api.api_url}/assets/{asset_id}", timeout=api.timeout)
+        response = CoreApi().api_get_response(f"/assets/{asset_id}")
         if response.ok:
             return Asset.model_validate(response.json()).name
     except RequestException, ValueError:
@@ -73,8 +72,7 @@ class AssetView(BaseView):
         if "asset" not in base_context:
             base_context["asset_tags"] = []
             try:
-                api = CoreApi()
-                response = api.session.get(f"{api.api_url}/assets/tags", timeout=api.timeout)
+                response = CoreApi().api_get_response("/assets/tags")
                 if response.ok:
                     base_context["asset_tags"] = response.json()["tags"]
             except RequestException, ValueError:
@@ -121,10 +119,9 @@ def _render_asset_cti(asset_id: str | None, *, error=None, status=200) -> tuple[
     filters = request.form if request.method == "POST" else request.args
     query = {"page": filters.get("page", "1"), "search": filters.get("search", "")}
     endpoint = f"/assets/{asset_id}/cti" if asset_id else "/assets/cti"
-    api = CoreApi()
     cti = CTIResponse(item_type="asset", item_id=asset_id or "all")
     try:
-        response = api.session.get(f"{api.api_url}{endpoint}", params=query, timeout=api.timeout)
+        response = CoreApi().api_get_response(endpoint, query)
         if response.ok:
             cti = CTIResponse.model_validate(response.json())
         else:

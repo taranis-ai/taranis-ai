@@ -55,7 +55,7 @@ def edit_terrain(asset_id: str, location: bool):
 
 
 @auth_required("ASSETS_CREATE")
-def edit_serving_link(asset_id: str, upstream_id: str):
+def asset_serving_link(asset_id: str, upstream_id: str):
     if asset_id == upstream_id:
         return {"error": "Select a different upstream asset."}, 400
     accessible = Asset.accessible_query(current_user.organization).where(Asset.id.in_((asset_id, upstream_id)))
@@ -78,7 +78,7 @@ def edit_serving_link(asset_id: str, upstream_id: str):
 
 def initialize(app, base_route):
     app.add_url_rule(
-        f"{base_route}/assets/<string:asset_id>/serving-links/<string:upstream_id>", view_func=edit_serving_link, methods=["PUT", "DELETE"]
+        f"{base_route}/assets/<string:asset_id>/serving-links/<string:upstream_id>", view_func=asset_serving_link, methods=["PUT", "DELETE"]
     )
     overview = Terrain.as_view("asset_terrain")
     for path in ("topology", "geography"):

@@ -483,7 +483,12 @@ def apply_discovery(upload: AssetSbomUpload, job: DiscoveryImport, user: User, c
     if not discover_scopes(job, user, group, scopes, data.get("evidence_digest"), choice, defer_observation=defer_observation):
         return None
     db.session.flush()
-    bindings = db.session.scalars(db.select(DiscoveryAsset).filter_by(organization_id=user.organization.id, source=job.source)).all()
+    visible_ids = Asset.accessible_query(user.organization).with_only_columns(Asset.id)
+    bindings = db.session.scalars(
+        db.select(DiscoveryAsset)
+        .filter_by(organization_id=user.organization.id, source=job.source)
+        .where(DiscoveryAsset.asset_id.in_(visible_ids))
+    ).all()
     observed_keys = {s.key for s in scopes}
     observed = [b for b in bindings if b.key in observed_keys]
     result = {"state": "applied", "assets": [{"id": b.asset_id, "name": b.key} for b in observed]}
@@ -497,15 +502,12 @@ def apply_discovery(upload: AssetSbomUpload, job: DiscoveryImport, user: User, c
     image = record.summary.get("image_id")
     allowed = observed if scopes else list(bindings)
     candidates = []
-    basis = "exact snapshot"
     incompatible = set()
     waiting_by_asset = {}
     if not scopes:
         for sidecar, evidence, _ in waiting_observations(job.source, user, record.sha256):
             waiting_by_asset.setdefault(sidecar.result.get("target_asset_id"), []).append(evidence)
     for binding in allowed:
-        if Asset.get_for_api(binding.asset_id, user.organization)[1] != 200:
-            continue
         captures = db.session.scalars(
             db.select(DiscoveryObservation)
             .filter_by(asset_id=binding.asset_id, source=job.source)
@@ -526,27 +528,17 @@ def apply_discovery(upload: AssetSbomUpload, job: DiscoveryImport, user: User, c
     allowed = [b for b in allowed if b.key not in incompatible]
     if len(candidates) != 1:
         remembered = [
-            (b, "analyst selection")
-            for b in allowed
-            if b.link.get("basis") == "analyst selection"
-            and b.link.get("sha256") == record.sha256
-            and Asset.get_for_api(b.asset_id, user.organization)[1] == 200
+            (b, "analyst selection") for b in allowed if b.link.get("basis") == "analyst selection" and b.link.get("sha256") == record.sha256
         ]
         if len(remembered) == 1:
             candidates = remembered
     if job.result.get("reason") == "replacement" and choice.get("expected_sha256"):
-        candidates = [
-            (b, job.result["basis"])
-            for b in allowed
-            if b.key == job.result["scope"] and Asset.get_for_api(b.asset_id, user.organization)[1] == 200
-        ]
+        candidates = [(b, job.result["basis"]) for b in allowed if b.key == job.result["scope"]]
     selected = choice.get("scope")
     if selected:
         if job.result.get("reason") != "scope" or selected not in [o["key"] for o in job.result.get("options", [])]:
             raise SbomImportError("The selected scope is unavailable.", 409)
-        candidates = [
-            (b, "analyst selection") for b in allowed if b.key == selected and Asset.get_for_api(b.asset_id, user.organization)[1] == 200
-        ]
+        candidates = [(b, "analyst selection") for b in allowed if b.key == selected]
     if len(candidates) != 1:
         options = [b for b, _ in candidates] or allowed
         job.result = {
@@ -554,11 +546,13 @@ def apply_discovery(upload: AssetSbomUpload, job: DiscoveryImport, user: User, c
             "state": "review",
             "reason": "scope",
             "message": "Choose the scope for this inventory or import matching discovery.",
-            "options": [{"key": b.key, "id": b.asset_id} for b in options if Asset.get_for_api(b.asset_id, user.organization)[1] == 200],
+            "options": [{"key": b.key, "id": b.asset_id} for b in options],
         }
         return None
     binding, basis = candidates[0]
-    asset = db.session.get(Asset, binding.asset_id, with_for_update=True)
+    asset = db.session.scalar(Asset.accessible_query(user.organization).where(Asset.id == binding.asset_id).with_for_update(of=Asset))
+    if asset is None:
+        raise SbomImportError("The destination asset is unavailable.", 403)
     previous = current_import(binding.asset_id)
     changed = False
     if choice.get("expected_sha256") and (not previous or previous.sha256 != choice["expected_sha256"]):

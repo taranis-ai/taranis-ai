@@ -96,12 +96,14 @@ class CTIService:
                 report = vulnerability.report_item
                 if report and report.access_allowed(user, False):
                     for story in report.stories:
-                        if Story.get_for_api(story.id, user)[1] == 200:
+                        if story.allowed_to_read(user):
                             news_items_by_id.update((n.id, n) for n in story.news_items if article_visible(n, user))
-        existing = cls._response("asset", item_id, news_items_by_id.values(), extra_iocs=extra_iocs, include_enrichment=False)
-        items = {(item["ioc_type"], item["value"]): item for item in existing["iocs"] if search.casefold() in item["value"].casefold()}
-        for item in items.values():
-            item["findings"] = []
+        articles_by_ioc = cls._tagged_articles(news_items_by_id.values())
+        for key in extra_iocs:
+            if key[1]:
+                articles_by_ioc.setdefault(key, set())
+        if search:
+            articles_by_ioc = {key: ids for key, ids in articles_by_ioc.items() if search.casefold() in key[1].casefold()}
         records = {r.id: r for r in db.session.scalars(db.select(AssetSbomImport).where(AssetSbomImport.asset_id.in_(assets_by_id)))}
         catalog = select(AssetSbomFinding.id, AssetSbomFinding.identifier, AssetSbomFinding.cve_id).where(
             AssetSbomFinding.import_id.in_(records)
@@ -119,12 +121,11 @@ class CTIService:
                     ),
                 )
             )
-        finding_ids: dict[tuple[str, str], list[str]] = defaultdict(list)
+        finding_ids: dict[tuple[CanonicalIOCType | Literal["vulnerability"], str], list[str]] = defaultdict(list)
         for finding_id, identifier, cve_id in db.session.execute(catalog):
             key = ("cve" if cve_id else "vulnerability", cve_id or identifier)
             finding_ids[key].append(finding_id)
-            items.setdefault(key, {"ioc_type": key[0], "value": key[1], "news_item_ids": [], "enrichment": None, "findings": []})
-        keys = sorted(items)
+        keys = sorted(articles_by_ioc.keys() | finding_ids.keys())
         pages = max(1, ceil(len(keys) / ASSET_CTI_PAGE_SIZE))
         page = min(pages, max(1, page))
         selected = keys[(page - 1) * ASSET_CTI_PAGE_SIZE : page * ASSET_CTI_PAGE_SIZE]
@@ -132,40 +133,38 @@ class CTIService:
         findings = db.session.scalars(
             db.select(AssetSbomFinding).where(AssetSbomFinding.id.in_(selected_ids)).options(selectinload(AssetSbomFinding.components))
         )
+        page_findings = defaultdict(list)
         for finding in findings:
             record = records[finding.import_id]
             key = ("cve" if finding.cve_id else "vulnerability", finding.cve_id or finding.identifier)
-            items[key]["findings"].append(finding_response(finding, record, assets_by_id[record.asset_id].name))
+            page_findings[key].append(finding_response(finding, record, assets_by_id[record.asset_id].name))
         if can_assess:
             visible = Story.visible_query(user).with_only_columns(Story.id)
-            associations = cve_tag_query(list(assets_by_id)).where(
+            associations = cve_tag_query(list(records)).where(
                 AssetSbomFinding.cve_id.in_([value for kind, value in selected if kind == "cve"]), NewsItem.story_id.in_(visible)
             )
             for article, finding in db.session.execute(associations):
                 if article_visible(article, user):
-                    item = items[("cve", finding.cve_id)]
-                    item["news_item_ids"] = sorted(set(item["news_item_ids"]) | {article.id})
+                    articles_by_ioc.setdefault(("cve", finding.cve_id), set()).add(article.id)
         enrichments = IOC.get_for_iocs(set(selected))
-        for key in selected:
-            if enrichment := enrichments.get(key[1]):
-                items[key]["enrichment"] = enrichment.to_cti_model()
         return CTIResponse(
             item_type="asset",
             item_id=item_id,
-            iocs=[items[key] for key in selected],
+            iocs=[
+                CTIItem(
+                    ioc_type=kind,
+                    value=value,
+                    news_item_ids=sorted(articles_by_ioc.get((kind, value), ())) if kind != "vulnerability" else [],
+                    findings=page_findings[(kind, value)],
+                    enrichment=enrichments[value].to_cti_model() if value in enrichments else None,
+                )
+                for kind, value in selected
+            ],
             pagination={"page": page, "pages": pages, "total": len(keys), "search": search},
         ).model_dump(mode="json")
 
-    @classmethod
-    def _response(
-        cls,
-        item_type: Literal["news_item", "story", "report", "asset"],
-        item_id: str,
-        news_items: Iterable[NewsItem],
-        extra_iocs: Iterable[tuple[CanonicalIOCType, str]] = (),
-        *,
-        include_enrichment: bool = True,
-    ) -> dict:
+    @staticmethod
+    def _tagged_articles(news_items: Iterable[NewsItem]) -> dict[tuple[CanonicalIOCType, str], set[str]]:
         news_item_ids_by_ioc: dict[tuple[CanonicalIOCType, str], set[str]] = defaultdict(set)
         for news_item in news_items:
             for tag in news_item.tags:
@@ -174,11 +173,12 @@ class CTIService:
                 value = normalize_ioc_value(tag.name, ioc_type)
                 if value:
                     news_item_ids_by_ioc[(ioc_type, value)].add(news_item.id)
-        for ioc_type, value in extra_iocs:
-            if value:
-                news_item_ids_by_ioc.setdefault((ioc_type, value), set())
+        return news_item_ids_by_ioc
 
-        enrichments = IOC.get_for_iocs(set(news_item_ids_by_ioc)) if include_enrichment else {}
+    @classmethod
+    def _response(cls, item_type: Literal["news_item", "story", "report"], item_id: str, news_items: Iterable[NewsItem]) -> dict:
+        news_item_ids_by_ioc = cls._tagged_articles(news_items)
+        enrichments = IOC.get_for_iocs(set(news_item_ids_by_ioc))
         response = CTIResponse(
             item_type=item_type,
             item_id=item_id,

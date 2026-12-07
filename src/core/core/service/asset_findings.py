@@ -4,7 +4,7 @@ import json
 from datetime import datetime
 from math import isfinite
 
-from models.cti import IOC_VALUE_PUNCTUATION
+from models.cti import IOC_TYPE_ALIASES, IOC_VALUE_PUNCTUATION
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
@@ -13,16 +13,15 @@ from core.model.news_item import NewsItem
 from core.model.news_item_tag import NewsItemTag
 
 
-def cve_tag_query(asset_ids: list[str]):
+def cve_tag_query(import_ids: list[str]):
     pairs = (
         select(NewsItemTag.news_item_id, AssetSbomFinding.id.label("finding_id"))
         .join(AssetSbomFinding, AssetSbomFinding.cve_id == func.upper(func.trim(func.trim(NewsItemTag.name), IOC_VALUE_PUNCTUATION)))
-        .join(AssetSbomImport, AssetSbomImport.id == AssetSbomFinding.import_id)
         .where(
-            AssetSbomImport.asset_id.in_(asset_ids),
+            AssetSbomFinding.import_id.in_(import_ids),
             AssetSbomFinding.cve_id != "",
             AssetSbomFinding.matching_enabled.is_(True),
-            func.lower(func.trim(NewsItemTag.tag_type)).in_(("cve", "cves")),
+            func.lower(func.trim(NewsItemTag.tag_type)).in_([alias for alias, kind in IOC_TYPE_ALIASES.items() if kind == "cve"]),
             AssetSbomFinding.components.any(),
         )
     )
