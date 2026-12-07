@@ -77,7 +77,9 @@ class WorkerParameters(BaseModel):
 
 
 class WebCollectorParameters(WorkerParameters):
-    COLLECT_IMAGES: bool = Field(False, title="Collect images", description="Download and retain images attached to collected news items.")
+    COLLECT_IMAGES: bool = Field(
+        False, title="Collect images (experimental)", description="Download and retain images attached to collected news items."
+    )
     USER_AGENT: str = Field("", title="User agent", description="HTTP User-Agent header sent by the collector.")
     PROXY_SERVER: str = Field("", title="Proxy server", description="Optional proxy URL used for requests.")
     USE_GLOBAL_PROXY: bool = Field(False, title="Use global proxy", description="Use the globally configured proxy.")
@@ -104,7 +106,9 @@ class RSSCollectorParameters(WebCollectorParameters):
 
 
 class MastodonCollectorParameters(WorkerParameters):
-    COLLECT_IMAGES: bool = Field(False, title="Collect images", description="Download and retain images attached to collected news items.")
+    COLLECT_IMAGES: bool = Field(
+        False, title="Collect images (experimental)", description="Download and retain images attached to collected news items."
+    )
     INSTANCE_URL: str = Field(
         min_length=1,
         pattern=r"^https?://[^\s/@?#]+/?$",
