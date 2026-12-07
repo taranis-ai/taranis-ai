@@ -830,7 +830,7 @@ def test_reschedule_all_prunes_stale_managed_cron_jobs(monkeypatch):
     monkeypatch.setattr(
         qm,
         "purge_job_artifacts",
-        lambda *, exact_ids=None, prefixes=None, commit=True: purged_calls.append((exact_ids or set(), prefixes or [])) or (3, 2),
+        lambda exact_ids=None, prefixes=None, commit=True: purged_calls.append((exact_ids or set(), prefixes or [])) or (3, 2),
     )
 
     assert qm.reschedule_all()

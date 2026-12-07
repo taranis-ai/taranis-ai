@@ -6,7 +6,8 @@ from urllib.parse import urljoin, urlparse
 import feedparser
 import niquests as requests
 from bs4 import BeautifulSoup
-from models.assess import NewsItem
+from models.assess import NEWS_ITEM_MISSING_TEXT, NewsItem
+from pydantic import ValidationError
 
 from worker.collectors.base_web_collector import BaseWebCollector, HTTPNotModifiedError, LinkedArticleFetchError, parse_datetime
 from worker.collectors.playwright_manager import PlaywrightManager
@@ -45,6 +46,7 @@ class RSSCollector(BaseWebCollector):
         self.use_feed_content: bool = False
         self.max_entries: int = 42
         self.skipped_entries: int | None = None
+        self.empty_entries = 0
 
         logger_trafilatura: logging.Logger = logging.getLogger("trafilatura")
         logger_trafilatura.setLevel(logging.WARNING)
@@ -55,6 +57,7 @@ class RSSCollector(BaseWebCollector):
     def parse_source(self, source: dict):
         self.news_items = []
         self.skipped_entries = None
+        self.empty_entries = 0
         super().parse_source(source)
         params = source.get("parameters", {})
 
@@ -75,15 +78,25 @@ class RSSCollector(BaseWebCollector):
         return None
 
     @property
+    def empty_entries_warning(self) -> str | None:
+        if self.empty_entries:
+            entry_label = "entry" if self.empty_entries == 1 else "entries"
+            return f"Skipped {self.empty_entries} RSS {entry_label} with no title or body."
+        return None
+
+    @property
     def collection_warning(self) -> tuple[str, str] | None:
         entry_limit = self.entry_limit_warning
+        empty_warning = self.empty_entries_warning
         if warning := super().collection_warning:
             reason, message = warning
             if self.digest_splitting:
                 message = f"Some RSS digest entries or linked articles could not be collected ({self.failed_articles} skipped)."
-            if entry_limit:
-                message = f"{message} {entry_limit}"
-            return reason if self.digest_splitting else RSSArticleFetchError.reason, message
+            else:
+                reason = RSSArticleFetchError.reason
+            return reason, " ".join(filter(None, (message, empty_warning, entry_limit)))
+        if empty_warning:
+            return "rss_empty_entries", " ".join(filter(None, (empty_warning, entry_limit)))
         if entry_limit:
             return "rss_entry_limit", entry_limit
         return None
@@ -197,7 +210,7 @@ class RSSCollector(BaseWebCollector):
             web_content = self.extract_web_content(link, self.xpath)
             content = str(web_content.get("content"))
             author = author or str(web_content.get("author"))
-            title = title or str(web_content.get("title"))
+            title = title if title.strip() else str(web_content.get("title"))
             published = published or web_content.get("published_date")
 
         else:
@@ -244,15 +257,22 @@ class RSSCollector(BaseWebCollector):
         source: dict,
         feed_updated: datetime.datetime | None = None,
     ) -> list[NewsItem]:
-        for feed_entry in feed_entries:
+        news_items = []
+        for index, feed_entry in enumerate(feed_entries, start=1):
             try:
-                self.news_items.append(self.parse_feed_entry(feed_entry, source, feed_updated))
+                news_items.append(self.parse_feed_entry(feed_entry, source, feed_updated))
             except (requests.exceptions.RequestException, HTTPNotModifiedError) as exc:
                 self.failed_articles += 1
                 logger.warning(f"Failed to fetch linked RSS article ({type(exc).__name__})")
-        if self.failed_articles and not self.news_items:
-            raise RSSArticleFetchError(self.failed_articles, self.entry_limit_warning)
-        return self.news_items
+            except ValidationError as exc:
+                if exc.error_count() != 1 or exc.errors(include_input=False)[0]["type"] != NEWS_ITEM_MISSING_TEXT:
+                    raise
+                self.empty_entries += 1
+                logger.warning(f"Skipping RSS entry {index} with no title or body")
+        if self.failed_articles and not news_items:
+            skipped_details = " ".join(filter(None, (self.empty_entries_warning, self.entry_limit_warning)))
+            raise RSSArticleFetchError(self.failed_articles, skipped_details)
+        return news_items
 
     def gather_news_items(self, feed: feedparser.FeedParserDict, source: dict) -> list[NewsItem]:
         if self.browser_mode:

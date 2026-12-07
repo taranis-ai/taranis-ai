@@ -320,7 +320,6 @@ class TestEndToEndUser(BaseE2ETest):
             expect(page.locator("#user-settings-form")).to_contain_text("Infinite scroll")
             expect(page.locator("#user-settings-form")).to_contain_text("Compact view")
             expect(page.locator("#user-settings-form")).to_contain_text("Dark theme")
-            expect(page.locator("#user-settings-form")).to_contain_text("Advanced story edit options")
             expect(page.locator("#user-settings-form")).to_contain_text("Language")
             expect(page.locator("#user-settings-form")).to_contain_text("End of shift")
             page.locator(".collapse > input").check()
@@ -618,7 +617,17 @@ class TestEndToEndUser(BaseE2ETest):
             news_item_card.get_by_role("button", name="Add tag").click()
             news_item_card.get_by_test_id("news-item-tag-name-input").nth(1).fill("tag 2")
             news_item_card.get_by_test_id("news-item-tag-value-input").nth(1).fill("value2")
-            page.get_by_role("button", name="Save tags").click()
+            with_htmx_wait(page, page.get_by_role("button", name="Save tags").click)
+            # Saving tags advanced the Story revision while the main form had unsaved text.
+            with page.expect_response(lambda response: response.status == 409 and f"/story/{story_id}/edit" in response.url):
+                page.get_by_role("button", name="Save changes", exact=True).click()
+            expect(page.get_by_role("link", name="Open latest Story in a new tab")).to_be_visible()
+            expect(page.get_by_role("textbox", name="Title")).to_have_value(edited_title)
+            expect(page.get_by_role("textbox", name="Summary")).to_have_value("Test summary")
+            page.reload()
+            expect(page.get_by_role("textbox", name="Title")).to_have_value(title)
+            page.get_by_role("textbox", name="Title").fill(edited_title)
+            page.get_by_role("textbox", name="Summary").fill("Test summary")
             page.get_by_role("button", name="Add attribute").click()
             attribute_key = page.get_by_test_id("attribute-key-input").nth(1)
             for reserved_key in ("TLP", "tlp_override"):
@@ -635,8 +644,7 @@ class TestEndToEndUser(BaseE2ETest):
             bot_attribute.fill("preserved bot marker")
             page.get_by_role("heading", name="Attributes", exact=True).click()
             expect(bot_attribute).not_to_be_visible()
-            page.get_by_role("button", name="Save changes").click()
-            page.get_by_role("link", name="Advanced").click()
+            with_htmx_wait(page, lambda: page.get_by_role("button", name="Save changes").click())
             bot_attribute = page.get_by_test_id("attribute-value-input").last
             expect(bot_attribute).not_to_be_visible()
             page.get_by_role("checkbox", name="Show bot attributes").check()
@@ -707,7 +715,7 @@ class TestEndToEndUser(BaseE2ETest):
                 expect(page.locator(selector)).not_to_have_attribute("data-before-completion", "true")
                 wait_for_htmx_settled(page)
                 assert len(refresh_requests) == 1
-                assert parse_qs(urlparse(refresh_requests[0]).query) == {"layout": ["advanced"], "bot_types": [bot_type]}
+                assert parse_qs(urlparse(refresh_requests[0]).query) == {"bot_types": [bot_type]}
                 expect(page.get_by_role("textbox", name="Comment text")).to_have_value("Unsaved analyst comment")
                 expect(page.get_by_test_id("attribute-value-input").nth(1)).to_have_value("Unsaved custom attribute")
                 if bot_type != "SUMMARY_BOT":
@@ -726,7 +734,7 @@ class TestEndToEndUser(BaseE2ETest):
                     .find(input => input.value === 'classification');
                 return key?.parentElement.querySelector('[data-testid="attribute-value-input"]').value === 'vulnerability';
             }""")
-            page.get_by_role("link", name="Return to story").click()
+            page.get_by_role("link", name="View story", exact=True).click()
             expect(page.get_by_test_id("story-title")).to_contain_text(edited_title)
             comments = page.locator("#comments")
             expect(comments).to_contain_text("Updated analyst comment")
@@ -1137,7 +1145,7 @@ class TestEndToEndUser(BaseE2ETest):
                     dialog.locator('[data-test-id="ungroup-cancel"]').click()
                     expect(dialog).to_have_count(0)
                     report = core_request_client.json_request("GET", f"/analyze/report-items/{report_id}")
-                    assert [story["id"] for story in report["stories"]] == [story_id]
+                    assert report["stories"] == [story_id]
             ungroup_url = url_for("assess.ungroup", story_id=story_id, _external=True)
             page.route(
                 ungroup_url,
@@ -1157,7 +1165,7 @@ class TestEndToEndUser(BaseE2ETest):
             expect(dialog).to_be_visible()
             expect(confirm_button).to_be_enabled()
             report = core_request_client.json_request("GET", f"/analyze/report-items/{report_id}")
-            assert [story["id"] for story in report["stories"]] == [story_id]
+            assert report["stories"] == [story_id]
             ungroup_posts.clear()
             with page.expect_navigation(url=re.compile(r"/assess(\?|$)")):
                 dialog.locator('[data-test-id="ungroup-confirm"]').dblclick()

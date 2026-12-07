@@ -12,7 +12,8 @@ Load for: RSS/Atom detection, feedparser, empty feeds, source status, or RSS ent
 - The warning is appended to the normal collection result, preserving publication or duplicate-only context.
 - Skip failed linked-article requests and publish usable articles. Report the skipped-link count as `WARNING` for partial runs, including duplicate-only runs. Report `FAILURE` if link requests failed and no usable articles remain. Use `rss_article_fetch_failed` for ordinary RSS entries and `digest_article_fetch_failed` for digest links. Preserve any entry-limit message.
 - RSS digest splitting skips and logs entries with missing or blank summaries and linked pages that cannot produce a news item. Add them to the digest skip count and report them under `digest_article_fetch_failed` alongside link fetch failures.
-- A primary-feed HTTP 304 retains prior entry-limit and linked-article warnings for the same URL. A fresh response lets the collector reassess both, including when publication finds only duplicates. Manual collection bypasses validators.
+- Standard RSS skips entries whose sanitized title and body are both blank. Report that count alongside any link-failure and entry-limit messages. Use `rss_empty_entries` when no links failed and `rss_article_fetch_failed` when both kinds of skip occur. Blank-only runs fail without publishing.
+- A primary-feed HTTP 304 retains prior entry-limit, empty-entry, and linked-article warnings for the same URL. A fresh response lets the collector reassess the warning, including when Core skips all items as duplicates. Manual collection bypasses validators.
 - Warnings update successful-execution timestamps and appear in My Tasks, while source badges/details and task rows display warning styling. Warning completion invalidates frontend content caches like success. Dashboard/history statistics count warnings separately and show warning styling; see [Scheduler Dashboard](scheduler-dashboard.md).
 
 ## Code and Tests

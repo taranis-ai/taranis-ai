@@ -18,7 +18,7 @@ import worker.collectors
 from worker.collectors.base_collector import BaseCollector, NoChangeError
 from worker.collectors.base_web_collector import BaseWebCollector, CollectorRequestError, HTTPNotModifiedError, LinkedArticleFetchError
 from worker.collectors.mastodon_collector import MastodonCollectorError
-from worker.collectors.rss_collector import EmptyRSSFeedError, RSSArticleFetchError, RSSCollectorError
+from worker.collectors.rss_collector import EmptyRSSFeedError, RSSArticleFetchError, RSSCollector, RSSCollectorError
 from worker.core_api import CoreApi, build_failure_task_result, build_success_task_result, build_task_result
 from worker.http_client import http_session_scope
 from worker.log import TaranisLogFormatter, TaranisLogger, logger
@@ -94,7 +94,6 @@ def _persist_and_return_result(
     job,
     core_api: CoreApi,
     result_message: str,
-    *,
     worker_id: str | None = None,
     worker_type: str | None = None,
     meta_status: str | None = None,
@@ -223,7 +222,8 @@ def collector_task(osint_source_id: str, manual: bool = False):
                 previous_validators = previous_data.get("http_validators")
                 preserve_warning = (
                     previous_task_status == "WARNING"
-                    and previous_result.get("reason") in ("rss_entry_limit", RSSArticleFetchError.reason, LinkedArticleFetchError.reason)
+                    and previous_result.get("reason")
+                    in ("rss_entry_limit", "rss_empty_entries", RSSArticleFetchError.reason, LinkedArticleFetchError.reason)
                     and isinstance(previous_validators, dict)
                     and previous_validators.get("url") == e.url
                 )
@@ -288,6 +288,9 @@ def collector_task(osint_source_id: str, manual: bool = False):
     if isinstance(collector_impl, BaseWebCollector) and (collection_warning := collector_impl.collection_warning):
         task_status = "WARNING"
         reason, warning = collection_warning
+        if isinstance(collector_impl, RSSCollector) and collector_impl.empty_entries and not collector_impl.news_items:
+            task_status = "FAILURE"
+            result_message = f"'{source.get('name')}': No usable RSS entries were found."
         result_message = f"{result_message} {warning}"
         if job:
             job.meta["status"] = task_status
