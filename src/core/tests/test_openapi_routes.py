@@ -52,27 +52,6 @@ def _load_openapi_operations(spec) -> tuple[dict[tuple[str, str], str], list[str
     return operations, operation_ids, missing_operation_ids
 
 
-def _load_routes(app) -> dict[str, set[str]]:
-    routes: dict[str, set[str]] = defaultdict(set)
-    for rule in app.url_map.iter_rules():
-        if not rule.rule.startswith("/api/"):
-            continue
-        if rule.rule.startswith("/api/static/"):
-            continue
-        if rule.rule.startswith("/api/admin/"):
-            continue
-        canonical = _canonical_path(rule.rule.removeprefix("/api"))
-        if canonical in IGNORED_PATHS:
-            continue
-
-        for method in rule.methods:
-            if method in {"HEAD", "OPTIONS"}:
-                continue
-            routes[canonical].add(method.upper())
-
-    return routes
-
-
 def _load_route_endpoints(app) -> dict[tuple[str, str], str]:
     endpoints: dict[tuple[str, str], str] = {}
     for rule in app.url_map.iter_rules():
@@ -99,7 +78,9 @@ def _load_route_endpoints(app) -> dict[tuple[str, str], str]:
 
 def test_openapi_covers_app_routes(app, published_openapi):
     spec_paths = _load_openapi_paths(published_openapi)
-    app_routes = _load_routes(app)
+    app_routes: dict[str, set[str]] = defaultdict(set)
+    for path, method in _load_route_endpoints(app):
+        app_routes[path].add(method)
 
     missing_paths = sorted(path for path in app_routes if path not in spec_paths)
     missing_operations = sorted(

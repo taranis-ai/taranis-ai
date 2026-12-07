@@ -422,11 +422,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/92/04/29e153690104d8d1ad3bf7f3cb013d2560685f8a101be1dbe064004a8253/flask_openapi-5.0.0-py3-none-any.whl", hash = "sha256:1f5f535295de71d2f46f473db422059c33447c8e44652cd4d2374dc076ad98cd", size = 43130, upload-time = "2026-10-10T02:02:01.275Z" },
 ]
 
-[package.optional-dependencies]
-yaml = [
-    { name = "pyyaml" },
-]
-
 [[package]]
 name = "flask-sqlalchemy"
 version = "3.1.1"
@@ -1911,7 +1906,7 @@ dependencies = [
     { name = "flask" },
     { name = "flask-cors" },
     { name = "flask-jwt-extended" },
-    { name = "flask-openapi", extra = ["yaml"] },
+    { name = "flask-openapi" },
     { name = "flask-sqlalchemy" },
     { name = "fuzzbite" },
     { name = "granian" },
@@ -1958,7 +1953,7 @@ requires-dist = [
     { name = "flask" },
     { name = "flask-cors" },
     { name = "flask-jwt-extended" },
-    { name = "flask-openapi", extras = ["yaml"], specifier = "==5.0.0" },
+    { name = "flask-openapi", specifier = "==5.0.0" },
     { name = "flask-sqlalchemy" },
     { name = "fuzzbite" },
     { name = "granian" },
@@ -2073,7 +2068,7 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "h11" },
     { name = "jh2" },
-    { name = "qh3", marker = "((platform_machine == 'AMD64' and platform_python_implementation == 'CPython') or (platform_machine == 'ARM64' and platform_python_implementation == 'CPython') or (platform_machine == 'aarch64' and platform_python_implementation == 'CPython') or (platform_machine == 'arm64' and platform_python_implementation == 'CPython') or (platform_machine == 'armv7l' and platform_python_implementation == 'CPython') or (platform_machine == 'i686' and platform_python_implementation == 'CPython') or (platform_machine == 'ppc64' and platform_python_implementation == 'CPython') or (platform_machine == 'ppc64le' and platform_python_implementation == 'CPython') or (platform_machine == 'riscv64' and platform_python_implementation == 'CPython') or (platform_machine == 'riscv64gc' and platform_python_implementation == 'CPython') or (platform_machine == 's390x' and platform_python_implementation == 'CPython') or (platform_machine == 'x86' and platform_python_implementation == 'CPython') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython')) and (sys_platform == 'darwin' or sys_platform == 'linux' or sys_platform == 'win32')" },
+    { name = "qh3", marker = "((platform_machine == 'AMD64' and platform_python_implementation == 'CPython') or (platform_machine == 'ARM64' and platform_python_implementation == 'CPython') or (platform_machine == 'arm64' and platform_python_implementation == 'CPython') or (platform_machine == 'armv7l' and platform_python_implementation == 'CPython') or (platform_machine == 'i686' and platform_python_implementation == 'CPython') or (platform_machine == 'ppc64' and platform_python_implementation == 'CPython') or (platform_machine == 'ppc64le' and platform_python_implementation == 'CPython') or (platform_machine == 'riscv64' and platform_python_implementation == 'CPython') or (platform_machine == 'riscv64gc' and platform_python_implementation == 'CPython') or (platform_machine == 's390x' and platform_python_implementation == 'CPython') or (platform_machine == 'x86' and platform_python_implementation == 'CPython') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython')) and (sys_platform == 'darwin' or sys_platform == 'linux' or sys_platform == 'win32') or platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and (sys_platform == 'linux' or sys_platform == 'win32')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/40/ba/65b899cde6b07d23f8a59fc97fbd2dd479eebcc396671c854a13acd41247/urllib3_future-2.25.906.tar.gz", hash = "sha256:cc8d4e1151c8cf71d184696e358acd339d6a6092b1d23bcd73d3b8e3a6cc26e4", size = 1706510, upload-time = "2026-11-09T04:27:41.236Z" }
 wheels = [
