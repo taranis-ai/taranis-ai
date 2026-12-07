@@ -50,7 +50,7 @@ Let pending classification jobs and pipelines finish before upgrading; old binar
 
 Before deploying the worker with `taranis-llm-bot==0.2.0`, pause new sentiment runs and let pending sentiment jobs and pipelines finish, including OpenRouter batches waiting for results. Their checkpoints contain the old provider configuration. If a run is interrupted, start a fresh run after configuring Decisions.
 
-Save the current sentiment assignments and release tag for rollback. Pull the matching Core, frontend, and worker images and restart them together. In **Admin Settings > LLM Endpoints**, enable **Decisions** on a compatible provider, select its Decisions model and assign **Sentiment analysis** to that endpoint. Check individual sentiment bots for endpoint overrides. Existing generative assignments remain saved for maintenance and need a Decisions format or reassignment before the next run.
+Save the current sentiment assignments and release tag for rollback. Pull the matching Core, frontend, and worker images and restart them together. In **Admin Settings > LLM Endpoints**, enable **Decisions** on a compatible provider, select its Decisions model and assign **Sentiment analysis** to that endpoint. Check individual sentiment bots for endpoint overrides. Replace text-only assignments with a Decisions-capable endpoint before resuming sentiment runs. Remove obsolete service URLs and keys from bot configuration files before importing them.
 
 Verify endpoint health and run sentiment on one story before resuming schedules. Sentiment runs in realtime even when the provider uses batch for other formats. For rollback, drain or stop new-version runs, then restore the previous images and generative sentiment assignments.
 

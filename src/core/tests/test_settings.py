@@ -425,6 +425,7 @@ def test_deployment_llm_default_initialization(session, monkeypatch, debug):
 
     internal_bot = next(bot for bot in session.query(Bot) if bot.type.value == "nlp_bot")
     internal_bot.parameters = {**internal_bot.parameters, "BOT_ENDPOINT": "http://old-bot/ner", "BOT_API_KEY": "old-key"}
+    assert not {"BOT_ENDPOINT", "BOT_API_KEY"}.intersection(internal_bot.to_dict()["parameters"])
     values = PersistentSettings.get_settings()
     values["llm_chat_endpoint"] = ""
     del values["llm_endpoints"][endpoint_id]

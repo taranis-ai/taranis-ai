@@ -267,6 +267,8 @@ def test_classification_bot(stories, requests_mock):
 
 
 def test_sentiment_analysis_bot(stories, story_get_mock, requests_mock):
+    from worker.llm import LLMTaskError
+
     endpoint = {"name": "Sentiment", "base_url": "https://llm.test/v1/systemone", "model": "sentiment-model", "api_format": "systemone"}
     items = [item for story in stories for item in story["news_items"] if item["content"].strip()]
     scores = [0.6 + index / 100 for index in range(len(items))]
@@ -287,7 +289,11 @@ def test_sentiment_analysis_bot(stories, story_get_mock, requests_mock):
             for score in scores
         ],
     )
-    result = SentimentAnalysisBot().execute({"llm_endpoint": endpoint})
+    bot = SentimentAnalysisBot()
+    with pytest.raises(LLMTaskError, match="Select a realtime Decisions endpoint"):
+        bot.execute({"llm_endpoint": {**endpoint, "base_url": "https://llm.test/v1", "api_format": "responses"}})
+    assert not provider.called
+    result = bot.execute({"llm_endpoint": endpoint})
     assert [request.json()["state"] for request in provider.request_history] == [item["content"] for item in items]
     assert all(request.json()["model"] == "sentiment-model" for request in provider.request_history)
     expected = {item["id"]: str(score) for item, score in zip(items, scores, strict=True)}

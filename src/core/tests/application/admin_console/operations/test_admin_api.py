@@ -364,28 +364,20 @@ class TestAdminApi(BaseTest):
             from core.model.bot import Bot
             from core.model.settings import Settings
 
-            # Upgrades preserve existing feature and bot assignments to text-only providers.
+            # A previously saved text-only assignment must also fail validation on resubmission.
             values = Settings.get_settings()
             values[assignment] = incompatible_id
             Settings.get_settings_entry().settings = values
             Bot.get(bot.json["id"]).parameters = {"LLM_ENDPOINT": incompatible_id}
             db.session.commit()
-            Settings.initialize()
+        rejected = client.patch(self.concat_url("settings"), json={"settings": {assignment: incompatible_id}}, headers=auth_header)
+        assert rejected.status_code == 400
         for update in (client.put, client.patch):
             rejected = update(bot_url, json={"name": "Rename with stale override"}, headers=auth_header)
             assert rejected.status_code == 400
             assert rejected.json["error"] == "Select an endpoint with a compatible API format for this bot"
         worker = client.get(f"/api/worker/bots/{bot.json['id']}", headers={"Authorization": "Bearer test_key"})
         assert worker.json["llm_endpoint"] is None
-        self.assert_post_ok(
-            client,
-            f"llm-endpoints/{incompatible_id}",
-            {"name": "Updated provider", "enabled": False, "api_key": "rotated-test-key", "timeout": 45},
-            auth_header,
-        )
-        with app.app_context():
-            saved = Settings.get_settings()["llm_endpoints"][incompatible_id]
-            assert (saved["enabled"], saved["api_key"], saved["timeout"]) == (False, "rotated-test-key", 45)
         self.assert_patch_ok(client, "settings", {"settings": {assignment: endpoint_id}}, auth_header)
         assert client.patch(bot_url, json={"parameters": {"LLM_ENDPOINT": endpoint_id}}, headers=auth_header).status_code == 200
         self.assert_patch_ok(client, "settings", {"settings": {assignment: ""}}, auth_header)
@@ -403,6 +395,7 @@ class TestAdminApi(BaseTest):
             client, f"llm-endpoints/{endpoint_id}", {"base_url": "https://provider.example/v1", "api_formats": formats}, auth_header
         )
         self.assert_patch_ok(client, "settings", {"settings": {"llm_default_endpoint": endpoint_id}}, auth_header)
+        assert client.patch(bot_url, json={"parameters": {"LLM_ENDPOINT": ""}}, headers=auth_header).status_code == 200
         with app.app_context():
             from core.service.chat import ChatClient
 

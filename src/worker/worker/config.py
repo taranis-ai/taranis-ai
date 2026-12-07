@@ -14,7 +14,6 @@ class Settings(BaseSettings):
         extra = "ignore"
 
     API_KEY: str = "supersecret"
-    BOT_API_KEY: str | None = None
     TARANIS_CORE_URL: str = ""
     TARANIS_BASE_PATH: str = "/"
     TARANIS_CORE_HOST: str = "core:8080"

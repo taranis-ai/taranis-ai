@@ -304,8 +304,6 @@ class SharedLLMBotParameters(BotParameters):
         title="Requests timeout",
         description="Network timeout in seconds for each LLM request. Blank uses the endpoint timeout. Execution timeout controls the job budget separately.",
     )
-    # Accept stored service credentials without offering unused controls in the form.
-    BOT_API_KEY: SkipJsonSchema[SecretStr] = SecretStr("")
 
 
 def _media_miner_base_url(value: str) -> str:
@@ -340,17 +338,15 @@ class Image2TextBotParameters(SharedLLMBotParameters):
 
 
 class NLPBotParameters(SharedLLMBotParameters):
-    BOT_ENDPOINT: SkipJsonSchema[str] = "http://llm-bot:8000/ner"
+    pass
 
 
 class StoryBotParameters(SharedLLMBotParameters):
     ITEM_FILTER: str = Field("range=week", title="Item filter", description="Filter selecting items processed by the bot.")
-    BOT_ENDPOINT: SkipJsonSchema[str] = "http://llm-bot:8000/cluster"
 
 
 class SummaryBotParameters(SharedLLMBotParameters):
-    SUMMARY_ENDPOINT: SkipJsonSchema[str] = "http://llm-bot:8000/summarize"
-    TITLE_ENDPOINT: SkipJsonSchema[str] = "http://llm-bot:8000/title"
+    pass
 
 
 class WordlistBotParameters(BotParameters):
@@ -369,12 +365,10 @@ class WordlistBotParameters(BotParameters):
 
 
 class SentimentAnalysisBotParameters(SharedLLMBotParameters):
-    BOT_ENDPOINT: SkipJsonSchema[str] = "http://llm-bot:8000/sentiment"
     RUN_AFTER_COLLECTOR: bool = Field(True, title="Run after collector", description="Run automatically after collection.")
 
 
 class CybersecClassifierBotParameters(SharedLLMBotParameters):
-    BOT_ENDPOINT: SkipJsonSchema[str] = "http://llm-bot:8000/cybersec-classification"
     # Accept saved binary-classifier settings; topic classification always selects the highest score.
     CLASSIFICATION_THRESHOLD: SkipJsonSchema[float] = Field(0.65, ge=0, le=1)
 
@@ -728,6 +722,7 @@ SECRET_MASK = "********"
 
 
 def configured_parameter_values(worker_type: WORKER_TYPES | str, values: dict[str, Any]) -> dict[str, Any]:
-    """Return configured values with secrets replaced by a stable marker."""
+    """Expose declared parameters only and mask their secrets."""
+    fields = get_worker_definition(worker_type).parameter_model.model_fields
     secrets = secret_parameter_names(worker_type)
-    return {name: SECRET_MASK if name in secrets and value else value for name, value in values.items()}
+    return {name: SECRET_MASK if name in secrets and value else value for name, value in values.items() if name in fields}

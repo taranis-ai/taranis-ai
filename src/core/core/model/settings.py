@@ -154,13 +154,8 @@ class Settings(BaseModel):
                 "error": "Decisions endpoints support only topic classification and sentiment. Use a Responses or Chat Completions default."
             }, 400
         for feature in DECISIONS_FEATURES:
-            key = f"llm_{feature}_endpoint"
-            endpoint_id = update_data.get(key)
-            if (
-                endpoint_id
-                and endpoint_id != current_settings[key]
-                and not LLMProvider.model_validate(current_settings["llm_endpoints"][endpoint_id]).supports(feature)
-            ):
+            endpoint_id = update_data.get(f"llm_{feature}_endpoint")
+            if endpoint_id and not LLMProvider.model_validate(current_settings["llm_endpoints"][endpoint_id]).supports(feature):
                 return {"error": f"{LLM_FEATURES[feature]} requires a realtime Decisions endpoint."}, 400
         if "chat_max_stories" in update_data:
             try:
@@ -307,7 +302,7 @@ class Settings(BaseModel):
             if endpoint_id == values.get(f"llm_{feature}_endpoint") and feature in lost_features:
                 return {"error": f"Reassign {LLM_FEATURES[feature].lower()} before changing this endpoint's API format."}, 400
         for bot in db.session.execute(db.select(Bot)).scalars():
-            if bot.parameters.get("LLM_ENDPOINT") == endpoint_id and bot.llm_feature in lost_features:
+            if bot.llm_feature in lost_features and bot.get_llm_endpoint_id(values) == endpoint_id:
                 return {"error": "Reassign incompatible bots before changing this endpoint's API format."}, 400
         entry.settings = values
         db.session.commit()
