@@ -121,7 +121,8 @@ def test_bot_table_query_preserves_failure_filter(authenticated_client, mock_cor
     assert limit_select.xpath('ancestor::form//input[@type="hidden"][@name="state"][@value="failure"]')
 
 
-def test_scheduler_dashboard_refreshes_from_events_with_manual_fallback(authenticated_client, mock_core_get_endpoints):
+def test_scheduler_dashboard_refreshes_from_events_with_manual_fallback(authenticated_client, responses_mock, mock_core_get_endpoints):
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}/settings/collectors", json={"stopped": True, "job_count": 0})
     with authenticated_client.application.app_context():
         url = url_for("admin.scheduler")
 
@@ -130,7 +131,8 @@ def test_scheduler_dashboard_refreshes_from_events_with_manual_fallback(authenti
     assert response.status_code == 200
     html = response.get_data(as_text=True)
     tree = lxml_html.fromstring(html)
-    assert tree.xpath('//*[@id="scheduler-refresh"]')[0].text_content().strip() == "Refresh"
+    assert tree.xpath('//*[@id="scheduler-refresh"]')[0].text_content().strip() == "Refresh scheduler"
+    assert tree.xpath('//*[@id="queue-cards"]//button[normalize-space(.)="Resume collectors"]')
     for target in ("scheduler-dashboard", "queue-cards"):
         assert "realtime:scheduler.changed from:document" in tree.xpath(f'//*[@id="{target}"]')[0].get("hx-trigger")
         assert "realtime:resync from:document" in tree.xpath(f'//*[@id="{target}"]')[0].get("hx-trigger")
@@ -207,7 +209,7 @@ def test_scheduler_dashboard_renders_only_selected_table(authenticated_client, m
     ("endpoint", "expected_paths", "expected_text"),
     [
         ("admin.scheduler_jobs_table", ["/config/schedule"], "Items per page:"),
-        ("admin.scheduler_queue_cards", ["/config/workers/tasks", "/config/workers/stats"], "Collectors"),
+        ("admin.scheduler_queue_cards", ["/config/workers/tasks", "/config/workers/stats", "/settings/collectors"], "Collectors"),
         ("admin.scheduler_active_jobs", ["/config/workers/active"], "Running Bot"),
         ("admin.scheduler_failed_jobs", ["/config/workers/failed"], "Failed Connector"),
         ("admin.scheduler_history", ["/tasks"], "Success Rate"),

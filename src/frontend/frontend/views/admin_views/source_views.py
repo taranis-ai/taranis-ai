@@ -420,15 +420,11 @@ class SourceView(AdminBaseView):
         try:
             response = CoreApi().api_post(f"/settings/collectors/{action}")
         except RequestException:
-            return cls.render_response_notification({"error": "Collector status unavailable."}), 502
-        if not response.ok:
-            return cls.get_notification_from_response(response, oob=False), response.status_code
-        fragment = render_template("admin_dashboard/collector_status.html", collector_status=CoreApi().get_collector_status(progress=True))
-        return (
-            cls.get_notification_from_response(response) + fragment,
-            response.status_code,
-            {"HX-Trigger-After-Swap": "collector-controls-changed"},
-        )
+            return render_template(
+                "notification/index.html", notification={"error": True, "message": "Collector status unavailable."}, oob=False
+            ), 502
+        headers = {"HX-Trigger": '{"realtime:collectors.changed":{"target":"body"}}'} if response.ok else {}
+        return cls.get_notification_from_response(response, oob=False), response.status_code, headers
 
     @classmethod
     def _collect_source_view(cls, response: RequestsResponse | None):
