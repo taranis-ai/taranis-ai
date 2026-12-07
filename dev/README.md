@@ -248,6 +248,8 @@ See the [Playwright recording guide](../src/frontend/tests/playwright/README.md#
 
 ## Optional local signoff
 
+Run `./dev/testpipeline.sh` for the full pipeline. Use `./dev/testpipeline.sh --skip-e2e` or `SKIP_E2E=1 ./dev/testpipeline.sh` to run audits, lint, and unit tests without the Compose-backed frontend E2E suite. Signoff always includes E2E.
+
 This repo accepts either a successful `test and lint` workflow run or a successful local `gh signoff` on the current PR head commit. See [basecamp/gh-signoff](https://github.com/basecamp/gh-signoff/blob/main/README.md) for upstream details.
 
 Setup:

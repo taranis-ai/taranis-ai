@@ -117,6 +117,18 @@ wait_parallel_steps() {
   fi
 }
 
+case "${SKIP_E2E:-0}" in
+  0) run_e2e=true ;;
+  1) run_e2e=false ;;
+  *) fail "SKIP_E2E must be 0 or 1." ;;
+esac
+
+if [[ $# -eq 1 && $1 == --skip-e2e ]]; then
+  run_e2e=false
+elif [[ $# -gt 0 ]]; then
+  fail "Usage: $0 [--skip-e2e]"
+fi
+
 require_command git
 ROOT_DIR="$(git rev-parse --show-toplevel 2>/dev/null)" || fail "Run this command from inside the taranis-ai git worktree."
 cd "$ROOT_DIR"
@@ -125,10 +137,11 @@ require_command uv
 
 if [ "$(uname -s)" = "Darwin" ]; then
   require_command brew
-  export DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix)/lib${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
+  DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix)/lib${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
+  export DYLD_FALLBACK_LIBRARY_PATH
 fi
 
-if ! docker compose version >/dev/null 2>&1; then
+if "$run_e2e" && ! docker compose version >/dev/null 2>&1; then
   fail "Docker Compose is required for frontend e2e tests."
 fi
 
@@ -155,5 +168,9 @@ start_parallel_step "src/models" run_models
 start_parallel_step "src/core" run_core
 start_parallel_step "src/frontend" run_frontend
 start_parallel_step "src/worker" run_worker
-start_parallel_step "src/frontend e2e" run_frontend_e2e
+if "$run_e2e"; then
+  start_parallel_step "src/frontend e2e" run_frontend_e2e
+else
+  run_step "src/frontend e2e (skipped)"
+fi
 wait_parallel_steps
