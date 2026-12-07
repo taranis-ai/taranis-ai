@@ -74,8 +74,22 @@ class SourceView(AdminBaseView):
 
     @classmethod
     def get_extra_context(cls, base_context: dict[str, Any]) -> dict[str, Any]:
-        parameters = {}
-        parameter_values = {}
+        if cls.model_name() in base_context:
+            source = base_context[cls.model_name()]
+            collector_type = source.type if source else None
+            if source and source.id not in (None, "0", "manual"):
+                base_context["collector_status"] = CoreApi().get_collector_status()
+            return {
+                **base_context,
+                "parameters": cls.get_worker_parameters(worker_type=collector_type.name.lower()) if collector_type else {},
+                "parameter_values": source.parameters if collector_type else {},
+                "worker_parameters_selected": bool(collector_type),
+                "collector_types": cls.collector_types.values(),
+                "icon_accept": Config.OSINT_SOURCE_ICON_ALLOWED_MIMETYPES,
+                "secret_reveal_url": (
+                    f"{Config.TARANIS_BASE_PATH.rstrip('/')}/api/config/parameter-secrets/sources/{source.id}" if source and source.id else ""
+                ),
+            }
 
         collector_status = CoreApi().get_collector_status(progress=True)
         stopped = collector_status.get("stopped")
@@ -114,22 +128,7 @@ class SourceView(AdminBaseView):
             },
         ]
 
-        collector = base_context.get(cls.model_name())
-        if collector and (collector_type := collector.type):
-            parameter_values = collector.parameters
-            parameters = cls.get_worker_parameters(worker_type=collector_type.name.lower())
-
-        base_context["parameters"] = parameters
-        base_context["parameter_values"] = parameter_values
-        base_context["worker_parameters_selected"] = bool(collector and collector.type)
-        base_context["collector_types"] = cls.collector_types.values()
-        base_context["icon_accept"] = Config.OSINT_SOURCE_ICON_ALLOWED_MIMETYPES
         base_context["actions"] = [action for action in osint_source_actions if stopped is False or action["label"] != "Collect"]
-        base_context["secret_reveal_url"] = (
-            f"{Config.TARANIS_BASE_PATH.rstrip('/')}/api/config/parameter-secrets/sources/{collector.id}"
-            if collector and collector.id
-            else ""
-        )
         return base_context
 
     @classmethod

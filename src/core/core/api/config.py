@@ -43,7 +43,6 @@ from core.model import (
     word_list,
 )
 from core.model.permission import Permission
-from core.model.settings import Settings
 from core.service.cache_invalidation import invalidate_frontend_cache_on_success
 from core.service.template_service import build_template_response, build_templates_list, create_or_update_template, validate_template_content
 from core.service.worker_parameters import reveal_parameter
@@ -869,26 +868,11 @@ class OSINTSourceCollect(MethodView):
 class OSINTSourcePreview(MethodView):
     @auth_required("CONFIG_OSINT_SOURCE_UPDATE")
     def get(self, source_id: str):
-        source = osint_source.OSINTSource.get(source_id)
-        if source is None:
-            return {"error": "OSINT source not found"}, 404
-        state = Settings.get_collector_state()
-        result = next(source.saved_previews(), None)
-        job_id = state.job_id(source.preview_bases[0])
-        if result and (state.stopped or result.job_id == job_id):
-            return result.to_dict(), 200
-        if state.stopped:
-            return {"error": "No saved preview. Collection is stopped."}, 409
-        preview_result, status = queue_manager.queue_manager.get_task(job_id)
-        if status == 202 and preview_result.get("status") not in {"STOPPED", "CANCELED"}:
-            return {**preview_result, "worker_id": source.id}, status
-        if result:
-            return result.to_dict(), 200
         return queue_manager.queue_manager.preview_osint_source(source_id, user_id=current_user.id)
 
     @auth_required("CONFIG_OSINT_SOURCE_UPDATE")
     def post(self, source_id: str):
-        return queue_manager.queue_manager.preview_osint_source(source_id, user_id=current_user.id)
+        return queue_manager.queue_manager.preview_osint_source(source_id, user_id=current_user.id, retrigger=True)
 
 
 class OSINTSourcesExport(MethodView):

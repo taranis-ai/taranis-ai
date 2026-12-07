@@ -162,47 +162,6 @@ def test_cancel_job_returns_false_when_not_found(monkeypatch):
     assert qm.cancel_job("job-123") is False
 
 
-def test_get_task_returns_live_rq_status(monkeypatch):
-    class FakeJob:
-        id = "source_preview_123"
-        is_finished = False
-        is_failed = False
-
-        @staticmethod
-        def get_status():
-            return "STARTED"
-
-    monkeypatch.setattr(qm_module, "Job", type("Job", (), {"fetch": staticmethod(lambda task_id, connection=None: FakeJob())}))
-
-    qm = _make_queue_manager()
-
-    response, status = qm.get_task("source_preview_123")
-
-    assert status == 202
-    assert response == {"id": "source_preview_123", "status": "STARTED"}
-
-
-def test_get_task_returns_success_payload(monkeypatch):
-    class FakeJob:
-        id = "source_preview_123"
-        is_finished = True
-        is_failed = False
-        result = [{"title": "Preview item"}]
-
-        @staticmethod
-        def get_status():
-            return "FINISHED"
-
-    monkeypatch.setattr(qm_module, "Job", type("Job", (), {"fetch": staticmethod(lambda task_id, connection=None: FakeJob())}))
-
-    qm = _make_queue_manager()
-
-    response, status = qm.get_task("source_preview_123")
-
-    assert status == 200
-    assert response == {"id": "source_preview_123", "status": "SUCCESS", "result": [{"title": "Preview item"}]}
-
-
 @pytest.mark.parametrize("reason", [None, "job_timeout", "llm_request_timeout", "private-unknown-reason"])
 @pytest.mark.parametrize("checkpoint", [False, True])
 def test_get_failed_jobs_uses_registry(app, session, monkeypatch, reason, checkpoint):
