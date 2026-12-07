@@ -1,0 +1,3 @@
+match-path: '^/tasks(/|$)'
+fail-on: ERR
+allow-external-refs: false

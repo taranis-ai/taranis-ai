@@ -20,6 +20,12 @@ repos:
 
   - repo: local
     hooks:
+      - id: openapi-contract
+        name: OpenAPI contract
+        language: system
+        always_run: true
+        pass_filenames: false
+        entry: bash dev/check_openapi.sh --staged
       - id: djlint-reformat-jinja
         name: djlint
         language: system
