@@ -58,7 +58,7 @@ from rq.command import send_stop_execution_command
 from rq.exceptions import InvalidJobOperation, NoSuchJobError
 from rq.job import Dependency, Job, JobStatus
 from rq.registry import ScheduledJobRegistry, StartedJobRegistry
-from rq.utils import as_text
+from rq.utils import as_text, utcparse
 from sqlalchemy import select
 
 from core.config import Config
@@ -707,29 +707,6 @@ class QueueManager:
             return {"error": "Could not reach Redis", "url": ""}, 500
         return {"status": "🚀 Up and running 🏃", "url": self.redis_url}, 200
 
-    def get_task(self, task_id) -> tuple[dict, int]:
-        """Get task status"""
-        if self.error:
-            return {"error": self.error}, 503 if not Config.QUEUE_ENABLED else 500
-
-        try:
-            job = Job.fetch(task_id, connection=self._redis)
-            job_id = getattr(job, "id", None)
-            response: dict[str, Any] = {"id": job_id} if job_id else {}
-            if job.is_finished:
-                response |= {"status": "SUCCESS", "result": job.result}
-                return response, 200
-            if job.is_failed:
-                response |= {"status": "FAILURE", "error": "Task failed"}
-                return response, 500
-            rq_status = job.get_status()
-            status_val = rq_status.value if hasattr(rq_status, "value") else str(rq_status)
-            response["status"] = status_val.upper()
-            return response, 202
-        except Exception as e:
-            logger.error(f"Failed to get task {task_id}: {e}")
-            return {"status": "NOT_FOUND", "error": "Task not found"}, 404
-
     def queue_action_error(self) -> tuple[dict[str, str], int] | None:
         """Reject unavailable queue actions before validation or side effects."""
         if not Config.QUEUE_ENABLED:
@@ -848,39 +825,59 @@ class QueueManager:
                 for base in bases:
                     if not RQ_JOB_ID_COMPONENT_RE.fullmatch(base):
                         continue
-                    job = queue.fetch_job(state.job_id(base))
-                    if job and job.args and job.args[0] in (source.id, source.key) and not job.is_started:
+                    job_id = state.job_id(base)
+                    with queue.connection.pipeline() as pipe:
+                        # Only withdraw an entry still waiting in this queue. A worker owns it as soon as it dequeues it.
+                        pipe.watch(Job.key_for(job_id), queue.key)
+                        job = queue.fetch_job(job_id)
+                        if not job or not job.args or job.args[0] not in (source.id, source.key):
+                            continue
+                        if job.get_status(refresh=False) != JobStatus.QUEUED or pipe.lpos(queue.key, job_id) is None:
+                            continue
+                        pipe.multi()
+                        try:
+                            job.delete(pipeline=pipe)
+                            pipe.execute()
+                        except (InvalidJobOperation, WatchError):
+                            continue
                         if owner := job.meta.get("user_id"):
                             owners.add(owner)
-                        job.delete()
             except RedisError:
                 logger.warning("Could not clear queued source preview")
         notify_task_change(list(owners))
 
-    def preview_osint_source(self, source_id: str, user_id: str | None = None):
-        """Preview OSINT source collection"""
-        from core.managers.db_manager import db
+    def preview_osint_source(self, source_id: str, user_id: str | None = None, retrigger: bool = False):
+        """Read a saved or pending preview, or explicitly request a fresh run."""
         from core.model.osint_source import OSINTSource
-        from core.model.task import Task
-        from core.service.worker_parameters import effective_parameters
 
         state = Settings.get_collector_state()
+        blocked = self.queue_action_error()
         if state.stopped:
-            return {"error": COLLECTION_STOPPED_MESSAGE}, 409
-        if error := self.queue_action_error():
-            return error
+            message = COLLECTION_STOPPED_MESSAGE if retrigger else "No saved preview. Collection is stopped."
+            blocked = {"error": message}, 409
+        if retrigger and blocked:
+            return blocked
         if not (source := OSINTSource.get(source_id)):
             return {"error": "OSINT source not found"}, 404
-        try:
-            effective_parameters(source.type, source.parameters)
-        except ValueError:
-            logger.exception("Invalid OSINT source configuration for %s", source_id)
-            return {"error": "Invalid OSINT source configuration"}, 400
 
-        task_id = state.job_id(source.preview_bases[0])
+        bases = source.preview_bases
+        if not blocked:
+            response = self._queue_source_preview(source, bases, state, user_id, retrigger)
+            if response is not None:
+                return response
+        # Redis may be offline or may have closed admission since the request started.
+        if not retrigger and (saved := next(source.saved_previews(bases), None)):
+            return saved.to_dict(), 200
+        return blocked or self._collector_enqueue_error()
+
+    def _queue_source_preview(self, source, bases: list[str], state: QueueState, user_id: str | None, retrigger: bool):
+        from core.managers.db_manager import db
+        from core.service.worker_parameters import effective_parameters
+
         queue = self.get_queue("collectors")
         if queue is None:
-            return self._collector_enqueue_error()
+            return None
+        task_id = state.job_id(bases[0])
         meta: dict[str, Any] = self._build_task_meta("collector_preview", user_id=user_id, worker_id=source.id, worker_type=source.type.value)
         meta["collector_resumed_at"] = state.resumed_at
         inject(meta)
@@ -890,21 +887,31 @@ class QueueManager:
                 with queue.connection.pipeline() as pipe:
                     job_key = Job.key_for(task_id)
                     pipe.watch(job_key)
-                    raw_status = pipe.hget(job_key, "status")
-                    status = JobStatus(as_text(raw_status)) if isinstance(raw_status, (str, bytes)) else None
+                    raw_status, enqueued_at = pipe.hmget(job_key, "status", "enqueued_at")
+                    pending_status = JobStatus(as_text(raw_status)) if isinstance(raw_status, (str, bytes)) else None
+                    if pending_status in {JobStatus.FINISHED, JobStatus.FAILED, JobStatus.STOPPED, JobStatus.CANCELED}:
+                        pending_status = None
+                    if not retrigger and (saved := next(source.saved_previews(bases), None)):
+                        # The worker publishes the result before RQ marks the job finished.
+                        current_run_saved = (
+                            saved.job_id == task_id
+                            and enqueued_at
+                            and saved.last_run
+                            and saved.last_run.replace(tzinfo=UTC) >= utcparse(as_text(enqueued_at))
+                        )
+                        if pending_status is None or current_run_saved:
+                            return saved.to_dict(), 200
+                    if pending_status is None:
+                        try:
+                            effective_parameters(source.type, source.parameters)
+                        except ValueError:
+                            logger.exception("Invalid OSINT source configuration for %s", source.id)
+                            return {"error": "Invalid OSINT source configuration"}, 400
                     if not self._begin_collector_enqueue(pipe, meta):
                         break
-                    if status and status not in {
-                        JobStatus.FINISHED,
-                        JobStatus.FAILED,
-                        JobStatus.STOPPED,
-                        JobStatus.CANCELED,
-                    }:
+                    if pending_status is not None:
                         pipe.execute()
-                        return {"id": task_id, "status": status.name, "worker_id": source.id}, 202
-                    if saved := Task.get_by_job_id(task_id):
-                        db.session.delete(saved)
-                        db.session.flush()
+                        return {"id": task_id, "status": pending_status.name, "worker_id": source.id}, 202
                     queue.enqueue(
                         TASK_MAP["collector_preview"],
                         source.id,
@@ -923,7 +930,7 @@ class QueueManager:
                 logger.exception("Could not enqueue source preview")
                 break
         db.session.rollback()
-        return self._collector_enqueue_error()
+        return None
 
     @classmethod
     def _get_single_fetch_url(cls, parameters: dict[str, Any]) -> str:
