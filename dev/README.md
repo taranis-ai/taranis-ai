@@ -280,7 +280,7 @@ If Pango is not installed, run `brew install pango` first (the automated setup i
 
 Core publishes the maintained `src/core/core/static/openapi3_1.yaml` until the whole API has migrated to Pydantic contracts. The pre-commit hook validates that file and checks Task API compatibility when you stage changes that can affect the spec. Install the hooks with `pre-commit install` and put `uvx` and [oasdiff v1.38.0](https://github.com/oasdiff/oasdiff/releases/tag/v1.38.0) on your PATH.
 
-The hook compares against your local `origin/master` and fails on breaking Task changes. Run `git fetch origin master` to refresh it. Run `bash dev/check_openapi.sh <base-ref>` to check the working tree against a specific base, or use `--validate-only` to validate the spec alone. The official oasdiff GitHub Action and the hook use the same rules in `.oasdiff.yaml`.
+The hook compares against your local `origin/master` and fails on breaking Task changes. Run `git fetch origin master` to refresh it. The oasdiff GitHub Action and the hook use the same rules in `.oasdiff.yaml`.
 
 ### Migration Test Harness
 

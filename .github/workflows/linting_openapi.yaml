@@ -14,19 +14,13 @@ on:
     paths:
       - ".github/workflows/linting_openapi.yaml"
       - ".oasdiff.yaml"
-      - ".pre-commit-config.yaml"
-      - "dev/check_openapi.sh"
-      - "src/core/core/**"
-      - "src/core/.python-version"
-      - "src/core/pyproject.toml"
-      - "src/core/uv.lock"
-      - "src/models/models/**"
-      - "src/models/.python-version"
-      - "src/models/pyproject.toml"
-      - "src/models/uv.lock"
+      - "src/core/core/static/openapi3_1.yaml"
 
 permissions:
   contents: read
+
+env:
+  OPENAPI_SPEC: src/core/core/static/openapi3_1.yaml
 
 jobs:
   open_api_lint:
@@ -44,21 +38,14 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Validate and prepare the maintained OpenAPI specs
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: bash dev/check_openapi.sh --export .openapi-ci "$BASE_SHA"
+      - name: Validate OpenAPI spec
+        run: uvx --from openapi-spec-validator==0.9.0 openapi-spec-validator "$OPENAPI_SPEC"
 
       - name: Check Task compatibility
         if: github.event_name == 'pull_request'
         uses: oasdiff/oasdiff-action/breaking@0546e2ebdc9d3589d594cfcef445c61ca02cabf1 # v0.2.0, oasdiff v1.38.0
         with:
-          base: .openapi-ci/base.yaml
-          revision: .openapi-ci/current.yaml
+          base: ${{ github.event.pull_request.base.sha }}:${{ env.OPENAPI_SPEC }}
+          revision: ${{ env.OPENAPI_SPEC }}
           review: 'false'
           github-token: ''
-
-      - name: Validate OpenAPI spec
-        if: github.event_name == 'workflow_dispatch'
-        run: bash dev/check_openapi.sh --validate-only
