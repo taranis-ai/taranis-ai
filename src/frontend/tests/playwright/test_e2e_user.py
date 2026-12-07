@@ -320,7 +320,6 @@ class TestEndToEndUser(BaseE2ETest):
             expect(page.locator("#user-settings-form")).to_contain_text("Infinite scroll")
             expect(page.locator("#user-settings-form")).to_contain_text("Compact view")
             expect(page.locator("#user-settings-form")).to_contain_text("Dark theme")
-            expect(page.locator("#user-settings-form")).to_contain_text("Advanced story edit options")
             expect(page.locator("#user-settings-form")).to_contain_text("Language")
             expect(page.locator("#user-settings-form")).to_contain_text("End of shift")
             page.locator(".collapse > input").check()
@@ -645,9 +644,8 @@ class TestEndToEndUser(BaseE2ETest):
             bot_attribute.fill("preserved bot marker")
             page.get_by_role("heading", name="Attributes", exact=True).click()
             expect(bot_attribute).not_to_be_visible()
-            page.get_by_role("button", name="Save changes").click()
+            with_htmx_wait(page, lambda: page.get_by_role("button", name="Save changes").click())
             expect(page.get_by_role("heading", name=edited_title, exact=True)).to_be_visible()
-            page.get_by_role("link", name="Advanced").click()
             bot_attribute = page.get_by_test_id("attribute-value-input").last
             expect(bot_attribute).not_to_be_visible()
             page.get_by_role("checkbox", name="Show bot attributes").check()
@@ -718,7 +716,7 @@ class TestEndToEndUser(BaseE2ETest):
                 expect(page.locator(selector)).not_to_have_attribute("data-before-completion", "true")
                 wait_for_htmx_settled(page)
                 assert len(refresh_requests) == 1
-                assert parse_qs(urlparse(refresh_requests[0]).query) == {"layout": ["advanced"], "bot_types": [bot_type]}
+                assert parse_qs(urlparse(refresh_requests[0]).query) == {"bot_types": [bot_type]}
                 expect(page.get_by_role("textbox", name="Comment text")).to_have_value("Unsaved analyst comment")
                 expect(page.get_by_test_id("attribute-value-input").nth(1)).to_have_value("Unsaved custom attribute")
                 if bot_type != "SUMMARY_BOT":
@@ -737,7 +735,7 @@ class TestEndToEndUser(BaseE2ETest):
                     .find(input => input.value === 'classification');
                 return key?.parentElement.querySelector('[data-testid="attribute-value-input"]').value === 'vulnerability';
             }""")
-            page.get_by_role("link", name="Return to story").click()
+            page.get_by_role("link", name="View story", exact=True).click()
             expect(page.get_by_test_id("story-title")).to_contain_text(edited_title)
             comments = page.locator("#comments")
             expect(comments).to_contain_text("Updated analyst comment")
@@ -1017,7 +1015,7 @@ class TestEndToEndUser(BaseE2ETest):
             page.get_by_role("button", name="Close all images").click()
             expect(page.get_by_alt_text("Original caption")).to_be_hidden()
             expect(page.get_by_alt_text("Second caption")).to_be_hidden()
-            page.goto(url_for("assess.story_edit", story_id=story_id, layout="advanced", _external=True))
+            page.goto(url_for("assess.story_edit", story_id=story_id, _external=True))
             page.get_by_role("button", name="Open all images").click()
             expect(page.locator("#news-item-order [data-order-item]")).to_have_count(2)
             expect(page.get_by_text("Original caption", exact=True)).to_be_visible()

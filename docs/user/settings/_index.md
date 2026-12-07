@@ -15,7 +15,6 @@ Username and user's organization are displayed.
 - Show charts: Display dashboard visualizations when available.
 - Dark theme: Follows system or browser settings.
 - Infinite scroll: Automatically load more results near the bottom of a list.
-- Advanced story edit options: Expose extra Story Edit actions such as AI assisted summary, title, and sentiment actions.
 - Language: Switch interface language. Currently only English is available; a German translation  is currently experimental.
 - Timezone: Choose how local times are displayed, or use the browser timezone.
 - End of shift: Used by Assess filtering and workflow planning.

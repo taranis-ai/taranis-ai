@@ -549,14 +549,6 @@ msgstr ""
 msgid "Automatically load more results when you reach the bottom."
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:104
-msgid "Advanced story edit options"
-msgstr ""
-
-#: frontend/templates/user_profile/settings_content.html:105
-msgid "Expose additional actions in story edit view."
-msgstr ""
-
 #: frontend/templates/user_profile/settings_content.html:123
 msgid "Language"
 msgstr ""
