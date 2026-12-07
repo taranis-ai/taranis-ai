@@ -40,7 +40,7 @@ def validate_presenter_template_name(template_id: str) -> str:
     return validate_presenter_template_id(template_id, must_exist=False)
 
 
-def _resolve_presenter_template_path(presenter_template: str, *, must_exist: bool = False) -> Path:
+def _resolve_presenter_template_path(presenter_template: str, must_exist: bool = False) -> Path:
     templates_dir = os.path.realpath(_get_presenter_templates_dir())
     template_name = validate_presenter_template_name(presenter_template)
 
@@ -180,7 +180,7 @@ def is_valid_presenter_template_id(template_id: str) -> bool:
     )
 
 
-def validate_presenter_template_id(template_id: str, *, must_exist: bool = True) -> str:
+def validate_presenter_template_id(template_id: str, must_exist: bool = True) -> str:
     if not is_valid_presenter_template_id(template_id):
         raise InvalidPresenterTemplatePathError
 

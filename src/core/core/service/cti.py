@@ -1,5 +1,6 @@
 from collections import defaultdict
 from collections.abc import Iterable
+from itertools import batched
 from math import ceil
 from typing import Any, Literal
 
@@ -48,7 +49,7 @@ class CTIService:
         report = ReportItem.get(report_id)
         if not report:
             return {"error": "Report Item not found"}, 404
-        news_items = [news_item for story in report.stories for news_item in story.news_items]
+        news_items = [news_item for story in report.get_visible_stories(user) for news_item in story.news_items]
         return cls._response("report", report_id, news_items), 200
 
     @classmethod
@@ -83,7 +84,8 @@ class CTIService:
         from core.service.asset_intelligence import article_visible
 
         assets_by_id = {asset.id: asset for asset in assets}
-        news_items_by_id: dict[str, NewsItem] = {}
+        seen_report_ids: set[str] = set()
+        story_ids: set[str] = set()
         extra_iocs: set[tuple[CanonicalIOCType, str]] = set()
         can_assess = "ASSESS_ACCESS" in user.get_permissions()
         for asset in assets_by_id.values():
@@ -94,10 +96,17 @@ class CTIService:
                 continue
             for vulnerability in asset.vulnerabilities:
                 report = vulnerability.report_item
-                if report and report.access_allowed(user, False):
-                    for story in report.stories:
-                        if story.allowed_to_read(user):
-                            news_items_by_id.update((n.id, n) for n in story.news_items if article_visible(n, user))
+                if not report or report.id in seen_report_ids:
+                    continue
+                seen_report_ids.add(report.id)
+                if report.access_allowed(user, False):
+                    story_ids.update(story.id for story in report.stories)
+
+        news_items_by_id: dict[str, NewsItem] = {}
+        for batch in batched(story_ids, 500):
+            visible_stories, _ = Story.get_visible_bulk(list(batch), user)
+            for story in visible_stories:
+                news_items_by_id.update((item.id, item) for item in story.news_items if article_visible(item, user))
         articles_by_ioc = cls._tagged_articles(news_items_by_id.values())
         for key in extra_iocs:
             if key[1]:

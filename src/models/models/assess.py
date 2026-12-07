@@ -8,6 +8,7 @@ from urllib.parse import quote, unquote
 import language_tags
 from bs4 import BeautifulSoup
 from pydantic import BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationInfo, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 from models.base import TaranisBaseModel
 from models.classification import Classification
@@ -212,6 +213,9 @@ class SimpleWebCollectorFetchParameters(TaranisBaseModel):
     ADDITIONAL_HEADERS: str | None = None
 
 
+NEWS_ITEM_MISSING_TEXT = "news_item_missing_text"
+
+
 class NewsItem(TaranisBaseModel):
     _core_endpoint = "/assess/news-items"
     _model_name = "news_item"
@@ -269,7 +273,7 @@ class NewsItem(TaranisBaseModel):
     @model_validator(mode="after")
     def check_required_fields(self) -> Self:
         if not self.title and not self.content:
-            raise ValueError("Either title or content must be provided.")
+            raise PydanticCustomError(NEWS_ITEM_MISSING_TEXT, "Either title or content must be provided.")
         return self
 
     @field_validator("title", "content", mode="before")
@@ -278,7 +282,8 @@ class NewsItem(TaranisBaseModel):
         if not value:
             return ""
         html = re.sub(r"(?i)(&nbsp;|\xa0)", " ", value)
-        return BeautifulSoup(html, "lxml").text
+        text = BeautifulSoup(html, "lxml").text
+        return text if text.strip() else ""
 
     @field_validator("link", mode="before")
     @classmethod
@@ -479,6 +484,7 @@ class StoryNewsItemOrderPayload(TaranisBaseModel):
 class StoryUpdatePayload(TaranisBaseModel):
     model_config = ConfigDict(extra="ignore")
 
+    revision: int | None = Field(default=None, ge=0, strict=True)
     vote: Literal["like", "dislike", ""] | None = None
     important: bool | None = None
     read: bool | None = None
@@ -495,6 +501,8 @@ class StoryUpdatePayload(TaranisBaseModel):
     def validate_update_fields(cls, value: Any) -> Any:
         if not isinstance(value, dict):
             return value
+        if "revision" in value and value["revision"] is None:
+            raise ValueError("Revision must be a non-negative integer.")
         if "comments" in value:
             raise ValueError("To add a Story comment, POST to /api/discussions/story/{story_id} with a body field.")
         normalized = dict(value)

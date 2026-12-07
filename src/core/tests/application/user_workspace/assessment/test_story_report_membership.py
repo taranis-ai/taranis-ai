@@ -277,7 +277,7 @@ def test_grouping_recomputes_report_story_tlp_and_records_revision(
     assert latest is not None
     assert latest.note == "group_stories"
     # Report payloads embed only id, title and links of stories (#1290), so the snapshot carries no TLP.
-    assert any(story["id"] == clear_story.id for story in latest.data["stories"])
+    assert clear_story.id in latest.data["stories"]
 
 
 @pytest.mark.parametrize("target_already_selected", [False, True], ids=["target-not-selected", "target-already-selected"])

@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import func, select
+from sqlalchemy import NotNullable, func, select
 
 from core.log import logger
 from core.managers.db_manager import db
@@ -31,7 +31,7 @@ class NewsItemTagService:
         group_concat_fn = func.group_concat(subquery.c.created) if dialect_name == "sqlite" else func.array_agg(subquery.c.created)
 
         stmt = (
-            db.select(subquery.c.name, subquery.c.tag_type, group_concat_fn, func.count(subquery.c.name).label("count"))
+            select(subquery.c.name, subquery.c.tag_type, group_concat_fn, func.count(subquery.c.name).label("count"))
             .select_from(subquery)
             .group_by(subquery.c.name, subquery.c.tag_type)
             .having(func.count(subquery.c.name) >= min_count)
@@ -76,7 +76,7 @@ class NewsItemTagService:
     @classmethod
     def get_tag_types(cls) -> list[str]:
         items = db.session.execute(
-            db.select(NewsItemTagCluster.tag_type)
+            select(NotNullable(NewsItemTagCluster.tag_type))
             .where(NewsItemTagCluster.tag_type_key != "")
             .group_by(NewsItemTagCluster.tag_type, NewsItemTagCluster.tag_type_key)
             .order_by(func.sum(NewsItemTagCluster.story_count).desc())
@@ -121,7 +121,7 @@ class NewsItemTagService:
         return largest_tag_types
 
     @staticmethod
-    def set_found_bot_tags(found_tags: dict[str, Any], *, actor: str | None = None) -> set[str]:
+    def set_found_bot_tags(found_tags: dict[str, Any], actor: str | None = None) -> set[str]:
         story_ids = set()
         for news_item_id, tags in found_tags.items():
             if not tags:
@@ -135,7 +135,7 @@ class NewsItemTagService:
         return story_ids
 
     @staticmethod
-    def set_worker_execution_attribute(*, worker_type: str, worker_id: str, found_tags: dict[str, Any]) -> set[str]:
+    def set_worker_execution_attribute(worker_type: str, worker_id: str, found_tags: dict[str, Any]) -> set[str]:
         now = datetime.now(UTC).isoformat()
         tag_counts_by_story: dict[str, int] = {}
         stories_by_id: dict[str, Story] = {}

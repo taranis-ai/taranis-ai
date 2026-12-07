@@ -12,7 +12,7 @@ from sqlalchemy.sql import Select
 
 from core.log import logger
 from core.managers import queue_manager
-from core.managers.db_manager import db
+from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.model.news_item import NewsItem
 from core.model.news_item_attribute import NewsItemAttribute
 from core.model.revision import StoryRevision
@@ -71,8 +71,7 @@ class StoryService:
 
         story_ids = list(dict.fromkeys(story_ids))
         try:
-            # Lock in a consistent order; each update and revision belongs to this one transaction.
-            stories = db.session.scalars(db.select(Story).where(Story.id.in_(story_ids)).order_by(Story.id).with_for_update()).all()
+            stories = Story.get_bulk(story_ids)
             by_id = {story.id: story for story in stories}
             successes = []
             for story_id in story_ids:
@@ -86,6 +85,8 @@ class StoryService:
                 match_story(story_id)
                 successes.append({"story_id": story_id, "response": response})
             db.session.commit()
+        except TRANSACTION_ERRORS:
+            raise
         except Exception:
             db.session.rollback()
             logger.exception("Failed to update selected stories")

@@ -1,7 +1,9 @@
 from copy import deepcopy
 from unittest.mock import MagicMock
 
+import fakeredis
 import pytest
+from models.queue_suspension import QueueState, suspension_key, write_queue_state
 
 from worker.collectors import collector_tasks
 from worker.config import Config
@@ -9,10 +11,26 @@ from worker.config import Config
 
 @pytest.fixture
 def current_job(monkeypatch, mock_job):
+    mock_job.connection = fakeredis.FakeRedis()
+    write_queue_state(mock_job.connection, "collectors", QueueState(stopped=False, resumed_at=0))
     mock_job.meta = {}
     mock_job.save_meta = lambda: None
     monkeypatch.setattr(collector_tasks, "get_current_job", lambda: mock_job)
     return mock_job
+
+
+@pytest.mark.parametrize("state", [QueueState(stopped=True, resumed_at=0), QueueState(stopped=False, resumed_at=1), None])
+def test_url_fetch_checks_collector_stop_before_contacting_source(current_job, requests_mock, state):
+    if state is None:
+        current_job.connection.delete(suspension_key("collectors"))
+    else:
+        write_queue_state(current_job.connection, "collectors", state)
+    url = "https://example.com/article"
+    article = requests_mock.get(url, text="Article")
+    error, status = collector_tasks.fetch_single_news_item({"parameters": {"WEB_URL": url}})
+    assert status == (503 if state is None else 409)
+    assert error["error"]
+    assert not article.called
 
 
 def test_collector_task_missing_source_is_recorded_as_failure(current_job, requests_mock):
@@ -71,6 +89,11 @@ def test_mastodon_failure_result_uses_curated_message_and_recovers(current_job, 
     )
     requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
 
+    write_queue_state(current_job.connection, "collectors", QueueState(stopped=False, resumed_at=1))
+    for run in (collector_tasks.collector_task, collector_tasks.collector_preview):
+        assert run("source-1")[1] == 409
+    assert not requests_mock.called
+    current_job.meta["collector_resumed_at"] = 1.0
     with pytest.raises(RuntimeError, match="Mastodon authentication failed or access was denied"):
         collector_tasks.collector_task("source-1", False)
 
@@ -89,6 +112,7 @@ def test_mastodon_failure_result_uses_curated_message_and_recovers(current_job, 
     assert payloads[-1]["status"] == "NOT_MODIFIED"
     assert payloads[-1]["result"]["reason"] == "collector_not_modified"
     assert payloads[-1]["result"]["data"]["mastodon_cursor"] == cursor
+    assert collector_tasks.collector_preview("source-1") == []
 
 
 def test_collector_task_no_change_persists_not_modified_status(current_job, requests_mock, monkeypatch):
@@ -273,6 +297,53 @@ def test_rss_entry_limit_warning_and_recovery(
     assert "If-None-Match" not in feed_requests[3].headers
 
 
+@pytest.mark.parametrize(
+    ("publish_message", "expected_status"),
+    [("News items added", "WARNING"), ("All news items were skipped", "WARNING"), (None, "FAILURE")],
+)
+def test_rss_empty_entries(current_job, requests_mock, publish_message, expected_status):
+    feed_url = "https://example.com/feed"
+    source = {
+        "id": "source-1",
+        "name": "Source 1",
+        "type": "rss_collector",
+        "rss_collector_max_entries": 2,
+        "parameters": {"FEED_URL": feed_url, "USE_FEED_CONTENT": True},
+    }
+    empty_entry = "<item><title>   </title><description><![CDATA[<p>&nbsp;</p>]]></description></item>"
+    usable_entry = "<item><title>Usable article</title><description>Article body</description></item>"
+    second_entry = usable_entry if publish_message else empty_entry
+    feed = f"<rss version='2.0'><channel><title>Feed</title>{empty_entry}{second_entry}{second_entry}</channel></rss>"
+    requests_mock.get(feed_url, [{"text": feed, "headers": {"ETag": '"feed"'}}, {"status_code": 304}])
+    for path in ("", "apple-touch-icon.png", "apple-touch-icon-precomposed.png", "favicon.ico"):
+        requests_mock.get(f"https://example.com/{path}", status_code=404)
+    source_endpoint = f"{Config.TARANIS_CORE_URL}/worker/osint-sources/source-1"
+    requests_mock.get(source_endpoint, json=source)
+    published = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"message": publish_message})
+    tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
+
+    message = collector_tasks.collector_task("source-1")
+    payload = tasks.last_request.json()
+    assert payload["status"] == current_job.meta["status"] == expected_status
+    assert payload["result"]["reason"] == "rss_empty_entries"
+    skipped = "1 RSS entry" if publish_message else "2 RSS entries"
+    assert f"Skipped {skipped} with no title or body." in message
+    assert "1 additional entries were skipped." in message
+    if publish_message:
+        assert published.call_count == 1
+        assert [item["title"] for item in published.last_request.json()] == ["Usable article"]
+        assert publish_message in message
+    else:
+        assert not published.called
+
+    source["status"] = payload
+    source["http_validators"] = payload["result"]["data"]["http_validators"]
+    requests_mock.get(source_endpoint, json=source)
+    assert collector_tasks.collector_task("source-1") == message
+    assert tasks.last_request.json()["status"] == expected_status
+    assert published.call_count == (1 if publish_message else 0)
+
+
 def test_rss_parse_failure_cleans_up_persists_failure_and_skips_bots(
     current_job, requests_mock, monkeypatch, rss_collector_mock, rss_collector
 ):
@@ -436,6 +507,7 @@ def test_collector_preview_persists_with_preview_status(current_job, requests_mo
     assert post_calls[0].json() == {
         "id": "test-job-123",
         "task": "collector_preview",
+        "worker_id": "source-1",
         "result": {
             "message": "Preview for source source-1 collected",
             "reason": None,
@@ -472,7 +544,7 @@ def test_collector_preview_persists_failure_on_exception(current_job, requests_m
     assert post_calls[0].json()["status"] == "FAILURE"
     assert post_calls[0].json()["task"] == "collector_preview"
     assert post_calls[0].json()["result"] == {
-        "message": "connection refused",
+        "message": "Source preview failed. Check source configuration and connectivity.",
         "reason": "preview_failed",
         "retryable": False,
         "data": {"source_id": "source-1"},

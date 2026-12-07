@@ -58,7 +58,7 @@ def _has_terminal_task_result(job_id: str) -> bool:
     return isinstance(status, str) and status in TERMINAL_TASK_STATUSES
 
 
-def _persist_failure(job: Job, *, message: str, reason: str, retryable: bool, data: dict[str, Any]) -> None:
+def _persist_failure(job: Job, message: str, reason: str, retryable: bool, data: dict[str, Any]) -> None:
     meta = job.meta if isinstance(job.meta, dict) else {}
     task_name = get_task_name_from_job(job, meta)
     worker_id = get_meta_string(meta, "worker_id")

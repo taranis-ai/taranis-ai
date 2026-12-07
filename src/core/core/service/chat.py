@@ -144,7 +144,6 @@ class ChatClient:
         self,
         input_items: list[dict[str, Any]],
         on_delta: Callable[[str], None],
-        *,
         search: bool = False,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
