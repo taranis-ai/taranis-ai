@@ -14,7 +14,7 @@ from models.assess import NewsItem
 from models.task import FAILURE_MESSAGES
 from requests import Session
 
-from worker.collectors.base_collector import BaseCollector, NoChangeError
+from worker.collectors.base_collector import BaseCollector, CollectionPublishError, NoChangeError
 from worker.collectors.news_images import read_http_image, resolve_candidates
 from worker.log import logger
 
@@ -229,6 +229,8 @@ class MastodonCollector(BaseCollector):
                     raise NoChangeError(f"{exc}; {MASTODON_SKIP_MESSAGE}") from exc
                 raise
             except Exception as exc:
+                if isinstance(exc, CollectionPublishError) and (exc.story_ids or exc.news_item_ids):
+                    raise
                 logger.exception("Publishing Mastodon statuses failed")
                 raise MastodonCollectorError("mastodon_publish_failed") from exc
             self.mastodon_cursor = next_cursor

@@ -9,7 +9,7 @@ Load for: `MASTODON_COLLECTOR`, hashtag/home/account timelines, Mastodon.py, or 
 - Default `COLLECTION_MODE=complete` uses `min_id` to collect all statuses since the cursor with no per-run limit. `latest` uses `since_id` for the newest 40-status page and a `min_id` probe to warn about skipped middle statuses. RSS entry limits do not apply.
 - Both modes bootstrap from the newest page. Preview always fetches that page, ignores mode/cursor, and never persists progress.
 - Cursor identity includes instance, timeline, and normalized hashtag/resolved account ID, but not collection mode. Identity changes reset progress; switching latest to complete cannot recover already skipped statuses.
-- Advance only after successful publication (duplicate-only publication counts). Every subsequent result, including failures, carries the new or previous cursor. It lives in the latest task result and can disappear with history cleanup/deletion/inactivity; then bootstrap and rely on core deduplication.
+- Advance only after successful publication (duplicate-only publication counts). A partial publish records the saved story and news-item IDs in task history and keeps the previous cursor for the next run. It lives in the latest task result and can disappear with history cleanup/deletion/inactivity; then bootstrap and rely on core deduplication.
 - Keep replies/boosts. Boosts map to the original post URL for deduplication. Treat status IDs as opaque strings and paginate in API response order; do not use write-scoped Mastodon markers that change other clients' read position.
 - Complete mode after long downtime can hit rate/resource limits.
 

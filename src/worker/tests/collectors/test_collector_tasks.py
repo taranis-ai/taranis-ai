@@ -114,6 +114,27 @@ def test_mastodon_failure_result_uses_curated_message_and_recovers(current_job, 
     assert payloads[-1]["result"]["data"]["mastodon_cursor"] == cursor
     assert collector_tasks.collector_preview("source-1") == []
 
+    source["parameters"]["COLLECT_IMAGES"] = True
+    posts = [{"id": str(i), "url": f"{instance_url}/@alice/{i}", "content": "New post"} for i in (125, 124)]
+    requests_mock.get(f"{instance_url}/api/v1/timelines/tag/security", [{"json": posts}, {"json": []}])
+    requests_mock.post(
+        f"{Config.TARANIS_CORE_URL}/worker/news-items",
+        [{"json": {"story_ids": ["story-1"], "news_item_ids": ["item-1"]}}, {"status_code": 503, "json": {}}],
+    )
+    requests_mock.put(f"{Config.TARANIS_CORE_URL}/worker/post-collection-bots", json={})
+    tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={})
+    with pytest.raises(collector_tasks.CollectionPublishError):
+        collector_tasks.collector_task("source-1")
+    failure = tasks.last_request.json()
+    assert failure["status"] == "FAILURE"
+    assert failure["result"]["data"] == {
+        "source_id": "source-1",
+        "manual": False,
+        "mastodon_cursor": cursor,
+        "story_ids": ["story-1"],
+        "news_item_ids": ["item-1"],
+    }
+
 
 def test_collector_task_no_change_persists_not_modified_status(current_job, requests_mock, monkeypatch):
     source = {"id": "source-1", "name": "Source 1", "type": "rss_collector", "parameters": {"FEED_URL": "https://example.com/feed"}}
