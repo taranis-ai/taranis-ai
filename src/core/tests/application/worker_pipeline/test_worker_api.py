@@ -1828,6 +1828,43 @@ def _image_capture(picture, name, fmt, **options):
     return {"source_url": f"https://example.org/{name}", "data": b64encode(buf.getvalue()).decode()}
 
 
+def test_image_caption_preserves_story_publication_date(client, savepoint_session, api_header):
+    from core.model.bot import Bot
+    from core.model.story import Story
+    from tests.application.support.builders import build_news_item_payload, create_osint_source
+
+    article = build_news_item_payload(create_osint_source(rank=0).id)
+    article["published"] = "2020-01-01"
+    response = client.post("/api/worker/news-items", json=[article], headers=api_header)
+    assert response.status_code == 200
+    story = Story.get(response.json["story_ids"][0])
+    created = story.created
+    article.pop("published")
+    article["captured_images"] = [_image_capture(Image.new("RGB", (2, 3)), "chart.png", "PNG")]
+    assert client.post("/api/worker/news-items", json=[article], headers=api_header).json["counts"]["updated"] == 1
+    image = story.news_items[0].images[0]
+    updated = story.updated
+
+    bot = Bot(name="Caption bot", type="image2text_bot")
+    savepoint_session.add(bot)
+    savepoint_session.commit()
+    stage = {
+        "bot_type": bot.type.name,
+        "bot_id": bot.id,
+        "story_ids": [story.id],
+        "result": {"changes": {"image_descriptions": {image.id: "Case counts"}}},
+    }
+    task = {
+        "id": str(uuid.uuid4()),
+        "task": bot.task_id,
+        "status": "SUCCESS",
+        "result": {"message": "Described image", "data": {"bot_stages": [stage], "story_revisions": {story.id: story.revision}}},
+    }
+    assert client.post("/api/tasks", json=task, headers=api_header).status_code == 200
+    assert image.description == "Case counts"
+    assert story.created == created and story.updated > updated
+
+
 def test_capture_retains_distinct_images_and_checks_access(client, savepoint_session, api_header, auth_header, auth_header_user_permissions):
     from unittest.mock import patch
 

@@ -196,7 +196,8 @@ class BotPipelineService:
                     image.description = caption.strip()
                     changed_stories.add(item.story)
             for story in changed_stories:
-                story.update_status(change="bot")
+                story.updated = story.utcnow()
+                story.update_status(change="bot", refresh_timestamps=False)
                 story.record_revision(note="image_descriptions")
                 affected_story_ids.add(story.id)
 
