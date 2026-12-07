@@ -7514,7 +7514,7 @@ paths:
       operationId: asset_services.get
       description: >-
         Read scoped endpoints, processes and current provider findings. Each service's
-        provider_cve_count counts distinct reported CVEs on verified software. It is
+        provider_cve_count counts distinct CVEs with an active current record for verified software. It is
         null when the assessment, provider or provider component reference is unavailable.
         Supplemental findings alone supply positive counts for the providers they identify.
         A finding contains the CVE, its matching source records (including supplied
@@ -8206,7 +8206,9 @@ paths:
         Count distinct current imported and manually entered CVEs per accessible
         asset, including assets with zero CVEs. Requires ASSETS_ACCESS and current
         group access; does not require Assess access or load article/report data.
-        Counts include disabled findings and unresolved component references.
+        Counts include active findings with matching disabled or unresolved component references.
+        Imported records marked not_affected, false_positive, resolved or resolved_with_pedigree
+        do not contribute to counts or severity. Manual entries count independently.
         Severity uses the highest valid reported CVSS score, falling back to the
         highest recognized reported severity, otherwise unknown.
       parameters:
@@ -8252,7 +8254,7 @@ paths:
       tags: [assets]
       operationId: asset_cves.get
       description: >-
-        List distinct current imported and manually entered CVEs for an accessible
+        List distinct active imported and manually entered CVEs for an accessible
         asset. Requires ASSETS_ACCESS. Uses only asset inventory and observables;
         matching participation has no effect. Manual-only CVEs have unknown severity.
       parameters:
@@ -11897,7 +11899,7 @@ components:
           software_match: {type: boolean}
           max_cvss:
             type: [number, 'null']
-            description: Highest reported CVSS score for this article/asset association and selected CVEs.
+            description: Highest CVSS score from active records for the selected CVEs and matching installed components.
     AssetIntelligenceRating:
       type: object
       required: [score, method, vector, source, component_ids]

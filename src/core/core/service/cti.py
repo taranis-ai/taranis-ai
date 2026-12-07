@@ -15,7 +15,7 @@ from core.model.news_item import NewsItem
 from core.model.report_item import ReportItem
 from core.model.story import Story
 from core.model.user import User
-from core.service.asset_findings import cve_tag_query, finding_response
+from core.service.asset_findings import cve_tag_matches, cve_tag_query, finding_response
 
 
 ASSET_CTI_PAGE_SIZE = 50
@@ -152,7 +152,7 @@ class CTIService:
             associations = cve_tag_query(list(records)).where(
                 AssetSbomFinding.cve_id.in_([value for kind, value in selected if kind == "cve"]), NewsItem.story_id.in_(visible)
             )
-            for article, finding in db.session.execute(associations):
+            for article, finding in cve_tag_matches(associations):
                 if article_visible(article, user):
                     articles_by_ioc.setdefault(("cve", finding.cve_id), set()).add(article.id)
         enrichments = IOC.get_for_iocs(set(selected))

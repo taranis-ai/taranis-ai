@@ -27,10 +27,11 @@
         <div class="flex flex-wrap gap-2">
           <a class="btn btn-sm btn-outline" href="{{ url_for('assets.asset', asset_id=asset_id) }}">Asset details</a>
           <a class="btn btn-sm btn-outline" href="{{ url_for('assets.asset_sbom', asset_id=asset_id) }}">Software inventory</a>
+          <a class="btn btn-sm btn-outline" href="{{ url_for('assets.asset_cti', asset_id=asset_id) }}">All findings &amp; indicators</a>
         </div>
       {% endif %}
     </div>
-    <p class="text-sm text-base-content/70">Imported and manually entered CVEs, counted once per asset. Severity uses the highest reported CVSS score, or reported severity when no score is available. Unknown means no rating is recorded.</p>
+    <p class="text-sm text-base-content/70">Each asset counts a CVE once if an analyst entered it or a current assessment is still open or unspecified. Severity uses the highest CVSS score from active assessments, then reported severity. Cleared assessments remain in Findings &amp; indicators.</p>
     {% if error %}<div role="alert" class="alert alert-error">{{ error }}</div>{% endif %}
     <form method="get"
           action="{{ base_url }}"
@@ -80,7 +81,7 @@
       <div class="overflow-x-auto rounded-lg border border-base-300">
         {% if asset_id %}
           <table class="table w-full">
-            <caption class="sr-only">Recorded CVEs for {{ data.asset_name }}</caption>
+            <caption class="sr-only">Active CVEs for {{ data.asset_name }}</caption>
             <thead class="bg-base-200">
               <tr>
                 <th scope="col">CVE</th>
@@ -101,14 +102,14 @@
                 </tr>
               {% else %}
                 <tr>
-                  <td colspan="5" class="py-8 text-center">No recorded CVEs match these filters.</td>
+                  <td colspan="5" class="py-8 text-center">No active CVEs match these filters.</td>
                 </tr>
               {% endfor %}
             </tbody>
           </table>
         {% else %}
           <table class="table w-full">
-            <caption class="sr-only">Recorded CVE severity counts by asset</caption>
+            <caption class="sr-only">Active CVE severity counts by asset</caption>
             <thead class="bg-base-200">
               <tr>
                 <th scope="col">Asset</th>

@@ -53,7 +53,7 @@
         {% for id, component in s.providers.items() %}<p>Verified provider · {{ inventory_component(id, component) }}</p>{% else %}<p>Package ownership unverified</p>{% endfor %}
         <h3 class="mt-3 font-semibold">Provider findings</h3>
         {% if s.provider_cve_count is number %}
-          <p>{{ s.provider_cve_count }} distinct {{ 'CVE' if s.provider_cve_count == 1 else 'CVEs' }} linked to verified software</p>
+          <p>{{ s.provider_cve_count }} active {{ 'CVE' if s.provider_cve_count == 1 else 'CVEs' }} linked to verified software</p>
         {% elif not data.snapshot or not (data.snapshot.assessed or data.snapshot.has_supplemental_findings) %}
           <p>Assessment unavailable. No vulnerability assessment was supplied for this inventory.</p>
         {% elif not s.basis %}
@@ -61,7 +61,7 @@
         {% elif not s.providers %}
           <p>Attribution unavailable until the service’s software provider is verified.</p>
         {% elif data.snapshot.has_supplemental_findings and not data.snapshot.assessed %}
-          <p>The supplements contain no finding linked to this provider. Its assessment is unknown.</p>
+          <p>No active CVE was reported for this provider in the supplements. Full assessment coverage is unknown.</p>
         {% else %}
           <p>Attribution unavailable. The verified software has no component reference in this SBOM.</p>
         {% endif %}
@@ -76,7 +76,7 @@
                 {% for affected in record.get('affects', []) %}
                   {% set id = finding.component_references.get(affected.ref) %}
                   {% if id %}
-                    <p>Affected provider · {{ inventory_component(id, s.providers[id]) }} · <code class="break-all">{{ affected.ref }}</code></p>
+                    <p>Referenced provider · {{ inventory_component(id, s.providers[id]) }} · <code class="break-all">{{ affected.ref }}</code></p>
                   {% endif %}
                 {% endfor %}
                 <p class="whitespace-pre-line">Source triage · {{ (analysis.state | replace('_', ' ')) if analysis.get('state') else analysis.get('detail') or 'Not supplied' }}</p>

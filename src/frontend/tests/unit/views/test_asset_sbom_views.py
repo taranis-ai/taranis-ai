@@ -95,7 +95,7 @@ def test_service_finding_displays_the_source_assessment_and_affected_provider(au
     response = authenticated_client.get(endpoint)
     assert response.status_code == 200
     article = html.fromstring(response.text).xpath("//article")[0]
-    assert "1 distinct CVE linked" in article.text_content()
+    assert "1 active CVE linked" in article.text_content()
     finding = article.xpath(".//details[summary='CVE-2026-12345']")[0]
     assert finding.xpath(".//a[@href=$href]", href=source_url)
     assert finding.xpath(".//a[contains(@href,'page=3#component-component-1')]")

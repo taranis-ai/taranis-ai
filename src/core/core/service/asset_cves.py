@@ -4,6 +4,7 @@ import re
 from collections import Counter, defaultdict
 from functools import lru_cache
 from itertools import batched, groupby
+from operator import itemgetter
 
 from models.asset_cve import CVE_SEVERITIES, AssetCve, AssetCveFilters, AssetCveSummary, CveSeverity
 from models.cti import normalize_ioc_value
@@ -14,7 +15,7 @@ from core.managers.db_manager import db
 from core.model.asset import Asset, AssetObservable
 from core.model.asset_sbom import AssetSbomFinding, AssetSbomImport
 from core.model.user import User
-from core.service.asset_findings import finding_revisions, valid_cvss_rating
+from core.service.asset_findings import active_records, valid_cvss_rating
 
 
 def cve_severity(score: float | None, reported: set[str]) -> CveSeverity:
@@ -39,11 +40,12 @@ def manual_cve_ids(asset_ids):
     return manual
 
 
-def imported_cve(cve_id, findings):
-    score, reported, sources = None, set(), set()
-    for finding in findings:
-        current, _ = finding_revisions(finding.details["records"])
-        for record in current:
+def imported_cves(findings):
+    """Yield distinct active CVEs from findings ordered by CVE ID."""
+    records = ((finding.cve_id, record) for finding in findings if finding.cve_id for record in active_records(finding.details["records"]))
+    for cve_id, group in groupby(records, key=itemgetter(0)):
+        score, reported, sources = None, set(), set()
+        for _, record in group:
             if name := (record.get("source") or {}).get("name"):
                 sources.add(name)
             for rating in record.get("ratings", []):
@@ -52,14 +54,13 @@ def imported_cve(cve_id, findings):
                 reported.add(str(rating.get("severity", "")).lower())
                 if validated := valid_cvss_rating(rating):
                     score = max(score if score is not None else 0, validated["score"])
-    if "info" in reported:
-        reported.add("none")
-    return AssetCve(cve_id=cve_id, score=score, severity=cve_severity(score, reported), imported=True, sources=sorted(sources))
+        if "info" in reported:
+            reported.add("none")
+        yield AssetCve(cve_id=cve_id, score=score, severity=cve_severity(score, reported), imported=True, sources=sorted(sources))
 
 
 def snapshot_cve_counts(findings):
-    """Count distinct CVEs across sources. Findings must be ordered by CVE ID."""
-    return dict(Counter(imported_cve(cve, group).severity for cve, group in groupby(findings, key=lambda f: f.cve_id) if cve))
+    return dict(Counter(entry.severity for entry in imported_cves(findings)))
 
 
 @lru_cache(maxsize=256)
@@ -75,12 +76,12 @@ def legacy_snapshot_cve_counts(import_id: str):
 
 
 def asset_cve_counts(asset_ids):
-    """Combine confirmed inventory counts with manual CVEs that have no imported finding."""
+    """Combine active inventory counts with manual CVEs that have no active imported record."""
     counts = defaultdict(Counter)
     for batch in batched(asset_ids, 400):
         asset_by_import = {}
         for asset_id, import_id, stored in db.session.execute(
-            select(AssetSbomImport.asset_id, AssetSbomImport.id, AssetSbomImport.summary["cve_severities"]).where(
+            select(AssetSbomImport.asset_id, AssetSbomImport.id, AssetSbomImport.summary["active_cve_severities"]).where(
                 AssetSbomImport.asset_id.in_(batch)
             )
         ):
@@ -88,17 +89,19 @@ def asset_cve_counts(asset_ids):
             asset_by_import[import_id] = asset_id
             counts[asset_id].update(stored if stored is not None else legacy_snapshot_cve_counts(import_id))
         manual = manual_cve_ids(batch)
-        for asset_id, values in manual.items():
-            counts[asset_id]["unknown"] += len(values)
         candidates = ((import_id, cve) for import_id, asset_id in asset_by_import.items() for cve in manual.get(asset_id, ()))
+        overlaps = defaultdict(set)
         for pairs in batched(candidates, 400):
             found = db.session.execute(
-                select(AssetSbomFinding.import_id, AssetSbomFinding.cve_id)
-                .where(tuple_(AssetSbomFinding.import_id, AssetSbomFinding.cve_id).in_(pairs))
-                .distinct()
+                select(AssetSbomFinding.import_id, AssetSbomFinding.cve_id, AssetSbomFinding.details).where(
+                    tuple_(AssetSbomFinding.import_id, AssetSbomFinding.cve_id).in_(pairs)
+                )
             )
-            for import_id, _ in found:
-                counts[asset_by_import[import_id]]["unknown"] -= 1
+            for import_id, cve_id, details in found:
+                if active_records(details["records"]):
+                    overlaps[asset_by_import[import_id]].add(cve_id)
+        for asset_id, values in manual.items():
+            counts[asset_id]["unknown"] += len(values - overlaps[asset_id])
     return counts
 
 
@@ -112,10 +115,9 @@ def asset_cves(asset_id: str):
         .order_by(AssetSbomFinding.cve_id)
         .execution_options(yield_per=200)
     )
-    for cve_id, findings in groupby(db.session.execute(query), key=lambda row: row.cve_id):
-        entry = imported_cve(cve_id, findings)
-        entry.manual = cve_id in manual
-        manual.discard(cve_id)
+    for entry in imported_cves(db.session.execute(query)):
+        entry.manual = entry.cve_id in manual
+        manual.discard(entry.cve_id)
         yield entry
     for cve_id in manual:
         yield AssetCve(cve_id=cve_id, manual=True)

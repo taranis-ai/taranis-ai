@@ -140,10 +140,10 @@ class TestAssetSbomWorkflow(BaseE2ETest):
         link.click()
         created_sbom_assets[host] = urlparse(page.url).path.split("/")[-2]
         php = page.locator("article").filter(has=page.get_by_role("heading", name="php-fpm", exact=True))
-        expect(php).to_contain_text("2 distinct CVEs linked to verified software")
+        expect(php).to_contain_text("2 active CVEs linked to verified software")
         expect(php).to_contain_text("boot:20:100")
         expect(page.locator("article").filter(has=page.get_by_role("heading", name="nginx", exact=True))).to_contain_text(
-            "0 distinct CVEs linked to verified software"
+            "0 active CVEs linked to verified software"
         )
 
     def test_import_sbom_review_triggers_and_match_intelligence(

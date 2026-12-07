@@ -209,7 +209,7 @@ def apply_snapshot(
         previous.asset_id = None
         db.session.flush()
         db.session.delete(previous)
-    record.summary = {**record.summary, "cve_severities": snapshot_cve_counts(sorted(record.findings, key=lambda f: f.cve_id))}
+    record.summary = {**record.summary, "active_cve_severities": snapshot_cve_counts(sorted(record.findings, key=lambda f: f.cve_id))}
     record.asset_id = asset.id
     db.session.flush()
     generate_triggers(asset.id, enable_software_matching=enable_software_matching)

@@ -21,7 +21,7 @@ from core.model.asset_sbom import (
 )
 from core.model.user import User
 from core.service.asset_discovery import contradicts_image
-from core.service.asset_findings import finding_revisions
+from core.service.asset_findings import finding_revisions, record_is_active
 from core.service.asset_sbom import SbomImportError, current_import
 from core.service.asset_sbom_evidence import supplement_hashes
 
@@ -335,6 +335,7 @@ def asset_services(asset_id: str, user: User):
                     if snapshot and (assessed or snapshot.summary.get("has_supplemental_findings")) and provider_refs
                     else []
                 )
+                active_cves = {f["cve"] for f in findings if any(record_is_active(record) for record in f["records"])}
                 services.append(
                     {
                         **service,
@@ -345,7 +346,7 @@ def asset_services(asset_id: str, user: User):
                         "providers": {k: component_link(v) for k, v in providers.items()},
                         "candidates": {k: v for k, v in candidates.items() if k not in providers},
                         "findings": findings,
-                        "provider_cve_count": len(findings) if findings or (assessed and provider_refs) else None,
+                        "provider_cve_count": len(active_cves) if active_cves or (assessed and provider_refs) else None,
                     }
                 )
     return {

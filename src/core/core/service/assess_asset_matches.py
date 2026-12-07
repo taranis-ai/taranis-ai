@@ -9,11 +9,11 @@ from sqlalchemy.sql import Select
 from core.managers.db_manager import db
 from core.model.asset import Asset, AssetTag
 from core.model.asset_intelligence import AssetArticleMatch
-from core.model.asset_sbom import AssetSbomFinding, AssetSbomImport
+from core.model.asset_sbom import AssetSbomImport
 from core.model.news_item import NewsItem
 from core.model.story import Story
 from core.model.user import User
-from core.service.asset_findings import finding_cvss_ratings
+from core.service.asset_findings import CveTagMatch
 from core.service.asset_intelligence import STORY_BATCH_SIZE, article_intelligence, matching_stories
 
 
@@ -22,14 +22,11 @@ class ArticleAssetMatch:
     item: NewsItem
     asset: Asset
     software_matches: list[tuple[AssetArticleMatch, list[dict]]]
-    findings: list[AssetSbomFinding]
-    ratings: dict[str, list[dict]]
+    findings: list[CveTagMatch]
     max_cvss: float | None
 
     def evidence(self) -> dict:
         article = article_intelligence(self.software_matches, self.findings, self.item)
-        for cve in article["cve_matches"]:
-            cve["ratings"] = self.ratings[cve["finding_id"]]
         return {
             **article,
             "asset_id": self.asset.id,
@@ -48,20 +45,18 @@ def qualify_article_asset(item, asset, matches, findings, filters: AssessSearchF
     # The tag query already limits findings to the selected CVEs.
     if not findings and filters.asset_cve_ids:
         return None
-    ratings = {finding.id: finding_cvss_ratings(finding) for finding in findings}
     if filters.asset_cvss_missing:
-        findings = [finding for finding in findings if not ratings[finding.id]]
-        ratings = {finding.id: ratings[finding.id] for finding in findings}
+        findings = [finding for finding in findings if not finding.ratings]
     if not matches and not findings:
         return None
     if not matches_choice(filters.asset_cve_match, bool(findings)) or not matches_choice(filters.asset_software_match, bool(matches)):
         return None
-    highest_cvss = max((r["score"] for scores in ratings.values() for r in scores), default=None)
+    highest_cvss = max((r["score"] for finding in findings for r in finding.ratings), default=None)
     if filters.asset_cvss_min is not None and (highest_cvss is None or highest_cvss < filters.asset_cvss_min):
         return None
     if filters.asset_cvss_max is not None and (highest_cvss is None or highest_cvss > filters.asset_cvss_max):
         return None
-    return ArticleAssetMatch(item, asset, matches, findings, ratings, highest_cvss)
+    return ArticleAssetMatch(item, asset, matches, findings, highest_cvss)
 
 
 def qualifying_story_associations(matches, tagged, imports: dict[str, Asset], filters: AssessSearchFilters) -> list[ArticleAssetMatch]:

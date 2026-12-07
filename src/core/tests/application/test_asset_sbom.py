@@ -672,6 +672,49 @@ def test_imported_findings_cti_and_live_tag_associations(
     assert client.get(assess_url, headers=auth_header).json["items"] == []
 
 
+def test_current_triage_scopes_exposure_and_tag_matches_to_active_components(client, auth_header, session, finding_document):
+    mixed, cleared, unresolved = "CVE-2026-12345", "CVE-2026-12346", "CVE-2026-12347"
+    critical = {"method": "CVSSv31", "score": 9.8}
+    dismissed = {"analysis": {"state": "not_affected"}, "ratings": [critical], "affects": [{"ref": "curl"}, {"ref": "internal-agent"}]}
+    open_record = {"analysis": {"state": "exploitable"}, "ratings": [{"method": "CVSSv31", "score": 5.3}], "affects": [{"ref": "curl"}]}
+    finding_document["vulnerabilities"] = [
+        {"id": mixed, **dismissed},
+        {"id": mixed, **open_record},
+        {"id": cleared, **dismissed, "analysis": {"state": "resolved_with_pedigree"}},
+        {"id": cleared, **dismissed, "analysis": {"state": "false_positive"}},
+        {"id": unresolved, **dismissed, "analysis": {"state": "resolved"}},
+        {"id": unresolved, "affects": [{"ref": "uninstalled"}]},
+    ]
+    source = create_osint_source(rank=0)
+    story = create_story(news_items=[build_news_item_payload(source.id, title="Advisory")])
+    article = story.news_items[0]
+    article.tags.extend(NewsItemTag(cve, "cve") for cve in (mixed, cleared, unresolved))
+    session.commit()
+    _, base = import_findings(client, auth_header, finding_document)
+    asset = Asset.get(base.rsplit("/", 1)[1])
+
+    entries = client.get(base + "/cves", headers=auth_header).json["items"]
+    assert [(e["cve_id"], e["severity"], e.get("score")) for e in entries] == [(mixed, "medium", 5.3), (unresolved, "unknown", None)]
+    asset.asset_observables.append(AssetObservable("cve", cleared))
+    session.commit()
+    manual = client.get(base + "/cves", query_string={"search": cleared}, headers=auth_header).json["items"][0]
+    assert manual["manual"] and manual.get("score") is None and manual["severity"] == "unknown"
+    overview = client.get("/api/assets/cves", headers=auth_header).json
+    counts = next(s["counts"] for s in overview["items"] if s["id"] == asset.id)
+    assert (counts["critical"], counts["medium"], counts["unknown"]) == (0, 1, 2)
+
+    iocs = {i["value"]: i for i in client.get(base + "/cti", headers=auth_header).json["iocs"]}
+    assert iocs[mixed]["news_item_ids"] == [article.id]
+    assert not iocs[cleared]["news_item_ids"] and not iocs[unresolved]["news_item_ids"]
+    assert iocs[cleared]["findings"][0]["records"] == finding_document["vulnerabilities"][2:4]
+    [host] = matched_stories(client, auth_header, base, asset_cve_match="yes")[0]["articles"]
+    [match] = host["cve_matches"]
+    curl_id = iocs[mixed]["findings"][0]["component_references"]["curl"]
+    assert (match["cve_id"], match["component_ids"], host["max_cvss"]) == (mixed, [curl_id], 5.3)
+    assert [r["score"] for r in match["ratings"]] == [5.3]
+    assert not matched_stories(client, auth_header, base, asset_cvss_min=9)
+
+
 def test_cve_overview_combines_inventory_and_manual_entries_without_assess(
     client, auth_header, auth_header_user_permissions, session, finding_document
 ):
@@ -730,9 +773,9 @@ def test_cve_overview_combines_inventory_and_manual_entries_without_assess(
 
     assert summary["id"] == asset.id and summary["total"] == 9
     assert summary["counts"] == {"critical": 1, "high": 2, "medium": 1, "low": 1, "none": 1, "unknown": 3}
-    # Older snapshots lack the stored severity totals. Their manual and imported CVEs still overlap.
+    # Older snapshots counted cleared findings in their stored severity totals.
     snapshot = db.session.execute(db.select(AssetSbomImport).filter_by(asset_id=asset.id)).scalar_one()
-    snapshot.summary = {k: v for k, v in snapshot.summary.items() if k != "cve_severities"}
+    snapshot.summary = {k: v for k, v in snapshot.summary.items() if k != "active_cve_severities"} | {"cve_severities": {"critical": 999}}
     db.session.commit()
     assert client.get(endpoint, headers=auth_header_user_permissions, query_string=query).json == overview
     assert private_group.id not in {group["id"] for group in overview["groups"]}
@@ -1491,10 +1534,10 @@ def test_discovery_links_exact_scopes_and_only_verified_findings(client, auth_he
     discovery_files(client, auth_header, json.dumps(supplement, indent=2).encode())
     [latest_service] = client.get(f"/api/assets/{asset_id}/services", headers=auth_header).json["services"]
     [finding] = latest_service["findings"]
-    assert latest_service["provider_cve_count"] == 1
+    assert latest_service["provider_cve_count"] is None  # The supplement clears this CVE but cannot establish full coverage.
     assert finding["records"] == [vendor, revision] and finding["previous_records"] == [original]
     terrain = client.get("/api/assets/geography", headers=auth_header).json["assets"][asset_id]
-    assert (terrain["cve_count"], terrain["severity"]) == (1, "high")
+    assert (terrain["cve_count"], terrain["severity"]) == (1, "unknown")  # The other scanner still reports it on ruby-openssl.
 
     changed_process = {**listener["processes"][0], "executable_evidence": {"status": "changed"}}
     disputed_process = {

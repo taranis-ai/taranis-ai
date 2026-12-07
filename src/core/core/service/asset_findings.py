@@ -1,19 +1,22 @@
 """Read current imported findings and their associations with existing CVE tags."""
 
 import json
+from dataclasses import dataclass
 from datetime import datetime
 from math import isfinite
 
 from models.cti import IOC_TYPE_ALIASES, IOC_VALUE_PUNCTUATION
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.orm import selectinload
 
-from core.model.asset_sbom import AssetSbomFinding, AssetSbomImport
+from core.managers.db_manager import db
+from core.model.asset_sbom import AssetSbomComponent, AssetSbomFinding, AssetSbomImport
 from core.model.news_item import NewsItem
 from core.model.news_item_tag import NewsItemTag
 
 
 def cve_tag_query(import_ids: list[str]):
+    """Select candidate article/finding pairs. cve_tag_matches checks component triage before returning a match."""
     pairs = (
         select(NewsItemTag.news_item_id, AssetSbomFinding.id.label("finding_id"))
         .join(AssetSbomFinding, AssetSbomFinding.cve_id == func.upper(func.trim(func.trim(NewsItemTag.name), IOC_VALUE_PUNCTUATION)))
@@ -65,6 +68,15 @@ def finding_revisions(records: list[dict]) -> tuple[list[dict], list[dict]]:
     return current, previous
 
 
+def record_is_active(record: dict) -> bool:
+    return (record.get("analysis") or {}).get("state") not in ("not_affected", "false_positive", "resolved", "resolved_with_pedigree")
+
+
+def active_records(records: list[dict]) -> list[dict]:
+    current, _ = finding_revisions(records)
+    return [record for record in current if record_is_active(record)]
+
+
 def finding_response(finding: AssetSbomFinding, record: AssetSbomImport, asset_name: str) -> dict:
     current, previous = finding_revisions(finding.details["records"])
     return {
@@ -103,15 +115,27 @@ def valid_cvss_rating(rating: dict) -> dict | None:
     return {"score": score, "method": method, "vector": vector} if isfinite(score) and 0 <= score <= 10 else None
 
 
-def finding_cvss_ratings(finding: AssetSbomFinding) -> list[dict]:
-    """Keep each rating tied to the components named by its source record."""
+@dataclass
+class CveTagMatch:
+    finding_id: str
+    cve_id: str
+    import_id: str
+    components: list[AssetSbomComponent]
+    ratings: list[dict]
+
+
+def cve_tag_match(finding: AssetSbomFinding) -> CveTagMatch | None:
+    """Keep only installed components and ratings supported by a current active record."""
     references = {o["reference"]: c.id for c in finding.components for o in c.inventory["occurrences"]}
+    for ref in finding.details.get("unresolved_references", []):
+        references.pop(ref, None)
+    active_ids = set()
     ratings = []
-    current, _ = finding_revisions(finding.details["records"])
-    for record in current:
+    for record in active_records(finding.details["records"]):
         component_ids = sorted({references[a["ref"]] for a in record.get("affects", []) if a["ref"] in references})
         if not component_ids:
             continue
+        active_ids.update(component_ids)
         for rating in record.get("ratings", []):
             if validated := valid_cvss_rating(rating):
                 ratings.append(
@@ -121,4 +145,15 @@ def finding_cvss_ratings(finding: AssetSbomFinding) -> list[dict]:
                         "component_ids": component_ids,
                     }
                 )
-    return ratings
+    if not active_ids:
+        return None
+    return CveTagMatch(finding.id, finding.cve_id, finding.import_id, [c for c in finding.components if c.id in active_ids], ratings)
+
+
+def cve_tag_matches(query: Select[NewsItem, AssetSbomFinding]):
+    matches = {}
+    for article, finding in db.session.execute(query):
+        if finding.id not in matches:
+            matches[finding.id] = cve_tag_match(finding)
+        if match := matches[finding.id]:
+            yield article, match

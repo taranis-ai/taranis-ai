@@ -25,7 +25,7 @@ from core.model.news_item import NewsItem
 from core.model.organization import Organization
 from core.model.story import Story
 from core.model.user import User
-from core.service.asset_findings import cve_tag_query
+from core.service.asset_findings import CveTagMatch, cve_tag_matches, cve_tag_query
 
 
 ARTICLES_PER_BATCH = 200
@@ -305,7 +305,7 @@ def scan_batch(run: AssetMatchRun) -> None:
 
 def article_intelligence(
     matches: list[tuple[AssetArticleMatch, list[dict]]],
-    findings: list[AssetSbomFinding],
+    findings: list[CveTagMatch],
     item: NewsItem,
 ) -> dict:
     """Summarize packages and share excerpts without losing rule/component attribution."""
@@ -348,7 +348,14 @@ def article_intelligence(
     for finding in findings:
         for installed in finding.components:
             add_component(installed)
-        cve_matches.append({"cve_id": finding.cve_id, "finding_id": finding.id, "component_ids": sorted(c.id for c in finding.components)})
+        cve_matches.append(
+            {
+                "cve_id": finding.cve_id,
+                "finding_id": finding.finding_id,
+                "component_ids": sorted(c.id for c in finding.components),
+                "ratings": finding.ratings,
+            }
+        )
 
     phrase_component_ids = {match.trigger.component_id for match, _ in matches}
     cve_component_ids = {component_id for cve in cve_matches for component_id in cve["component_ids"]}
@@ -413,9 +420,7 @@ def matching_stories(import_ids: list[str], user: User, filters: AssessSearchFil
             if evidence := match_evidence(trigger, fields):
                 stories.setdefault(item.story_id, []).append((match, evidence))
         tagged_stories = {}
-        for item, finding in db.session.execute(
-            associations.where(NewsItem.story_id.in_(ids)).order_by(NewsItem.id, AssetSbomFinding.cve_id)
-        ):
+        for item, finding in cve_tag_matches(associations.where(NewsItem.story_id.in_(ids)).order_by(NewsItem.id, AssetSbomFinding.cve_id)):
             if article_visible(item, user):
                 tagged_stories.setdefault(item.story_id, []).append((item, finding))
         for story_id in ids:
