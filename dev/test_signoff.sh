@@ -32,7 +32,7 @@ if ! gh extension list | grep -Fq 'basecamp/gh-signoff'; then
   fail "gh-signoff is not installed. Run 'gh extension install basecamp/gh-signoff'."
 fi
 
-"$ROOT_DIR/dev/testpipeline.sh"
+SKIP_E2E=0 "$ROOT_DIR/dev/testpipeline.sh"
 
 ensure_clean_worktree "Working tree changed during local validation. Review the changes before running signoff."
 
