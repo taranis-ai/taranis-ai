@@ -74,7 +74,7 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
     put:
       tags: [config]
-      operationId: taranis_connector.configure.put
+      operationId: taranis_connector.settings.put
       summary: Set connector mode, initial history and synchronization interval
       security:
       - UserAuth: []
@@ -102,7 +102,7 @@ paths:
   /taranis-connector/subscribers:
     post:
       tags: [config]
-      operationId: taranis_connector.issue.post
+      operationId: taranis_connector.subscribers.post
       summary: Issue a full-feed subscriber credential
       security:
       - UserAuth: []
@@ -126,7 +126,7 @@ paths:
   /taranis-connector/subscribers/{key_id}:
     delete:
       tags: [config]
-      operationId: taranis_connector.revoke.delete
+      operationId: taranis_connector.subscribers.delete
       summary: Revoke a subscriber credential
       security:
       - UserAuth: []
@@ -185,7 +185,7 @@ paths:
   /taranis-connector/worker:
     get:
       tags: [config]
-      operationId: taranis_connector.worker_config.get
+      operationId: taranis_connector.worker.get
       summary: Read private subscriber job configuration
       security:
       - APIKey: []
@@ -199,7 +199,7 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
     post:
       tags: [config]
-      operationId: taranis_connector.receive.post
+      operationId: taranis_connector.worker.post
       summary: Apply a provider page and advance the local cursor atomically
       security:
       - APIKey: []

@@ -1,9 +1,15 @@
+import secrets
 from datetime import datetime
 
+from models.admin import CronSpec
 from sqlalchemy.orm import Mapped
 
 from core.managers.db_manager import db
 from core.model.base_model import BaseModel
+
+
+PULL_TASK = "taranis_connector_pull"
+PULL_FUNC = "worker.connectors.taranis_connector.pull"
 
 
 class TaranisConnector(BaseModel):
@@ -22,10 +28,6 @@ class TaranisConnector(BaseModel):
     last_success: Mapped[datetime | None] = db.Column(db.DateTime)
     error: Mapped[str | None] = db.Column(db.Text)
 
-    def __init__(self):
-        self.id = "instance"
-        self.mode = "off"
-
     @classmethod
     def current(cls, lock=False):
         if lock and db.engine.dialect.name == "sqlite":
@@ -33,16 +35,25 @@ class TaranisConnector(BaseModel):
             db.session.execute(db.update(cls).where(cls.id == "instance").values(head=cls.head))
         return db.session.get(cls, "instance", with_for_update=lock or None, populate_existing=lock)
 
+    def get_cron_spec(self) -> CronSpec:
+        return CronSpec(
+            job_id=PULL_TASK,
+            queue_name="connectors",
+            func_path=PULL_FUNC,
+            interval=self.interval_minutes * 60,
+            meta={"name": "Pull Taranis AI Connector"},
+        )
 
-class SubscriberKey(BaseModel):
-    __tablename__ = "taranis_subscriber_key"
+
+class TaranisSubscriber(BaseModel):
+    __tablename__ = "taranis_subscriber"
     id: Mapped[str] = db.Column(db.String(36), primary_key=True, default=BaseModel.uuid7_str)
     name: Mapped[str] = db.Column(db.String, nullable=False)
-    digest: Mapped[str] = db.Column(db.String(64), nullable=False, unique=True)
+    token: Mapped[str] = db.Column(db.String(64), nullable=False, unique=True)
 
-    def __init__(self, name: str, digest: str):
+    def __init__(self, name: str):
         self.name = name
-        self.digest = digest
+        self.token = secrets.token_urlsafe(32)
 
 
 class FeedRecord(BaseModel):

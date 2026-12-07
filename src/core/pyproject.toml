@@ -31,7 +31,6 @@ dependencies = [
     "requests",
     "niquests",
     "authlib",
-    "cryptography",
     "setuptools",
     "taranis-models",
     "opentelemetry-exporter-otlp-proto-http",

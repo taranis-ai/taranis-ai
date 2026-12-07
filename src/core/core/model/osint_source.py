@@ -235,6 +235,9 @@ class OSINTSource(BaseModel):
             return None
         return cls.get_first(db.select(cls).filter_by(key=key))
 
+    def is_provider_managed(self) -> bool:
+        return self.key != "manual" and MirroredObject.owns("source", self.id)
+
     @property
     def tlp_level(self) -> TLPLevel:
         if value := self.parameters.get("TLP_LEVEL"):
@@ -647,7 +650,7 @@ class OSINTSource(BaseModel):
         osint_source = cls.get(osint_source_id)
         if not osint_source:
             return None
-        if osint_source.key != "manual" and MirroredObject.owns("source", osint_source.id):
+        if osint_source.is_provider_managed():
             raise ValueError("Provider source configuration is read-only")
         validated_update = OSINTSourceUpdateModel.model_validate(data)
         update_fields = validated_update.model_fields_set
@@ -1311,7 +1314,7 @@ class OSINTSourceGroup(BaseModel):
         if osint_source_group.default is True:
             return {"error": "could_not_delete_default_group"}, 400
 
-        if not osint_source_group.default and MirroredObject.owns("group", osint_source_group.id):
+        if MirroredObject.owns("group", osint_source_group.id):
             return {"error": "Provider group is read-only"}, 403
         if not osint_source_group.allowed_with_acl(user=user, require_write_access=True):
             return {"error": "User not allowed to update this group"}, 403

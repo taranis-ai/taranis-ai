@@ -61,7 +61,7 @@ Explanation of individual permissions:
 An administrator with **Admin Operations** opens **Admin → Connectors → Taranis AI Connector**. Select one mode per instance. The provider serves read requests. Only subscribers open connections.
 
 1. On the gathering instance, select **Provider** and save. This prepares the existing catalog and stories. Issue a named credential for each subscriber and deliver it privately. Each credential grants access to the entire feed, including restricted TLP content. Revoke a credential here to stop future downloads.
-2. On each receiving instance, select **Subscriber**. Enter the provider’s HTTPS base URL, including any deployment base path, and its credential. Use a private Core `JWT_SECRET_KEY` to protect the stored credential. Replace the credential after rotating that secret. The subscriber worker must trust the provider’s TLS certificate.
+2. On each receiving instance, select **Subscriber**. Enter the provider’s HTTPS base URL, including any deployment base path, and its credential. The subscriber worker must trust the provider’s TLS certificate.
 3. Choose **Initial history in days**. Leave it blank for all current stories, use 0 for future changes, or enter a lookback. If any article was collected within the window, the subscriber receives its complete story. Every selection includes the source and group catalog.
 4. Choose **Sync interval in minutes** and save. The first pull starts immediately. Enable the connectors worker queue and the deployment’s RQ cron process for recurring pulls. **Sync now** also runs on demand. Check the last successful sync or the error displayed on this page.
 
@@ -71,4 +71,4 @@ Subscribers can collect local sources alongside the feed. Analysts can edit, gro
 
 After the first connection, pulls resume from a durable cursor. Changing the interval or temporarily disabling the connector preserves it. A collision with an existing local ID, source/group name or article hash stops the affected page. Resolve the identified conflict locally, preserving any needed local work, then use **Sync now**. The built-in Manual source and default group map to their local equivalents.
 
-Provider snapshots and subscriber progress live in the Core database. Include the database in backups and budget storage for published changes. Turning the connector off stops further transfers and keeps downloaded content.
+Provider snapshots and subscriber progress live in the Core database. Back up the database and budget storage for published changes. Restrict access to the database and backups because both contain usable feed credentials. Turning the connector off stops further transfers and keeps downloaded content.

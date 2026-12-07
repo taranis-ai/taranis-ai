@@ -4,7 +4,7 @@ from base64 import b64encode
 from datetime import timedelta
 
 from models.cti import normalize_ioc_type, normalize_ioc_value
-from models.taranis_connector import Article, Attribute, FeedPage, Group, Position, PublishedStory, Removal, Source
+from models.taranis_connector import Article, Attribute, FeedPage, Group, Position, PublishedStory, Record, Removal, Source
 from sqlalchemy import event, inspect, or_, text
 from sqlalchemy.orm import Session
 
@@ -58,12 +58,14 @@ def _story_payload(story):
             },
             "attributes": _attributes(story.attributes),
             "articles": articles,
-            "enrichments": [row.to_cti_model().model_dump(mode="json") for row in IOC.get_for_iocs(iocs).values()],
+            "enrichments": [row.to_cti_model() for row in IOC.get_for_iocs(iocs).values()],
         }
     )
 
 
-def _publish(state, kind, object_id, payload, collected=None):
+def _publish(state, payload: Record, collected=None):
+    kind = payload.entity if isinstance(payload, Removal) else payload.kind
+    object_id = str(payload.id)
     prev = db.session.scalar(
         db.select(FeedRecord).where(FeedRecord.kind == kind, FeedRecord.object_id == object_id, FeedRecord.replaced.is_(None))
     )
@@ -78,13 +80,11 @@ def _publish(state, kind, object_id, payload, collected=None):
 
 
 def _catalog(state):
-    source_ids = set()
     for kind, model in (("source", OSINTSource), ("group", OSINTSourceGroup)):
         seen = set()
         for row in db.session.scalars(db.select(model)):
             seen.add(row.id)
             if isinstance(row, OSINTSource):
-                source_ids.add(row.id)
                 payload = Source(
                     id=row.id,
                     key=row.key,
@@ -103,14 +103,14 @@ def _catalog(state):
                     name=row.name,
                     description=row.description,
                     default=row.default,
-                    sources=sorted(source.id for source in row.osint_sources if source.id in source_ids),
+                    sources=sorted(source.id for source in row.osint_sources),
                 )
-            _publish(state, kind, row.id, payload)
+            _publish(state, payload)
         for missing in db.session.scalars(
             db.select(FeedRecord.object_id).where(FeedRecord.kind == kind, FeedRecord.replaced.is_(None), FeedRecord.removed.is_(False))
         ):
             if missing not in seen:
-                _publish(state, kind, missing, Removal(entity=kind, id=missing))
+                _publish(state, Removal(entity=kind, id=missing))
 
 
 def _publish_stories(state, ids, successors):
@@ -120,7 +120,7 @@ def _publish_stories(state, ids, successors):
             continue
         if story := Story.get(story_id):
             payload = _story_payload(story)
-            _publish(state, "story", story.id, payload, max((item.collected for item in payload.articles), default=None))
+            _publish(state, payload, max((item.collected for item in payload.articles), default=None))
         else:
             removals[story_id] = successors.get(story_id, [])
 
@@ -148,7 +148,7 @@ def _publish_stories(state, ids, successors):
             if previous:
                 previous.pending_successors = survivors
         else:
-            _publish(state, "story", story_id, Removal(entity="story", id=story_id, successors=survivors))
+            _publish(state, Removal(entity="story", id=story_id, successors=survivors))
 
 
 def publication_barrier(exclusive=False):

@@ -73,12 +73,15 @@ def test_provider_window_publication_and_independent_subscribers(client, session
     survivor, absorbed = feed_page(state, before_merge, None).records
     assert survivor.id == absorbed.successors[0] and len(survivor.articles) == 3
 
-    key = client.get(ROOT + "/settings", headers=auth_header).json["subscribers"][0]["id"]
-    client.delete(f"{ROOT}/subscribers/{key}", headers=auth_header)
+    settings = client.get(ROOT + "/settings", headers=auth_header)
+    assert all(token.encode() not in settings.data for token in tokens)
+    key = next(row["id"] for row in settings.json["subscribers"] if row["name"] == "One")
+    assert client.delete(f"{ROOT}/subscribers/{key}", headers=auth_header).status_code == 200
     assert client.get(ROOT + "/v1/feed", headers={"Authorization": f"Bearer {tokens[0]}"}).status_code == 401
+    assert client.get(ROOT + "/v1/feed", headers={"Authorization": f"Bearer {tokens[1]}"}).status_code == 200
 
 
-def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_header, api_header, admin_user):
+def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_header, api_header, admin_user, redis_client):
     from core.model.base_model import BaseModel
 
     # The API intentionally rolls back conflicting pages. Isolate those rollbacks
@@ -86,12 +89,14 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     session.remove()
     session.configure(join_transaction_mode="create_savepoint")
     session.get_bind().exec_driver_sql("BEGIN")
-    state = TaranisConnector()
-    state.mode = "subscriber"
-    state.provider_url = "https://provider.test"
-    state.interval_minutes, state.lookback_days = 17, 9
-    session.add(state)
-    session.commit()
+    token = str(uuid4())
+    settings = {"mode": "subscriber", "provider_url": "https://provider.test", "interval_minutes": 17, "lookback_days": 9}
+    saved = client.put(ROOT + "/settings", json={**settings, "token": token}, headers=auth_header)
+    assert saved.status_code == 200 and token.encode() not in saved.data
+    assert client.put(ROOT + "/settings", json=settings, headers=auth_header).status_code == 200
+    assert client.get(ROOT + "/worker", headers=auth_header).status_code == 401
+    config = client.get(ROOT + "/worker", headers=api_header)
+    assert config.json["token"] == token and config.cache_control.no_store
     now = BaseModel.utcnow().replace(microsecond=0)
     stamp = now.isoformat()
     source, group, story, item, provider = (str(uuid4()) for _ in range(5))
@@ -151,13 +156,15 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     }
 
     def receive(page, previous):
-        return client.post(ROOT + "/worker", headers=api_header, json={"page": page, "generation": state.generation, "previous": previous})
+        return client.post(
+            ROOT + "/worker", headers=api_header, json={"page": page, "generation": config.json["generation"], "previous": previous}
+        )
 
     conflict = OSINTSource("Provider Newsroom", "", "RSS_COLLECTOR", enabled=False)
     session.add(conflict)
     session.commit()
     assert receive(page, None).status_code == 409
-    assert state.position is None and not Story.get(story)
+    assert TaranisConnector.current().position is None and not Story.get(story)
     conflict.name = "Local newsroom"
     session.commit()
     assert receive(page, None).status_code == 200

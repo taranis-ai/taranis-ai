@@ -14,7 +14,7 @@ from core.model.bot import Bot
 from core.model.news_item import NewsItem
 from core.model.osint_source import OSINTSource
 from core.model.story import Story
-from core.model.taranis_connector import MirroredObject, PendingEnrichment
+from core.model.taranis_connector import PendingEnrichment
 from core.service.misp_auto_update import refresh_misp_auto_update_jobs
 
 
@@ -79,7 +79,7 @@ class CollectionService:
         ).scalar_one_or_none()
         if source is None:
             return {"error": "OSINT source not found"}, 400
-        if source.key != "manual" and MirroredObject.owns("source", source.id):
+        if source.is_provider_managed():
             return {"error": "Provider sources are read-only"}, 403
         if source.key == "manual":
             result, status = Story.add_from_news_item(payload)
