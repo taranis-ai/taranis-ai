@@ -2,6 +2,7 @@ from typing import Any
 
 from flask import abort, render_template, request
 from flask.typing import ResponseReturnValue
+from flask_jwt_extended import current_user
 from models.admin import ActiveJob, FailedJob, Job, QueueStatus, WorkerStats
 from models.scheduler import MAX_OBSERVED_JOBS, ObservedJob, ObservedJobsRequest
 from models.task import TaskHistoryResponse, TaskRun, TaskRunFilter
@@ -127,6 +128,18 @@ class SchedulerView(AdminBaseView):
             selected_tab = self._resolve_tab(initial_tab)
             persistence = DataPersistenceLayer()
             partial = is_htmx_request()
+            if (
+                request.endpoint == self.base_route
+                and "tab" not in request.args
+                and "ADMIN_OPERATIONS" in current_user.permissions
+                and "CONFIG_WORKER_ACCESS" not in current_user.permissions
+            ):
+                return render_template(
+                    "schedule/collector_controls.html",
+                    collector_status=CoreApi().get_collector_status(progress=True),
+                    partial=partial,
+                    **self._common_context(),
+                ), 200
             jobs = active_jobs = failed_jobs = task_stats = completed_runs = None
             total_successes = total_warnings = total_failures = overall_success_rate = 0
 

@@ -416,13 +416,18 @@ class SourceView(AdminBaseView):
     @classmethod
     @auth_required("ADMIN_OPERATIONS")
     def change_collector_state(cls, action: str):
+        # Core can commit the new state before interruption or response delivery fails.
+        headers = {"HX-Trigger": '{"realtime:collectors.changed":{"target":"body"}}'}
         try:
             response = CoreApi().api_post(f"/settings/collectors/{action}")
         except RequestException:
-            return render_template(
-                "notification/index.html", notification={"error": True, "message": "Collector status unavailable."}, oob=False
-            ), 502
-        headers = {"HX-Trigger": '{"realtime:collectors.changed":{"target":"body"}}'} if response.ok else {}
+            return (
+                render_template(
+                    "notification/index.html", notification={"error": True, "message": "Collector status unavailable."}, oob=False
+                ),
+                502,
+                headers,
+            )
         return cls.get_notification_from_response(response, oob=False), response.status_code, headers
 
     @classmethod

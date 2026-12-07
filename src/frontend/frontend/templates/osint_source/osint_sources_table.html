@@ -1,6 +1,6 @@
 {% from "macros/table.html" import failure_state_filter, table, table_decoration, table_search_bar %}
 {% from "macros/buttons.html" import import_button %}
-{% from "macros/collector_controls.html" import collector_actions, collector_notice with context %}
+{% from "macros/collector_controls.html" import collector_actions, collector_notice, collector_refresh_events with context %}
 
 {% set columns = columns | default([
     {'title': 'name', 'field': 'name', 'sortable': True, 'renderer': None},
@@ -15,15 +15,15 @@
 <div id="{{ table_container }}"
      class="table-container"
      x-data="{ selectedItems: [], exportUrl: '{{ url_for('admin.export_osint_sources') }}' }">
-  {% call table_decoration("source", model_name, table_container, routes=routes, searchbar=false, force_delete=true, delete_name="sources") %}
-    <div class="grow-0"
-         hx-get="{{ url_for('admin.osint_sources', **request.args) }}"
-         hx-trigger="realtime:collectors.changed from:document, realtime:connected from:document, realtime:resync from:document{% if collector_status.stopped and collector_status.get('job_count') != 0 %}, realtime:scheduler.changed from:document throttle:300ms{% endif %}"
-         hx-target="#{{ table_container }}"
-         hx-select="#{{ table_container }} > *"
-         hx-sync="#{{ table_container }}:queue last"
-         hx-swap="innerHTML">
-      <div class="flex flex-wrap items-center gap-1 *:px-3" hx-target:inherited="#form-container">
+  <div id="osint-source-toolbar"
+       hx-get="{{ url_for('admin.osint_sources', **request.args) }}"
+       hx-trigger="{{ collector_refresh_events(collector_status) }}"
+       hx-select="#osint-source-toolbar"
+       hx-select-oob="#osint-source-results"
+       hx-sync="#{{ table_container }}:queue last"
+       hx-swap="outerHTML">
+    {% call table_decoration("source", model_name, table_container, routes=routes, searchbar=false, force_delete=true, delete_name="sources") %}
+      <div class="grow-0 flex flex-wrap items-center gap-1 *:px-3" hx-target:inherited="#form-container">
         <button hx-post="{{ url_for('admin.collect_osint_source_all', **request.args) }}"
                 hx-target="#{{ table_container }}"
                 hx-swap="outerHTML"
@@ -51,9 +51,9 @@
           Export
         </a>
       </div>
-    </div>
-  {% endcall %}
-  {{ collector_notice(collector_status) }}
+    {% endcall %}
+    {{ collector_notice(collector_status) }}
+  </div>
   <div class="flex gap-4 mb-4">
     {{ table_search_bar(table_container, routes.base_route, ["state", "filter_manual"]) }}
     <div class="grow-0">
@@ -94,17 +94,22 @@
     </div>
     <div class="grow-0">{{ failure_state_filter(routes.base_route, table_container) }}</div>
   </div>
-  {% if data and data | length > 0 %}
-    {{ table(model_name + '-table', data, columns, actions=actions, standalone=false, routes=routes) }}
-  {% elif request.args %}
-    <div class="text-center p-4">
-      <p class="text-gray-500">No {{ name }} available.</p>
-      <a class="mt-2 btn btn-primary" href="{{ routes.base_route }}" hx-boost="target:#{{ table_container }} swap:outerHTML">Reset Filter</a>
-    </div>
-  {% else %}
-    <div class="text-center p-4">
-      <p class="text-gray-500">No {{ name }} available.</p>
-      <p class="text-sm text-base-content/70 mt-2">Add a curated source list or create a source manually to get started.</p>
-    </div>
-  {% endif %}
+  <div id="osint-source-results"
+       x-init='const visibleIds = new Set({{ data | map(attribute="id") | list | tojson }}); selectedItems = selectedItems.filter(id => visibleIds.has(id))'>
+    {% if data and data | length > 0 %}
+      {{ table(model_name + '-table', data, columns, actions=actions, standalone=false, routes=routes) }}
+    {% elif request.args %}
+      <div class="text-center p-4">
+        <p class="text-gray-500">No {{ name }} available.</p>
+        <a class="mt-2 btn btn-primary"
+           href="{{ routes.base_route }}"
+           hx-boost="target:#{{ table_container }} swap:outerHTML">Reset Filter</a>
+      </div>
+    {% else %}
+      <div class="text-center p-4">
+        <p class="text-gray-500">No {{ name }} available.</p>
+        <p class="text-sm text-base-content/70 mt-2">Add a curated source list or create a source manually to get started.</p>
+      </div>
+    {% endif %}
+  </div>
 </div>

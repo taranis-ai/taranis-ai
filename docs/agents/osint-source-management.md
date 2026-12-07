@@ -24,6 +24,8 @@ Scheduler and OSINT Sources expose a persistent, instance-wide stop to `ADMIN_OP
 
 Scheduled and manual collection, new previews, and Assess URL fetches all honor the stop. During a stop, preview GET serves a stored result for the current source parameters or returns 409. Changing parameters rotates a durable preview revision. Redis watches the revision-specific job ID and collector gate together so concurrent retriggers share pending work. The previous result remains stored until the worker saves its replacement. Manual entry, JSON imports and reading saved articles stay available. An active run can make further requests until interrupted. A response already being processed may have reached a vulnerable decoder. Verify deployed fixes and investigate suspected compromise before resuming. Browser navigation and external assets fetched by PDF presenters are outside this control.
 
+Source table status refreshes update the toolbar, notice, and rows while preserving search input and selections still visible on the page. Every collector action response triggers a status read because Core can commit the change before returning an error.
+
 While the Redis suspension state is unknown, cron keeps the original collector due time and checks again on the next poll. Preview refresh and retrigger errors replace the waiting or failed preview with “Preview unavailable” and end polling.
 
 ## Code and Tests

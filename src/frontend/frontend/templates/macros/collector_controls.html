@@ -1,3 +1,7 @@
+{% macro collector_refresh_events(status) -%}
+  realtime:collectors.changed from:document, realtime:connected from:document, realtime:resync from:document{% if status.stopped and status.get("job_count") != 0 %}, realtime:scheduler.changed from:document throttle:300ms{% endif %}
+{%- endmacro %}
+
 {% macro collector_actions(status, compact=false) %}
   {% macro collector_button(action, label, icon, color, confirmation) %}
     <button type="button"
