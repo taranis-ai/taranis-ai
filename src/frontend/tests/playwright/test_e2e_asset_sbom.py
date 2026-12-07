@@ -515,7 +515,9 @@ class TestAssetSbomWorkflow(BaseE2ETest):
         expect(page.get_by_role("table")).to_contain_text("Supporting key terrain")
         origin = urlparse(page.url).netloc
         page.route("**/*", lambda route: route.continue_() if urlparse(route.request.url).netloc == origin else route.abort())
-        page.get_by_role("link", name="Geographic map", exact=True).click()
+        map_link = page.get_by_role("link", name="Geographic map", exact=True)
+        expect(map_link).to_have_attribute("href", re.compile(r"[?&]key_terrain=true(?:&|$)"))
+        map_link.click()
         expect(page.get_by_label("Terrain", exact=True)).to_have_value("true")
         expect(page.locator("table")).to_contain_text(f"Inherited from {host}")
         marker = page.locator(".leaflet-marker-icon")
