@@ -18,7 +18,7 @@ Connection failures, timeouts, and interrupted response bodies in `send_get_requ
 
 Collection failures preserve the curated transport and HTTP 429 messages in the stored result. Unexpected HTTP errors use the generic collection failure message. The collection task logs unexpected non-request exceptions at debug level before raising the sanitized task error. Request failures and curated collector failures use the error-level summary.
 
-Browser fetches also raise on HTTP errors, unexpected 304s, network navigation failures, and navigation or XPath timeouts. With an extraction XPath, wait for the first match to be attached, including hidden elements, then give network activity up to five seconds to settle before reading the DOM. Without an XPath, use Playwright's default timeout for the network-idle wait. If the network stays busy, extract from the loaded DOM in either case. Primary-page failures reach the task failure path. RSS entries and digest links use their existing per-article handling.
+Browser fetches also raise on HTTP errors, unexpected 304s, network navigation failures, and navigation or XPath timeouts. Navigation waits for DOMContentLoaded so stalled images do not block extraction. Discard the page after a failed fetch so a later fragment link cannot reuse its error document. With an extraction XPath, wait for the first match to be attached, including hidden elements, then give network activity up to five seconds to settle before reading the DOM. Without an XPath, use Playwright's default timeout for the network-idle wait. If the network stays busy, extract from the loaded DOM in either case. Primary-page failures reach the task failure path. RSS entries and digest links use their existing per-article handling.
 
 ## Date Fallbacks
 

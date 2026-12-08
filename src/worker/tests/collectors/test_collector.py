@@ -511,7 +511,7 @@ def test_browser_fetch_returns_loaded_article_when_network_stays_busy(caplog):
             lambda route: route.fulfill(
                 content_type="text/html",
                 headers={"Last-Modified": last_modified},
-                body="<article>Loaded article</article><script>fetch('/pending');</script>",
+                body='<article>Loaded article</article><img src="/pending">',
             ),
         )
         page.route(pending_url, lambda route: None)
@@ -522,6 +522,21 @@ def test_browser_fetch_returns_loaded_article_when_network_stays_busy(caplog):
         assert "<article>Loaded article</article>" in html
         assert modified == last_modified
         assert "Browser did not reach network idle" in caplog.text
+    finally:
+        manager.stop_playwright_if_needed()
+
+
+def test_browser_fetch_rechecks_http_status_for_fragment_after_error():
+    url = "https://example.test/missing"
+    manager = PlaywrightManager()
+    try:
+        manager._ensure_started()
+        assert manager.context is not None
+        manager.context.route(url, lambda route: route.fulfill(status=404, content_type="text/html", body="<article>Page missing</article>"))
+
+        for link in (url, f"{url}#article"):
+            with pytest.raises(requests.exceptions.HTTPError, match="404"):
+                manager.fetch_content_with_js(link)
     finally:
         manager.stop_playwright_if_needed()
 

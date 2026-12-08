@@ -17,6 +17,8 @@ class PlaywrightManager:
 
     def _ensure_started(self) -> None:
         if self.playwright and self.browser and self.context and self.page:
+            if self.page.is_closed():
+                self.page = self.context.new_page()
             return
 
         self.playwright = sync_playwright().start()
@@ -66,9 +68,10 @@ class PlaywrightManager:
             raise RuntimeError("Playwright page is not started")
         last_modified = None
         try:
-            response = page.goto(url)
+            response = page.goto(url, wait_until="domcontentloaded")
             if response:
                 if response.status == 304 or response.status >= 400:
+                    page.close()
                     raise HTTPError(f"Browser navigation returned HTTP {response.status}")
                 last_modified = response.header_value("Last-Modified")
 
@@ -81,8 +84,10 @@ class PlaywrightManager:
                 logger.debug("Browser did not reach network idle before content extraction")
             return page.content() or "", last_modified
         except TimeoutError:
+            page.close()
             logger.error("Browser fetch timed out. Check the source and configured XPath.")
             raise Timeout("The browser request timed out. See worker logs for details.") from None
         except Error as exc:
+            page.close()
             logger.error(f"Browser fetch failed ({type(exc).__name__})")
             raise RequestException("The browser could not load the page. See worker logs for details.") from None
