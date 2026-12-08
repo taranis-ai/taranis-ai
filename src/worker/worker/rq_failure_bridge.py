@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 from models.task_identity import get_meta_string, get_task_name_from_job
@@ -16,7 +17,7 @@ TERMINAL_TASK_STATUSES = {"SUCCESS", "WARNING", "FAILURE", "NOT_MODIFIED", "PREV
 
 @http_session_scope()
 def rq_failure_exception_handler(job: Job, exc_type: type[BaseException], exc_value: BaseException, _traceback: Any) -> bool:
-    if _has_terminal_task_result(job.id):
+    if _has_terminal_task_result(job):
         return True
 
     reason = "job_timeout" if issubclass(exc_type, JobTimeoutException) else "job_failed"
@@ -35,7 +36,7 @@ def rq_failure_exception_handler(job: Job, exc_type: type[BaseException], exc_va
 
 @http_session_scope()
 def rq_work_horse_killed_handler(job: Job, retpid: int, ret_val: int, _rusage: Any) -> None:
-    if _has_terminal_task_result(job.id):
+    if _has_terminal_task_result(job):
         return
 
     _persist_failure(
@@ -47,15 +48,22 @@ def rq_work_horse_killed_handler(job: Job, retpid: int, ret_val: int, _rusage: A
     )
 
 
-def _has_terminal_task_result(job_id: str) -> bool:
+def _has_terminal_task_result(job: Job) -> bool:
     try:
-        payload = CoreApi().api_get(f"/tasks/{job_id}")
+        payload = CoreApi().api_get(f"/tasks/{job.id}")
+        if not isinstance(payload, dict) or payload.get("status") not in TERMINAL_TASK_STATUSES:
+            return False
+        # A retrigger can reuse a job ID while Core retains the previous result.
+        started_at = job.started_at or job.enqueued_at
+        if started_at is None or not payload.get("last_run"):
+            return False
+        completed_at = datetime.fromisoformat(payload["last_run"])
+        if completed_at.tzinfo is None:
+            completed_at = completed_at.replace(tzinfo=UTC)
+        return completed_at >= started_at
     except Exception as exc:
-        logger.error(f"Failed to read task result before synthetic failure persistence for {job_id}: exception_type={type(exc).__name__}")
+        logger.error(f"Failed to read task result before synthetic failure persistence for {job.id}: exception_type={type(exc).__name__}")
         return False
-
-    status = payload.get("status") if isinstance(payload, dict) else None
-    return isinstance(status, str) and status in TERMINAL_TASK_STATUSES
 
 
 def _persist_failure(job: Job, message: str, reason: str, retryable: bool, data: dict[str, Any]) -> None:
