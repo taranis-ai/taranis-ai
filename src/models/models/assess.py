@@ -190,6 +190,7 @@ class NewsItem(TaranisBaseModel):
 
     images: list[ImageMetadata] | None = None
     image_candidates: dict[str, str | None] = Field(default_factory=dict, exclude=True)
+    image_fallbacks: dict[str, str] = Field(default_factory=dict, exclude=True)
     osint_source_id: str
     id: str | None = None
     hash: str | None = None

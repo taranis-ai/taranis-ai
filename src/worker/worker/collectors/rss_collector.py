@@ -200,18 +200,23 @@ class RSSCollector(BaseWebCollector):
                 media_url = media.get("href") or media.get("url")
                 if media_url and (media.get("medium") == "image" or str(media.get("type", "")).startswith("image/")):
                     candidates.append((str(media_url), media.get("alt")))
-        image_candidates = resolve_candidates(image_base, candidates)
+        # An enclosure may match a picture fallback. Apply the per-figure limit after reading the markup.
+        image_candidates = resolve_candidates(image_base, candidates, limit=len(candidates))
+        image_fallbacks = {}
         if self.use_feed_content:
             content = self.extract_content_from_feed(feed_entry, source)
             if self.collect_images:
                 markup = feed_entry.get("_image_markup")
-                image_candidates = markup_images(markup if isinstance(markup, str) else content, image_base, self.xpath, image_candidates)
+                image_candidates, image_fallbacks = markup_images(
+                    markup if isinstance(markup, str) else content, image_base, self.xpath, image_candidates
+                )
 
             if self.xpath and content and (extracted := self.xpath_extraction(content, self.xpath)):
                 content = extracted
         elif link:
             web_content = self.extract_web_content(link, self.xpath, image_candidates)
             image_candidates = web_content["image_candidates"]
+            image_fallbacks = web_content["image_fallbacks"]
             content = str(web_content.get("content") or "")
             author = author or str(web_content.get("author"))
             title = title if title.strip() else str(web_content.get("title"))
@@ -219,6 +224,7 @@ class RSSCollector(BaseWebCollector):
 
         else:
             logger.warning("No content could be extracted for the RSS entry")
+            image_candidates = resolve_candidates(image_base, image_candidates.items())
 
         validator_date = self.http_validators.get("last_modified") if self.http_validators else None
         published = published or feed_updated or (parse_datetime(validator_date) if validator_date else None)
@@ -235,6 +241,7 @@ class RSSCollector(BaseWebCollector):
             title=title,
             source=self.feed_url,
             image_candidates=image_candidates,
+            image_fallbacks=image_fallbacks,
             content=content,
             link=link,
             published=published,

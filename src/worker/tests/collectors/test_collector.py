@@ -816,7 +816,8 @@ def test_article_selects_declared_renditions_before_downloading(simple_web_colle
         <img src="/placeholder" data-srcset="/small.jpg 150w, /cdn/w_960,q_80/chart.jpg 960w, /large.jpg 2000w">
         <noscript><img src="/fallback.jpg" alt="Figure 1"></noscript>
         </figure><noscript><img src="/only.jpg"></noscript>
-        <picture><source type="image/webp" srcset="/plot.webp"><img src="data:image/gif;base64,AAAA"></picture>
+        <img src="/plot.jpg">
+        <picture><source type="image/webp" srcset="/plot.webp"><img src="/plot.jpg" alt="Plot"></picture>
         <img alt="Forecast" src="/chart?value=12"><img alt="Forecast" src="/chart?value=13">
         <a href="/detail.jpg"><img src="/thumb.jpg"></a><img src="/detail.jpg">
         <img src="/_next/image?url=%2Fphoto.jpg&amp;w=120&amp;q=75">
@@ -829,7 +830,7 @@ def test_article_selects_declared_renditions_before_downloading(simple_web_colle
     assert item.image_candidates == {
         "https://news.example/cdn/w_960,q_80/chart.jpg": "Figure 1",
         "https://news.example/only.jpg": None,
-        "https://news.example/plot.webp": None,
+        "https://news.example/plot.webp": "Plot",
         "https://news.example/chart?value=12": "Forecast",
         "https://news.example/chart?value=13": "Forecast",
         "https://news.example/detail.jpg": None,
@@ -874,6 +875,9 @@ def test_article_and_image_share_cookies(simple_web_collector, monkeypatch, brow
     picture = BytesIO()
     Image.new("RGB", (32, 32)).save(picture, "PNG")
     image = picture.getvalue()
+    gif_buffer = BytesIO()
+    Image.new("RGB", (16, 16)).save(gif_buffer, "GIF")
+    placeholder = gif_buffer.getvalue()
     release_slow_image = Event()
     slow_body_completed = Event()
 
@@ -896,7 +900,9 @@ def test_article_and_image_share_cookies(simple_web_collector, monkeypatch, brow
                 return Response(status=403)
             response = Response(
                 '<nav><img src="/logo"></nav><article><p>Article body</p>'
-                '<img sizes="300px" srcset="/chart 320w, /large 960w" src="/large"></article>',
+                '<img sizes="300px" srcset="/chart 320w, /large 960w" src="/large">'
+                '<picture><source type="image/gif" srcset="/screen"><img src="/fallback"></picture>'
+                '<img src="/placeholder" data-src="/lazy-chart"></article>',
                 mimetype="text/html",
             )
             response.set_cookie("article", "read")
@@ -909,7 +915,9 @@ def test_article_and_image_share_cookies(simple_web_collector, monkeypatch, brow
             return response
         if request.path == "/slow.png":
             return Response(slow_body(), mimetype="image/png", headers={"Content-Length": str(len(image))})
-        if request.path in {"/image.png", "/logo"}:
+        if request.path in {"/screen", "/placeholder"}:
+            return Response(placeholder, mimetype="image/gif")
+        if request.path in {"/image.png", "/logo", "/fallback", "/lazy-chart"}:
             response = Response(image, mimetype="image/png")
             response.cache_control.max_age = 60
             return response
@@ -929,13 +937,17 @@ def test_article_and_image_share_cookies(simple_web_collector, monkeypatch, brow
             with simple_web_collector.open_source(source):
                 (item,) = simple_web_collector.collect_news()
                 chosen = "/chart" if browser else "/large"
-                assert list(item.image_candidates) == [f"{origin}{chosen}"]
+                preferred = "/screen" if browser else "/fallback"
+                assert list(item.image_candidates) == [f"{origin}{path}" for path in (chosen, preferred, "/lazy-chart")]
                 if browser:
                     assert "/logo" in requested and requested.count("/chart") == 1 and "/large" not in requested
                 else:
                     assert requested == ["/article"]
                 assert simple_web_collector.fetch_image(f"{origin}{chosen}") == image
                 assert requested.count(chosen) == requested.count("/image.png") == 1
+                captures, at_limit = simple_web_collector._capture_images(item, {}, False, 1024 * 1024)
+                assert [capture["source_url"] for capture in captures] == [f"{origin}{path}" for path in (chosen, "/fallback", "/lazy-chart")]
+                assert at_limit == simple_web_collector.skipped_images == 0
                 if browser:
                     # The next navigation renders the same rendition from Chromium's HTTP cache.
                     (item,) = simple_web_collector.collect_news()

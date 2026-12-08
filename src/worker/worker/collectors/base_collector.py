@@ -93,27 +93,44 @@ class BaseCollector:
     def fetch_image(self, url: str) -> bytes | None:
         raise NotImplementedError
 
-    def _capture_images(self, candidates: dict[str, str | None], remaining: int) -> list[dict]:
+    def _capture_image(self, url: str, alt: str | None, remaining: int) -> tuple[dict, int] | None:
+        try:
+            data = self.fetch_image(url)
+            if data is None:
+                return None
+            capture_mime_type(data)
+        except (ValueError, OSError, EOFError, SyntaxError, IndexError, Image.DecompressionBombError):
+            return None
+        image = {"source_url": url, "alt_text": alt}
+        size = 4 * ((len(data) + 2) // 3) + len(json.dumps(image)) + 64
+        if size > remaining:
+            return None
+        image["data"] = base64.b64encode(data).decode("ascii")
+        return image, size
+
+    def _capture_images(self, item: NewsItem, known: dict[str, bool], at_capacity: bool, remaining: int) -> tuple[list[dict], int]:
         captures = []
-        for url, alt in candidates.items():
-            try:
-                data = self.fetch_image(url)
-                if data is None:
-                    self.skipped_images += 1
+        at_limit = 0
+        for url, alt in item.image_candidates.items():
+            urls = [url]
+            if fallback := item.image_fallbacks.get(url):
+                urls.append(fallback)
+            if stored := next((candidate for candidate in urls if candidate in known), None):
+                if known[stored] or not alt:
                     continue
-                capture_mime_type(data)
-            except (ValueError, OSError, EOFError, SyntaxError, IndexError, Image.DecompressionBombError):
-                self.skipped_images += 1
+                urls = [stored]
+            elif at_capacity:
+                at_limit += 1
                 continue
-            image = {"source_url": url, "alt_text": alt}
-            size = 4 * ((len(data) + 2) // 3) + len(json.dumps(image)) + 64
-            if size > remaining:
+            for candidate in urls:
+                if capture := self._capture_image(candidate, alt, remaining):
+                    image, size = capture
+                    remaining -= size
+                    captures.append(image)
+                    break
+            else:
                 self.skipped_images += 1
-                continue
-            remaining -= size
-            image["data"] = base64.b64encode(data).decode("ascii")
-            captures.append(image)
-        return captures
+        return captures, at_limit
 
     def publish_articles(self, items: Iterable[NewsItem], source: dict, tlp: str | None = None) -> dict:
         news_item_ids = []
@@ -125,20 +142,15 @@ class BaseCollector:
                 if tlp:
                     item.attributes = [*(item.attributes or []), {"key": "TLP", "value": tlp}]
                 payload = item.model_dump(mode="json")
-                candidates = item.image_candidates
-                if candidates:
+                if item.image_candidates:
                     identity = {"osint_source_id": item.osint_source_id, "link": item.link, "title": item.title}
                     if not item.link or not item.title:
                         identity["content"] = item.content
                     known, at_capacity = self.core_api.get_known_news_item_images(identity)
-                    if at_capacity:
-                        images_at_capacity += len(candidates.keys() - known.keys())
-                    candidates = {
-                        url: alt for url, alt in candidates.items() if (bool(alt) and not known[url] if url in known else not at_capacity)
-                    }
                     # Leave room for the JSON envelope within Core's 50 MiB request limit.
                     remaining = 49 * 1024 * 1024 - len(json.dumps(payload).encode())
-                    payload["captured_images"] = self._capture_images(candidates, remaining)
+                    payload["captured_images"], at_limit = self._capture_images(item, known, at_capacity, remaining)
+                    images_at_capacity += at_limit
                 result = self.core_api.add_news_items([payload])
                 if result:
                     self.affected_story_ids.update(result.get("story_ids", []))

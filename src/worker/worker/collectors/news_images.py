@@ -60,24 +60,30 @@ def _srcset(base: str, srcset: str) -> dict[str, float]:
     return variants
 
 
-def _renditions(img: html.HtmlElement, base: str) -> dict[str, float]:
+def _renditions(img: html.HtmlElement, base: str, displayed: str | None) -> tuple[list[str], str | None]:
     # Use a supported, unconditional picture source first. A media-specific crop
     # requires viewport information, so prefer the img fallback over guessing.
+    renditions = []
     picture = next(img.iterancestors("picture"), None)
     if picture is not None:
         for source in picture.iter("source"):
             if source.get("media") or source.get("type", "").lower() not in {"", "image/jpeg", "image/png", "image/webp"}:
                 continue
             if variants := _srcset(base, source.get("data-srcset") or source.get("srcset", "")):
-                return variants
+                renditions.extend(sorted(variants, key=variants.__getitem__))
+                break
     for prefix in ("data-lazy-", "data-", ""):
         variants = _srcset(base, img.get(f"{prefix}srcset", ""))
         if url := _image_url(base, img.get(f"{prefix}src")):
             # Use the fallback for display only when the responsive set is unusable.
             variants.setdefault(url, float("inf"))
         if variants:
-            return variants
-    return {}
+            renditions.extend(sorted(variants, key=variants.__getitem__))
+            # Chromium can finish loading a placeholder before the lazy loader runs.
+            if prefix and displayed not in renditions:
+                displayed = None
+            break
+    return renditions, displayed
 
 
 def markup_images(
@@ -86,13 +92,14 @@ def markup_images(
     xpath: str = "",
     enclosures: dict[str, str | None] | None = None,
     displayed_images: list[str | None] | None = None,
-) -> dict[str, str | None]:
+) -> tuple[dict[str, str | None], dict[str, str]]:
+    enclosures = enclosures or {}
     if not markup.strip():
-        return enclosures or {}
+        return resolve_candidates(page_url, enclosures.items()), {}
     try:
         doc = html.document_fromstring(markup.encode("utf-8"), parser=html.HTMLParser(encoding="utf-8"))
     except etree.ParserError:
-        return enclosures or {}
+        return resolve_candidates(page_url, enclosures.items()), {}
     base = _image_url(page_url, doc.xpath("string((//base[@href])[1]/@href)")) or page_url
     displayed = {}
     if displayed_images:
@@ -103,7 +110,7 @@ def markup_images(
     if xpath:
         matches = doc.xpath(xpath)
         if not matches or not isinstance(matches[0], html.HtmlElement):
-            return enclosures or {}
+            return resolve_candidates(page_url, enclosures.items()), {}
         root = matches[0]
     else:
         for chrome in doc.xpath("//nav | //aside | //footer | /html/body/header | //*[@role='navigation' or @role='complementary']"):
@@ -117,14 +124,14 @@ def markup_images(
     # Work in the publisher's DOM, while lazy attributes and fallback relationships still exist.
     for hidden in root.xpath(".//template | .//*[@hidden or @aria-hidden='true' or @role='presentation' and self::img]"):
         hidden.drop_tree()
-    candidates = list((enclosures or {}).items())
+    candidates = list(enclosures.items())
+    fallbacks: dict[str, str] = {}
     preferred: dict[str, set[str]] = {}
     paired: dict[html.HtmlElement, str] = {}
     for img in root.iter("img"):
         if img.get("width") in {"0", "1"} or img.get("height") in {"0", "1"}:
             continue
-        variants = _renditions(img, base)
-        displayed_url = _image_url(base, displayed.get(img))
+        variants, displayed_url = _renditions(img, base, _image_url(base, displayed.get(img)))
         if not variants and not displayed_url:
             continue
         slot = next(img.iterancestors("picture"), img)
@@ -132,6 +139,8 @@ def markup_images(
         anchor = next(img.iterancestors("a"), None)
         if displayed_url:
             url = displayed_url
+            if fallback_url := next((variant for variant in variants if variant != url), None):
+                fallbacks[url] = fallback_url
         elif full_url := _image_url(base, img.get("data-full-url") or img.get("data-orig-file")):
             url = full_url
         elif (
@@ -142,7 +151,7 @@ def markup_images(
         ):
             url = linked
         else:
-            url = min(variants, key=variants.__getitem__)
+            url = variants[0]
         sibling = next(slot.itersiblings("*"), None)
         # A plain image may be followed by an independent noscript-only figure.
         if (
@@ -166,7 +175,8 @@ def markup_images(
     # A standalone thumbnail or an RSS enclosure may precede the srcset that identifies it.
     # A URL claimed by several different images is ambiguous (often a shared placeholder).
     aliases = {variant: next(iter(targets)) for variant, targets in preferred.items() if len(targets) == 1}
-    return resolve_candidates(base, ((aliases.get(url, url), alt) for url, alt in candidates))
+    selected = resolve_candidates(base, ((aliases.get(url, url), alt) for url, alt in candidates))
+    return selected, {url: fallback for url, fallback in fallbacks.items() if url in selected and aliases.get(fallback) == url}
 
 
 def _resize_source(url: str) -> tuple[str, float]:
@@ -189,13 +199,13 @@ def _resize_source(url: str) -> tuple[str, float]:
     return url, float("inf")
 
 
-def resolve_candidates(base: str, candidates: Iterable[tuple[str, str | None]]) -> dict[str, str | None]:
+def resolve_candidates(base: str, candidates: Iterable[tuple[str, str | None]], limit: int = MAX_IMAGE_CANDIDATES) -> dict[str, str | None]:
     chosen: dict[str, tuple[str, float, str | None]] = {}
     for value, alt_text in candidates:
         if not (url := _image_url(base, value)):
             continue
         source, distance = _resize_source(url)
-        if source not in chosen and len(chosen) >= MAX_IMAGE_CANDIDATES:
+        if source not in chosen and len(chosen) >= limit:
             continue
         previous, best, caption = chosen.get(source, (url, distance, None))
         if distance < best:

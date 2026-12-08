@@ -321,6 +321,7 @@ class BaseWebCollector(BaseCollector):
             language=web_content["language"],
             review=web_content["review"],
             image_candidates=web_content["image_candidates"],
+            image_fallbacks=web_content["image_fallbacks"],
         )
 
     def extract_web_content(self, web_url: str, xpath: str = "", enclosures: dict[str, str | None] | None = None) -> dict[str, Any]:
@@ -332,17 +333,28 @@ class BaseWebCollector(BaseCollector):
             content = extract(web_content, url=web_url)
 
         candidates = enclosures or {}
-        if self.collect_images and web_content:
+        fallbacks: dict[str, str] = {}
+        if self.collect_images:
             displayed = self.playwright_manager.displayed_images if self.playwright_manager else None
-            candidates = markup_images(web_content, self.article_base_url or web_url, xpath, enclosures, displayed)
+            candidates, fallbacks = markup_images(web_content, self.article_base_url or web_url, xpath, enclosures, displayed)
         if not web_content or (not content and not candidates):
-            return {"author": "", "title": "", "content": "", "published_date": None, "language": "", "review": "", "image_candidates": {}}
+            return {
+                "author": "",
+                "title": "",
+                "content": "",
+                "published_date": None,
+                "language": "",
+                "review": "",
+                "image_candidates": {},
+                "image_fallbacks": {},
+            }
 
         author, title = self.extract_meta(web_content, web_url)
         return {
             "author": author,
             "title": title or (web_url if candidates else ""),
             "image_candidates": candidates,
+            "image_fallbacks": fallbacks,
             "content": content,
             "published_date": published_date,
             "language": "",
