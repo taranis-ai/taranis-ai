@@ -30,6 +30,8 @@ class PlaywrightManager:
         self.page = self.context.new_page()
         if self.collect_images:
             self._cdp = self.context.new_cdp_session(self.page)
+            # Negotiate a storable rendition from image servers that also offer AVIF.
+            self._cdp.send("Emulation.setDisabledImageTypes", {"imageTypes": ["avif"]})
             self.page.on("requestfinished", self._remember_image)
             if self._article_headers:
                 self._cdp.on("Fetch.requestPaused", self._apply_article_headers)

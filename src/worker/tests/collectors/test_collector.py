@@ -803,7 +803,10 @@ def test_article_selects_declared_renditions_before_downloading(simple_web_colle
         text="""
         <nav><article><img src="/teaser"></article></nav><main><article><h1>Figures</h1>
         <div aria-hidden="true"><img src="/blur"></div><img width="1" height="1" src="/pixel">
-        <img src="/small.jpg"><figure>
+        <div aria-label="Authors"><img src="/portrait.jpg" srcset="/portrait-small.jpg 48w, /portrait.jpg 96w"></div>
+        <div><img src="/portrait-small.jpg" alt=""></div>
+        <a href="/subscribe"><img src="/brand-logo.png">Subscribe</a><div class="comments"><img src="/profile.jpg"></div>
+        <img src="/waiting.png" aria-label="image unavailable"><img src="/small.jpg"><figure>
         <img src="/placeholder" data-srcset="/small.jpg 150w, /cdn/w_960,q_80/chart.jpg 960w, /large.jpg 2000w">
         <noscript><img src="/fallback.jpg" alt="Figure 1"></noscript>
         </figure><noscript><img src="/only.jpg"></noscript>
@@ -830,8 +833,25 @@ def test_article_selects_declared_renditions_before_downloading(simple_web_colle
     }
 
 
+def test_article_gallery_keeps_each_photo_once(simple_web_collector, requests_mock):
+    page = "https://news.example/gallery"
+    requests_mock.get(
+        page,
+        text="""<main><article><h1>Photo essay</h1>
+          <img src="/cover-crop.jpg">
+          <a data-src="/lead.jpg"><img src="/cover-crop.jpg" srcset="/cover-large.jpg 960w" alt="Cover photo"></a>
+          <div aria-hidden="true" data-thumb-src="/small.jpg" data-src="/lead.jpg"><img src="/small.jpg"></div>
+          <div data-thumb-src="/second-small.jpg" data-src="/second.jpg"><img src="/second-small.jpg"></div>
+          <button><img src="/small.jpg"></button>
+        </article></main>""",
+    )
+    simple_web_collector.collect_images = True
+    item = simple_web_collector.news_item_from_article(page)
+    assert item.select_images()[0] == {"https://news.example/lead.jpg": "Cover photo", "https://news.example/second.jpg": None}
+
+
 def test_rss_thumbnail_and_article_photo_share_a_versioned_asset(rss_collector, requests_mock):
-    cdn = "https://image.futurezone.at/images"
+    cdn = "https://cdn.example.org/images"
     photo = "8923267/46-201279356.jpg?versionId=first"
     thumbnail = f"{cdn}/cfs_square_160/{photo}"
     full = f"{cdn}/cfs_landscape_932w_524h/{photo}"
@@ -901,6 +921,8 @@ def test_article_and_image_share_cookies(simple_web_collector, monkeypatch, brow
         if request.cookies.get("article") != "read" or "X-Article-Only" in request.headers:
             return Response(status=403)
         if request.path in {"/chart", "/large", "/enclosure"}:
+            if "image/avif" in request.headers.get("Accept", ""):
+                return Response(placeholder, mimetype="image/gif")
             response = redirect("/image.png")
             response.cache_control.max_age = 60
             return response

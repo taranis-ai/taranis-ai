@@ -16,11 +16,10 @@ IMAGE_TIMEOUT_SECONDS = 15
 
 # Aim for a readable chart without selecting a multi-megapixel original by default.
 ARTICLE_IMAGE_WIDTH = 960
+_CHROME_MARKER = re.compile(r"(?:^|[^a-z0-9])(?:authors?|authorline|avatar|byline|comments?|toolbar)(?:$|[^a-z0-9])", re.IGNORECASE)
 _SRCSET_URL = re.compile(r"[^,\s]\S*")
 _DESCRIPTOR = re.compile(r"(?:([0-9]+)w|([0-9]*\.?[0-9]+)x)")
-_FUTUREZONE_RENDITION = re.compile(
-    r"/images/(?:cfs_(?:landscape_)?([0-9]{1,5})w(?:_[0-9]+h)?|cfs_square_([0-9]{1,5})|facebook)/([0-9]+/[^/]+)"
-)
+_CFS_RENDITION = re.compile(r"/images/(?:cfs_(?:landscape_)?([0-9]{1,5})w(?:_[0-9]+h)?|cfs_square_([0-9]{1,5})|facebook)/([0-9]+/[^/]+)")
 
 
 def _image_url(base: str, value: str | None) -> str | None:
@@ -86,6 +85,59 @@ def _renditions(img: html.HtmlElement, base: str, displayed: str | None) -> tupl
     return renditions, displayed
 
 
+def _article_decoration(img: html.HtmlElement, root: html.HtmlElement) -> bool:
+    for node in (img, *img.iterancestors()):
+        if node is root:
+            break
+        markers = " ".join(node.get(key, "") for key in ("class", "id", "aria-label", "role", "itemprop"))
+        if _CHROME_MARKER.search(markers):
+            return True
+    sibling = img.getnext()
+    if sibling is not None and sibling.tag == "img" and img.get("aria-label", "").lower() == "image unavailable":
+        return True
+    anchor = next(img.iterancestors("a"), None)
+    if anchor is not None:
+        # A logo accompanying a link label is part of the link's UI.
+        filename = img.get("src", "").partition("?")[0].rsplit("/", 1)[-1]
+        if re.search(r"(?:^|[-_])logo[._-]", filename, re.IGNORECASE) and anchor.text_content().strip():
+            return True
+    return False
+
+
+def _gallery_renditions(
+    root: html.HtmlElement, base: str, displayed: dict[html.HtmlElement, str | None]
+) -> tuple[dict[str, set[str]], dict[str, str]]:
+    # Inactive slides can still identify the originals opened by visible thumbnails.
+    thumbnails: dict[str, set[str]] = {}
+    loaded: dict[str, str] = {}
+    for slide in root.xpath(".//*[@data-src and (@data-thumb-src or self::a)]"):
+        full = _image_url(base, slide.get("data-src"))
+        if not full or not urlsplit(full).path.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
+            continue
+        images = slide.xpath(".//img[not(ancestor::template or ancestor::noscript)]")
+        if len(images) != 1:
+            continue
+        img = images[0]
+        variants, current = _renditions(img, base, _image_url(base, displayed.get(img)))
+        if thumb := _image_url(base, slide.get("data-thumb-src")):
+            variants.append(thumb)
+        if current:
+            loaded.setdefault(full, current)
+            variants.append(current)
+        thumbnails.setdefault(full, set()).update(variants)
+
+    preferred: dict[str, set[str]] = {}
+    fallbacks = {}
+    for full, variants in thumbnails.items():
+        url = loaded.get(full, full)
+        for variant in variants | {full}:
+            if variant != url:
+                preferred.setdefault(variant, set()).add(url)
+        if url != full:
+            fallbacks[url] = full
+    return preferred, fallbacks
+
+
 def markup_images(
     markup: str,
     page_url: str,
@@ -121,18 +173,23 @@ def markup_images(
         if root is doc:
             root = next(doc.iter("article"), doc)
 
+    preferred, fallbacks = _gallery_renditions(root, base, displayed)
+    gallery_urls = {variant: next(iter(targets)) for variant, targets in preferred.items() if len(targets) == 1}
+
     # Work in the publisher's DOM, while lazy attributes and fallback relationships still exist.
     for hidden in root.xpath(".//template | .//*[@hidden or @aria-hidden='true' or @role='presentation' and self::img]"):
         hidden.drop_tree()
     candidates = list(enclosures.items())
-    fallbacks: dict[str, str] = {}
-    preferred: dict[str, set[str]] = {}
     paired: dict[html.HtmlElement, str] = {}
+    decorations: set[str] = set()
     for img in root.iter("img"):
         if img.get("width") in {"0", "1"} or img.get("height") in {"0", "1"}:
             continue
         variants, displayed_url = _renditions(img, base, _image_url(base, displayed.get(img)))
         if not variants and not displayed_url:
+            continue
+        if not xpath and _article_decoration(img, root):
+            decorations.update(variants)
             continue
         slot = next(img.iterancestors("picture"), img)
         # A linked thumbnail explicitly points to the image it opens.
@@ -152,6 +209,11 @@ def markup_images(
             url = linked
         else:
             url = variants[0]
+        url = gallery_urls.get(url, url)
+        if urlsplit(url).path.lower().endswith(".svg"):
+            if not (raster := next((variant for variant in variants if not urlsplit(variant).path.lower().endswith(".svg")), None)):
+                continue
+            url = raster
         sibling = next(slot.itersiblings("*"), None)
         # A plain image may be followed by an independent noscript-only figure.
         if (
@@ -175,15 +237,18 @@ def markup_images(
     # A standalone thumbnail or an RSS enclosure may precede the srcset that identifies it.
     # A URL claimed by several different images is ambiguous (often a shared placeholder).
     aliases = {variant: next(iter(targets)) for variant, targets in preferred.items() if len(targets) == 1}
-    selected = resolve_candidates(base, ((aliases.get(url, url), alt) for url, alt in candidates))
+    # Byline portraits can reappear in an unlabelled biography elsewhere in the article.
+    decorative_targets = {aliases.get(url, url) for url in decorations}
+    canonical = ((aliases.get(url, url), alt) for url, alt in candidates)
+    selected = resolve_candidates(base, ((url, alt) for url, alt in canonical if alt or url not in decorative_targets))
     return selected, {url: fallback for url, fallback in fallbacks.items() if url in selected and aliases.get(fallback) == url}
 
 
 def _resize_source(url: str) -> tuple[str, float]:
     parts = urlsplit(url)
-    # Futurezone keeps the asset ID, filename and version query across its CDN renditions.
-    if parts.hostname == "image.futurezone.at" and (rendition := _FUTUREZONE_RENDITION.fullmatch(parts.path)):
-        source = parts._replace(path=f"/images/{rendition[3]}").geturl()
+    # The crop path changes, but the origin, asset ID, filename and version stay the same.
+    if rendition := _CFS_RENDITION.fullmatch(parts.path):
+        source = parts._replace(path=f"/images/facebook/{rendition[3]}").geturl()
         width = rendition[1] or rendition[2]
         return source, abs(int(width) - ARTICLE_IMAGE_WIDTH) if width else float("inf")
     if parts.path.endswith("/_next/image"):
@@ -226,7 +291,7 @@ def _close_redirect(response, **kwargs):
 
 
 def read_http_image(get, url: str, user_agent: str | None = None) -> bytes | None:
-    headers = {"Accept-Encoding": "identity"}
+    headers = {"Accept-Encoding": "identity", "Accept": "image/webp, image/jpeg, image/png"}
     if user_agent:
         headers["User-Agent"] = user_agent
     deadline = monotonic() + IMAGE_TIMEOUT_SECONDS
