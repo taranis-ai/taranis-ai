@@ -49,6 +49,13 @@ def _seeded_report_types(titles: list[str]) -> list:
             ["The template could not be rendered for report type 'OSINT Report'."],
             id="render-error",
         ),
+        pytest.param("{{ data.title }}", [], [], id="no-report-types-renders"),
+        pytest.param(
+            "{{ data.report_items[0].title }}",
+            [],
+            ["The template could not be rendered for a product without reports."],
+            id="no-report-types-render-fails",
+        ),
     ],
 )
 def test_check_template_compatibility(app, template_content, report_type_titles, expected_warnings):

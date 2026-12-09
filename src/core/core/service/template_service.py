@@ -28,6 +28,7 @@ TEMPLATE_UNREADABLE_WARNING = "The template file could not be read."
 TEMPLATE_EMPTY_WARNING = "The template file is empty."
 TEMPLATE_CHECK_FAILED_WARNING = "Template compatibility could not be checked."
 REPORT_TYPES_INCOMPATIBLE_WARNING = "The template may not work with one or more of the selected report types."
+NO_REPORTS_RENDER_WARNING = "The template could not be rendered for a product without reports."
 
 
 class ValidationStatus(TypedDict):
@@ -224,6 +225,16 @@ def check_template_compatibility(
         logger.exception("Template compatibility check could not compile the template")
         return [TEMPLATE_CHECK_FAILED_WARNING]
 
+    report_types = list(report_types)
+    if not report_types:
+        # Publishing accepts products without reports, so check that case instead of skipping the render.
+        try:
+            template.render(data=_sample_product(None, product))
+        except Exception:
+            logger.info("Template could not be rendered for a product without reports", exc_info=True)
+            return [NO_REPORTS_RENDER_WARNING]
+        return []
+
     warnings = []
     for report_type in report_types:
         try:
@@ -240,7 +251,7 @@ def check_template_compatibility(
     return warnings
 
 
-def _sample_product(report_type: ReportItemType, product: dict[str, Any] | None) -> dict[str, Any]:
+def _sample_product(report_type: ReportItemType | None, product: dict[str, Any] | None) -> dict[str, Any]:
     # Keys of Product.to_worker_dict() plus current_date, which the presenter worker adds.
     return {
         "id": "00000000-0000-0000-0000-000000000000",
@@ -252,7 +263,7 @@ def _sample_product(report_type: ReportItemType, product: dict[str, Any] | None)
         "parameters": {},
         "render_revision": "",
         **(product or {}),
-        "report_items": [_sample_report_item(report_type)],
+        "report_items": [_sample_report_item(report_type)] if report_type else [],
         "current_date": datetime.now(UTC).strftime("%Y-%m-%d"),
     }
 
