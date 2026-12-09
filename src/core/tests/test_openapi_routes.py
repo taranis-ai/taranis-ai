@@ -68,10 +68,7 @@ def _load_route_endpoints(app) -> dict[tuple[str, str], str]:
         for method in rule.methods:
             if method in {"HEAD", "OPTIONS"}:
                 continue
-            endpoint = rule.endpoint
-            if rule.endpoint.startswith("tasks."):
-                endpoint = endpoint.removesuffix(f"_{method.lower()}")
-            endpoints[(canonical, method.upper())] = endpoint
+            endpoints[(canonical, method.upper())] = rule.endpoint
 
     return endpoints
 
@@ -103,6 +100,7 @@ def test_openapi_operation_ids_match_view_funcs(app, published_openapi):
     spec_operations, operation_ids, missing_operation_ids = _load_openapi_operations(published_openapi)
     route_endpoints = _load_route_endpoints(app)
 
+    # Task operation IDs are checked against the generated spec below.
     mismatches = sorted(
         (
             path,
@@ -111,7 +109,10 @@ def test_openapi_operation_ids_match_view_funcs(app, published_openapi):
             spec_operations.get((path, method)),
         )
         for (path, method), expected in route_endpoints.items()
-        if (path, method) in spec_operations and spec_operations[(path, method)] != f"{expected}.{method.lower()}"
+        if path != "/tasks"
+        and not path.startswith("/tasks/")
+        and (path, method) in spec_operations
+        and spec_operations[(path, method)] != f"{expected}.{method.lower()}"
     )
     duplicates = sorted(op_id for op_id, count in Counter(operation_ids).items() if count > 1)
 
