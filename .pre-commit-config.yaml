@@ -33,8 +33,9 @@ repos:
             elif [[ $? -ne 1 ]]; then
               exit 1
             fi
-            if [[ "$(oasdiff --version)" != "oasdiff version 1.38.0" ]]; then
-              echo "Install oasdiff v1.38.0 and put it on PATH to check Task API compatibility." >&2
+            oasdiff_version=1.42.0
+            if [[ "$(oasdiff --version)" != "oasdiff version $oasdiff_version" ]]; then
+              echo "Install oasdiff v$oasdiff_version and put it on PATH to check Task API compatibility." >&2
               exit 1
             fi
             uvx --from openapi-spec-validator==0.9.0 openapi-spec-validator "$spec"

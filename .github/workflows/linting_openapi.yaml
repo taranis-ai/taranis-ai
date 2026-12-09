@@ -43,7 +43,7 @@ jobs:
 
       - name: Check Task compatibility
         if: github.event_name == 'pull_request'
-        uses: oasdiff/oasdiff-action/breaking@0546e2ebdc9d3589d594cfcef445c61ca02cabf1 # v0.2.0, oasdiff v1.38.0
+        uses: oasdiff/oasdiff-action/breaking@v0.2.4
         with:
           base: ${{ github.event.pull_request.base.sha }}:${{ env.OPENAPI_SPEC }}
           revision: ${{ env.OPENAPI_SPEC }}
