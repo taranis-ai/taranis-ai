@@ -71,8 +71,6 @@ def demo_chat_provider(core_request_client):
 @pytest.mark.e2e_user_workflow
 @pytest.mark.usefixtures("ensure_basic_user_permissions")
 class TestUserWorkflow(BaseE2ETest):
-    ALL_ATTRIBUTE_REPORT_TYPE_LABEL = "Zzz_All Attribute Types Report"
-
     def test_e2e_login(self, taranis_frontend: Page):
         page = taranis_frontend
         self.login_with_credentials(page, username="user", password="test")
@@ -97,15 +95,16 @@ class TestUserWorkflow(BaseE2ETest):
         self,
         non_admin_logged_in_page: Page,
         forward_console_and_page_errors_non_admin: None,
-        pre_seed_report_type_all_attribute_types_optional: None,
         core_request_client,
     ):
         page = non_admin_logged_in_page
         report_title = f"Analyst Review {uuid4().hex[:8]}"
+        product_title = f"{report_title} Product"
         original_statuses: dict[str, tuple[bool, bool]] = {}
         created_news_item_ids: list[str] = []
         created_story_ids: list[str] = []
         report_id: str | None = None
+        product_id: str | None = None
 
         try:
             allow_requests_passthru()
@@ -146,7 +145,7 @@ class TestUserWorkflow(BaseE2ETest):
             expect(page.get_by_test_id("analyst-review-start")).to_be_visible()
 
             page.get_by_test_id("analyst-review-report-title").fill(report_title)
-            page.get_by_test_id("analyst-review-report-type").select_option(label=self.ALL_ATTRIBUTE_REPORT_TYPE_LABEL)
+            page.get_by_test_id("analyst-review-report-type").select_option(label="CERT Report")
             expect(page.get_by_test_id("analyst-review-new-review-report")).to_be_checked()
             page.get_by_test_id("create-and-start-analyst-review").click()
 
@@ -171,11 +170,23 @@ class TestUserWorkflow(BaseE2ETest):
             expect(page.get_by_test_id(f"story-link-{first_story_id}")).to_be_visible()
             expect(page.locator("[data-testid^='story-link-']")).to_have_count(1)
             report_id = page.get_by_test_id("report-id").inner_text().removeprefix("ID: ").strip()
+            for field in ("news", "vulnerabilities"):
+                story_picker = page.get_by_placeholder(field, exact=True)
+                story_picker.click()
+                story_picker.press("Enter")
             page.get_by_test_id("save-report").click()
             page.wait_for_url("**/publish/0?report_id=*", wait_until="domcontentloaded")
 
             expect(page.get_by_role("heading", name="Create Product")).to_be_visible()
             expect(page.locator(f'input[type="hidden"][name="report_items[]"][value="{report_id}"]')).to_have_count(1)
+            page.get_by_test_id("product-type-select").select_option(label="Default PDF Presenter")
+            page.get_by_placeholder("Title").fill(product_title)
+            page.get_by_test_id("save-product").click()
+            page.wait_for_url(re.compile(r"/publish/(?!0(?:[/?]|$))[^/?]+"), wait_until="domcontentloaded")
+            product_id = urlparse(page.url).path.rsplit("/", 1)[-1]
+            product = core_request_client.json_request("GET", f"/publish/products/{product_id}")
+            assert product["title"] == product_title
+            assert product["report_items"] == [report_id]
 
             first_story = core_request_client.json_request("GET", f"/assess/stories/{first_story_id}")
             second_story = core_request_client.json_request("GET", f"/assess/stories/{second_story_id}")
@@ -187,6 +198,8 @@ class TestUserWorkflow(BaseE2ETest):
             report = core_request_client.json_request("GET", f"/analyze/report-items/{report_id}")
             assert report["stories"] == [first_story_id]
         finally:
+            if product_id:
+                core_request_client.delete(f"/publish/products/{product_id}", raise_for_status=False)
             if report_id:
                 core_request_client.delete(f"/analyze/report-items/{report_id}", raise_for_status=False)
             for news_item_id in created_news_item_ids:

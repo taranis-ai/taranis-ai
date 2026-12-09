@@ -21,7 +21,7 @@ The fast group exercises both logins, role restrictions, news creation and expor
 
 For a runtime profile, append `--durations=20`. Pytest reports setup, call, and teardown separately. The first stack-backed test pays for shared startup and the last item pays for cleanup. Running the full suite in one invocation pays those costs once.
 
-The E2E harness starts and stops a dedicated Docker/Podman Compose stack for each session. The container engine retains the `taranis-e2e-uv-cache` volume for reuse across local runs. Each run creates fresh virtual environments, SQLite data, and Redis state.
+The E2E harness starts and stops a dedicated Docker/Podman Compose stack for each session. Core and worker share a project-scoped uv package cache that Compose removes at teardown. Each run creates fresh virtual environments, SQLite data, and Redis state.
 Core is started from a plain Python container with `src/core` mounted, so Core code changes are picked up without image rebuilds.
 The harness starts Core, Redis, and a scripted demo chat provider unless a selected `e2e_full_stack` test also requires the worker, cron, and testdata services.
 You need Docker Compose or Podman Compose available locally. For Podman, install `podman` and either `podman-compose` or a working `podman compose` provider.

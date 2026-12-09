@@ -147,6 +147,4 @@ services:
 
 volumes:
   uv-cache:
-    name: taranis-e2e-uv-cache
-    external: true
   worker-venv:
