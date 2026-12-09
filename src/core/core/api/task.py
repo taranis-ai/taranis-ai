@@ -13,6 +13,7 @@ from models.task import (
     TaskResponse,
     TaskRunFilter,
     TaskSubmission,
+    TaskSubmissionResponse,
     UserTaskFilter,
     UserTaskList,
 )
@@ -80,7 +81,7 @@ def initialize(app: OpenAPI):
         summary="Submit a worker task result",
         tags=[{"name": "config"}],
         security=[{"APIKey": []}],
-        responses={200: TaskResponse, 409: TaskErrorResponse},
+        responses={200: TaskSubmissionResponse, 409: TaskErrorResponse},
     )
     @api_key_required
     @_require_json_object

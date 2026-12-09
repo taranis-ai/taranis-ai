@@ -2,7 +2,7 @@ import json
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import AliasChoices, ConfigDict, Field, ValidationInfo, WithJsonSchema, field_validator, model_validator
+from pydantic import AliasChoices, ConfigDict, Field, RootModel, ValidationInfo, WithJsonSchema, field_validator, model_validator
 from pydantic import BaseModel as PydanticBaseModel
 
 from models.base import TaranisBaseModel
@@ -142,6 +142,14 @@ class TaskResponse(TaranisBaseModel):
     status: str | None
     last_run: TaskTimestamp | None
     last_success: TaskTimestamp | None
+
+
+class SupersededPreviewResponse(TaranisBaseModel):
+    message: Literal["Preview superseded."]
+
+
+class TaskSubmissionResponse(RootModel[TaskResponse | SupersededPreviewResponse]):
+    """Successful response to a worker task submission."""
 
 
 class MissingTaskResponse(TaranisBaseModel):

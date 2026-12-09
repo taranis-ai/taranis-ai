@@ -994,6 +994,23 @@ class TestWorkerApi:
 class TestWorkerTaskResults:
     base_uri = "/api/tasks"
 
+    def test_task_submission_acknowledges_superseded_preview(self, client, api_header, fake_source, session, validate_task_response):
+        task_id = f"preview-{fake_source}-{uuid.uuid7()}"
+        payload = {
+            "id": task_id,
+            "task": "collector_preview",
+            "worker_id": fake_source,
+            "status": "PREVIEW",
+            "result": {"message": "Preview finished"},
+        }
+
+        response = client.post(self.base_uri, json=payload, headers=api_header)
+
+        assert response.status_code == 200
+        assert response.get_json() == {"message": "Preview superseded."}
+        validate_task_response(response)
+        assert client.get(f"{self.base_uri}/{task_id}", headers=api_header).status_code == 404
+
     @pytest.mark.parametrize(
         ("payload", "expected_error"),
         [

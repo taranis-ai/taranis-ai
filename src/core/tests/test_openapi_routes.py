@@ -126,6 +126,8 @@ def test_generated_task_openapi_matches_published_operation_ids(app, published_o
     generated_paths = app.api_doc["paths"]
     submission = generated_paths["/api/tasks"]["post"]
     assert submission["requestBody"]["content"]["application/json"]["schema"]["$ref"] == "#/components/schemas/TaskSubmission"
+    detail = generated_paths["/api/tasks/{task_id}"]["get"]
+    assert detail["responses"]["200"]["content"]["application/json"]["schema"]["$ref"] == "#/components/schemas/TaskResponse"
     published_paths = published_openapi["paths"]
     for path in ("/tasks", "/tasks/{task_id}", "/tasks/runs", "/tasks/user"):
         expected = {method: operation["operationId"] for method, operation in published_paths[path].items() if method != "parameters"}
