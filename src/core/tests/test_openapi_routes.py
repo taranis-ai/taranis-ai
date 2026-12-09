@@ -122,7 +122,7 @@ def test_openapi_operation_ids_match_view_funcs(app, published_openapi):
     )
 
 
-def test_generated_task_openapi_matches_published_operation_ids(app, published_openapi):
+def test_generated_task_openapi_matches_published_ids_and_security_schemes(app, published_openapi):
     generated_paths = app.api_doc["paths"]
     submission = generated_paths["/api/tasks"]["post"]
     assert submission["requestBody"]["content"]["application/json"]["schema"]["$ref"] == "#/components/schemas/TaskSubmission"
@@ -133,6 +133,11 @@ def test_generated_task_openapi_matches_published_operation_ids(app, published_o
         expected = {method: operation["operationId"] for method, operation in published_paths[path].items() if method != "parameters"}
         actual = {method: operation["operationId"] for method, operation in generated_paths[f"/api{path}"].items() if method != "parameters"}
         assert actual == expected
+
+    generated_schemes = app.api_doc["components"]["securitySchemes"]
+    published_schemes = published_openapi["components"]["securitySchemes"]
+    for name in ("APIKey", "UserAuth"):
+        assert generated_schemes[name] == published_schemes[name]
 
 
 def _format_failure(

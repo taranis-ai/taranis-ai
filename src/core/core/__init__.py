@@ -17,6 +17,10 @@ def create_app(initial_setup: bool = True, db_setup: bool = False) -> OpenAPI:
         __name__,
         static_url_path=f"{Config.APPLICATION_ROOT}static",
         doc_ui=False,
+        security_schemes={
+            "APIKey": {"type": "http", "scheme": "bearer", "bearerFormat": "APIKEY"},
+            "UserAuth": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"},
+        },
         validation_error_status=400,
         validation_error_model=TaskErrorResponse,
         validation_error_callback=task_validation_error,
