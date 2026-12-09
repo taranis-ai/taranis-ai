@@ -14,7 +14,10 @@ import traceback
 def main() -> None:
     memory_limit = int(sys.argv[1])
     # Address space, not RSS: a fresh interpreter with Jinja uses about 40 MB of it, the rest bounds the render.
-    resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit))
+    try:
+        resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit))
+    except (ValueError, OSError):
+        pass  # Unsupported (e.g. macOS): render without a memory limit; the time limit still applies.
 
     from jinja2 import StrictUndefined, TemplateSyntaxError, UndefinedError
     from jinja2.sandbox import ImmutableSandboxedEnvironment
