@@ -2,15 +2,26 @@
 
 ## Running tests
 
-### Run fast tests in headless mode
+### Run headless tests
 
-From `src/frontend` folder run:
+Run these commands from `src/frontend`.
 
 ```bash
-pytest --e2e-ci
+# Fast
+uv run --extra dev pytest tests/playwright --e2e-ci -m e2e_fast
+
+# Extended
+uv run --extra dev pytest tests/playwright --e2e-ci -m "e2e_ci and not e2e_fast"
+
+# Full
+uv run --extra dev pytest tests/playwright --e2e-ci
 ```
 
-The E2E harness starts and stops a dedicated Docker/Podman Compose test stack automatically for the session.
+The fast group exercises both logins, role restrictions, news creation and export, analyst triage through report and product creation, Chat, no-JavaScript workflows, and browser-side HTMX and realtime behavior. The extended group includes the worker and scheduler, detailed admin configuration, and the longer Assess and Analyze workflows. New headless tests go into extended by default unless the test, class, or module carries `e2e_fast`. Keep fast tests independent of the worker and cron.
+
+For a runtime profile, append `--durations=20`. Pytest reports setup, call, and teardown separately. The first stack-backed test pays for shared startup and the last item pays for cleanup. Running the full suite in one invocation pays those costs once.
+
+The E2E harness starts and stops a dedicated Docker/Podman Compose stack for each session. The container engine retains the `taranis-e2e-uv-cache` volume for reuse across local runs. Each run creates fresh virtual environments, SQLite data, and Redis state.
 Core is started from a plain Python container with `src/core` mounted, so Core code changes are picked up without image rebuilds.
 The harness starts Core, Redis, and a scripted demo chat provider unless a selected `e2e_full_stack` test also requires the worker, cron, and testdata services.
 You need Docker Compose or Podman Compose available locally. For Podman, install `podman` and either `podman-compose` or a working `podman compose` provider.

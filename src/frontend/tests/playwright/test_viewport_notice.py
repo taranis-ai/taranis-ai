@@ -12,6 +12,7 @@ VIEWPORT_WARNING_STORAGE_KEY = "taranis.viewportWarningDismissed"
 
 @pytest.mark.e2e_user
 @pytest.mark.e2e_ci
+@pytest.mark.e2e_fast
 @pytest.mark.usefixtures("e2e_ci")
 class TestViewportNotice(PlaywrightHelpers):
     def _open_login_page(self, browser: Browser, viewport: dict[str, int]) -> tuple[BrowserContext, Page]:

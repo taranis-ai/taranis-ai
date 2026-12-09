@@ -72,7 +72,7 @@ run_frontend() {
 run_frontend_e2e() {
   run_step "src/frontend e2e"
   run_in_dir src/frontend uv run --frozen --no-sync pytest -p no:cacheprovider \
-    tests/playwright --e2e-ci
+    tests/playwright --e2e-ci --durations=20
 }
 
 run_worker() {
