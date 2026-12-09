@@ -1,7 +1,8 @@
 import asyncio
 import datetime
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
+from functools import cache
 from typing import Any, Literal
 from urllib.parse import urldefrag, urljoin, urlparse
 
@@ -13,7 +14,7 @@ from models.assess import NewsItem
 from niquests.cookies import RequestsCookieJar
 from trafilatura import extract, extract_metadata
 
-from worker.collectors.base_collector import BaseCollector, NoChangeError
+from worker.collectors.base_collector import BaseCollector, CollectedArticle, ImageSelection, NoChangeError
 from worker.collectors.news_images import markup_images, read_http_image
 from worker.collectors.playwright_manager import PlaywrightManager
 from worker.config import Config
@@ -310,7 +311,7 @@ class BaseWebCollector(BaseCollector):
         published_fallback: datetime.datetime | None = None,
     ) -> NewsItem:
         web_content = self.extract_web_content(web_url, xpath)
-        return NewsItem(
+        return CollectedArticle(
             osint_source_id=self.osint_source_id,
             author=web_content["author"],
             title=web_content["title"],
@@ -320,11 +321,12 @@ class BaseWebCollector(BaseCollector):
             published=web_content["published_date"] or published_fallback,
             language=web_content["language"],
             review=web_content["review"],
-            image_candidates=web_content["image_candidates"],
-            image_fallbacks=web_content["image_fallbacks"],
+            select_images=web_content["select_images"],
         )
 
-    def extract_web_content(self, web_url: str, xpath: str = "", enclosures: dict[str, str | None] | None = None) -> dict[str, Any]:
+    def extract_web_content(
+        self, web_url: str, xpath: str = "", enclosures: Callable[[], dict[str, str | None]] | None = None
+    ) -> dict[str, Any]:
         web_content, published_date = self.fetch_article_content(web_url)
         content = ""
         if xpath and web_content:
@@ -332,29 +334,25 @@ class BaseWebCollector(BaseCollector):
         elif web_content:
             content = extract(web_content, url=web_url)
 
-        candidates = enclosures or {}
-        fallbacks: dict[str, str] = {}
-        if self.collect_images:
-            displayed = self.playwright_manager.displayed_images if self.playwright_manager else None
-            candidates, fallbacks = markup_images(web_content, self.article_base_url or web_url, xpath, enclosures, displayed)
-        if not web_content or (not content and not candidates):
-            return {
-                "author": "",
-                "title": "",
-                "content": "",
-                "published_date": None,
-                "language": "",
-                "review": "",
-                "image_candidates": {},
-                "image_fallbacks": {},
-            }
+        article_base = self.article_base_url or web_url
+
+        @cache
+        def article_images() -> ImageSelection:
+            markup, displayed = web_content, None
+            if self.playwright_manager and self.playwright_manager.page and self.playwright_manager.page.url == article_base:
+                markup, displayed = self.playwright_manager.image_markup()
+            return markup_images(markup, article_base, xpath, enclosures() if enclosures else None, displayed)
+
+        select_images = article_images if self.collect_images and web_content else None
+        # Image-only pages need a candidate to qualify as articles in the first place.
+        if not content and not (select_images and select_images()[0]):
+            return {"author": "", "title": "", "content": "", "published_date": None, "language": "", "review": "", "select_images": None}
 
         author, title = self.extract_meta(web_content, web_url)
         return {
             "author": author,
-            "title": title or (web_url if candidates else ""),
-            "image_candidates": candidates,
-            "image_fallbacks": fallbacks,
+            "title": title or (web_url if not content and select_images else ""),
+            "select_images": select_images,
             "content": content,
             "published_date": published_date,
             "language": "",

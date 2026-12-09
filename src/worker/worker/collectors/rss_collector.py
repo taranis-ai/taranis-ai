@@ -1,6 +1,7 @@
 import datetime
 import logging
 from collections.abc import Iterable
+from functools import cache, partial
 from typing import cast
 from urllib.parse import urljoin, urlparse
 
@@ -10,6 +11,7 @@ from bs4 import BeautifulSoup
 from models.assess import NEWS_ITEM_MISSING_TEXT, NewsItem
 from pydantic import ValidationError
 
+from worker.collectors.base_collector import CollectedArticle, ImageSelection
 from worker.collectors.base_web_collector import BaseWebCollector, parse_datetime
 from worker.collectors.news_images import markup_images, resolve_candidates
 from worker.log import logger
@@ -188,35 +190,36 @@ class RSSCollector(BaseWebCollector):
         published = self.get_published_date(feed_entry)
         content = ""
 
-        candidates = []
-        image_base = self.feed_url
-        if self.collect_images:
-            image_base = self.final_feed_url
-            try:
-                image_base = urljoin(image_base, link)
-            except ValueError:
-                pass  # Relative images can still resolve against the feed itself.
+        image_base = self.final_feed_url if self.collect_images else self.feed_url
+        try:
+            image_base = urljoin(image_base, link)
+        except ValueError:
+            pass  # Relative images can still resolve against the feed itself.
+
+        def enclosures() -> dict[str, str | None]:
+            candidates = []
             for media in [*(feed_entry.get("enclosures") or []), *(feed_entry.get("media_content") or [])]:
                 media_url = media.get("href") or media.get("url")
                 if media_url and (media.get("medium") == "image" or str(media.get("type", "")).startswith("image/")):
                     candidates.append((str(media_url), media.get("alt")))
-        # An enclosure may match a picture fallback. Apply the per-figure limit after reading the markup.
-        image_candidates = resolve_candidates(image_base, candidates, limit=len(candidates))
-        image_fallbacks = {}
+            return resolve_candidates(image_base, candidates, limit=len(candidates))
+
+        @cache
+        def feed_images() -> ImageSelection:
+            raw_markup = feed_entry.get("_image_markup")
+            markup = (raw_markup() if callable(raw_markup) else "") or self.extract_content_from_feed(feed_entry, source)
+            return markup_images(markup, image_base, self.xpath, enclosures())
+
+        select_images = None
         if self.use_feed_content:
             content = self.extract_content_from_feed(feed_entry, source)
-            if self.collect_images:
-                markup = feed_entry.get("_image_markup")
-                image_candidates, image_fallbacks = markup_images(
-                    markup if isinstance(markup, str) else content, image_base, self.xpath, image_candidates
-                )
+            select_images = feed_images if self.collect_images else None
 
             if self.xpath and content and (extracted := self.xpath_extraction(content, self.xpath)):
                 content = extracted
         elif link:
-            web_content = self.extract_web_content(link, self.xpath, image_candidates)
-            image_candidates = web_content["image_candidates"]
-            image_fallbacks = web_content["image_fallbacks"]
+            web_content = self.extract_web_content(link, self.xpath, enclosures)
+            select_images = web_content["select_images"]
             content = str(web_content.get("content") or "")
             author = author or str(web_content.get("author"))
             title = title if title.strip() else str(web_content.get("title"))
@@ -224,7 +227,7 @@ class RSSCollector(BaseWebCollector):
 
         else:
             logger.warning("No content could be extracted for the RSS entry")
-            image_candidates = resolve_candidates(image_base, image_candidates.items())
+            select_images = feed_images if self.collect_images else None
 
         validator_date = self.http_validators.get("last_modified") if self.http_validators else None
         published = published or feed_updated or (parse_datetime(validator_date) if validator_date else None)
@@ -232,16 +235,19 @@ class RSSCollector(BaseWebCollector):
         if content == description:
             description = ""
 
-        if image_candidates and not any(BeautifulSoup(value, "lxml").get_text(strip=True) for value in (title, content) if value):
+        if (
+            select_images
+            and not any(BeautifulSoup(value, "lxml").get_text(strip=True) for value in (title, content) if value)
+            and (image_candidates := select_images()[0])
+        ):
             title = link or next(iter(image_candidates))
 
-        return NewsItem(
+        return CollectedArticle(
             osint_source_id=str(source["id"]),
             author=author,
             title=title,
             source=self.feed_url,
-            image_candidates=image_candidates,
-            image_fallbacks=image_fallbacks,
+            select_images=select_images,
             content=content,
             link=link,
             published=published,
@@ -338,9 +344,16 @@ class RSSCollector(BaseWebCollector):
             raise RSSCollectorError(f"No parseable RSS or Atom feed was detected at {self.feed_url}{suggestion}")
         if self.collect_images and self.use_feed_content and not self.digest_splitting:
             # Feedparser strips responsive and lazy attributes. Only the image selector sees raw markup.
-            raw_entries = feedparser.parse(feed_content, sanitize_html=False).entries[: self.max_entries]
-            for entry, raw in zip(feed.entries, raw_entries, strict=False):
-                entry["_image_markup"] = self.extract_content_from_feed(raw, source)
+            @cache
+            def raw_entries():
+                return feedparser.parse(feed_content, sanitize_html=False).entries[: self.max_entries]
+
+            def raw_markup(index: int):
+                entries = raw_entries()
+                return self.extract_content_from_feed(entries[index], source) if index < len(entries) else ""
+
+            for index, entry in enumerate(feed.entries[: self.max_entries]):
+                entry["_image_markup"] = partial(raw_markup, index)
         return feed
 
     def preview_collector(self, source: dict):

@@ -209,11 +209,6 @@ class RqE2EHarness:
     def create_bot(self, payload: JsonDict) -> str:
         return self.create("/config/bots", payload, "bot")
 
-    def update_bot(self, bot_id: str, payload: JsonDict) -> JsonDict:
-        response_payload = self.core_client.json_request("PUT", f"/config/bots/{bot_id}", json_data=payload)
-        assert isinstance(response_payload, dict), "Expected bot update response to be a dict"
-        return response_payload
-
     def create_news_item(self, payload: JsonDict) -> JsonDict:
         response_payload = self.core_client.json_request("POST", "/assess/news-items", json_data=payload)
         assert isinstance(response_payload, dict), "Expected news item create response to be a dict"
@@ -760,7 +755,7 @@ def test_rq_scheduled_wordlist_bot_cron(
 ) -> None:
     story_suffix = uuid.uuid4().hex
 
-    rq_harness.create_news_item(
+    item = rq_harness.create_news_item(
         {
             "title": f"E2E Story with alpha {story_suffix}",
             "source": "e2e",
@@ -778,30 +773,25 @@ def test_rq_scheduled_wordlist_bot_cron(
     assert (payload.get("entry_count") or 0) > 0
 
     cron_expression = "*/1 * * * *"
-    bots_payload = rq_harness.core_client.json_request("GET", "/config/bots")
-    assert isinstance(bots_payload, dict), "Expected bot list response to be a dict"
-    wordlist_bot = next((item for item in bots_payload.get("items", []) if str(item.get("type", "")).upper() == "WORDLIST_BOT"), None)
-    assert isinstance(wordlist_bot, dict), "Expected preseeded WORDLIST_BOT"
-    bot_id = str(wordlist_bot["id"])
-    bot_payload = {
-        "name": wordlist_bot["name"],
-        "description": wordlist_bot.get("description", ""),
-        "type": wordlist_bot["type"],
-        "parameters": {
-            **wordlist_bot.get("parameters", {}),
-            "REFRESH_INTERVAL": cron_expression,
-        },
-    }
-    rq_harness.update_bot(bot_id, bot_payload)
-    cron_job_id = f"bot_{bot_id}"
-    rq_harness.assert_cron_registration(cron_job_id, expected_cron=cron_expression)
-    forced_due_timestamp = rq_harness.force_cron_job_due(cron_job_id)
+    bot_id = rq_harness.create_bot(
+        {
+            "name": f"E2E scheduled wordlist {story_suffix}",
+            "type": "wordlist_bot",
+            "parameters": {"REFRESH_INTERVAL": cron_expression, "ITEM_FILTER": f"story_id={item['story_id']}"},
+        }
+    )
+    try:
+        cron_job_id = f"bot_{bot_id}"
+        rq_harness.assert_cron_registration(cron_job_id, expected_cron=cron_expression)
+        forced_due_timestamp = rq_harness.force_cron_job_due(cron_job_id)
 
-    _, payload = rq_harness.wait_for_cron_task_result(cron_job_id)
-    assert payload.get("status") == "SUCCESS"
-    assert payload.get("task") == f"bot_{bot_id}"
-    _, next_run_after_execution = rq_harness.assert_cron_registration(cron_job_id, expected_cron=cron_expression)
-    assert next_run_after_execution > forced_due_timestamp
+        _, payload = rq_harness.wait_for_cron_task_result(cron_job_id)
+        assert payload.get("status") == "SUCCESS"
+        assert payload.get("task") == cron_job_id
+        _, next_run_after_execution = rq_harness.assert_cron_registration(cron_job_id, expected_cron=cron_expression)
+        assert next_run_after_execution > forced_due_timestamp
+    finally:
+        rq_harness.core_client.delete(f"/config/bots/{bot_id}")
 
 
 @pytest.mark.e2e_ci

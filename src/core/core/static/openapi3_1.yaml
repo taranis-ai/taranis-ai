@@ -10374,43 +10374,26 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
-  /worker/news-items/known-images:
+  /worker/news-items/prepare:
     post:
       security:
       - APIKey: []
-      description: Look up stored image URLs for a collected article before downloading candidates.
-      operationId: worker.known_news_item_images_worker.post
+      description: Check articles before image discovery. Finish unchanged or stale items and request full submissions for new or changed articles.
+      operationId: worker.prepare_news_items_worker.post
       requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [osint_source_id]
-              anyOf:
-              - required: [title]
-              - required: [content]
-              properties:
-                osint_source_id: {type: string}
-                link: {type: [string, "null"]}
-                title: {type: [string, "null"]}
-                content: {type: [string, "null"]}
+        $ref: '#/paths/~1worker~1news-items/post/requestBody'
       responses:
         '200':
-          description: Known image URLs and whether the article has reached its retention limit.
+          description: Collection counts and zero-based indexes of articles to submit to /worker/news-items after image capture.
           content:
             application/json:
               schema:
                 type: object
-                required: [urls, at_capacity]
                 properties:
-                  urls:
-                    type: object
-                    additionalProperties: {type: boolean}
-                    description: Whether each stored image URL already has a description, empty for an unknown article.
-                  at_capacity: {type: boolean}
+                  needs_images: {type: array, items: {type: integer, minimum: 0}}
+                  counts: {type: object, additionalProperties: {type: integer}}
         '400':
-          description: Invalid article identity
+          description: Invalid news item
         '401':
           $ref: '#/components/responses/401Unauthorized'
   /worker/osint-sources:

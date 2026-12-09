@@ -1,12 +1,13 @@
 import contextlib
 import hashlib
 import re
+import warnings
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal, Self, get_origin
 from urllib.parse import quote, unquote
 
 import language_tags
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, MarkupResemblesLocatorWarning
 from pydantic import BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationInfo, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
@@ -189,8 +190,6 @@ class NewsItem(TaranisBaseModel):
     _pretty_name = "News Item"
 
     images: list[ImageMetadata] | None = None
-    image_candidates: dict[str, str | None] = Field(default_factory=dict, exclude=True)
-    image_fallbacks: dict[str, str] = Field(default_factory=dict, exclude=True)
     osint_source_id: str
     id: str | None = None
     hash: str | None = None
@@ -252,7 +251,9 @@ class NewsItem(TaranisBaseModel):
         if not value:
             return ""
         html = re.sub(r"(?i)(&nbsp;|\xa0)", " ", value)
-        text = BeautifulSoup(html, "lxml").text
+        # A collected title or body may legitimately be a bare URL or filename.
+        with warnings.catch_warnings(action="ignore", category=MarkupResemblesLocatorWarning):
+            text = BeautifulSoup(html, "lxml").text
         return text if text.strip() else ""
 
     @field_validator("link", mode="before")

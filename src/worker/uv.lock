@@ -1006,6 +1006,11 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/54/72/4a0ba16f82c2d66854480079f5d6eee25be14025e171a2c25566d0c82db2/niquests-3.21.3-py3-none-any.whl", hash = "sha256:fce4988339389965418ab4ef94f7f246dba648cbeffa90cca33f801b882d3d7a", size = 229403, upload-time = "2026-11-09T07:04:58.352Z" },
 ]
 
+[package.optional-dependencies]
+socks = [
+    { name = "urllib3-future", extra = ["socks"] },
+]
+
 [[package]]
 name = "nodeenv"
 version = "1.12.0"
@@ -1522,6 +1527,15 @@ wheels = [
 ]
 
 [[package]]
+name = "python-socks"
+version = "2.8.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/36/0b/cd77011c1bc01b76404f7aba07fca18aca02a19c7626e329b40201217624/python_socks-2.8.1.tar.gz", hash = "sha256:698daa9616d46dddaffe65b87db222f2902177a2d2b2c0b9a9361df607ab3687", size = 38909, upload-time = "2026-02-16T05:24:00.745Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/15/fe/9a58cb6eec633ff6afae150ca53c16f8cc8b65862ccb3d088051efdfceb7/python_socks-2.8.1-py3-none-any.whl", hash = "sha256:28232739c4988064e725cdbcd15be194743dd23f1c910f784163365b9d7be035", size = 55087, upload-time = "2026-02-16T05:23:59.147Z" },
+]
+
+[[package]]
 name = "pytz"
 version = "2026.6"
 source = { registry = "https://pypi.org/simple" }
@@ -1920,7 +1934,7 @@ dependencies = [
     { name = "mastodon-py" },
     { name = "minio" },
     { name = "misp-stix" },
-    { name = "niquests" },
+    { name = "niquests", extra = ["socks"] },
     { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "paramiko" },
     { name = "pillow" },
@@ -1975,7 +1989,7 @@ requires-dist = [
     { name = "minio" },
     { name = "misp-stix" },
     { name = "mock-ssh-server", marker = "extra == 'dev'", url = "https://github.com/b3n4kh/mock-ssh-server/releases/download/0.9.2/mock-ssh-server-0.9.2.tar.gz" },
-    { name = "niquests" },
+    { name = "niquests", extras = ["socks"] },
     { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "paramiko" },
     { name = "pillow" },
@@ -2134,6 +2148,11 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/02/f9/cce9b7be11add67df6ac6d3e7fd011614499fa961018f6c0a8ef0d9d2ad6/urllib3_future-2.25.908.tar.gz", hash = "sha256:e481e17447ba4fdebf165eb068593f6391b0ec93fd842e5d43f9835ea83b8417", size = 1720006, upload-time = "2026-11-30T10:14:35.05Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/92/cb/8974f9ce59e6dd0cb0413cc70b1f9d73b9b6bc24b8c875b613b732100bb8/urllib3_future-2.25.908-py3-none-any.whl", hash = "sha256:b8e736bab7bcda4be051089498f1b14432ca0da29afa4f1a20a0a6b522914bd2", size = 896925, upload-time = "2026-11-30T10:14:33.601Z" },
+]
+
+[package.optional-dependencies]
+socks = [
+    { name = "python-socks" },
 ]
 
 [[package]]

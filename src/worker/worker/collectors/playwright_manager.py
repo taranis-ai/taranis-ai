@@ -16,7 +16,6 @@ class PlaywrightManager:
         self.context: BrowserContext | None = None
         self.page: Page | None = None
         self.collect_images = collect_images
-        self.displayed_images: list[str | None] = []
         self._loaded_images: dict[str, Request] = {}
         self._cdp: CDPSession | None = None
         self._article_headers = {k.lower(): v for k, v in self.headers.items() if k.lower() != "user-agent"}
@@ -139,12 +138,13 @@ class PlaywrightManager:
             logger.error("Browser fetch timed out. Check the source and configured XPath.")
         except Error as exc:
             logger.error(f"Browser fetch failed ({type(exc).__name__})")
-        if self.collect_images:
-            # Take both from the same DOM snapshot, including images added by page scripts.
-            markup, self.displayed_images = page.evaluate("""() => [
-                document.documentElement.outerHTML,
-                Array.from(document.images, img =>
-                    img.naturalWidth > 1 && img.naturalHeight > 1 && /^https?:/.test(img.currentSrc) ? img.currentSrc : null)
-            ]""")
-            return markup, last_modified
         return page.content() or "", last_modified
+
+    def image_markup(self) -> tuple[str, list[str | None]]:
+        assert self.page is not None
+        # Match currentSrc to the exact DOM snapshot used for image selection.
+        return self.page.evaluate("""() => [
+            document.documentElement.outerHTML,
+            Array.from(document.images, img =>
+                img.naturalWidth > 1 && img.naturalHeight > 1 && /^https?:/.test(img.currentSrc) ? img.currentSrc : null)
+        ]""")

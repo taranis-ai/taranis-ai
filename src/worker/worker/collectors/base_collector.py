@@ -1,15 +1,24 @@
 import base64
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from models.assess import NewsItem
 from models.image_capture import capture_mime_type
 from PIL import Image
+from pydantic import Field
+from pydantic.json_schema import SkipJsonSchema
 
 from worker.core_api import CoreApi
 from worker.log import logger
+
+
+type ImageSelection = tuple[dict[str, str | None], dict[str, str]]
+
+
+class CollectedArticle(NewsItem):
+    select_images: SkipJsonSchema[Callable[[], ImageSelection] | None] = Field(default=None, exclude=True, repr=False)
 
 
 class NoChangeError(Exception):
@@ -108,20 +117,13 @@ class BaseCollector:
         image["data"] = base64.b64encode(data).decode("ascii")
         return image, size
 
-    def _capture_images(self, item: NewsItem, known: dict[str, bool], at_capacity: bool, remaining: int) -> tuple[list[dict], int]:
+    def _capture_images(self, selection: ImageSelection, remaining: int) -> list[dict]:
         captures = []
-        at_limit = 0
-        for url, alt in item.image_candidates.items():
+        candidates, fallbacks = selection
+        for url, alt in candidates.items():
             urls = [url]
-            if fallback := item.image_fallbacks.get(url):
+            if fallback := fallbacks.get(url):
                 urls.append(fallback)
-            if stored := next((candidate for candidate in urls if candidate in known), None):
-                if known[stored] or not alt:
-                    continue
-                urls = [stored]
-            elif at_capacity:
-                at_limit += 1
-                continue
             for candidate in urls:
                 if capture := self._capture_image(candidate, alt, remaining):
                     image, size = capture
@@ -130,7 +132,7 @@ class BaseCollector:
                     break
             else:
                 self.skipped_images += 1
-        return captures, at_limit
+        return captures
 
     def publish_articles(self, items: Iterable[NewsItem], source: dict, tlp: str | None = None) -> dict:
         news_item_ids = []
@@ -142,16 +144,12 @@ class BaseCollector:
                 if tlp:
                     item.attributes = [*(item.attributes or []), {"key": "TLP", "value": tlp}]
                 payload = item.model_dump(mode="json")
-                if item.image_candidates:
-                    identity = {"osint_source_id": item.osint_source_id, "link": item.link, "title": item.title}
-                    if not item.link or not item.title:
-                        identity["content"] = item.content
-                    known, at_capacity = self.core_api.get_known_news_item_images(identity)
-                    # Leave room for the JSON envelope within Core's 50 MiB request limit.
+                select_images = item.select_images if isinstance(item, CollectedArticle) else None
+                result = self.core_api.add_news_items([payload], defer_images=select_images is not None)
+                if select_images and result and not result.get("error") and result.get("needs_images") == [0]:
                     remaining = 49 * 1024 * 1024 - len(json.dumps(payload).encode())
-                    payload["captured_images"], at_limit = self._capture_images(item, known, at_capacity, remaining)
-                    images_at_capacity += at_limit
-                result = self.core_api.add_news_items([payload])
+                    payload["captured_images"] = self._capture_images(select_images(), remaining)
+                    result = self.core_api.add_news_items([payload])
                 if result:
                     self.affected_story_ids.update(result.get("story_ids", []))
                     news_item_ids.extend(result.get("news_item_ids", []))

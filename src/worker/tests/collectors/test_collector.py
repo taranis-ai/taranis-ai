@@ -196,6 +196,8 @@ def test_rss_publish_error_propagates(rss_collector, requests_mock, monkeypatch)
     from models.assess import NewsItem
     from rq.timeouts import JobTimeoutException
 
+    from worker.collectors.base_collector import CollectedArticle
+
     requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", status_code=500, text="failed")
 
     with pytest.raises(RuntimeError, match="Cannot add news items"):
@@ -215,11 +217,11 @@ def test_rss_publish_error_propagates(rss_collector, requests_mock, monkeypatch)
 
     rss_collector.affected_story_ids.clear()
     saved = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"story_ids": ["first-story"]})
-    requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items/known-images", json={"urls": {}, "at_capacity": False})
+    requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items/prepare", json={"needs_images": [0]})
     monkeypatch.setattr(rss_collector, "fetch_image", Mock(side_effect=JobTimeoutException()))
     items = [
         NewsItem(osint_source_id="source-1", title="First"),
-        NewsItem(osint_source_id="source-1", title="Second", image_candidates={"https://example.com/image.png": None}),
+        CollectedArticle(osint_source_id="source-1", title="Second", select_images=lambda: ({"https://example.com/image.png": None}, {})),
     ]
     with pytest.raises(RuntimeError, match="Cannot add news items"):
         rss_collector.publish(items, {"id": "source-1", "parameters": {"COLLECT_IMAGES": True}})
@@ -515,7 +517,7 @@ def test_simple_web_collector_collect(simple_web_collector_mock, simple_web_coll
     simple_web_collector.collect_images = True
     item = simple_web_collector.news_item_from_article(web_collector_url)
     assert item.title == web_collector_url
-    assert list(item.image_candidates.values()) == ["Chart"]
+    assert list(item.select_images()[0].values()) == ["Chart"]
 
 
 def test_simple_web_collector_digest_splitting(simple_web_collector_mock, simple_web_collector):
@@ -748,7 +750,7 @@ def test_article_capture_follows_selected_content(rss_collector, requests_mock):
     )
     source = {"id": "source", "parameters": {"FEED_URL": url, "XPATH": "//main", "USE_FEED_CONTENT": True}}
     rss_collector.parse_source(source)
-    assert not rss_collector.parse_feed_entry(entry, source).image_candidates
+    assert rss_collector.parse_feed_entry(entry, source).select_images is None
     source["parameters"]["COLLECT_IMAGES"] = True
     rss_collector.parse_source(source)
     redirected_url = "https://feed.example/v2/rss.xml"
@@ -758,7 +760,7 @@ def test_article_capture_follows_selected_content(rss_collector, requests_mock):
     item = rss_collector.parse_feed_entry(entry, source)
     cover_url = "https://feed.example/v2/cover.png"
     chart_url = "https://feed.example/assets/chart.png"
-    assert item.image_candidates == {cover_url: "Cover & key", chart_url: None}
+    assert item.select_images()[0] == {cover_url: "Cover & key", chart_url: None}
 
     entry.update(link="", title="", description=entry["description"].replace("Example", "&nbsp;"))
     (item,) = rss_collector.collect_news(feedparser.FeedParserDict(feed={}, entries=[entry]), source)
@@ -775,34 +777,23 @@ def test_article_capture_follows_selected_content(rss_collector, requests_mock):
         image.save(buffer, format="JPEG", quality=quality)
         files[image_url] = buffer.getvalue()
         requests_mock.get(image_url, content=files[image_url])
-    lookup = f"{Config.TARANIS_CORE_URL}/worker/news-items/known-images"
-    requests_mock.post(lookup, json={"urls": {}, "at_capacity": False})
-    published = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"story_ids": ["story"]})
+    endpoint = f"{Config.TARANIS_CORE_URL}/worker/news-items"
+    requests_mock.post(f"{endpoint}/prepare", json={"needs_images": [0]})
+    published = requests_mock.post(endpoint, json={"story_ids": ["story"]})
     with rss_collector.open_source(source):
         assert rss_collector.publish([item], source) == "Collected 1 stories"
+        assert published.call_count == 1
         captures = published.last_request.json()[0]["captured_images"]
         assert [(c["source_url"], c["alt_text"]) for c in captures] == [(cover_url, "Cover & key"), (chart_url, None)]
         assert all(base64.b64decode(c["data"]) == files[c["source_url"]] for c in captures)
 
-        stored = requests_mock.post(lookup, json={"urls": {cover_url: False}, "at_capacity": False})
-        failed = requests_mock.get(chart_url, status_code=503)
-        assert rss_collector.publish([item], source) == "Collected 1 stories. Skipped 1 images"
-        assert stored.called and failed.call_count == 1
-        (rechecked,) = published.last_request.json()[0]["captured_images"]
-        assert rechecked["source_url"] == cover_url
-        assert rechecked["alt_text"] == "Cover & key"
-        assert base64.b64decode(rechecked["data"]) == files[cover_url]
-
-        requests_mock.post(lookup, json={"urls": {cover_url: True}, "at_capacity": True})
-        rss_collector.skipped_images = 0
-        requests_mock.post(
-            f"{Config.TARANIS_CORE_URL}/worker/news-items",
-            [{"json": {"counts": {"unchanged": 1}}}, {"json": {"story_ids": ["story"], "news_item_ids": ["item"]}}],
-        )
-        assert (
-            rss_collector.publish([item, item], source) == "Collected 1 stories. Skipped 2 at the per-item image limit. 1 items were skipped"
-        )
-        assert failed.call_count == 1
+        # An unchanged article completes in one POST, before even selecting an image.
+        repeat = requests_mock.post(f"{endpoint}/prepare", json={"counts": {"unchanged": 1}})
+        item.select_images = Mock(side_effect=AssertionError("Selected images for an unchanged article"))
+        assert rss_collector.publish_articles([item], source)["news_item_ids"] == []
+        assert repeat.call_count == 1
+        assert published.call_count == 1
+        assert "captured_images" not in repeat.last_request.json()[0]
 
 
 def test_article_selects_declared_renditions_before_downloading(simple_web_collector, requests_mock):
@@ -827,7 +818,7 @@ def test_article_selects_declared_renditions_before_downloading(simple_web_colle
     )
     simple_web_collector.collect_images = True
     item = simple_web_collector.news_item_from_article(page)
-    assert item.image_candidates == {
+    assert item.select_images()[0] == {
         "https://news.example/cdn/w_960,q_80/chart.jpg": "Figure 1",
         "https://news.example/only.jpg": None,
         "https://news.example/plot.webp": "Plot",
@@ -858,7 +849,7 @@ def test_rss_thumbnail_and_article_photo_share_a_versioned_asset(rss_collector, 
     rss_collector.parse_source(source)
     (item,) = rss_collector.collect_news(rss_collector.get_feed(source), source)
     assert item.content.strip() == "Report"
-    assert item.image_candidates == {full: "Chart", changed: "Chart"}
+    assert item.select_images()[0] == {full: "Chart", changed: "Chart"}
 
 
 @pytest.mark.parametrize("browser", [False, True])
@@ -938,20 +929,20 @@ def test_article_and_image_share_cookies(simple_web_collector, monkeypatch, brow
                 (item,) = simple_web_collector.collect_news()
                 chosen = "/chart" if browser else "/large"
                 preferred = "/screen" if browser else "/fallback"
-                assert list(item.image_candidates) == [f"{origin}{path}" for path in (chosen, preferred, "/lazy-chart")]
+                assert list(item.select_images()[0]) == [f"{origin}{path}" for path in (chosen, preferred, "/lazy-chart")]
                 if browser:
                     assert "/logo" in requested and requested.count("/chart") == 1 and "/large" not in requested
                 else:
                     assert requested == ["/article"]
                 assert simple_web_collector.fetch_image(f"{origin}{chosen}") == image
                 assert requested.count(chosen) == requested.count("/image.png") == 1
-                captures, at_limit = simple_web_collector._capture_images(item, {}, False, 1024 * 1024)
+                captures = simple_web_collector._capture_images(item.select_images(), 1024 * 1024)
                 assert [capture["source_url"] for capture in captures] == [f"{origin}{path}" for path in (chosen, "/fallback", "/lazy-chart")]
-                assert at_limit == simple_web_collector.skipped_images == 0
+                assert simple_web_collector.skipped_images == 0
                 if browser:
                     # The next navigation renders the same rendition from Chromium's HTTP cache.
                     (item,) = simple_web_collector.collect_news()
-                    assert simple_web_collector.fetch_image(next(iter(item.image_candidates))) == image
+                    assert simple_web_collector.fetch_image(next(iter(item.select_images()[0]))) == image
                     assert requested.count(chosen) == requested.count("/image.png") == 1
                 assert simple_web_collector.fetch_image(f"{origin}/enclosure") == image
                 slow_url = f"{origin}/slow.png"

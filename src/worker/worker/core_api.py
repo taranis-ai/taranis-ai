@@ -536,20 +536,11 @@ class CoreApi:
         except requests.exceptions.RequestException:
             return None
 
-    def get_known_news_item_images(self, identity: dict) -> tuple[dict[str, bool], bool]:
-        try:
-            images = self.api_post("/worker/news-items/known-images", json_data=identity)
-            if isinstance(images, dict) and isinstance(images.get("urls"), dict) and isinstance(images.get("at_capacity"), bool):
-                return images["urls"], images["at_capacity"]
-        except requests.exceptions.RequestException:
-            pass
-        logger.warning("Could not look up stored news-item images. Continuing with image capture.")
-        return {}, False
-
-    def add_news_items(self, news_items) -> dict | None:
+    def add_news_items(self, news_items, defer_images: bool = False) -> dict | None:
+        path = "/worker/news-items/prepare" if defer_images else "/worker/news-items"
         response = http_request(
             "POST",
-            url=f"{self.api_url}/worker/news-items",
+            url=f"{self.api_url}{path}",
             headers=self.get_request_headers(),
             verify=self.verify,
             json=news_items,

@@ -14,7 +14,7 @@ from models.assess import NewsItem
 from models.task import FAILURE_MESSAGES
 from requests import Session
 
-from worker.collectors.base_collector import BaseCollector, CollectionPublishError, NoChangeError
+from worker.collectors.base_collector import BaseCollector, CollectedArticle, CollectionPublishError, ImageSelection, NoChangeError
 from worker.collectors.news_images import read_http_image, resolve_candidates
 from worker.log import logger
 
@@ -185,13 +185,16 @@ class MastodonCollector(BaseCollector):
         if not title:
             title = f"Mastodon post by {author or 'unknown account'}"
 
-        media_images = [
-            (str(media["url"]), media.get("description"))
-            for media in post.get("media_attachments") or []
-            if self.collect_images and media.get("type") == "image" and media.get("url")
-        ]
-        return NewsItem(
-            image_candidates=resolve_candidates(link, media_images),
+        def post_images() -> ImageSelection:
+            media_images = (
+                (str(media["url"]), media.get("description"))
+                for media in post.get("media_attachments") or []
+                if media.get("type") == "image" and media.get("url")
+            )
+            return resolve_candidates(link, media_images), {}
+
+        return CollectedArticle(
+            select_images=post_images if self.collect_images and post.get("media_attachments") else None,
             osint_source_id=source_id,
             author=author,
             title=title,

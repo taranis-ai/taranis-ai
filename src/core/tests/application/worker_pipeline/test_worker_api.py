@@ -362,7 +362,7 @@ class TestWorkerApi:
     )
     def test_news_item_ingestion_notifies_only_when_items_are_added(self, client, api_header, monkeypatch, add_result, should_notify):
         assess_changed = Mock()
-        monkeypatch.setattr("core.api.worker.Story.add_news_items", lambda _, **kwargs: (add_result, 200))
+        monkeypatch.setattr("core.api.worker.CollectionService.ingest", lambda _, **kwargs: (add_result, 200))
         monkeypatch.setattr("core.api.worker.realtime_publisher.assess_changed", assess_changed)
 
         response = client.post(f"{self.base_uri}/news-items", json=[{"id": "news-1"}], headers=api_header)
@@ -372,7 +372,7 @@ class TestWorkerApi:
         assert assess_changed.call_count == int(should_notify)
 
         assess_changed.reset_mock()
-        monkeypatch.setattr("core.api.worker.Story.add_news_items", lambda _, **kwargs: (add_result, 400))
+        monkeypatch.setattr("core.api.worker.CollectionService.ingest", lambda _, **kwargs: (add_result, 400))
         response = client.post(f"{self.base_uri}/news-items", json=[{"id": "news-1"}], headers=api_header)
         assert response.status_code == 400
         assert assess_changed.call_count == int(should_notify)
@@ -1835,13 +1835,13 @@ def test_image_caption_preserves_story_publication_date(client, savepoint_sessio
 
     article = build_news_item_payload(create_osint_source(rank=0).id)
     article["published"] = "2020-01-01"
+    article["captured_images"] = [_image_capture(Image.new("RGB", (2, 3)), "chart.png", "PNG")]
     response = client.post("/api/worker/news-items", json=[article], headers=api_header)
     assert response.status_code == 200
     story = Story.get(response.json["story_ids"][0])
     created = story.created
     article.pop("published")
-    article["captured_images"] = [_image_capture(Image.new("RGB", (2, 3)), "chart.png", "PNG")]
-    assert client.post("/api/worker/news-items", json=[article], headers=api_header).json["counts"]["updated"] == 1
+    assert client.post("/api/worker/news-items", json=[article], headers=api_header).json["counts"]["unchanged"] == 1
     image = story.news_items[0].images[0]
     updated = story.updated
 
@@ -1882,11 +1882,13 @@ def test_capture_retains_distinct_images_and_checks_access(client, savepoint_ses
     article = build_news_item_payload(source.id, content="First\nSecond") | {"published": "2020-01-01"}
     captures = [_image_capture(Image.new("RGB", (2, 3), (0, 0, color)), str(color), "PNG") for color in range(9)]
 
-    def ingest(images, **changes):
-        response = client.post("/api/worker/news-items", json=[article | {"captured_images": images} | changes], headers=api_header)
+    def ingest(images, defer_images=False, **changes):
+        url = "/api/worker/news-items/prepare" if defer_images else "/api/worker/news-items"
+        response = client.post(url, json=[article | {"captured_images": images} | changes], headers=api_header)
         assert response.status_code == 200
         return response.json
 
+    assert ingest([], defer_images=True)["needs_images"] == [0]
     with patch.object(WebPImagePlugin.WebPImageFile, "load", side_effect=EOFError):
         initial = ingest(
             [
@@ -1901,26 +1903,20 @@ def test_capture_retains_distinct_images_and_checks_access(client, savepoint_ses
     item = story.news_items[0]
     original = item.images[0]
     assert original.description == "Source caption"
-    with patch.object(PngImagePlugin.PngImageFile, "load", side_effect=IndexError):
-        assert ingest([captures[8]])["skipped_images"] == 1
-        assert ingest([captures[0]])["counts"]["unchanged"] == 1
+    with patch.object(PngImagePlugin.PngImageFile, "load", side_effect=AssertionError("Decoded an unchanged article's image")):
+        assert ingest([captures[8]])["counts"]["unchanged"] == 1
+        assert ingest([], defer_images=True)["counts"]["unchanged"] == 1
     assert ingest(captures[:2], published="2000-01-01")["counts"]["stale"] == 1
-    assert len(item.images) == 1
     story.read = True
     savepoint_session.commit()
-    created, updated = story.created, story.updated
-    assert ingest(captures[:2], published=None, content="First Second")["counts"]["updated"] == 1
-    assert story.read and story.created == created and story.updated > updated
-    assert item.content == article["content"]
-    article["published"] = item.published.isoformat()
-    lookup = "/api/worker/news-items/known-images"
-    assert client.post(lookup, json=article).status_code == 401
-    known = client.post(lookup, json=article, headers=api_header).json
-    assert known == {"urls": {captures[0]["source_url"]: True, captures[1]["source_url"]: False}, "at_capacity": False}
-    assert client.post(lookup, json=article | {"link": "https://example.org/another"}, headers=api_header).json == {
-        "urls": {},
-        "at_capacity": False,
-    }
+    assert ingest(captures[:2], content="First Second")["counts"]["unchanged"] == 1
+    assert story.read and len(item.images) == 1
+    article["content"] = "First Second, with a correction."
+    assert ingest([], defer_images=True)["needs_images"] == [0]
+    assert item.content != article["content"]
+    assert ingest(captures[:2])["counts"]["updated"] == 1
+    assert not story.read and item.content == article["content"]
+    article["content"] += " A figure is now captioned."
     captioned = [captures[0] | {"alt_text": "Different caption"}, captures[1] | {"alt_text": "Second figure"}]
     result = ingest([*captioned, captures[8] | {"alt_text": ["invalid"]}])
     assert result["skipped_images"] == 1
@@ -1981,22 +1977,21 @@ def test_capture_retains_distinct_images_and_checks_access(client, savepoint_ses
     assert client.get(worker_url, headers=api_header).status_code == 404
     assert client.get(worker_url, query_string={"image_max_tlp": "red"}, headers=api_header).mimetype == "image/png"
     assert client.get("/api/worker/stories", query_string=story_filter, headers=api_header).status_code == 404
+    article["content"] += " Additional figures."
     filled = ingest(captures[2:])
     assert filled["counts"]["updated"] == 1
     assert filled["images_at_capacity"] == 1
     assert [image.source_url for image in item.images] == [capture["source_url"] for capture in captures[:8]]
     replaced = captures[8] | {"source_url": captures[7]["source_url"], "alt_text": "A different image"}
+    article["content"] += " Corrected figure."
     assert ingest([replaced])["images_at_capacity"] == 1
     assert item.images[7].description is None
     assert client.patch("/api/settings/settings", json={"settings": {"news_item_image_limit": 3}}, headers=auth_header).status_code == 200
-    assert client.post(lookup, json=article, headers=api_header).json["at_capacity"] is True
     repeat = ingest(captures[2:])
-    assert repeat["counts"]["unchanged"] == 1 and repeat["images_at_capacity"] == 1
+    assert repeat["counts"]["unchanged"] == 1 and "images_at_capacity" not in repeat
     assert repeat["story_ids"] == [] and len(item.images) == 8
     another = build_news_item_payload(source.id)
     assert ingest(captures[1:], **another)["images_at_capacity"] == 5
-    stored = client.post(lookup, json=another, headers=api_header).json
-    assert stored["at_capacity"] and len(stored["urls"]) == 3
     retained_url = f"/api/worker/images/{item.images[-1].id}"
     assert client.get(retained_url, query_string={"image_max_tlp": "red"}, headers=api_header).status_code == 200
     item.delete_item()
@@ -2005,6 +2000,7 @@ def test_capture_retains_distinct_images_and_checks_access(client, savepoint_ses
 
     manual = build_news_item_payload(OSINTSource.get_manual().id)
     original_manual = ingest([captures[0]], **manual)
+    assert ingest([], defer_images=True, **manual)["counts"]["unchanged"] == 1
     duplicate = ingest([captures[1]], **manual)
     assert duplicate["counts"]["unchanged"] == duplicate["images_on_duplicates"] == 1
     assert duplicate["story_ids"] == []
@@ -2033,21 +2029,19 @@ def test_chart_edits_and_file_identity_are_scoped_to_the_article(client, savepoi
     story = Story.get(initial.json["story_ids"][0])
     item = story.news_items[0]
     alias = first | {"source_url": "https://example.org/copy", "alt_text": "Original chart"}
+    assert ingest(article, alias, revised).json["counts"]["unchanged"] == 1
+    article["content"] += " Forecast revised."
     assert ingest(article, alias, revised).json["counts"]["updated"] == 1
     assert [(img.source_url, img.description) for img in item.images] == [
         (first["source_url"], "Original chart"),
         (revised["source_url"], None),
     ]
-    known = client.post("/api/worker/news-items/known-images", json=article, headers=api_header).json
-    assert known["urls"] == {first["source_url"]: True, alias["source_url"]: True, revised["source_url"]: False}
-
     story.attributes.append(NewsItemAttribute("rt_id", "protected"))
     savepoint_session.commit()
     assert ingest(article, first).json["counts"]["unchanged"] == 1
-    assert ingest(article, first | {"source_url": "https://example.org/another-copy"}).status_code == 409
+    assert ingest(article | {"content": "Another correction"}, first).status_code == 409
 
     other = build_news_item_payload(create_osint_source(rank=1).id)
-    assert not client.post("/api/worker/news-items/known-images", json=other, headers=api_header).json["urls"]
     foreign = ingest(other, first | {"alt_text": "Other source"})
     (attachment,) = Story.get(foreign.json["story_ids"][0]).news_items[0].images
     assert attachment.id != item.images[0].id and attachment.description == "Other source"

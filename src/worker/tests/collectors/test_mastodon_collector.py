@@ -250,7 +250,7 @@ def test_access_token_transport_rules(requests_mock, monkeypatch):
     timeline = requests_mock.get(re.compile(r"http://mastodon.example/api/v1/timelines/tag/security.*"), json=[post])
     image = requests_mock.get("https://media.example/chart", status_code=302, headers={"Location": "https://cdn.example/chart"})
     cdn = requests_mock.get("https://cdn.example/chart", status_code=404)
-    requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items/known-images", json={"urls": {}, "at_capacity": False})
+    requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items/prepare", json={"needs_images": [0]})
     requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"news_item_ids": ["1"], "story_ids": ["s"]})
 
     assert collector.collect(insecure_source) == "Collected 1 stories. Skipped 1 images"

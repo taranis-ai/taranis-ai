@@ -46,29 +46,22 @@ from core.service.task_events import notify_task_change
 
 class AddNewsItems(MethodView):
     @api_key_required
-    def post(self):
+    def post(self, defer_images: bool = False):
         json_data = request.json
 
         if not isinstance(json_data, list):
             logger.debug(f"Received invalid news items payload type: {type(json_data).__name__}")
             return {"error": "Expected a list of news items"}, 400
         logger.debug(f"Received {len(json_data)} news items for worker ingestion")
-        result, status = Story.add_news_items(json_data, collection=True)
+        result, status = CollectionService.ingest(json_data, defer_images=defer_images)
+        if result.get("needs_images") and len(result["needs_images"]) == len(json_data):
+            return result, status
         if result.get("news_item_ids"):
             realtime_publisher.assess_changed()
         invalidate_frontend_cache_on_success(
             200 if result.get("news_item_ids") else status, scopes=(SCOPE_ASSESS_VIEWS, SCOPE_STORY_REPORT_VIEWS)
         )
         return result, status
-
-
-class KnownNewsItemImages(MethodView):
-    @api_key_required
-    def post(self):
-        item, error = Story.check_news_item_data(request.json)
-        if item is None:
-            return error, 400
-        return CollectionService.known_images(item), 200
 
 
 class StoredImage(MethodView):
@@ -524,7 +517,9 @@ def initialize(app: Flask):
     worker_bp.add_url_rule("/connectors/<string:connector_id>", view_func=Connectors.as_view("connectors_worker"))
     worker_bp.add_url_rule("/images/<string:image_id>", view_func=StoredImage.as_view("image_worker"))
     worker_bp.add_url_rule("/news-items", view_func=AddNewsItems.as_view("news_items_worker"))
-    worker_bp.add_url_rule("/news-items/known-images", view_func=KnownNewsItemImages.as_view("known_news_item_images_worker"))
+    worker_bp.add_url_rule(
+        "/news-items/prepare", view_func=AddNewsItems.as_view("prepare_news_items_worker"), defaults={"defer_images": True}
+    )
     worker_bp.add_url_rule("/endpoint-health/<string:kind>/<string:endpoint_id>", view_func=EndpointHealth.as_view("endpoint_health_worker"))
     worker_bp.add_url_rule("/bots", view_func=BotInfo.as_view("bots_worker"))
     worker_bp.add_url_rule("/tags", view_func=Tags.as_view("tags_worker"))

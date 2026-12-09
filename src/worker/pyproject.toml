@@ -47,7 +47,7 @@ dependencies = [
     "ioc-fanger",
     "pyintelowl",
     "pypandoc-binary",
-    "niquests",
+    "niquests[socks]",
     "confluent-kafka",
     "taranis-llm-bot[inference]==0.2.0",
 ]
