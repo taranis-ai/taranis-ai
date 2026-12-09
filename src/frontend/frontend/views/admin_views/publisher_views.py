@@ -99,7 +99,7 @@ class ProductTypeView(AdminBaseView):
             ),
         }
         base_context["template_options"] = cls.get_template_options()
-        base_context["template_warnings"] = get_flashed_messages(category_filter=["warning"])
+        base_context["template_warnings"] = get_flashed_messages(category_filter=["template_warning"])
         return base_context
 
     @classmethod
@@ -125,9 +125,9 @@ class ProductTypeView(AdminBaseView):
         for warning in template_warnings[: cls._max_flashed_warnings]:
             if len(warning) > cls._max_flashed_warning_length:
                 warning = f"{warning[: cls._max_flashed_warning_length - 3]}..."
-            flash(warning, "warning")
+            flash(warning, "template_warning")
         if (hidden := len(template_warnings) - cls._max_flashed_warnings) > 0:
-            flash(f"... and {hidden} more warning{'s' if hidden > 1 else ''}.", "warning")
+            flash(f"... and {hidden} more warning{'s' if hidden > 1 else ''}.", "template_warning")
         return cls.redirect_htmx(cls.get_edit_route(**{cls._get_object_key(): product_type_id}))
 
     @classmethod

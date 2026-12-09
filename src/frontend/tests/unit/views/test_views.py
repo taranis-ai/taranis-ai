@@ -877,6 +877,8 @@ def test_product_type_save_redirects_to_edit_page_with_template_compatibility_wa
     tree = html.fromstring(edit_page.text)
     assert tree.xpath('//form[@id="product_type-form"]/@action') == [edit_route]
     assert "Product type updated" in tree.xpath('//*[@id="notification-message"]/text()')
+    assert tree.text_content().count(warning) == 1
+    assert warning not in tree.xpath('//*[@id="notification-bar"]//@data-message')
     assert warnings_on(authenticated_client.get(edit_route)) == []
 
     compatible = authenticated_client.post(edit_route, data=form)
