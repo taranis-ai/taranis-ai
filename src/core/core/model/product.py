@@ -6,7 +6,7 @@ from base64 import b64decode
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import String, cast, func
+from sqlalchemy import String, case, cast, func, null
 from sqlalchemy.orm import Mapped, contains_eager, deferred, joinedload, lazyload, load_only, relationship, selectinload
 from sqlalchemy.sql import Select
 
@@ -27,6 +27,8 @@ class Product(BaseModel):
     __tablename__ = "product"
 
     RESTRICTED_REPORTS_MESSAGE = "Some linked reports are restricted; only title and description can be edited."
+    RESTRICTED_STORIES_MESSAGE = "Some linked reports contain stories you are not allowed to read; only title and description can be edited."
+    RESTRICTED_RENDER_MESSAGE = "Some linked reports or stories are restricted, so the render can't be shown or downloaded."
 
     id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), primary_key=True, default=BaseModel.uuid7_str)
     title: Mapped[str] = db.Column(db.String(), nullable=False)
@@ -80,17 +82,12 @@ class Product(BaseModel):
         return RoleBasedAccessService.filter_query_with_acl(query, rbac)
 
     def get_supported_reports(self, user: User | None = None) -> list[ReportItem]:
-        """Returns list of ReportItems that have the correct 'report_item_type' which is set by the 'product_type' of the current 'product'"""
-        if not self.product_type or not self.product_type.report_types:
-            return []
-
-        allowed_type_ids = [rt.id for rt in self.product_type.report_types if rt]
-        if not allowed_type_ids:
-            return []
-
-        query = ReportItem.get_filter_query_with_acl({}, user) if user else db.select(ReportItem)
+        """Return readable linked reports and compatible choices for the product editor."""
+        allowed_type_ids = [rt.id for rt in self.product_type.report_types] if self.product_type else []
+        linked_report_ids = [report.id for report in self.report_items]
+        query = ReportItem.visible_query(user) if user else db.select(ReportItem)
         query = (
-            query.where(ReportItem.report_item_type_id.in_(allowed_type_ids))
+            query.where(db.or_(ReportItem.id.in_(linked_report_ids), ReportItem.report_item_type_id.in_(allowed_type_ids)))
             .order_by(ReportItem.title, ReportItem.id)
             .options(
                 lazyload(ReportItem.attributes),
@@ -110,15 +107,49 @@ class Product(BaseModel):
         query = RoleBasedAccessService.filter_report_query_with_tlp(query, user)
         return report_ids != set(db.session.execute(query).scalars())
 
+    def has_hidden_stories(self, user: User | None) -> bool:
+        """Whether a linked Report the user can read contains stories they can't read; restricted Reports are checked separately."""
+        if user is None or not self.report_items:
+            return False
+        return db.session.execute(self._hidden_story_product_ids_query(user, [self.id]).limit(1)).first() is not None
+
+    def get_access_restriction(self, user: User | None) -> str | None:
+        """Why the user may only edit title and description: restricted linked Reports, or hidden Stories in readable ones."""
+        if self.has_restricted_reports(user):
+            return self.RESTRICTED_REPORTS_MESSAGE
+        if self.has_hidden_stories(user):
+            return self.RESTRICTED_STORIES_MESSAGE
+        return None
+
+    def get_visible_render(self, user: User | None) -> tuple[str | None, str | None]:
+        if user is None:
+            return self.render_result, None
+
+        # Check current links and select the blob in one snapshot, independent of loaded ORM relationships.
+        query = (
+            self.get_filter_query_with_acl({}, user)
+            .with_only_columns(Product.render_result)
+            .where(
+                Product.id == self.id,
+                Product.product_type_id == self.product_type_id,
+                Product.id.not_in(self._restricted_product_ids_query(user, [self.id])),
+            )
+        )
+        row = db.session.execute(query).one_or_none()
+        if row is None:
+            return None, self.get_access_restriction(user) or self.RESTRICTED_RENDER_MESSAGE
+        return row[0], None
+
     def get_action_error(self, user_id: str | None) -> str | None:
+        """Why the user may not act on this product."""
         if user_id is None:
             return None
         user = User.get(user_id)
         if not user or not self.product_type.allowed_with_acl(user, require_write_access=False):
             return "User is not allowed to access product"
-        if self.has_restricted_reports(user):
-            logger.info("Blocked product action for user %s: product %s has restricted reports", user_id, self.id)
-            return self.RESTRICTED_REPORTS_MESSAGE
+        if restriction := self.get_access_restriction(user):
+            logger.info("Blocked product action for user %s: product %s has restricted report content", user_id, self.id)
+            return restriction
         return None
 
     @classmethod
@@ -149,7 +180,7 @@ class Product(BaseModel):
         return "created_desc"
 
     @classmethod
-    def _add_sorting_to_query(cls, filter_args: dict[str, Any], query: Select, *, user: User | None = None) -> Select:
+    def _add_sorting_to_query(cls, filter_args: dict[str, Any], query: Select, user: User | None = None) -> Select:
         """Order products by the requested column; story counts only include reports the user can access."""
         order = filter_args.get("order") or filter_args.get("sort") or cls.default_sort_column()
         order = {"DATE_DESC": "created_desc", "DATE_ASC": "created_asc"}.get(order, order)
@@ -163,6 +194,11 @@ class Product(BaseModel):
                 db.select(func.count(func.distinct(ReportItemStory.story_id))).select_from(ProductReportItem), user
             )
             column = story_count_query.where(ProductReportItem.product_id == cls.id).correlate(cls).scalar_subquery()
+            if user is not None:
+                # Restricted products have no story count; sorting by the hidden count would reveal it.
+                column = case((cls.id.in_(cls._restricted_product_ids_query(user)), null()), else_=column)
+                sort_key = column.desc() if descending else column.asc()
+                return query.order_by(None).order_by(sort_key.nulls_last(), cls.id.desc() if descending else cls.id.asc())
         else:
             return super()._add_sorting_to_query({"order": order}, query).order_by(cls.id.desc() if descending else cls.id.asc())
         return query.order_by(None).order_by(column.desc() if descending else column.asc(), cls.id.desc() if descending else cls.id.asc())
@@ -179,9 +215,12 @@ class Product(BaseModel):
         )
         products = cls.get_filtered(query) or []
         items = cls.to_list(products)
-        story_counts = cls.get_story_counts([product.id for product in products], user)
+        product_ids = [product.id for product in products]
+        story_counts = cls.get_story_counts(product_ids, user)
+        restricted_ids = cls.get_restricted_ids(product_ids, user)
         for item in items:
-            item["story_count"] = story_counts.get(item["id"], 0)
+            # Users who can't read every linked report and story get no story count at all.
+            item["story_count"] = None if item["id"] in restricted_ids else story_counts.get(item["id"], 0)
 
         response: dict[str, Any] = {"items": items}
         if with_count:
@@ -189,7 +228,7 @@ class Product(BaseModel):
         return response, 200
 
     @classmethod
-    def get_for_api(cls, item_id: str, user: User | None = None, *, include_render: bool = True) -> tuple[dict[str, Any], int]:
+    def get_for_api(cls, item_id: str, user: User | None = None, include_render: bool = True) -> tuple[dict[str, Any], int]:
         query = (
             cls.get_filter_query({})
             .where(cls.id == item_id)
@@ -220,12 +259,15 @@ class Product(BaseModel):
         )
         return {"items": [dict(row) for row in db.session.execute(query).mappings()]}, 200
 
-    def to_detail_dict(self, user: User | None = None, *, include_render: bool = True) -> dict[str, Any]:
+    def to_detail_dict(self, user: User | None = None, include_render: bool = True) -> dict[str, Any]:
         data = self.to_dict()
-        data["report_access_warning"] = self.RESTRICTED_REPORTS_MESSAGE if self.has_restricted_reports(user) else None
-        data["supported_reports"] = [r.to_supported_products_dict() for r in self.get_supported_reports(user)]
         if include_render:
-            data["render_result"] = self.render_result
+            data["render_result"], restriction = self.get_visible_render(user)
+            data["render_access_warning"] = self.RESTRICTED_RENDER_MESSAGE if restriction else None
+        else:
+            restriction = self.get_access_restriction(user)
+        data["report_access_warning"] = restriction
+        data["supported_reports"] = [r.to_supported_products_dict() for r in self.get_supported_reports(user)]
         data["mime_type"] = self.product_type.get_mimetype() if self.product_type else None
         return data
 
@@ -267,14 +309,21 @@ class Product(BaseModel):
 
     @classmethod
     def update_render_for_id(cls, product_id: str, render_result: str, render_revision: str):
-        if not (product := cls.get(product_id)):
+        # Render invalidation writes this same Product. SQLite needs a write to acquire the lock.
+        if db.engine.dialect.name == "sqlite":
+            db.session.execute(db.update(cls).where(cls.id == product_id).values(last_rendered=cls.last_rendered))
+        db.session.expire_all()
+        if not (product := db.session.get(cls, product_id, with_for_update=True)):
+            db.session.rollback()
             return {"error": "Product not found"}, 404
         if render_revision != product.to_worker_dict()["render_revision"]:
+            db.session.rollback()
             logger.warning("Discarded stale render result for Product %s", product_id)
             return {"error": "Stale product render"}, 409
         if product.update_render(render_result):
             logger.debug(f"Render result for Product {product_id} updated")
             return {"message": "Product updated"}, 200
+        db.session.rollback()
         return {"error": "Product not updated"}, 500
 
     def get_file_name(self) -> str:
@@ -300,22 +349,26 @@ class Product(BaseModel):
         if user and not product.product_type.allowed_with_acl(user, require_write_access=False):
             return {"error": "User is not allowed to access product"}, 403
 
-        if product.has_restricted_reports(user):
+        if restriction := product.get_access_restriction(user):
             locked_values = {
                 "product_type_id": product.product_type_id,
                 "auto_publish": product.auto_publish,
                 "default_publisher": product.default_publisher,
             }
+            submitted = dict(data)
+            if "default_publisher" in submitted:
+                # The editor submits "" for no publisher; compare it as None.
+                submitted["default_publisher"] = submitted["default_publisher"] or None
             changed_reports = "report_items" in data and set(data["report_items"] or []) != {report.id for report in product.report_items}
-            if changed_reports or any(key in data and data[key] != value for key, value in locked_values.items()):
-                return {"error": cls.RESTRICTED_REPORTS_MESSAGE}, 403
+            if changed_reports or any(key in submitted and submitted[key] != value for key, value in locked_values.items()):
+                return {"error": restriction}, 403
             if title := data.get("title"):
                 product.title = title
             if "description" in data:
                 product.description = data["description"]
             db.session.commit()
             return {
-                "message": "Product details updated. Rendering was skipped because some linked reports are restricted.",
+                "message": "Product details updated. Rendering was skipped because of restricted report content.",
                 "id": product.id,
                 "product": product.to_detail_dict(user=user),
             }, 200
@@ -381,6 +434,34 @@ class Product(BaseModel):
         )
         query = query.where(ProductReportItem.product_id.in_(product_ids)).group_by(ProductReportItem.product_id)
         return dict(db.session.execute(query).tuples().all())
+
+    @classmethod
+    def get_restricted_ids(cls, product_ids: list[str], user: User | None) -> set[str]:
+        """Products with a linked Report the user can't access, or a Story they can't read in an accessible one."""
+        if user is None or not product_ids:
+            return set()
+        return set(db.session.execute(cls._restricted_product_ids_query(user, product_ids)).scalars())
+
+    @classmethod
+    def _restricted_product_ids_query(cls, user: User, product_ids: list[str] | None = None):
+        """IDs of products that are restricted for the user, optionally limited to `product_ids`."""
+        readable_reports = db.select(ReportItem.id).outerjoin(ReportItemType)
+        readable_reports = RoleBasedAccessService.filter_query_with_acl(
+            readable_reports, RBACQuery(user=user, resource_type=ItemType.REPORT_ITEM_TYPE)
+        )
+        readable_reports = RoleBasedAccessService.filter_report_query_with_tlp(readable_reports, user)
+        restricted_reports = db.select(ProductReportItem.product_id).where(ProductReportItem.report_item_id.not_in(readable_reports))
+        if product_ids is not None:
+            restricted_reports = restricted_reports.where(ProductReportItem.product_id.in_(product_ids))
+        return restricted_reports.union(cls._hidden_story_product_ids_query(user, product_ids))
+
+    @classmethod
+    def _hidden_story_product_ids_query(cls, user: User, product_ids: list[str] | None = None) -> Select:
+        """Products whose accessible linked Reports contain a Story the user can't read."""
+        query = cls._accessible_story_query(db.select(ProductReportItem.product_id).select_from(ProductReportItem), user).where(
+            ReportItemStory.story_id.not_in(Story.visible_query(user, db.select(Story.id)))
+        )
+        return query.where(ProductReportItem.product_id.in_(product_ids)) if product_ids is not None else query
 
     @staticmethod
     def _accessible_story_query(query: Select, user: User | None) -> Select:

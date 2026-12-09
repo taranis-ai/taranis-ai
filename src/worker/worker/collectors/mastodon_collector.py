@@ -111,7 +111,6 @@ class MastodonCollector(BaseCollector):
 
     def _fetch_page(
         self,
-        *,
         min_id: str | None = None,
         since_id: str | None = None,
         limit: int = MASTODON_PAGE_SIZE,
@@ -127,7 +126,7 @@ class MastodonCollector(BaseCollector):
             page = self.client.account_statuses(self.target, **pagination)
         return list(page)
 
-    def _fetch_statuses(self, *, use_cursor: bool) -> list[Any]:
+    def _fetch_statuses(self, use_cursor: bool) -> list[Any]:
         timeline_key = self._timeline_key()
         stored_cursor = self.mastodon_cursor or {}
         last_status_id = stored_cursor.get("last_status_id") if stored_cursor.get("timeline") == timeline_key else None
@@ -188,7 +187,7 @@ class MastodonCollector(BaseCollector):
             language=post.get("language"),
         )
 
-    def _gather(self, source: dict[str, Any], *, use_cursor: bool) -> tuple[list[Any], list[NewsItem]]:
+    def _gather(self, source: dict[str, Any], use_cursor: bool) -> tuple[list[Any], list[NewsItem]]:
         try:
             self._setup(source)
             statuses = self._fetch_statuses(use_cursor=use_cursor)

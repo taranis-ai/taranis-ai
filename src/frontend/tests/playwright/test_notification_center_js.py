@@ -4,7 +4,7 @@ import pytest
 from playwright.sync_api import Page
 
 
-pytestmark = pytest.mark.e2e_ci
+pytestmark = [pytest.mark.e2e_ci, pytest.mark.e2e_fast]
 
 NOTIFICATION_CENTER_JS_PATH = Path(__file__).parents[2] / "frontend/static/js/notification-center.js"
 
