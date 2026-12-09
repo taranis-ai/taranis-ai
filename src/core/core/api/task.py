@@ -33,7 +33,8 @@ def task_validation_error(error: ValidationError):
 def _require_json_object(view):
     @wraps(view)
     def wrapper(*args, **kwargs):
-        # shortcut: flask-openapi 5.0.0 decodes JSON strings twice, remove this guard once fixed and the error body is preserved.
+        # shortcut: flask-openapi decodes JSON strings twice (https://github.com/luolingchun/flask-openapi/issues/293),
+        # remove this guard once fixed and the error body is preserved.
         if not isinstance(request.get_json(silent=True), dict):
             return {"error": "No data provided"}, 400
         return view(*args, **kwargs)
