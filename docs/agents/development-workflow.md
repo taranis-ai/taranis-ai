@@ -16,7 +16,7 @@ Read before application edits, validation, development setup changes, or local s
 Run component commands from that component's directory; CI definitions are in `.github/workflows`. Read [Test Design](test-design.md) before changing tests and [Frontend E2E Harness](frontend-e2e-harness.md) for browser-stack details.
 
 - For documentation-only changes (`docs/` or Markdown anywhere), check the affected links, examples, and formatting. For development tooling such as scripts under `dev/`, lint and exercise the changed tool. These changes can skip E2E and local signoff when application behavior, service integration, and the E2E harness are unaffected.
-- Run `./dev/testpipeline.sh` from the repository root for branch-wide validation. It syncs environments, installs the Chromium headless shell for frontend and worker tests, and runs audits, lint, unit tests, and the full isolated frontend E2E suite. Use `./dev/testpipeline.sh --skip-e2e` or `SKIP_E2E=1 ./dev/testpipeline.sh` to skip the E2E suite.
+- When broader checks are useful, run `./dev/testpipeline.sh --skip-e2e` or `SKIP_E2E=1 ./dev/testpipeline.sh` for audits, lint, and unit tests. The default pipeline includes fast frontend E2E. Use `--full-e2e` or `FULL_E2E=1` for the full headless suite.
 - For urgent security fixes, use a temporary package-specific upload cutoff that admits the reviewed fix while excluding later releases. Remove the cutoff once the fixed artifacts satisfy the normal one-week delay.
 - Lint changed components with `uv run ruff check`; use `--fix` and `uv run ruff format` as appropriate. After Python edits, run `./dev/check_pyrefly.sh` from the repository root.
 - Models has no unit tests. Worker browser-scraping tests require Playwright browsers. The spawned-worker lifecycle check runs in the existing frontend E2E worker service and shares its isolated Redis; worker unit tests use in-process Redis fakes.
@@ -38,7 +38,7 @@ For changes that affect application behavior, service integration, or the E2E ha
 ./dev/test_push_signoff.sh
 ```
 
-It requires a clean worktree, runs the full lint/unit/E2E pipeline, then pushes and signs off only on success. Each full E2E run uses a fresh isolated Compose stack and removes it afterward. If validation fails, fix and commit, then rerun this same script; focused E2E targets are not the feature gate.
+It requires a clean worktree, runs audits, lint, unit tests, and fast E2E by default, then pushes and signs off only on success. Pass `--full-e2e` for the full headless suite. Each E2E run uses a fresh isolated Compose stack and removes it afterward. If validation fails, fix and commit, then rerun this same script; focused E2E targets are not the feature gate.
 
 For changes that require full signoff, complete this loop before creating a PR. `gh signoff` records a status on the pushed commit; it does not require an open PR. Do not pre-push or open a draft PR as a prerequisite. After the script succeeds, open a ready-for-review PR unless the user explicitly requests a draft.
 
