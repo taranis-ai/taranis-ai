@@ -74,7 +74,8 @@ def test_story_bot_summary_uses_earliest_item_and_source_fallback():
     [
         ("example.org", "example.org"),
         ("www.Example.org/rss", "example.org"),
-        ("reader:secret@feed.example:8443", "feed.example"),
+        ("https://reader:secret@feed.example:8443/rss", "feed.example"),
+        ("mailto:editor@example.org", ""),
         ("https://[malformed.example", ""),
         ("", ""),
         (None, ""),
