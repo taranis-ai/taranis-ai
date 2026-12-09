@@ -17,8 +17,11 @@ CLUSTER_LEAD_CHARS = 100
 
 def _host(url: str | None) -> str:
     # hostname drops credentials and port; malformed URLs yield no host instead of failing the batch.
+    url = url or ""
+    if url and "://" not in url and not url.startswith("//"):
+        url = f"//{url}"  # bare domains like "example.org" would otherwise parse as a path
     try:
-        hostname = urlsplit(url or "").hostname
+        hostname = urlsplit(url).hostname
     except ValueError:
         return ""
     return (hostname or "").removeprefix("www.")

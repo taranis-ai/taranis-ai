@@ -69,6 +69,23 @@ def test_story_bot_summary_uses_earliest_item_and_source_fallback():
     assert cluster_summary(story) == ("Title: Same minute, earlier\nPublished: 2023-08-01 21:30\nSource: feed.example\nLead: Lead text")
 
 
+@pytest.mark.parametrize(
+    "url, expected",
+    [
+        ("example.org", "example.org"),
+        ("www.Example.org/rss", "example.org"),
+        ("reader:secret@feed.example:8443", "feed.example"),
+        ("https://[malformed.example", ""),
+        ("", ""),
+        (None, ""),
+    ],
+)
+def test_story_bot_host_handles_bare_domains(url, expected):
+    from worker.bots.story_bot import _host
+
+    assert _host(url) == expected
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 def test_story_bot_clusters_via_library(stories, requests_mock, monkeypatch, enabled):
     from worker import bots
