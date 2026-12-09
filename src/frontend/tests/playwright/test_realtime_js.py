@@ -8,7 +8,7 @@ from playwright.sync_api import Page, expect
 from tests.playwright.htmx_helpers import with_htmx_wait
 
 
-pytestmark = pytest.mark.e2e_ci
+pytestmark = [pytest.mark.e2e_ci, pytest.mark.e2e_fast]
 
 REALTIME_JS_PATH = Path(__file__).parents[2] / "frontend/static/js/realtime.js"
 CHAT_JS_PATH = Path(__file__).parents[2] / "frontend/static/js/chat.js"
