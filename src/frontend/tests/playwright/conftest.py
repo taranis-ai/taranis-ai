@@ -247,7 +247,7 @@ def build_tailwindcss(app):
 
 @pytest.fixture(scope="class")
 def e2e_ci(request):
-    request.cls.ci_run = request.config.getoption("--e2e-ci") == "e2e_ci"
+    request.cls.ci_run = bool(request.config.getoption("--e2e-ci"))
     request.cls.wait_duration = float(request.config.getoption("--highlight-delay"))
 
     if request.cls.ci_run:

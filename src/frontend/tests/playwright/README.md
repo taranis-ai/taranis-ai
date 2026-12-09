@@ -8,13 +8,13 @@ Run these commands from `src/frontend`.
 
 ```bash
 # Fast
-uv run --extra dev pytest tests/playwright --e2e-ci -m e2e_fast
+uv run --extra dev pytest tests/playwright --e2e-ci
 
 # Extended
-uv run --extra dev pytest tests/playwright --e2e-ci -m "e2e_ci and not e2e_fast"
+uv run --extra dev pytest tests/playwright --full-e2e -m "not e2e_fast"
 
 # Full
-uv run --extra dev pytest tests/playwright --e2e-ci
+uv run --extra dev pytest tests/playwright --full-e2e
 ```
 
 The fast group exercises both logins, role restrictions, news creation and export, analyst triage through report and product creation, Chat, no-JavaScript workflows, and browser-side HTMX and realtime behavior. The extended group includes the worker and scheduler, detailed admin configuration, and the longer Assess and Analyze workflows. New headless tests go into extended by default unless the test, class, or module carries `e2e_fast`. Keep fast tests independent of the worker and cron.
@@ -39,7 +39,8 @@ pytest --e2e-admin
 
 All flags:
 
-- `--e2e-ci` - e2e tests of user and admin parts (headless)
+- `--e2e-ci` - fast headless tests
+- `--full-e2e` - all headless tests, including worker and scheduler workflows
 - `--e2e-admin` - end to end tests of admin section; generate pictures for documentation (also User sections)
 - `--record-video` - record a video (save to `src/frontend/tests/playwright/videos`)
 - `--highlight-delay=<float>` - control time (seconds) to highlight elements in the video (pytest default: `0`; recording script default: `2`)
@@ -92,7 +93,7 @@ Chat uses the same highlight helper and instant form filling as the other segmen
 From `src/frontend` folder run:
 
 ```bash
-pytest tests/playwright/test_e2e_rq_tasks.py --e2e-ci
+pytest tests/playwright/test_e2e_rq_tasks.py --full-e2e
 ```
 
 ### Run the signoff pipeline
@@ -103,7 +104,7 @@ At the end of feature development, run the complete push-and-signoff pipeline fr
 ./dev/test_push_signoff.sh
 ```
 
-`dev/testpipeline.sh` runs the complete Playwright suite in a fresh isolated Compose project and removes it after the test session. If the pipeline fails, fix and commit the problem, then run `./dev/test_push_signoff.sh` again. Do not substitute a focused Playwright target for the complete signoff rerun.
+Local signoff and PR CI run the fast group. Pass `--full-e2e` to the local pipeline or signoff script to run every headless test. The approval smoke workflow runs the full group alongside the deployment health check. Each E2E run uses a fresh isolated Compose project. If the pipeline fails, fix and commit the problem, then run `./dev/test_push_signoff.sh` again. Do not substitute a focused Playwright target for the complete signoff rerun.
 
 Successful CI runs do not record traces or documentation screenshots. Use `--e2e-trace` for a focused local trace; artifacts are written under `test-results/e2e-traces/`. CI automatically reruns failing tests with tracing enabled.
 
