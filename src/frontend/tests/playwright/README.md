@@ -17,7 +17,7 @@ uv run --extra dev pytest tests/playwright --full-e2e -m "not e2e_fast"
 uv run --extra dev pytest tests/playwright --full-e2e
 ```
 
-The fast group exercises both logins, role restrictions, news creation and export, analyst triage through report and product creation, Chat, no-JavaScript workflows, and browser-side HTMX and realtime behavior. The extended group includes the worker and scheduler, detailed admin configuration, and the longer Assess and Analyze workflows. New headless tests go into extended by default unless the test, class, or module carries `e2e_fast`. Keep fast tests independent of the worker and cron.
+The fast group exercises both logins, role restrictions, news creation and export, analyst triage through report and product creation, Chat, no-JavaScript workflows, and browser-side HTMX and realtime behavior. The extended group includes the worker and scheduler, detailed admin configuration, and the longer Assess and Analyze workflows. Mark every headless test with `e2e_ci` to include it in the full suite. That marker alone puts the test in the extended group. Add `e2e_fast` for fast coverage and keep those tests independent of the worker and cron. Either marker can be applied to the test or inherited from a class or module.
 
 For a runtime profile, append `--durations=20`. Pytest reports setup, call, and teardown separately. The first stack-backed test pays for shared startup and the last item pays for cleanup. Running the full suite in one invocation pays those costs once.
 
