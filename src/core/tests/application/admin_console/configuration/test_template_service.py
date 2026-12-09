@@ -1,4 +1,5 @@
 import base64
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -63,6 +64,37 @@ def test_check_template_compatibility(app, template_content, report_type_titles,
         report_types = _seeded_report_types(report_type_titles)
 
         assert template_service.check_template_compatibility(template_content, report_types) == expected_warnings
+
+
+@pytest.mark.parametrize(
+    ("template_content", "expected_warnings"),
+    [
+        pytest.param("{{ data.report_items[0].title }}", [], id="normal-template"),
+        pytest.param(
+            "{% for a in range(100000) %}{% for b in range(100000) %}{% endfor %}{% endfor %}",
+            ["Template compatibility could not be checked."],
+            id="endless-loop",
+        ),
+        pytest.param("{{ data.title * 100000000 }}", ["Template compatibility could not be checked."], id="memory-hog"),
+    ],
+)
+def test_check_template_compatibility_is_bounded(app, monkeypatch, template_content, expected_warnings):
+    started = []
+
+    class RecordingPopen(subprocess.Popen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            started.append(self)
+
+    monkeypatch.setattr(Config, "TEMPLATE_CHECK_TIMEOUT", 0.5)
+    monkeypatch.setattr(subprocess, "Popen", RecordingPopen)
+    with app.app_context():
+        report_types = _seeded_report_types(["OSINT Report"])
+
+        assert template_service.check_template_compatibility(template_content, report_types) == expected_warnings
+
+    assert len(started) == 1
+    assert started[0].returncode is not None
 
 
 @pytest.mark.parametrize("seed", SEEDED_TEMPLATE_PRODUCT_TYPES, ids=lambda seed: seed["parameters"]["TEMPLATE_PATH"])

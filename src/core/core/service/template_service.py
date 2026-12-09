@@ -1,13 +1,18 @@
 import base64
 import binascii
+import json
+import subprocess
+import sys
 from collections.abc import Iterable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, TypedDict
 
-from jinja2 import DebugUndefined, StrictUndefined, TemplateSyntaxError, UndefinedError
+from jinja2 import DebugUndefined, TemplateSyntaxError, UndefinedError
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 from pydantic import BaseModel
 
+from core.config import Config
 from core.log import logger
 from core.managers.data_manager import (
     InvalidPresenterTemplatePathError,
@@ -29,6 +34,8 @@ TEMPLATE_EMPTY_WARNING = "The template file is empty."
 TEMPLATE_CHECK_FAILED_WARNING = "Template compatibility could not be checked."
 REPORT_TYPES_INCOMPATIBLE_WARNING = "The template may not work with one or more of the selected report types."
 NO_REPORTS_RENDER_WARNING = "The template could not be rendered for a product without reports."
+
+_TEMPLATE_CHECK_PROCESS = Path(__file__).with_name("template_check_process.py")
 
 
 class ValidationStatus(TypedDict):
@@ -206,49 +213,86 @@ def check_template_compatibility(
 
     Each render uses a sample product with one empty report of that type, shaped like `Product.to_worker_dict()`.
     `product` overrides product-level sample values such as `parameters`. Without `show_report_type_titles`,
-    report-type-specific warnings collapse into one generic warning. Never raises.
+    report-type-specific warnings collapse into one generic warning. Compiling and rendering run in a child process
+    bounded by `TEMPLATE_CHECK_TIMEOUT` and `TEMPLATE_CHECK_MEMORY_LIMIT_MB`. Never raises.
     """
-    env = ImmutableSandboxedEnvironment(
-        autoescape=False,
-        trim_blocks=True,
-        lstrip_blocks=True,
-        keep_trailing_newline=True,
-        newline_sequence="\n",
-        undefined=StrictUndefined,
-    )
     try:
-        template = env.from_string(template_content)
-    except TemplateSyntaxError:
-        logger.info("Template compatibility check found a syntax error", exc_info=True)
-        return [TEMPLATE_SYNTAX_ERROR_WARNING]
+        report_types = list(report_types)
+        # Publishing accepts products without reports, so check that case instead of skipping the render.
+        samples = [_sample_product(report_type, product) for report_type in report_types] or [_sample_product(None, product)]
+        result = _render_in_child_process(template_content, samples)
     except Exception:
-        logger.exception("Template compatibility check could not compile the template")
+        logger.exception("Template compatibility check failed")
         return [TEMPLATE_CHECK_FAILED_WARNING]
 
-    report_types = list(report_types)
+    if result["status"] == "syntax_error":
+        logger.info("Template compatibility check found a syntax error:\n%s", result["detail"])
+        return [TEMPLATE_SYNTAX_ERROR_WARNING]
+    if result["status"] != "rendered":
+        logger.error("Template compatibility check could not compile the template:\n%s", result.get("detail"))
+        return [TEMPLATE_CHECK_FAILED_WARNING]
+
+    renders = result["renders"]
     if not report_types:
-        # Publishing accepts products without reports, so check that case instead of skipping the render.
-        try:
-            template.render(data=_sample_product(None, product))
-        except Exception:
-            logger.info("Template could not be rendered for a product without reports", exc_info=True)
+        if renders[0]["status"] != "ok":
+            logger.info("Template could not be rendered for a product without reports:\n%s", renders[0].get("detail"))
             return [NO_REPORTS_RENDER_WARNING]
         return []
 
     warnings = []
-    for report_type in report_types:
-        try:
-            template.render(data=_sample_product(report_type, product))
-        except UndefinedError as exc:
+    for report_type, render in zip(report_types, renders, strict=True):
+        if render["status"] == "undefined":
             # The message may contain values computed by the template, so it stays in the log only.
-            logger.info("Template is incompatible with report type %s: %s", report_type.title, exc)
+            logger.info("Template is incompatible with report type %s: %s", report_type.title, render["detail"])
             warnings.append(f"The template uses a value that is not available for report type '{report_type.title}'.")
-        except Exception:
-            logger.exception("Template could not be rendered with report type %s", report_type.title)
+        elif render["status"] != "ok":
+            logger.error("Template could not be rendered with report type %s:\n%s", report_type.title, render.get("detail"))
             warnings.append(f"The template could not be rendered for report type '{report_type.title}'.")
     if warnings and not show_report_type_titles:
         return [REPORT_TYPES_INCOMPATIBLE_WARNING]
     return warnings
+
+
+class TemplateCheckAbortedError(Exception):
+    """The child process hit the time or memory limit or crashed."""
+
+
+def _render_in_child_process(template_content: str, samples: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compile and render the template in a separate interpreter bounded in time and memory.
+
+    Not multiprocessing: fork would copy the threaded Core worker, whose address space alone exceeds the memory limit,
+    and forkserver/spawn import the target's module, i.e. the `core` package (about 2 s and 200 MB), before rendering.
+    The script imports only Jinja and exchanges plain JSON, so no Core code or database session reaches the child.
+    """
+    payload = json.dumps({"template": template_content, "samples": samples}).encode()
+    memory_limit = Config.TEMPLATE_CHECK_MEMORY_LIMIT_MB * 1024 * 1024
+    process = subprocess.Popen(
+        [sys.executable, "-I", str(_TEMPLATE_CHECK_PROCESS), str(memory_limit)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = process.communicate(payload, timeout=Config.TEMPLATE_CHECK_TIMEOUT)
+    except subprocess.TimeoutExpired as exc:
+        raise TemplateCheckAbortedError(f"Template check exceeded {Config.TEMPLATE_CHECK_TIMEOUT} seconds") from exc
+    finally:
+        _stop_process(process)
+    if process.returncode != 0:
+        raise TemplateCheckAbortedError(f"Template check process exited with {process.returncode}: {stderr.decode(errors='replace')[-2000:]}")
+    return json.loads(stdout)
+
+
+def _stop_process(process: subprocess.Popen) -> None:
+    """Terminate, then kill the child if it is still running, and always reap it."""
+    if process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.communicate(timeout=1)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
 
 
 def _sample_product(report_type: ReportItemType | None, product: dict[str, Any] | None) -> dict[str, Any]:
