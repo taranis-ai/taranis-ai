@@ -5,7 +5,7 @@ defaults:
     shell: bash
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.review.state == 'approved' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 on:
@@ -106,3 +106,17 @@ jobs:
         if: always()
         working-directory: docker
         run: docker compose down
+
+  full_e2e:
+    name: Full frontend E2E
+    timeout-minutes: 35
+    if: github.event.review.state == 'approved' || (github.event_name == 'workflow_dispatch' && !inputs.use_latest_published_images)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/frontend-e2e
+        with:
+          pytest-option: --full-e2e

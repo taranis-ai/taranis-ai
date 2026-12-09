@@ -1,6 +1,7 @@
 import base64
 import json
-from collections.abc import Sequence
+import re
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
@@ -11,7 +12,7 @@ from models.admin import OSINTSource as OSINTSourceModel
 from models.scheduler import StoredTaskResult
 from models.types import COLLECTOR_TYPES
 from PIL import Image, ImageOps, UnidentifiedImageError
-from sqlalchemy import String, and_, cast, func, literal, select
+from sqlalchemy import String, and_, case, cast, func, literal, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, deferred, relationship
 from sqlalchemy.sql import Select
@@ -107,6 +108,19 @@ class CollectorHTTPState(BaseModel):
 
     def to_worker_dict(self) -> dict[str, str | None]:
         return {"url": self.url, "etag": self.etag, "last_modified": self.last_modified}
+
+
+class SourcePreviewRevision(BaseModel):
+    __tablename__ = "source_preview_revision"
+
+    osint_source_id: Mapped[str] = db.Column(
+        db.String(UUID_STR_LENGTH), db.ForeignKey("osint_source.id", ondelete="CASCADE"), primary_key=True
+    )
+    revision: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), nullable=False)
+
+    def __init__(self, source_id: str):
+        self.osint_source_id = source_id
+        self.revision = self.uuid7_str()
 
 
 class OSINTSource(BaseModel):
@@ -238,6 +252,62 @@ class OSINTSource(BaseModel):
     @property
     def task_id(self):
         return f"collect_{self.type}_{self.id}"
+
+    @property
+    def preview_bases(self) -> list[str]:
+        """Current preview job ID, followed by any readable legacy IDs, before the resume suffix."""
+        if revision := db.session.get(SourcePreviewRevision, self.id, populate_existing=True):
+            return [f"preview-{self.id}-{revision.revision}"]
+        # Until the first edit, saved previews can also be keyed by the original source key.
+        bases = [f"preview-{self.id}", f"source_preview_{self.id}"]
+        if self.key:
+            bases.append(f"source_preview_{self.key}")
+        return bases
+
+    def saved_previews(self, bases: list[str]) -> Iterator[TaskModel]:
+        # Older requests could use a source key instead of its UUID in the RQ ID.
+        identities = (self.id, self.key) if self.key else (self.id,)
+        pattern = "^(" + "|".join(re.escape(base) for base in bases) + ")(--[0-9]{20})?$"
+        job_id = TaskModel.job_id
+        generation = case((job_id.in_(bases), ""), else_=func.substr(job_id, func.length(job_id) - 19))
+        query = (
+            select(TaskModel)
+            .where(or_(*(job_id.startswith(base, autoescape=True) for base in bases)), job_id.regexp_match(pattern))
+            .order_by(generation.desc(), job_id.startswith("preview-").desc(), TaskModel.last_run.desc())
+            .execution_options(yield_per=25)
+        )
+        for task in db.session.scalars(query):
+            if task.worker_id:
+                if task.worker_id in identities:
+                    yield task
+            elif task.job_id.startswith("source_preview_") and re.search(r"--[0-9]{20}$", task.job_id):
+                # A legacy source key can end in a generation suffix. Only its recorded owner disambiguates it.
+                result = task.stored_result()
+                data = result.get("data")
+                if (isinstance(data, dict) and data.get("source_id") in identities) or any(
+                    result.get("message") == f"Preview for source {identity} collected" for identity in identities
+                ):
+                    yield task
+            else:
+                yield task
+
+    @classmethod
+    def accepts_preview_result(cls, job_id: str, worker_id: str | None) -> bool:
+        if job_id.startswith("preview-"):
+            source_id = job_id.removeprefix("preview-")[:UUID_STR_LENGTH]
+        elif job_id.startswith("source_preview_"):
+            source_id = worker_id or job_id.removeprefix("source_preview_")
+        else:
+            return True
+        source = cls.get(source_id)
+        if not source or (worker_id and worker_id not in (source.id, source.key)):
+            return False
+        # Serialize accepting a result with an edit that deletes superseded previews.
+        if db.engine.dialect.name == "sqlite":
+            db.session.execute(db.update(cls).where(cls.id == source.id).values(id=cls.id))
+        else:
+            db.session.refresh(source, with_for_update=True)
+        return any(re.fullmatch(re.escape(base) + r"(--[0-9]{20})?", job_id) for base in source.preview_bases)
 
     @property
     def cron_job_id(self) -> str:
@@ -544,12 +614,13 @@ class OSINTSource(BaseModel):
         if not osint_source:
             return {"error": "OSINT Source not found"}, 404
 
+        parameters = osint_source.parameters
         if state == "enabled":
             logger.debug(f"Enabling OSINT Source: {osint_source.name}")
             if osint_source.type == COLLECTOR_TYPES.PPN_COLLECTOR and Config.DISABLE_PPN_COLLECTOR:
                 return {"error": "PPN collector is disabled in this deployment"}, 400
             try:
-                osint_source.parameters = set_parameters(osint_source.type, osint_source.parameters, {}, patch=True, complete=True)
+                parameters = set_parameters(osint_source.type, parameters, {}, patch=True, complete=True)
             except (TypeError, ValueError):
                 db.session.rollback()
                 logger.warning("Cannot enable OSINT source %s because its parameters are invalid", osint_source.id, exc_info=True)
@@ -562,7 +633,7 @@ class OSINTSource(BaseModel):
             logger.warning(f"Unknown state {state} for OSINT Source: {osint_source.name}")
             return {"error": "Invalid state"}, 400
 
-        db.session.commit()
+        osint_source._commit_parameters(parameters)
         if osint_source.enabled:
             osint_source.schedule_osint_source()
         else:
@@ -570,7 +641,7 @@ class OSINTSource(BaseModel):
         return {"message": "OSINT Source state updated", "id": osint_source.id}, 200
 
     @classmethod
-    def update(cls, osint_source_id: str, data: dict[str, Any], *, patch: bool = False) -> "OSINTSource|None":
+    def update(cls, osint_source_id: str, data: dict[str, Any], patch: bool = False) -> "OSINTSource|None":
         osint_source = cls.get(osint_source_id)
         if not osint_source:
             return None
@@ -614,11 +685,7 @@ class OSINTSource(BaseModel):
         if parsed_icon is not None:
             osint_source.icon = parsed_icon
         osint_source.enabled = target_enabled
-        osint_source.parameters = target_parameters
-        db.session.commit()
-
-        if "parameters" in update_fields and validated_update.parameters is not None:
-            queue_manager.queue_manager.purge_job_artifacts(exact_ids={f"source_preview_{osint_source_id}"})
+        osint_source._commit_parameters(target_parameters)
 
         osint_source.schedule_osint_source()
         return osint_source
@@ -669,8 +736,25 @@ class OSINTSource(BaseModel):
         cls._normalize_icon_image(icon_bytes)
 
     def update_parameters(self, parameters: dict[str, Any]):
+        """Normalize legacy settings during database setup, before the queue is initialized."""
         self.parameters = set_parameters(self.type, self.parameters, parameters, patch=True, complete=self.enabled)
         db.session.commit()
+
+    def _commit_parameters(self, parameters: dict[str, Any]) -> None:
+        if parameters == self.parameters:
+            db.session.commit()
+            return
+        self.parameters = parameters
+        db.session.flush()  # Serialize concurrent edits before rotating this source's revision.
+        old_bases = self.preview_bases
+        owners = set()
+        for task in self.saved_previews(old_bases):
+            if task.user_id:
+                owners.add(task.user_id)
+            db.session.delete(task)
+        db.session.merge(SourcePreviewRevision(self.id))
+        db.session.commit()
+        queue_manager.queue_manager.clear_source_preview_jobs(self, old_bases, owners)
 
     @classmethod
     def delete(cls, source_id: str, force: bool = False) -> tuple[dict, int]:
@@ -735,7 +819,7 @@ class OSINTSource(BaseModel):
         try:
             for cron_job_id, task_id, cron_run_prefix in cleanup_jobs:
                 queue_manager.queue_manager.unregister_cron_job(cron_job_id)
-                queue_manager.queue_manager.purge_job_artifacts(exact_ids={task_id}, prefixes=[cron_run_prefix])
+                queue_manager.queue_manager.purge_job_artifacts(exact_ids={task_id}, prefixes=[cron_run_prefix, f"{task_id}--"])
         except Exception:
             db.session.rollback()
             logger.exception("Failed to clean up jobs after deleting OSINT sources")
@@ -860,14 +944,11 @@ class OSINTSource(BaseModel):
             if not isinstance(parameters, dict):
                 continue
 
-            content_location_value = str(parameters.get("CONTENT_LOCATION", ""))
-            has_use_feed_content = "USE_FEED_CONTENT" in parameters
-
-            if not content_location_value and not has_use_feed_content:
+            # Keep explicit values; derive from CONTENT_LOCATION only when missing.
+            if "USE_FEED_CONTENT" in parameters or "CONTENT_LOCATION" not in parameters:
                 continue
 
-            target_value = "true" if content_location_value and content_location_value.strip() else "false"
-            parameters["USE_FEED_CONTENT"] = target_value
+            parameters["USE_FEED_CONTENT"] = bool(str(parameters["CONTENT_LOCATION"]).strip())
 
         return sources
 
@@ -879,25 +960,21 @@ class OSINTSource(BaseModel):
                 continue
 
             content_location_value: str | None = None
-            use_feed_content_index: int | None = None
+            has_use_feed_content = False
 
-            for idx, parameter in enumerate(parameters):
+            for parameter in parameters:
                 if not isinstance(parameter, dict):
                     continue
                 if "CONTENT_LOCATION" in parameter:
                     content_location_value = str(parameter.get("CONTENT_LOCATION", ""))
                 if "USE_FEED_CONTENT" in parameter:
-                    use_feed_content_index = idx
+                    has_use_feed_content = True
 
-            if content_location_value is None and use_feed_content_index is None:
+            # Keep explicit values; derive from CONTENT_LOCATION only when missing.
+            if has_use_feed_content or content_location_value is None:
                 continue
 
-            target_value = "true" if content_location_value and content_location_value.strip() else "false"
-
-            if use_feed_content_index is not None:
-                parameters[use_feed_content_index]["USE_FEED_CONTENT"] = target_value
-            else:
-                parameters.append({"USE_FEED_CONTENT": target_value})
+            parameters.append({"USE_FEED_CONTENT": bool(content_location_value.strip())})
 
         return sources
 

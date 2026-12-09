@@ -1,8 +1,9 @@
 from itertools import batched
 from typing import Any
 
-from flask import Response, abort, make_response, render_template, request, url_for
+from flask import Response, abort, flash, make_response, render_template, request, url_for
 from flask.typing import ResponseReturnValue
+from flask_babel import gettext
 from flask_jwt_extended import current_user
 from models.assess import Story
 from models.cti import CTIResponse
@@ -24,6 +25,7 @@ from frontend.views.discussion_views import discussion_preview
 
 class ReportItemView(BaseView):
     model = ReportItem
+    preserve_form_error_status = True
     icon = "presentation-chart-bar"
     htmx_list_template = "analyze/report_table.html"
     htmx_update_template = "analyze/report.html"
@@ -95,6 +97,7 @@ class ReportItemView(BaseView):
     def _normalize_form_data(cls, form_data: dict[str, Any]) -> dict[str, Any]:
         form_data = dict(form_data)
         cls._strip_layout_keys(form_data)
+        form_data.pop("story_context", None)
 
         if story_ids := form_data.pop("story_ids", None):
             form_data.setdefault("stories", story_ids)
@@ -131,6 +134,8 @@ class ReportItemView(BaseView):
         if "report_item_type_id" in form_data:
             report.report_item_type_id = form_data["report_item_type_id"]
 
+        if request.method in {"POST", "PUT"}:
+            report.completed = form_data.get("completed", report.completed)
         if isinstance(form_data.get("attributes"), dict):
             for group in report.grouped_attributes or []:
                 for attribute in group.attributes:
@@ -144,25 +149,50 @@ class ReportItemView(BaseView):
         return report
 
     @classmethod
-    def _apply_story_ids_to_report(cls, report: ReportItem, story_ids: Any) -> None:
+    def _apply_story_ids_to_report(cls, report: ReportItem, story_ids: Any) -> list[str]:
         dpl = DataPersistenceLayer()
-        stories: list[Story | str] = []
+        submitted_ids = list(dict.fromkeys(cls._normalize_story_ids(story_ids)))
+        # The editor already classified every linked ID, including those omitted from its readable cards.
+        known_ids = set(report.stories or ()) if isinstance(report, ReportEditor) else set()
+        missing_ids = [story_id for story_id in submitted_ids if story_id not in known_ids]
+        report.stories = submitted_ids
+        report.story_context = dict(report.story_context or {})
+        creating = cls.is_create_object_id(report.id)
         # Keep ID queries below proxy URL limits and Core's collection page limit.
-        for batch in batched(dict.fromkeys(cls._normalize_story_ids(story_ids)), 50):
+        for batch in batched(missing_ids, 50):
             paging_data = PagingData(query_params={"story_ids": list(batch), "limit": str(len(batch)), "no_count": "true"})
             try:
-                selected_stories = dpl.get_objects(Story, paging_data)
+                selected_stories = dpl.get_objects(Story, paging_data, use_cache=False)
             except ValueError:
                 logger.exception("Failed to load selected stories for report")
-                abort(502, description="Unable to load selected stories.")
+                if creating:
+                    abort(502, description="Unable to load selected stories.")
+                break
+            except HTTPException as error:
+                if creating or error.code not in {403, 404, 502, 503, 504}:
+                    raise
+                break
             stories_by_id = {story.id: story for story in selected_stories}
-            if any(story_id not in stories_by_id for story_id in batch):
+            if creating and any(story_id not in stories_by_id for story_id in batch):
                 abort(404, description="Selected story not found.")
-            stories.extend(stories_by_id[story_id] for story_id in batch)
-        report.stories = stories
+            report.story_context.update((story_id, stories_by_id[story_id]) for story_id in batch if story_id in stories_by_id)
+        return [story_id for story_id in missing_ids if story_id not in report.story_context]
 
     @classmethod
     def get_extra_context(cls, base_context: dict[str, Any]) -> dict[str, Any]:
+        # Apply submitted values before the optional metadata requests below, so a failed request can't revert them.
+        if report := base_context.get("report"):
+            try:
+                submitted_data = cls._get_normalized_request_values()
+                report = cls._apply_form_data_to_report(report, submitted_data)
+                if (cls.is_create_object_id(report.id) or request.method in {"POST", "PUT"}) and "stories" in submitted_data:
+                    base_context["unavailable_story_ids"] = cls._apply_story_ids_to_report(report, submitted_data["stories"])
+            except HTTPException:
+                raise
+            except Exception:
+                logger.exception("Error applying submitted values for ReportItemView")
+            base_context["report"] = report
+
         try:
             dpl = DataPersistenceLayer()
             report_types = dpl.get_objects(ReportTypes)
@@ -187,11 +217,6 @@ class ReportItemView(BaseView):
                         for product in dpl.get_objects(ProductChoice)
                         if product.id
                     ]
-                submitted_data = cls._get_normalized_request_values()
-                report = cls._apply_form_data_to_report(report, submitted_data)
-                if cls.is_create_object_id(report.id) and (story_ids := submitted_data.get("stories")):
-                    cls._apply_story_ids_to_report(report, story_ids)
-                base_context["report"] = report
                 if review_run := request.args.get("review_run"):
                     from frontend.views.analyst_review_views import AnalystReviewView
 
@@ -329,11 +354,31 @@ class ReportItemView(BaseView):
 
     @classmethod
     def handle_submit_error(cls, object_id: str, error: str | None = None, resp_obj: dict[str, Any] | None = None) -> tuple[str, int]:
-        return cls.render_submitted_form_error(object_id, error=error, resp_obj=resp_obj)
+        if cls.is_create_object_id(object_id):
+            return cls.render_submitted_form_error(object_id, error=error, resp_obj=resp_obj)
+        try:
+            editor = DataPersistenceLayer().get_object(ReportEditor, object_id, use_cache=False)
+        except Forbidden:
+            # Access may have changed since the form was opened. Render only what the user submitted.
+            draft = cls._submitted_form_model(object_id)
+            return render_template(
+                cls.get_edit_template(),
+                report=draft,
+                form_action=cls.get_form_action(object_id),
+                submit_text="Update Report",
+                error=gettext("You no longer have permission to read this Report. Your submitted changes are shown below."),
+                unavailable_story_ids=draft.stories if isinstance(draft, ReportItem) else [],
+            ), 403
+        context = cls.get_update_context(object_id, model_instance=editor or cls._submitted_form_model(object_id), error=error)
+        context["conflict"] = bool(resp_obj and resp_obj.get("status") == 409)
+        return render_template(cls.get_edit_template(), **context), 409 if context["conflict"] else 400
 
     @classmethod
     def handle_submit_success(cls, object_id: str, core_response: dict[str, Any]) -> ResponseReturnValue:
-        cls.add_flash_notification(core_response)
+        if warning := core_response.get("warning"):
+            flash(warning, "warning")
+        else:
+            cls.add_flash_notification(core_response)
         return cls.redirect_htmx(cls.get_submit_redirect_target(object_id, core_response))
 
     @classmethod

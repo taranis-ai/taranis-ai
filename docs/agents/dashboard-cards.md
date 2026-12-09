@@ -1,6 +1,6 @@
 # Dashboard Cards
 
-Load for: Dashboard workflow cards, weekly counts, or the analyst review entry.
+Load for: Dashboard workflow cards, weekly counts, the analyst review entry, or admin service health.
 
 ## Contracts
 

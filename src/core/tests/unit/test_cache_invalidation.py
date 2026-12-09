@@ -156,3 +156,16 @@ def test_product_metadata_cache_is_cleared_with_product_choices(monkeypatch, sco
 
     assert service.invalidate_scope(scope, object_ids={"report": "one"}) == len(keys)
     assert list(service._client.scan_iter()) == [untouched]
+
+
+@pytest.mark.parametrize("scope", ["story_views", "story_report_views"])
+def test_story_scopes_clear_cached_reports(monkeypatch, scope):
+    monkeypatch.setattr("core.service.cache_invalidation.Config.CACHE_ENABLED", True)
+    monkeypatch.setattr("core.service.cache_invalidation.Config.CACHE_KEY_PREFIX", "taranis_frontend")
+    # The frontend caches report detail under the "report" model.
+    keys = [f"taranis_frontend:user:alice:model:{model}:detail:one" for model in ("report", "report_editor", "product")]
+    untouched = "taranis_frontend:user:alice:model:asset:list:one"
+    service = _build_service([*keys, untouched])
+
+    assert service.invalidate_scope(scope) == len(keys)
+    assert list(service._client.scan_iter()) == [untouched]

@@ -189,7 +189,7 @@ spec:
       terminationGracePeriodSeconds: 45
       containers:
         - name: centrifugo
-          image: centrifugo/centrifugo:v6.9
+          image: centrifugo/centrifugo:v6.10
           imagePullPolicy: Always
           envFrom:
             - configMapRef:

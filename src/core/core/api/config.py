@@ -887,36 +887,17 @@ class OSINTSources(MethodView):
 class OSINTSourceCollect(MethodView):
     @auth_required("CONFIG_OSINT_SOURCE_UPDATE")
     def post(self, source_id: str | None = None):
-        if error := queue_manager.queue_manager.queue_action_error():
-            return error
-        if source_id:
-            if source := osint_source.OSINTSource.get(source_id):
-                return queue_manager.queue_manager.collect_osint_source(source_id, task_id=source.task_id, user_id=current_user.id)
-            return {"error": "OSINT Source not found"}, 404
-        return queue_manager.queue_manager.collect_all_osint_sources(user_id=current_user.id)
+        return queue_manager.queue_manager.collect_osint_sources(source_id, user_id=current_user.id)
 
 
 class OSINTSourcePreview(MethodView):
     @auth_required("CONFIG_OSINT_SOURCE_UPDATE")
     def get(self, source_id: str):
-        return self.get_osint_source_preview_response(source_id, user_id=current_user.id)
-
-    @classmethod
-    def get_osint_source_preview_response(cls, source_id: str, user_id: str | None = None):
-        task_id = f"source_preview_{source_id}"
-
-        if result := task.Task.get(task_id):
-            return result.to_dict(), 200
-        preview_result, status = queue_manager.queue_manager.get_task(task_id)
-        if status == 202:
-            return preview_result, status
-        if user_id is None:
-            return queue_manager.queue_manager.preview_osint_source(source_id)
-        return queue_manager.queue_manager.preview_osint_source(source_id, user_id=user_id)
+        return queue_manager.queue_manager.preview_osint_source(source_id, user_id=current_user.id)
 
     @auth_required("CONFIG_OSINT_SOURCE_UPDATE")
     def post(self, source_id: str):
-        return queue_manager.queue_manager.preview_osint_source(source_id, user_id=current_user.id)
+        return queue_manager.queue_manager.preview_osint_source(source_id, user_id=current_user.id, retrigger=True)
 
 
 class OSINTSourcesExport(MethodView):

@@ -6,7 +6,8 @@ from urllib.parse import urljoin, urlparse
 import feedparser
 import niquests as requests
 from bs4 import BeautifulSoup
-from models.assess import NewsItem
+from models.assess import NEWS_ITEM_MISSING_TEXT, NewsItem
+from pydantic import ValidationError
 
 from worker.collectors.base_web_collector import BaseWebCollector, parse_datetime
 from worker.collectors.playwright_manager import PlaywrightManager
@@ -18,7 +19,6 @@ class RSSCollectorError(Exception):
 
     def __init__(self, message: str = "Error parsing RSS feed"):
         super().__init__(message)
-        logger.info(message)
 
 
 class EmptyRSSFeedError(RSSCollectorError):
@@ -41,6 +41,7 @@ class RSSCollector(BaseWebCollector):
         self.use_feed_content: bool = False
         self.max_entries: int = 42
         self.skipped_entries: int | None = None
+        self.empty_entries = 0
 
         logger_trafilatura: logging.Logger = logging.getLogger("trafilatura")
         logger_trafilatura.setLevel(logging.WARNING)
@@ -50,6 +51,7 @@ class RSSCollector(BaseWebCollector):
 
     def parse_source(self, source: dict):
         self.skipped_entries = None
+        self.empty_entries = 0
         super().parse_source(source)
         params = source.get("parameters", {})
 
@@ -67,6 +69,17 @@ class RSSCollector(BaseWebCollector):
                 f"Only {self.max_entries} entries were considered, in the order provided by the feed (starting at the top). "
                 f"{self.skipped_entries} additional entries were skipped."
             )
+        return None
+
+    @property
+    def collection_warning(self) -> tuple[str, str] | None:
+        limit_warning = self.entry_limit_warning
+        if self.empty_entries:
+            entry_label = "entry" if self.empty_entries == 1 else "entries"
+            warning = f"Skipped {self.empty_entries} RSS {entry_label} with no title or body."
+            return "rss_empty_entries", f"{warning} {limit_warning}" if limit_warning else warning
+        if limit_warning:
+            return "rss_entry_limit", limit_warning
         return None
 
     def collect(self, source: dict, manual: bool = False):
@@ -178,11 +191,11 @@ class RSSCollector(BaseWebCollector):
             web_content = self.extract_web_content(link, self.xpath)
             content = str(web_content.get("content"))
             author = author or str(web_content.get("author"))
-            title = title or str(web_content.get("title"))
+            title = title if title.strip() else str(web_content.get("title"))
             published = published or web_content.get("published_date")
 
         else:
-            logger.warning(f"No content could be extracted for RSS entry {feed_entry.get('id', link or title)}")
+            logger.warning("No content could be extracted for the RSS entry")
 
         validator_date = self.http_validators.get("last_modified") if self.http_validators else None
         published = published or feed_updated or (parse_datetime(validator_date) if validator_date else None)
@@ -202,7 +215,7 @@ class RSSCollector(BaseWebCollector):
         )
 
     def update_favicon_from_feed(self, feed: feedparser.FeedParserDict, source_id: str):
-        logger.info(f"RSS-Feed {self.feed_url} initial gather, get meta info about source like image icon and language")
+        logger.info(f"Gathering feed metadata for source {source_id}")
         response = getattr(self, "feed_content", None)
         feed_url = (response.url if response is not None else None) or self.feed_url
         icon_urls: list[str] = []
@@ -225,9 +238,16 @@ class RSSCollector(BaseWebCollector):
         source: dict,
         feed_updated: datetime.datetime | None = None,
     ) -> list[NewsItem]:
-        for feed_entry in feed_entries:
-            self.news_items.append(self.parse_feed_entry(feed_entry, source, feed_updated))
-        return self.news_items
+        news_items = []
+        for index, feed_entry in enumerate(feed_entries, start=1):
+            try:
+                news_items.append(self.parse_feed_entry(feed_entry, source, feed_updated))
+            except ValidationError as exc:
+                if exc.error_count() != 1 or exc.errors(include_input=False)[0]["type"] != NEWS_ITEM_MISSING_TEXT:
+                    raise
+                self.empty_entries += 1
+                logger.warning(f"Skipping RSS entry {index} with no title or body")
+        return news_items
 
     def gather_news_items(self, feed: feedparser.FeedParserDict, source: dict) -> list[NewsItem]:
         if self.browser_mode:
@@ -257,7 +277,7 @@ class RSSCollector(BaseWebCollector):
         feed_updated: datetime.datetime | None = None,
     ) -> list[NewsItem]:
         self.split_digest_urls = self.get_digest_url_list(feed_entries)
-        logger.info(f"RSS-Feed {self.feed_url} returned {len(self.split_digest_urls)} available URLs")
+        logger.info(f"RSS feed returned {len(self.split_digest_urls)} digest URLs")
 
         validator_date = self.http_validators.get("last_modified") if self.http_validators else None
         published_fallback = feed_updated or (parse_datetime(validator_date) if validator_date else None)
@@ -278,7 +298,7 @@ class RSSCollector(BaseWebCollector):
         feed_content = self.feed_content.content
         feed = feedparser.parse(feed_content)
         if not feed.get("version"):
-            logger.info(f"Could not parse RSS or Atom feed: {feed.get('bozo_exception')}")
+            logger.info("Could not parse RSS or Atom feed")
             suggestion = ""
             if feed_content and "html" in self.feed_content.headers.get("content-type", "").lower():
                 html = BeautifulSoup(feed_content, "html.parser")
@@ -317,7 +337,7 @@ class RSSCollector(BaseWebCollector):
         if not self.last_attempted and not source.get("http_validators"):
             self.update_favicon_from_feed(feed.feed, source["id"])  # type: ignore
 
-        logger.info(f"RSS-Feed {self.feed_url} returned feed with {len(feed['entries'])} entries")
+        logger.info(f"RSS feed returned {len(feed['entries'])} entries")
 
         if not feed["entries"]:
             raise EmptyRSSFeedError(self.feed_url)

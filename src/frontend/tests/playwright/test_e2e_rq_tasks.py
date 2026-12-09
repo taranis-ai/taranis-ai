@@ -4,13 +4,11 @@ import subprocess
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any, cast
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 import redis
-from croniter import croniter
 from flask import url_for
 from playwright.sync_api import expect
 from rq import Queue
@@ -19,6 +17,8 @@ from rq.job import Job
 from rq.results import Result
 
 from tests.core_requests import CoreRequestClient
+from tests.external_e2e import external_core_api_url, external_frontend_base_url
+from tests.playwright.e2e_harness import compose_logs
 from tests.playwright.notification_helpers import dismiss_notifications
 
 
@@ -144,25 +144,6 @@ def _assert_cron_registration(
     return parsed, next_run
 
 
-def _previous_scheduled_timestamp(cron_spec: dict[str, Any], current_next_run: float) -> float:
-    if cron_expression := cron_spec.get("cron"):
-        current_next_run_dt = datetime.fromtimestamp(current_next_run, tz=UTC)
-        return croniter(str(cron_expression), current_next_run_dt).get_prev(datetime).timestamp()
-
-    if interval := cron_spec.get("interval"):
-        return current_next_run - float(interval)
-
-    return current_next_run - 1
-
-
-def _force_cron_job_due(redis_backend: RedisBackend, job_id: str) -> float:
-    redis_conn = _redis_conn(redis_backend)
-    cron_spec, current_next_run = _assert_cron_registration(redis_backend, job_id)
-    due_timestamp = _previous_scheduled_timestamp(cron_spec, current_next_run)
-    redis_conn.zadd(CRON_NEXT_KEY, {job_id: due_timestamp})
-    return due_timestamp
-
-
 def _wait_for_cron_enqueue_event(
     redis_backend: RedisBackend,
     cron_job_id: str,
@@ -197,7 +178,6 @@ class RqE2EHarness:
 
     def create_wordlist(
         self,
-        *,
         name: str,
         link: str,
         usage: int,
@@ -255,7 +235,9 @@ class RqE2EHarness:
         return _assert_cron_registration(self.redis_backend, job_id, expected_cron=expected_cron)
 
     def force_cron_job_due(self, job_id: str) -> float:
-        return _force_cron_job_due(self.redis_backend, job_id)
+        due = time.time()
+        _redis_conn(self.redis_backend).zadd(CRON_NEXT_KEY, {job_id: due})
+        return due
 
     def wait_for_cron_task_result(
         self,
@@ -495,6 +477,167 @@ def test_rq_cleanup_token_blacklist(
     rq_harness.wait_for_job_result(job_id)
     payload = rq_harness.task_result(job_id)
     assert payload.get("status") == "SUCCESS"
+
+
+@pytest.mark.e2e_ci
+@pytest.mark.skipif(bool(external_core_api_url() or external_frontend_base_url()), reason="Collector stop requires an isolated instance")
+def test_emergency_collector_stop(logged_in_page, worker_process, rq_harness: RqE2EHarness, rss_server: str):
+    page = logged_in_page
+    scheduler = page.context.new_page()
+    editor = page.context.new_page()
+    # The isolated stack omits Centrifugo. Pass its publication envelope through the browser subscriber.
+    scheduler.add_init_script("""
+        window.EventSource = class extends EventTarget {
+            constructor() { super(); window.collectorEvents = this; }
+            close() {}
+        };
+    """)
+    scheduler_url = url_for("admin.scheduler", _external=True)
+
+    def enable_realtime(route):
+        response = route.fetch()
+        route.fulfill(response=response, body=response.text().replace('data-realtime-enabled="false"', 'data-realtime-enabled="true"'))
+
+    scheduler.route(scheduler_url, enable_realtime)
+
+    def deliver_change(event_type):
+        scheduler.evaluate(
+            """type => window.collectorEvents.dispatchEvent(new MessageEvent("message", {
+            data: JSON.stringify({pub: {data: {v: 1, type, change: "updated"}}})
+        }))""",
+            event_type,
+        )
+
+    scheduler.goto(scheduler_url)
+    editor.goto(url_for("assess.get_news_item", news_item_id="0", _external=True))
+    editor.get_by_role("button", name="From URL", exact=True).click()
+    editor.locator("#create-from-url").fill("https://example.invalid/article")
+    page.goto(url_for("admin.osint_sources", _external=True))
+
+    source_id = rq_harness.create_osint_source(
+        {"name": "Stop preview check", "type": "RSS_COLLECTOR", "parameters": {"FEED_URL": rss_server, "REFRESH_INTERVAL": "0 0 1 1 *"}}
+    )
+    preview = page.context.new_page()
+    collectors = rq_harness.queue("collectors")
+    active = collectors.enqueue("time.sleep", 90, job_timeout=100)
+    deadline = time.monotonic() + 15
+    while not active.is_started and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert active.is_started
+    preview.goto(url_for("admin.osint_source_preview", osint_source_id=source_id, _external=True))
+    expect(preview.locator("#source_preview")).to_contain_text("currently being processed")
+    # A failed refresh must replace the waiting message and stop polling.
+    missing_preview = url_for("admin.osint_source_preview", osint_source_id="missing", _external=True)
+    preview.route(preview.url, lambda route: route.fulfill(response=route.fetch(url=missing_preview)), times=1)
+    preview.evaluate("document.dispatchEvent(new CustomEvent('realtime:resync'))")
+    expect(preview.locator("#source_preview")).to_have_text("Preview unavailable.")
+    try:
+        with editor.expect_response(url_for("assess.create_news_item", _external=True)) as submission:
+            editor.locator("#collect-url-submit").click()
+            deadline = time.monotonic() + 10
+            while not any(job_id.startswith("fetch_single_news_item_") for job_id in collectors.job_ids):
+                assert time.monotonic() < deadline, "The URL request was not admitted before Stop"
+                page.wait_for_timeout(50)
+            # The sources page still shows running controls until its user refreshes.
+            scheduler.get_by_role("button", name="Stop collectors", exact=True).click()
+            expect(scheduler.locator(".swal2-popup")).to_contain_text("until an administrator selects Resume collectors")
+            scheduler.locator(".swal2-confirm").click()
+        assert submission.value.status == 409
+        active.latest_result(timeout=15)
+        assert active.is_stopped
+        # Hold a registry entry until both open pages have observed a pending interruption.
+        with collectors.connection.pipeline() as pipe:
+            execution = Execution.create(active, ttl=60, pipeline=pipe)
+            pipe.execute()
+        try:
+            scheduler.evaluate("window.originalScheduler = document.querySelector('#scheduler-dashboard')")
+            deliver_change("collectors.changed")
+            expect(scheduler.locator("#collector-status")).to_contain_text("still fetch articles")
+            page.reload()
+            expect(page.locator("#collector-status")).to_contain_text("still fetch articles")
+        finally:
+            with collectors.connection.pipeline() as pipe:
+                execution.delete(active, pipe)
+                pipe.execute()
+        deliver_change("scheduler.changed")
+        expect(scheduler.get_by_role("button", name="Resume collectors", exact=True)).to_be_visible()
+        page.reload()
+        expect(page.get_by_role("button", name="Resume collectors", exact=True)).to_be_visible()
+        rq_harness.update_osint_source(source_id, {"parameters": {"FEED_URL": rss_server, "REFRESH_INTERVAL": "0 5 1 1 *"}})
+
+        expect(editor.locator("#create-from-url")).to_have_value("https://example.invalid/article")
+        editor.reload()
+        expect(editor.get_by_role("button", name="From URL", exact=True)).to_be_disabled()
+        expect(editor.get_by_role("button", name="From file", exact=True)).to_be_enabled()
+
+        page.get_by_role("button", name="Resume collectors", exact=True).click()
+        page.locator(".swal2-confirm").click()
+        expect(page.get_by_role("button", name="Stop collectors", exact=True)).to_be_visible()
+        deliver_change("collectors.changed")
+        expect(scheduler.get_by_role("button", name="Stop collectors", exact=True)).to_be_visible()
+        expect(scheduler.locator("#collector-status")).to_have_count(0)
+        assert scheduler.evaluate("window.originalScheduler === document.querySelector('#scheduler-dashboard')")
+        stop_url = url_for("admin.change_collector_state", action="stop", force="true", _external=True)
+        scheduler.route(
+            stop_url,
+            lambda route: route.fulfill(
+                status=400, content_type="text/html", body='<section id="notification-bar">Invalid collector action.</section>'
+            ),
+            times=1,
+        )
+        scheduler.get_by_role("button", name="Stop collectors", exact=True).click()
+        scheduler.locator(".swal2-confirm").click()
+        expect(scheduler.locator("#notification-bar")).to_have_text("Invalid collector action.")
+        expect(scheduler.get_by_role("button", name="Stop collectors", exact=True)).to_be_visible()
+        rq_harness.assert_cron_registration(f"osint_source_{source_id}", expected_cron="0 5 1 1 *")
+    finally:
+        rq_harness.core_client.post("/settings/collectors/resume", raise_for_status=False)
+        rq_harness.core_client.delete(f"/config/osint-sources/{source_id}", params={"force": "true"})
+        scheduler.close()
+        editor.close()
+        preview.close()
+
+
+@pytest.mark.e2e_ci
+@pytest.mark.skipif(bool(external_core_api_url() or external_frontend_base_url()), reason="Collector stop requires an isolated instance")
+def test_read_saved_content_without_contacting_stopped_source(
+    logged_in_page,
+    worker_process,
+    rq_harness: RqE2EHarness,
+    rss_server,
+    docker_compose_command,
+    docker_compose_file,
+    docker_compose_project_name,
+):
+    marker = uuid.uuid4().hex
+    feed_url = f"{rss_server}?probe={marker}"
+    source_id = rq_harness.create_osint_source(
+        {"name": f"Saved preview {marker}", "type": "RSS_COLLECTOR", "parameters": {"FEED_URL": feed_url, "REFRESH_INTERVAL": "0 0 1 1 *"}}
+    )
+    title = f"Stored news {marker}"
+    item = rq_harness.create_news_item({"title": title, "content": "Saved text", "source": "manual", "link": feed_url})
+    core = rq_harness.core_client
+    page = logged_in_page
+    preview_url = url_for("admin.osint_source_preview", osint_source_id=source_id, _external=True)
+
+    def source_requests():
+        return compose_logs(docker_compose_command, docker_compose_file, "testdata", project_name=docker_compose_project_name).count(marker)
+
+    try:
+        preview_job = core.json_request("POST", f"/config/osint-sources/{source_id}/preview")
+        rq_harness.wait_for_job_result(preview_job["id"])
+        requests_before_stop = source_requests()
+        assert requests_before_stop > 0
+        core.post("/settings/collectors/stop")
+        page.goto(preview_url)
+        expect(page.locator("#source_preview")).to_contain_text("Fixture Item")
+        page.goto(url_for("assess.get_news_item", news_item_id=item["news_item_ids"][0], _external=True))
+        expect(page.locator('input[name="title"]')).to_have_value(title)
+        assert source_requests() == requests_before_stop
+    finally:
+        core.post("/settings/collectors/resume", raise_for_status=False)
+        core.delete(f"/assess/stories/{item['story_id']}", raise_for_status=False)
+        core.delete(f"/config/osint-sources/{source_id}", params={"force": "true"})
 
 
 @pytest.mark.e2e_ci
