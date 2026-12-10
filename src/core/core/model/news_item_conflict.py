@@ -1,5 +1,6 @@
 import json
-from collections.abc import Iterator, Sequence
+from collections import defaultdict
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from hashlib import sha256
 from itertools import batched, chain, islice
@@ -7,10 +8,12 @@ from typing import TYPE_CHECKING, Any
 
 from models.assess import NewsItem as IncomingNewsItem
 from sqlalchemy import func, select
-from sqlalchemy.orm import Mapped, selectinload, synonym
+from sqlalchemy.orm import Mapped, joinedload, selectinload, synonym
 
 from core.managers.db_manager import db
-from core.model.news_item import ImportIdentityIndex, NewsItem
+from core.model.news_item import ImportIdentityIndex, NewsItem, NewsItemNewsItemAttribute
+from core.model.news_item_attribute import NewsItemAttribute
+from core.model.news_item_tag import NewsItemTag
 from core.model.pending_conflict import ConflictAccess, PendingConflict
 from core.model.settings import Settings
 
@@ -58,6 +61,57 @@ class LiveArticleMatches:
                     )
         return matches
 
+    @staticmethod
+    def unowned_review_state(unowned: Iterable[tuple[int, NewsItem]], for_update: bool = False) -> dict[str, tuple]:
+        """Capture parentless articles and their editable child rows for the review token."""
+        articles = {item.id: item for _, item in unowned}
+        batches = list(batched(sorted(articles), 500))
+        if for_update:
+            # Holding the referenced parent keys blocks new tags and attribute associations until adoption commits.
+            for ids in batches:
+                db.session.execute(select(NewsItem.id).where(NewsItem.id.in_(ids)).order_by(NewsItem.id).with_for_update()).all()
+
+        state = {}
+        for ids in batches:
+            tag_query = select(NewsItemTag.news_item_id, NewsItemTag.name, NewsItemTag.tag_type).where(NewsItemTag.news_item_id.in_(ids))
+            if for_update:
+                # An existing tag, attribute or association can change without writing its parent.
+                links = NewsItemNewsItemAttribute
+                db.session.execute(
+                    select(links.news_item_id)
+                    .join(NewsItemAttribute, NewsItemAttribute.id == links.news_item_attribute_id)
+                    .where(links.news_item_id.in_(ids))
+                    .order_by(links.news_item_id, links.news_item_attribute_id)
+                    .with_for_update()
+                ).all()
+                tag_query = tag_query.order_by(NewsItemTag.id).with_for_update()
+
+            tags = defaultdict(list)
+            for article_id, name, tag_type in db.session.execute(tag_query):
+                tags[article_id].append((name, tag_type))
+
+            if for_update:
+                # Use the state after any wait for both the token and the subsequent clearance check.
+                query = (
+                    select(NewsItem)
+                    .where(NewsItem.id.in_(ids))
+                    .options(joinedload(NewsItem.osint_source), selectinload(NewsItem.attributes))
+                    .execution_options(populate_existing=True)
+                )
+                rows = db.session.scalars(query)
+            else:
+                rows = (articles[article_id] for article_id in ids)
+
+            for item in rows:
+                attrs = sorted((attr.id, attr.key, attr.value, attr.binary_mime_type) for attr in item.attributes)
+                state[item.id] = (
+                    item.story_id,
+                    item.updated.isoformat() if item.updated else None,
+                    attrs,
+                    sorted(tags[item.id], key=json.dumps),
+                )
+        return state
+
     def unique_indices(self) -> list[int]:
         # Mirror sequential inserts, including the broader match for an incoming article with only a URL.
         offered = ImportIdentityIndex[IncomingNewsItem]()
@@ -94,10 +148,10 @@ class NewsItemConflict(PendingConflict):
     def local_story_ids(self, matches: LiveArticleMatches) -> set[str]:
         return {self.id, *(match["existing_story_id"] for match in matches.owned)}
 
-    def form_version(self, stories: dict[str, "Story"], matches: LiveArticleMatches) -> str:
+    def form_version(self, stories: dict[str, "Story"], matches: LiveArticleMatches, unowned_state: dict[str, tuple]) -> str:
         revisions = sorted((sid, story.revision) for sid, story in stories.items())
         ownership = [(m["incoming_index"], m["news_item_id"], m["existing_story_id"]) for m in matches.owned]
-        unowned = [(position, row.id, row.updated.isoformat() if row.updated is not None else None) for position, row in matches.unowned]
+        unowned = [(position, row.id, unowned_state.get(row.id)) for position, row in matches.unowned]
         digest = sha256(json.dumps([revisions, ownership, unowned, matches.ambiguous]).encode()).hexdigest()
         return f"{self.version}:{digest}"
 
@@ -131,10 +185,12 @@ class NewsItemConflict(PendingConflict):
 
     @classmethod
     def visible_forms(cls, access: ConflictAccess, conflicts: Sequence["NewsItemConflict"] | None = None) -> Iterator[dict]:
-        for row, matches, stories in cls.visible_reviews(access, cls.pending() if conflicts is None else conflicts):
+        reviews = list(cls.visible_reviews(access, cls.pending() if conflicts is None else conflicts))
+        unowned_state = LiveArticleMatches.unowned_review_state(chain.from_iterable(matches.unowned for _, matches, _ in reviews))
+        for row, matches, stories in reviews:
             yield {
                 "incoming_story_id": row.id,
-                "version": row.form_version(stories, matches),
+                "version": row.form_version(stories, matches, unowned_state),
                 "incoming_story": row.incoming_story,
                 "matches": matches.owned,
                 "local_story_ids": list(stories),

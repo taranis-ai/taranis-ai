@@ -96,31 +96,47 @@ def test_conflict_form_uses_local_id_for_replacement_and_offers_only_new_items(
     assert json.loads(form.xpath('//input[@name="news_items"]/@value')[0]) == [fresh]
 
 
-@pytest.mark.parametrize("handoff", [False, True])
-def test_resolving_story_conflict_shows_stale_error_or_opens_article_review(authenticated_client, responses_mock, htmx_header, handoff):
-    error = {"details": {"errors": [{"error": {"conflicts_number": 1}}]}} if handoff else {"error": "Reload before resolving it."}
+@pytest.mark.parametrize("visible_ids", [None, ["target"], ["other"], []], ids=["stale", "visible", "other-visible", "empty"])
+def test_resolving_story_conflict_shows_stale_error_or_article_review(authenticated_client, responses_mock, htmx_header, visible_ids):
+    error = {"error": "Reload before resolving it."} if visible_ids is None else {"details": {"errors": [{"error": {"conflicts_number": 1}}]}}
     put = responses_mock.put(f"{Config.TARANIS_CORE_URL}/connectors/conflicts/stories/target/resolve", status=409, json=error)
     response = authenticated_client.post(
         "/conflicts/stories/target/resolve", headers=htmx_header, data={"resolved_story": "{}", "version": "reviewed"}
     )
     assert _json_request_body(put.calls[0])["version"] == "reviewed"
-    if handoff:
-        assert response.status_code == 204
-        assert response.headers["HX-Redirect"] == "/conflicts/news-items?story_id=target#conflict-target"
-        pending = {
-            "incoming_story_id": "target",
-            "incoming_story": {"id": "target", "news_items": []},
+    if visible_ids is None:
+        assert response.status_code == 409
+        assert 'id="notification-bar"' in response.text and error["error"] in response.text
+        return
+
+    assert response.status_code == 204
+    assert response.headers["HX-Redirect"] == "/conflicts/news-items?story_id=target#conflict-target"
+    pending = [
+        {
+            "incoming_story_id": story_id,
+            "incoming_story": {"id": story_id, "news_items": []},
             "local_story_ids": [],
             "matches": [],
             "unique_news_item_indices": [],
             "version": "current",
         }
-        responses_mock.get(f"{Config.TARANIS_CORE_URL}/connectors/conflicts/news-items", json={"items": [pending]})
-        page = authenticated_client.get(response.headers["HX-Redirect"])
-        assert html.fromstring(page.text).xpath('//details[@id="conflict-target"][@open]')
-    else:
-        assert response.status_code == 409
-        assert 'id="notification-bar"' in response.text and error["error"] in response.text
+        for story_id in visible_ids
+    ]
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}/connectors/conflicts/news-items", json={"items": pending})
+    for headers in ({}, htmx_header):
+        page = html.fromstring(authenticated_client.get(response.headers["HX-Redirect"], headers=headers).text)
+        wrapper = page.get_element_by_id("newsitem-conflicts-wrapper")
+        assert wrapper.xpath(".//details/@id") == [f"conflict-{story_id}" for story_id in visible_ids]
+        if "target" in visible_ids:
+            assert wrapper.xpath('.//details[@id="conflict-target"][@open]')
+            assert not page.xpath('//*[@id="notification-message"]')
+        else:
+            (bar,) = page.xpath('//*[@id="notification-bar"]')
+            (notice,) = bar.xpath('.//*[@role="alert"][@data-level="info"]/@data-message')
+            assert "pending review" in notice and "access to the matched Story" in notice
+            if headers:
+                assert bar.get("hx-swap-oob") == "true"
+            assert "No conflicts found." not in wrapper.text_content()
 
 
 def _json_request_body(call: Any) -> dict[str, Any]:

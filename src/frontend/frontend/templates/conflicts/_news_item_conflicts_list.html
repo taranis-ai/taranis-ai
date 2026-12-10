@@ -1,11 +1,11 @@
 <div id="newsitem-conflicts-wrapper" class="p-6 space-y-6">
-  {% if not conflicts %}<p>No conflicts found.</p>{% endif %}
+  {% if not conflicts and not notification %}<p>No conflicts found.</p>{% endif %}
 
   {% for conflict_group in conflicts %}
     {% set incoming_story_id = conflict_group.incoming_story_id %}
     <details id="conflict-{{ incoming_story_id }}"
              class="border rounded-lg bg-base-200 shadow"
-             {% if request.args.get("story_id") == incoming_story_id %}open{% endif %}>
+             {% if handoff_story_id == incoming_story_id %}open{% endif %}>
       <summary class="p-4 bg-base-300 flex justify-between items-center cursor-pointer">
         <div>
           <h2 class="font-bold text-lg">Incoming Story — ID: {{ incoming_story_id }}</h2>
@@ -112,3 +112,6 @@
 
   {% endfor %}
 </div>
+{% if partial and notification %}
+  {% include "notification/index.html" %}
+{% endif %}

@@ -31,6 +31,6 @@ Expand a card to compare the incoming News Items with the existing local Stories
 
 ![News Item conflict comparison](../images/conflict_news_item_view.png)
 
-Core saves pending conflicts in the database, so you can resume review after a restart. If a local edit or new collection changes a conflict while you review it, reload the conflict and compare the latest versions before submitting again. If a Story resolution uncovers an article match, the Dashboard opens the corresponding card in **News Item Conflicts**. If the matching local News Item disappears, Core still waits for a reviewer’s decision on your draft. Reload the card to see which articles each action would add.
+Core saves pending conflicts in the database, so you can resume review after a restart. If a local edit or new collection changes a conflict while you review it, reload the conflict and compare the latest versions before submitting again. If a Story resolution uncovers an article match, the Dashboard opens **News Item Conflicts**. If you have access to the review card, it opens. Otherwise, a notice explains that the draft is pending and an analyst with access to the matched Story must review it. If the matching local News Item disappears, Core still waits for a reviewer’s decision on your draft. Reload the card to see which articles each action would add.
 
 When upgrading from a version that kept conflicts in memory, resolve those drafts before restarting Core or collect the affected MISP events again after the upgrade.

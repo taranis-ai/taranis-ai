@@ -161,11 +161,22 @@ class DashboardView(BaseView):
             internal_story_ids = {story_id for conflict in conflicts for story_id in conflict.local_story_ids}
 
             story_summaries = cls._load_internal_story_summaries(persistence_layer, internal_story_ids)
-            template = "conflicts/_news_item_conflicts_list.html" if is_htmx_request() else "conflicts/news_item_conflicts.html"
+            handoff_story_id = request.args.get("story_id")
+            notification = None
+            if handoff_story_id and all(conflict.incoming_story_id != handoff_story_id for conflict in conflicts):
+                notification = {
+                    "message": "The draft is pending review. An analyst with access to the matched Story must review it.",
+                    "persistent": True,
+                }
+            partial = is_htmx_request()
+            template = "conflicts/_news_item_conflicts_list.html" if partial else "conflicts/news_item_conflicts.html"
             return render_template(
                 template,
                 conflicts=conflicts,
                 story_summaries=story_summaries,
+                handoff_story_id=handoff_story_id,
+                notification=notification,
+                partial=partial,
             )
         except HTTPException:
             raise

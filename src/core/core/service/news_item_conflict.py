@@ -89,11 +89,12 @@ class NewsItemConflictService:
                 reserve_article_identities(submitted)
             locked = Story.lock_for_update(story_ids | {incoming_story_id})
             conflict = NewsItemConflict.lock_version(incoming_story_id, selection.version.partition(":")[0])
-            if conflict is None:
+            if conflict is None or conflict.incoming_story != selection.incoming_story:
                 db.session.rollback()
                 return stale, 409
             matches = conflict.current_matches()
-            if conflict.form_version(locked, matches) != selection.version or conflict.incoming_story != selection.incoming_story:
+            unowned_state = matches.unowned_review_state(matches.unowned, for_update=True)
+            if conflict.form_version(locked, matches, unowned_state) != selection.version:
                 db.session.rollback()
                 return stale, 409
             snapshot = conflict.incoming_story

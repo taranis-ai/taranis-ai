@@ -254,36 +254,55 @@ def test_story_draft_survives_disabled_article_retention(client, isolated_commit
     assert NewsItemConflict.get(target.id) is None
 
 
-def test_replacement_adopts_an_existing_article_with_its_reviewed_fields(client, session, auth_header, api_header, conflict_store):
+def test_replacement_adopts_an_existing_article_with_its_reviewed_fields(client, isolated_commits, auth_header, api_header, conflict_store):
     matched = build_news_item_payload()
     owner = create_story(news_items=[matched])
     article = build_news_item_payload()
-    unowned = NewsItem.from_dict({**article, "language": "de", "review": "Local review"})
+    unowned = NewsItem.from_dict(
+        {
+            **article,
+            "language": "de",
+            "review": "Local review",
+            "tags": [{"name": "indicator", "tag_type": "local"}],
+            "attributes": [{"key": "note", "value": "Before review"}],
+        }
+    )
     unowned.story_id = None
-    session.add(unowned)
-    session.commit()
+    isolated_commits.add(unowned)
+    isolated_commits.commit()
 
-    edited = {**article, "id": str(uuid.uuid4()), "review": "Accepted review", "language": None}
+    edited = {
+        **article,
+        "id": str(uuid.uuid4()),
+        "review": "Accepted review",
+        "language": None,
+        "tags": [{"name": "indicator", "tag_type": "incoming"}],
+        "attributes": [{"key": "note", "value": "Accepted note"}],
+    }
     incoming = {"id": str(uuid.uuid4()), "title": "Incoming group", "news_items": [matched, edited]}
     assert client.post("/api/worker/stories", headers=api_header, json=incoming).status_code == 409
     endpoint = "/api/connectors/conflicts/news-items"
     (form,) = client.get(endpoint, headers=auth_header).json["items"]
-    response = client.put(
-        f"{endpoint}/resolve",
-        headers=auth_header,
-        json={
-            "version": form["version"],
-            "incoming_story": incoming,
-            "existing_story_ids": [owner.id],
-            "incoming_news_item_ids": [matched["id"]],
-        },
-    )
+    decision = {"incoming_story": incoming, "existing_story_ids": [owner.id], "incoming_news_item_ids": [matched["id"]]}
+    assert unowned.set_tags([{"name": "indicator", "tag_type": "changed"}])[1] == 200
+    assert client.put(f"{endpoint}/resolve", headers=auth_header, json={**decision, "version": form["version"]}).status_code == 409
+    assert unowned.tags[0].tag_type == "changed"
+
+    (form,) = client.get(endpoint, headers=auth_header).json["items"]
+    assert NewsItem.update_attributes(unowned.id, [{"key": "note", "value": "Changed note"}], actor=unowned.last_change)[1] == 200
+    assert client.put(f"{endpoint}/resolve", headers=auth_header, json={**decision, "version": form["version"]}).status_code == 409
+    assert unowned.find_attribute_by_key("note").value == "Changed note"
+
+    (form,) = client.get(endpoint, headers=auth_header).json["items"]
+    response = client.put(f"{endpoint}/resolve", headers=auth_header, json={**decision, "version": form["version"]})
 
     assert response.status_code == 200
-    session.expire_all()
+    isolated_commits.expire_all()
     assert unowned.story_id == incoming["id"]
     assert unowned.review == "Accepted review"
     assert unowned.language == ""
+    assert unowned.tags[0].tag_type == "incoming"
+    assert unowned.find_attribute_by_key("note").value == "Accepted note"
 
 
 def test_report_membership_survives_rejected_replacement(
