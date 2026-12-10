@@ -5,6 +5,7 @@ from typing import Literal
 
 from models.assess import NewsItem as AssessNewsItem
 from pydantic import ValidationError
+from sqlalchemy import ColumnElement
 
 from core.log import logger
 from core.managers.db_manager import db
@@ -86,34 +87,36 @@ class CollectionService:
         payload.published = payload.published or now
         # Keep the legacy title/URL hash contract outside this ingestion boundary.
         collection_hash = NewsItem.collection_hash(source.id, payload.title, payload.link, payload.content)
-        if item := cls._find_existing_item(payload, collection_hash):
-            return cls._update_item(item, payload, collection_hash, now)
+        imported_identity = cls._matches_imported_article(payload, fallback_hash)
+        if item := cls._find_existing_item(source.id, collection_hash, imported_identity):
+            identity = (NewsItem.hash == collection_hash) | imported_identity
+            return cls._update_item(item, payload, identity, now)
         return cls._create_item(payload, collection_hash)
 
     @staticmethod
-    def _matches_imported_article(payload: AssessNewsItem):
+    def _matches_imported_article(payload: AssessNewsItem, fallback_hash: str | None) -> ColumnElement[bool]:
         if payload.link:
             return NewsItem.link == payload.link
-        # A linkless collector uses exact source/title/body identity. The same imported article has a legacy hash.
-        return (NewsItem.hash == payload.hash) & (NewsItem.link == "") & (NewsItem.content == (payload.content or ""))
+        # A recreated article can carry the hash of its generated display title. The complete linkless body still identifies it.
+        hashes = [payload.hash, fallback_hash] if fallback_hash else [payload.hash]
+        return NewsItem.hash.in_(hashes) & (NewsItem.link == "") & (NewsItem.content == (payload.content or ""))
 
-    @classmethod
-    def _find_existing_item(cls, payload: AssessNewsItem, collection_hash: str) -> NewsItem | None:
+    @staticmethod
+    def _find_existing_item(source_id: str, collection_hash: str, imported_identity: ColumnElement[bool]) -> NewsItem | None:
         if item := NewsItem.get_by_hash(collection_hash):
             return item
         return db.session.execute(
             db.select(NewsItem)
-            .where(NewsItem.osint_source_id == payload.osint_source_id, cls._matches_imported_article(payload))
+            .where(NewsItem.osint_source_id == source_id, imported_identity)
             .order_by(NewsItem.collected.desc(), NewsItem.id.desc())
             .limit(1)
         ).scalar_one_or_none()
 
     @classmethod
-    def _update_item(cls, item: NewsItem, payload: AssessNewsItem, collection_hash: str, now: datetime) -> tuple[dict, int]:
+    def _update_item(cls, item: NewsItem, payload: AssessNewsItem, identity: ColumnElement[bool], now: datetime) -> tuple[dict, int]:
         # A move or conflict decision may have changed the article while we waited for its original parent.
         owner_id = item.story_id
         story = Story.lock_for_update([owner_id]).get(owner_id) if owner_id else None
-        identity = (NewsItem.hash == collection_hash) | cls._matches_imported_article(payload)
         query = db.select(NewsItem).where(
             NewsItem.id == item.id, NewsItem.story_id == owner_id, NewsItem.osint_source_id == payload.osint_source_id, identity
         )

@@ -889,10 +889,12 @@ class TestWorkerApi:
         assert client.post(endpoint, headers=api_header, json=[{**update, "news_items": []}]).status_code == 200
         assert destination.news_items == []
 
-    def test_worker_adopts_a_parentless_article_into_a_new_story(self, session, client, api_header):
+    @pytest.mark.parametrize("existing", [False, True])
+    def test_worker_import_orders_fresh_and_adopted_articles(self, session, client, api_header, existing):
         from core.model.news_item import NewsItem
+        from core.model.revision import StoryRevision
         from core.model.story import Story
-        from tests.application.support.builders import build_news_item_payload
+        from tests.application.support.builders import build_news_item_payload, create_story
 
         article = build_news_item_payload()
         unowned = NewsItem.from_dict(article)
@@ -900,15 +902,61 @@ class TestWorkerApi:
         session.add(unowned)
         session.commit()
         story_id = str(uuid.uuid4())
+        prior_order = []
+        prior_revision = 0
+        if existing:
+            target = create_story(news_items=[build_news_item_payload(), build_news_item_payload()])
+            prior_order = sorted((item.id for item in target.news_items), reverse=True)
+            target.news_item_order = prior_order
+            session.commit()
+            story_id, prior_revision = target.id, target.revision
+
+        first = build_news_item_payload() | {"id": "ffffffff-ffff-4fff-8fff-ffffffffffff"}
+        last = build_news_item_payload()
+        del last["id"]
         response = client.post(
             f"{self.base_uri}/stories",
             headers=api_header,
-            json={"id": story_id, "title": "Imported incident", "news_items": [{**article, "id": str(uuid.uuid4())}]},
+            json={
+                "id": story_id,
+                "title": "Imported incident",
+                "news_items": [first, {**article, "id": str(uuid.uuid4())}, last],
+                "news_item_order": [article["id"], first["id"]],
+            },
         )
 
         assert response.status_code == 200
-        assert response.json["news_item_ids"] == [article["id"]]
-        assert [item.id for item in Story.get(story_id).news_items] == [article["id"]]
+        session.expire_all()
+        saved = Story.get(story_id)
+        generated_id = next(item.id for item in saved.news_items if item.title == last["title"])
+        expected = [*prior_order, first["id"], article["id"], generated_id]
+        assert saved.news_item_order == expected
+        if not existing:
+            assert response.json["news_item_ids"] == expected
+        query = select(StoryRevision).where(StoryRevision.story_id == story_id, StoryRevision.revision > prior_revision)
+        revisions = session.scalars(query).all()
+        assert revisions
+        assert all([item["id"] for item in revision.data["news_items"]] == expected for revision in revisions)
+
+    def test_worker_replays_deletions_and_rejects_moved_articles(self, session, client, api_header):
+        from core.model.story import Story
+        from tests.application.support.builders import build_news_item_payload, create_story
+
+        removed, retained, moved = [build_news_item_payload() for _ in range(3)]
+        target = create_story(news_items=[removed, retained, moved])
+        destination = create_story(news_items=[build_news_item_payload()])
+        endpoint = f"{self.base_uri}/stories"
+        deletion = {"id": target.id, "news_items_to_delete": [removed["id"]]}
+
+        assert client.post(endpoint, headers=api_header, json=deletion).status_code == 200
+        assert client.post(endpoint, headers=api_header, json=deletion).status_code == 200
+        assert {item.id for item in target.news_items} == {retained["id"], moved["id"]}
+
+        assert Story.move_items_to_story(destination.id, [moved["id"]])[1] == 200
+        stale = {**deletion, "news_items_to_delete": [retained["id"], moved["id"]]}
+        assert client.post(endpoint, headers=api_header, json=stale).status_code == 409
+        assert [item.id for item in target.news_items] == [retained["id"]]
+        assert moved["id"] in {item.id for item in destination.news_items}
 
     def test_misp_batch_reports_and_announces_only_committed_stories(self, session, client, api_header, monkeypatch):
         from tests.application.support.builders import build_news_item_payload, build_story_payload, create_story

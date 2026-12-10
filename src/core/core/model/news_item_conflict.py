@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from models.assess import NewsItem as IncomingNewsItem
 from sqlalchemy import func, select
-from sqlalchemy.orm import Mapped, selectinload
+from sqlalchemy.orm import Mapped, selectinload, synonym
 
 from core.managers.db_manager import db
 from core.model.news_item import ImportIdentityIndex, NewsItem
@@ -77,7 +77,9 @@ class NewsItemConflict(PendingConflict):
 
     matches: Mapped[list[dict]] = db.Column(db.JSON, nullable=False)
     destination_revision: Mapped[int | None] = db.Column(db.Integer)
+    # Older story-editor drafts already set this column. Keep its database and serialization name.
     edit_articles: Mapped[bool] = db.Column(db.Boolean, nullable=False)
+    requires_analyst_decision: Mapped[bool] = synonym("edit_articles")
 
     @staticmethod
     def matching_documents(conflicts: Sequence["NewsItemConflict"]) -> Iterator[tuple["NewsItemConflict", LiveArticleMatches]]:

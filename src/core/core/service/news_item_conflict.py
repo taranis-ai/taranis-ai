@@ -20,7 +20,9 @@ class NewsItemConflictService:
     @staticmethod
     def reevaluate_conflicts(story_ids: Iterable[str] | None = None, story_to_skip: str = "") -> None:
         # The analyst's decision is already committed. Each retry has its own transaction.
-        query = select(NewsItemConflict.id, NewsItemConflict.version).where(NewsItemConflict.id != story_to_skip)
+        query = select(NewsItemConflict.id, NewsItemConflict.version).where(
+            NewsItemConflict.id != story_to_skip, NewsItemConflict.requires_analyst_decision.is_(False)
+        )
         if story_ids is not None:
             query = query.where(NewsItemConflict.id.in_(list(story_ids)))
         try:
@@ -44,7 +46,7 @@ class NewsItemConflictService:
             reserve_article_identities(pending.incoming_story.get("news_items") or [])
         destination = Story.lock_for_update([story_id]).get(story_id)
         conflict = NewsItemConflict.lock_version(story_id, version)
-        if conflict is None:
+        if conflict is None or conflict.requires_analyst_decision:
             db.session.rollback()
             return
         if conflict.destination_revision != (destination.revision if destination else None):
@@ -59,7 +61,6 @@ class NewsItemConflictService:
             result, status = Story.import_story(
                 conflict.incoming_story,
                 replace_membership=conflict.replace_membership,
-                edit_articles=conflict.edit_articles,
                 create_only=destination is None,
             )
             if status == 200:
@@ -182,14 +183,18 @@ class NewsItemConflictService:
             return {"error": "User is not allowed to resolve this conflict"}, 403
         if form["version"] != data_json["version"] or set(form["local_story_ids"]) != set(locked):
             return {"error": "The conflict changed. Reload before resolving it."}, 409
-        unique = ConflictForm.model_validate(form).unique_news_items
-        selected = data_json.get("news_items")
-        if not isinstance(selected, list):
+        submitted = data_json.get("news_items")
+        if not isinstance(submitted, list):
             return {"error": "Invalid selection of incoming articles"}, 400
-        for item in selected:
-            if item not in unique:
-                return {"error": "Invalid selection of incoming articles"}, 400
-            unique.remove(item)
+        remaining = submitted.copy()
+        selected = []
+        # The form evaluates URL-only matches in snapshot order. Insert the chosen articles in that same order.
+        for item in ConflictForm.model_validate(form).unique_news_items:
+            if item in remaining:
+                remaining.remove(item)
+                selected.append(item)
+        if remaining:
+            return {"error": "Invalid selection of incoming articles"}, 400
         if selected and "ASSESS_CREATE" not in user.get_permissions():
             return {"error": "User is not allowed to create articles"}, 403
         if not selected and not locked:

@@ -139,8 +139,10 @@ def test_multiple_collected_matches_preserve_the_keep_local_decision(
 
 
 def test_keep_local_stories_adds_selected_new_articles(client, isolated_commits, auth_header, api_header, conflict_store):
-    duplicate, fresh, distinct = (build_news_item_payload() for _ in range(3))
-    distinct.pop("id")
+    duplicate, fresh, titleless = (build_news_item_payload() for _ in range(3))
+    titleless.pop("id")
+    titleless.pop("title")
+    titleless["link"] = fresh["link"]
     local = create_story(news_items=[duplicate])
     unowned = NewsItem.from_dict(build_news_item_payload())
     unowned.story_id = None
@@ -150,25 +152,25 @@ def test_keep_local_stories_adds_selected_new_articles(client, isolated_commits,
     same_id = {**build_news_item_payload(), "id": uuid.UUID(fresh["id"]).hex.upper()}
     incoming = {
         "id": str(uuid.uuid4()),
-        "news_items": [duplicate, {**unowned.to_dict(), "id": str(uuid.uuid4())}, fresh, same_content, same_id, distinct],
+        "news_items": [duplicate, {**unowned.to_dict(), "id": str(uuid.uuid4())}, titleless, fresh, same_content, same_id],
     }
     assert client.post("/api/worker/stories", headers=api_header, json=incoming).status_code == 409
     (conflict,) = client.get("/api/connectors/conflicts/news-items", headers=auth_header).json["items"]
-    assert conflict["unique_news_item_indices"] == [2, 5]
+    assert conflict["unique_news_item_indices"] == [2, 3]
     response = client.post(
         "/api/connectors/conflicts/news-items/resolve",
         headers=auth_header,
         json={
             "incoming_story_id": incoming["id"],
             "version": conflict["version"],
-            "news_items": [fresh, distinct],
+            "news_items": [fresh, titleless],
         },
     )
     assert response.status_code == 200
     assert NewsItem.get(duplicate["id"]).story_id == local.id
     assert unowned.story_id is None
     added = [NewsItem.get(item_id) for item_id in response.json["added_ids"]]
-    assert [row.title for row in added] == [fresh["title"], distinct["title"]]
+    assert [row.title for row in added] == ["", fresh["title"]]
     assert all(row.story_id != local.id for row in added)
     assert NewsItemConflict.get(incoming["id"]) is None
 
@@ -200,6 +202,36 @@ def test_automatic_retry_preserves_analyst_edits(client, session, auth_header, a
     assert second.title == "Analyst edit"
     assert NewsItemConflict.get(second.id) is None
     assert StoryConflict.get(second.id).incoming_story["title"] == "Upstream edit"
+
+
+def test_analyst_handoff_waits_for_an_explicit_article_decision(client, isolated_commits, api_header, auth_header, conflict_store):
+    from core.service.news_item_conflict import NewsItemConflictService
+
+    external = build_news_item_payload()
+    owner = create_story(news_items=[external])
+    target = create_story(news_items=[build_news_item_payload()])
+    target.last_change = "internal"
+    isolated_commits.commit()
+    incoming = {"id": target.id, "news_items": [external]}
+    assert client.post("/api/worker/misp/stories", json=[incoming], headers=api_header).status_code == 409
+    editor = f"/api/connectors/conflicts/stories/{target.id}"
+    version = client.get(editor, headers=auth_header).json["version"]
+    draft = {**incoming, "title": "Analyst decision"}
+    response = client.put(f"{editor}/resolve", headers=auth_header, json={"version": version, "resolution": draft})
+    assert response.status_code == 409 and response.json["details"]["errors"][0]["error"]["conflicts_number"] == 1
+
+    assert client.delete(f"/api/assess/stories/{owner.id}", headers=auth_header).status_code == 200
+    NewsItemConflictService.reevaluate_conflicts([target.id])
+    assert NewsItem.get(external["id"]) is None
+    endpoint = "/api/connectors/conflicts/news-items"
+    (form,) = client.get(endpoint, headers=auth_header).json["items"]
+    assert form["incoming_story"]["title"] == draft["title"] and form["matches"] == []
+    response = client.put(
+        f"{endpoint}/resolve", headers=auth_header, json={"incoming_story": form["incoming_story"], "version": form["version"]}
+    )
+    assert response.status_code == 200
+    assert target.title == draft["title"]
+    assert NewsItem.get(external["id"]).story_id == target.id
 
 
 def test_story_draft_survives_disabled_article_retention(client, isolated_commits, api_header, auth_header):

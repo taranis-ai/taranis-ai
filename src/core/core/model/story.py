@@ -660,7 +660,10 @@ class Story(BaseModel):
         query = select(NewsItem).where(NewsItem.story_id == story_id, NewsItem.id.in_(item_ids))
         items = db.session.scalars(query.order_by(NewsItem.id).with_for_update()).all()
         if len(items) != len(item_ids):
-            return False
+            # An absent ID was already deleted. A row outside this story belongs to another owner.
+            missing = item_ids.difference(item.id for item in items)
+            if db.session.scalar(select(db.exists().where(NewsItem.id.in_(missing)))):
+                return False
         NewsItem.delete_imported_items(items)
         return True
 
@@ -738,6 +741,7 @@ class Story(BaseModel):
         articles = []
         matches = []
         fresh_by_position = {}
+        submitted_order: list[str] = []
         incoming_identities = ImportIdentityIndex[AssessNewsItem]()
         identities = NewsItem.import_identity_matches_bulk(items)
         multiple_matches = False
@@ -756,8 +760,12 @@ class Story(BaseModel):
                 earlier, _ = incoming_identities.content_match(item)
                 if earlier is not None:
                     continue
+                item.id = item.import_id or NewsItem.uuid7_str()
                 incoming_identities.add(item)
-                fresh_by_position[index] = raw_items[index]
+                fresh_by_position[index] = {**raw_items[index], "id": item.id}
+                submitted_order.append(item.id)
+            else:
+                submitted_order.append(local.id)
             if (
                 user
                 and local
@@ -784,7 +792,7 @@ class Story(BaseModel):
                 incoming_story=data,
                 matches=matches,
                 replace_membership=replace_membership,
-                edit_articles=edit_articles,
+                requires_analyst_decision=user is not None or edit_articles,
                 destination_revision=story.revision if story else None,
             )
             if not retained:
@@ -800,12 +808,14 @@ class Story(BaseModel):
             if story:
                 # This revision was checked under the destination lock, before grouping could advance it.
                 update = {key: value for key, value in data.items() if key != "revision"}
-                result, status = cls._apply_import(story, update, articles, replace_membership, edit_articles)
+                result, status = cls._apply_import(story, update, articles, submitted_order, replace_membership, edit_articles)
             else:
                 if matches:
                     return {"error": "An existing article already belongs to another story."}, 409
                 adopted = [(local, item if edit_articles else None) for item, local in articles if local is not None]
-                result, status = cls.add({**data, "news_items": list(fresh_by_position.values())}, commit=False, adopted=adopted)
+                result, status = cls.add(
+                    {**data, "news_items": list(fresh_by_position.values())}, commit=False, adopted=adopted, news_item_order=submitted_order
+                )
             if status != 200:
                 changes.rollback()
         if create_only and status != 200 and story_id and cls.get(story_id) is not None:
@@ -814,9 +824,16 @@ class Story(BaseModel):
 
     @classmethod
     def _apply_import(
-        cls, story: "Story", data: dict, articles: list[tuple[AssessNewsItem, NewsItem | None]], replace_membership: bool, edit_articles: bool
+        cls,
+        story: "Story",
+        data: dict,
+        articles: list[tuple[AssessNewsItem, NewsItem | None]],
+        submitted_order: list[str],
+        replace_membership: bool,
+        edit_articles: bool,
     ) -> tuple[dict, int]:
-        removed = {item.id for item in story.news_items} if replace_membership else set(data.get("news_items_to_delete") or [])
+        existing_order = [item.id for item in story.ordered_news_items]
+        removed = set(existing_order) if replace_membership else set(data.get("news_items_to_delete") or [])
         unowned = [local for _, local in articles if local is not None and local.story_id is None]
         if unowned:
             try:
@@ -847,7 +864,9 @@ class Story(BaseModel):
                 return {"error": "Article ownership changed. Retry the import."}, 409
             db.session.expire(story, ["news_items"])
         if added_stories:
-            result, status = cls.group_stories([story.id, *added_stories], commit=False)
+            retained = [item_id for item_id in existing_order if item_id not in removed]
+            order = list(dict.fromkeys([*retained, *submitted_order]))
+            result, status = cls.group_stories([story.id, *added_stories], commit=False, news_item_order=order)
             if status != 200:
                 return result, status
         result, status = cls.apply_update(story, data, external=True)
@@ -861,6 +880,7 @@ class Story(BaseModel):
         actor: str | None = None,
         commit: bool = True,
         adopted: Sequence[tuple[NewsItem, AssessNewsItem | None]] = (),
+        news_item_order: list[str] | None = None,
     ) -> tuple[dict[str, Any], int]:
         try:
             if attributes := data.get("attributes"):
@@ -892,10 +912,12 @@ class Story(BaseModel):
                                 db.session.rollback()
                             return result, status
                 story.created, story.updated = story.get_story_dates(data.get("created"), data.get("updated"))
+            news_item_ids = list(dict.fromkeys(news_item_order)) if news_item_order is not None else [item.id for item in story.news_items]
+            if news_item_order is not None:
+                story.news_item_order = news_item_ids
             cls.refresh_tag_summaries_for_news_items(story.news_items)
             story.update_status(change=resolved_actor, refresh_timestamps=False)
             story.record_revision(note="created")
-            news_item_ids = [item.id for item in story.news_items]
             if commit:
                 db.session.commit()
 
@@ -941,7 +963,7 @@ class Story(BaseModel):
             }, 409
 
         data = {
-            "title": news_item.title,
+            "title": news_item.title or "",
             "created": news_item.published,
             "news_items": [news_item.to_core_dict()],
         }
@@ -1404,6 +1426,7 @@ class Story(BaseModel):
         actor: str | None = None,
         commit: bool = True,
         locked_stories: dict[str, "Story"] | None = None,
+        news_item_order: list[str] | None = None,
     ):
         actor = cls.resolve_actor(user=user, actor=actor)
         try:
@@ -1426,6 +1449,8 @@ class Story(BaseModel):
             source_stories = [stories[sid] for sid in dict.fromkeys(story_ids[1:]) if sid in stories and sid != first_story.id]
             items = (item for source in source_stories for item in source.ordered_news_items)
             sources = StoryOperationsService.transfer_news_items_to_story(first_story, items, user, locked_stories=stories)
+            if news_item_order is not None:
+                first_story.news_item_order = news_item_order
 
             processed_stories = StoryOperationsService.finalize_story_merge(
                 first_story,
