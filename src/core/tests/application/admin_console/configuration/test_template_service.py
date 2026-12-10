@@ -1,5 +1,6 @@
 import base64
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -87,7 +88,13 @@ def test_check_template_compatibility(app, template_content, report_type_titles,
             ["Template compatibility could not be checked."],
             id="endless-loop",
         ),
-        pytest.param("{{ data.title * 100000000 }}", ["Template compatibility could not be checked."], id="memory-hog"),
+        pytest.param(
+            "{{ data.title * 100000000 }}",
+            ["Template compatibility could not be checked."],
+            id="memory-hog",
+            # Without RLIMIT_AS (macOS hosts via dev/testpipeline.sh) this would allocate about 1.4 GB.
+            marks=pytest.mark.skipif(sys.platform == "darwin", reason="RLIMIT_AS is not enforced on macOS"),
+        ),
     ],
 )
 def test_check_template_compatibility_is_bounded(app, monkeypatch, template_content, expected_warnings):
@@ -107,6 +114,29 @@ def test_check_template_compatibility_is_bounded(app, monkeypatch, template_cont
 
     assert len(started) == 1
     assert started[0].returncode is not None
+
+
+@pytest.mark.parametrize(
+    ("template_content", "expected_result"),
+    [
+        pytest.param(
+            "\n{% for item in %}", {"status": "syntax_error", "detail": "TemplateSyntaxError at template line 2"}, id="syntax-error"
+        ),
+        pytest.param(
+            "{{ data[data.title] }}",
+            {"status": "rendered", "renders": [{"status": "undefined", "detail": "UndefinedError at template line 1"}]},
+            id="undefined",
+        ),
+        pytest.param(
+            "{% set computed = data.title %}\n{{ computed / 0 }}",
+            {"status": "rendered", "renders": [{"status": "error", "detail": "TypeError at template line 2"}]},
+            id="render-error",
+        ),
+    ],
+)
+def test_template_check_process_returns_only_short_diagnostic(template_content, expected_result):
+    # Exact results: neither a traceback nor the computed value "computed-value" leaves the child.
+    assert template_service._render_in_child_process(template_content, [{"title": "computed-value"}]) == expected_result
 
 
 @pytest.mark.parametrize("seed", SEEDED_TEMPLATE_PRODUCT_TYPES, ids=lambda seed: seed["parameters"]["TEMPLATE_PATH"])
