@@ -37,6 +37,25 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Pull published images and read the Core revision
+        if: ${{ inputs.use_latest_published_images }}
+        id: published
+        working-directory: docker
+        run: |
+          read -r -a application_services <<< "$APPLICATION_SERVICES"
+          docker compose --env-file env.sample pull "${application_services[@]}"
+          image=$(docker compose --env-file env.sample config --format json | jq -er '.services.core.image')
+          revision=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image")
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout the deployment matching the published Core
+        if: ${{ inputs.use_latest_published_images }}
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.published.outputs.revision }}
+          persist-credentials: false
+
       - name: Build Docker images from PR code
         if: ${{ !inputs.use_latest_published_images }}
         run: |
@@ -47,18 +66,17 @@ jobs:
         working-directory: docker
         run: cp env.sample .env
 
-      - name: Pull latest published application images
-        if: ${{ inputs.use_latest_published_images }}
+      - name: Pull support images
         working-directory: docker
         run: |
-          read -r -a application_services <<< "$APPLICATION_SERVICES"
-          docker compose pull "${application_services[@]}"
+          read -r -a support_services <<< "$SUPPORT_SERVICES"
+          docker compose pull "${support_services[@]}"
 
       - name: Smoke test scaling the Core service
+        if: ${{ !inputs.use_latest_published_images }}
         working-directory: docker
         env:
           COMPOSE_FILE: compose.yml:compose.scale.yaml
-          USE_LATEST_PUBLISHED_IMAGES: ${{ inputs.use_latest_published_images || false }}
         run: |
           # Give each replica private files, as it would have on a separate host.
           cat > compose.scale.yaml <<'YAML'
@@ -67,11 +85,8 @@ jobs:
               volumes:
                 - /app/data
           YAML
-          read -r -a support_services <<< "$SUPPORT_SERVICES"
-          docker compose pull "${support_services[@]}"
-          if [[ "$USE_LATEST_PUBLISHED_IMAGES" != true ]]; then
-            docker compose up core --scale core=2 --pull=never --wait-timeout=180 --wait
-            docker compose exec -T core python - <<'PYTHON'
+          docker compose up core --scale core=2 --pull=never --wait-timeout=180 --wait
+          docker compose exec -T core python - <<'PYTHON'
           from sqlalchemy import text
 
           from core import granian_app
@@ -89,7 +104,6 @@ jobs:
                   if db.session.scalar(text(seed_query)) != 1:
                       raise SystemExit(f"Expected one seed row for: {seed_query}")
           PYTHON
-          fi
           docker compose up core --scale core=1 --pull=never --wait-timeout=180 --wait
           docker compose exec -T core python - <<'PYTHON'
           from core import granian_app
@@ -113,12 +127,14 @@ jobs:
             exit 1
           fi
 
-      - name: Run docker compose for last commit
+      - name: Start the full stack
         working-directory: docker
+        env:
+          CORE_REPLICAS: ${{ inputs.use_latest_published_images && 1 || 2 }}
         run: |
           read -r -a application_services <<< "$APPLICATION_SERVICES"
           read -r -a support_services <<< "$SUPPORT_SERVICES"
-          docker compose up "${application_services[@]}" "${support_services[@]}" --scale core=2 --pull=never --wait-timeout=180 --wait
+          docker compose up "${application_services[@]}" "${support_services[@]}" --scale core="$CORE_REPLICAS" --pull=never --wait-timeout=180 --wait
 
       - name: Check container status
         # Show status/logs only when a previous step failed (e.g. compose --wait)

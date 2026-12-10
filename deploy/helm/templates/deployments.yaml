@@ -317,10 +317,7 @@ spec:
               value: '["Collectors"]'
           readinessProbe:
             exec:
-              command:
-                - /bin/sh
-                - -c
-                - python -c "import os, redis; redis.from_url(os.getenv('REDIS_URL', 'redis://redis:6379/0'), password=os.getenv('REDIS_PASSWORD') or None).ping()"
+              command: [taranis-worker-healthcheck, --mode, local-worker]
             initialDelaySeconds: 30
             periodSeconds: 15
             timeoutSeconds: 10
@@ -373,10 +370,7 @@ spec:
               value: '["Presenters", "Publishers", "Bots", "Connectors", "Misc"]'
           readinessProbe:
             exec:
-              command:
-                - /bin/sh
-                - -c
-                - python -c "import os, redis; redis.from_url(os.getenv('REDIS_URL', 'redis://redis:6379/0'), password=os.getenv('REDIS_PASSWORD') or None).ping()"
+              command: [taranis-worker-healthcheck, --mode, local-worker]
             initialDelaySeconds: 30
             periodSeconds: 15
             timeoutSeconds: 10
