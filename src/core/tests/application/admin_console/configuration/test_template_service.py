@@ -1,5 +1,6 @@
 import base64
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -75,7 +76,12 @@ def test_check_template_compatibility(app, template_content, report_type_titles,
             ["Template compatibility could not be checked."],
             id="endless-loop",
         ),
-        pytest.param("{{ data.title * 100000000 }}", ["Template compatibility could not be checked."], id="memory-hog"),
+        pytest.param(
+            "{{ data.title * 100000000 }}",
+            ["Template compatibility could not be checked."],
+            id="memory-hog",
+            marks=pytest.mark.skipif(sys.platform == "darwin", reason="macOS rejects the template subprocess address-space limit"),
+        ),
     ],
 )
 def test_check_template_compatibility_is_bounded(app, monkeypatch, template_content, expected_warnings):
