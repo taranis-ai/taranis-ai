@@ -5,6 +5,7 @@ Load for: Playwright stack setup, `--e2e-ci`, Compose service selection, RQ read
 ## Harness Contracts
 
 - Ordinary stack-backed tests start Core, Redis, and the internal scripted demo chat provider. A selected, non-skipped `e2e_full_stack` test activates the `rq` profile (worker, cron, testdata server). Mark every worker/cron-dependent test accordingly.
+- The fast suite includes the `e2e_postgres` grouping cases. These cases start a second Core backed by disposable PostgreSQL 18 and its own Redis database. They cover search triggers, overlapping article moves, and batch grouping through the bots API.
 - Local sessions create and remove an isolated Compose project with fresh SQLite/Redis state and random host ports. Only the uv package cache volume is shared across runs. Core readiness uses `/isalive`; full-stack startup additionally waits for authenticated RQ worker registration. Endpoint probes can degrade `/health`, so it does not gate stack readiness. RQ fixtures also check cron leadership.
 - HTTP test services use matching `DEBUG=true` / `FLASK_DEBUG=1` so production Secure cookies and HSTS do not interfere with the isolated HTTP stack. Production cookie/header behavior has dedicated request-level coverage.
 - The frontend runs in a session-scoped spawned Werkzeug process. `pytest-flask`'s fork-based live server is unsafe with native threads on Python 3.14; the separate process also isolates Core requests from per-test HTTP mocks.

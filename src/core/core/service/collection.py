@@ -64,8 +64,9 @@ class CollectionService:
     @classmethod
     def ingest_item(cls, payload: AssessNewsItem) -> tuple[dict, int]:
         """Resolve collection identity while holding the source lock until the caller commits."""
+        # FOR NO KEY UPDATE serializes collectors while allowing imports to reference the source.
         source = db.session.execute(
-            db.select(OSINTSource).where(OSINTSource.id == payload.osint_source_id).with_for_update()
+            db.select(OSINTSource).where(OSINTSource.id == payload.osint_source_id).with_for_update(key_share=True)
         ).scalar_one_or_none()
         if source is None:
             return {"error": "OSINT source not found"}, 400

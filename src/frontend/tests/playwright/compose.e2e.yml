@@ -50,6 +50,30 @@ services:
       retries: 30
       start_period: 5s
 
+  core-postgres:
+    extends: core
+    profiles: ["postgres"]
+    environment:
+      SQLALCHEMY_DATABASE_URI: postgresql+psycopg://core:core@postgres/core
+      REDIS_URL: redis://redis:6379/1
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    profiles: ["postgres"]
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: core
+      POSTGRES_PASSWORD: core
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "core", "-d", "core"]
+      interval: 1s
+      timeout: 2s
+      retries: 60
+
   demo-llm:
     image: ghcr.io/astral-sh/uv:python3.14-trixie-slim
     command: ["python", "/demo/chat_provider.py"]

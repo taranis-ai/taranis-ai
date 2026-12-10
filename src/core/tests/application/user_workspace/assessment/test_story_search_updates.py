@@ -3,10 +3,9 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from sqlalchemy import text
 
 from core.model.story import Story
-from tests.application.support.builders import build_news_item_payload, create_story
+from tests.application.support.builders import create_story
 
 
 def _search_story_ids(client, auth_header, search_term: str) -> set[str]:
@@ -69,83 +68,6 @@ def test_story_search_reflects_grouped_news_item_text(client, auth_header, story
         search_results = _search_story_ids(client, auth_header, title)
         assert target_story.id in search_results
         assert source_story.id not in search_results
-
-
-@pytest.mark.usefixtures("session")
-def test_partial_move_updates_both_searchable_stories(client, auth_header, story_search_story_payloads, db):
-    if db.engine.dialect.name == "postgresql":
-        triggers = db.session.execute(
-            text("""
-            SELECT event_manipulation, action_orientation FROM information_schema.triggers
-            WHERE event_object_schema = current_schema() AND event_object_table = 'news_item'
-              AND action_statement LIKE '%fts_refresh_parent_story_vector%'
-        """)
-        ).all()
-        assert sorted(triggers) == [("DELETE", "STATEMENT"), ("INSERT", "STATEMENT"), ("UPDATE", "STATEMENT")]
-    target_payload, source_payload = story_search_story_payloads
-    selected = source_payload["news_items"][0]
-    term = uuid.uuid4().hex
-    selected["content"] = term
-    source = create_story(source_payload)
-    target = create_story(target_payload)
-    assert _search_story_ids(client, auth_header, term) == {source.id}
-
-    _, status = Story.move_items_to_story(target.id, [selected["id"]])
-
-    assert status == 200
-    assert source.news_items
-    assert _search_story_ids(client, auth_header, term) == {target.id}
-
-
-def test_concurrent_batches_preserve_group_order(db, app):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Barrier
-
-    if db.engine.dialect.name != "postgresql":
-        pytest.skip("requires independent row locks")
-    stories = [create_story(news_items=[build_news_item_payload()]) for _ in range(4)]
-    groups = [[stories[0].id, stories[1].id], [stories[2].id, stories[3].id]]
-    expected = [[item.id for story in pair for item in story.ordered_news_items] for pair in (stories[:2], stories[2:])]
-    start = Barrier(2)
-
-    def group(mappings):
-        with app.app_context():
-            start.wait(timeout=10)
-            return Story.group_multiple_stories(mappings)[1]
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        assert list(pool.map(group, [groups, groups[::-1]])) == [200, 200]
-    db.session.expire_all()
-    for (target, source), items in zip(groups, expected, strict=True):
-        assert [item.id for item in Story.get(target).ordered_news_items] == items
-        assert Story.get(source) is None
-
-
-def test_concurrent_partial_move_preserves_both_owners(db, app, monkeypatch):
-    from core.model.news_item import NewsItem
-
-    if db.engine.dialect.name != "postgresql":
-        pytest.skip("requires independent transactions")
-    first, second = build_news_item_payload(), build_news_item_payload()
-    source = create_story(news_items=[first, second])
-    destination, competitor = [create_story(news_items=[build_news_item_payload()]) for _ in range(2)]
-    before = [item.id for item in destination.ordered_news_items]
-    competitor_id = competitor.id
-    get_bulk = NewsItem.get_bulk
-
-    def read_then_move(ids):
-        selected = get_bulk(ids)
-        with app.app_context():
-            db.session.execute(db.update(NewsItem).where(NewsItem.id == first["id"]).values(story_id=competitor_id))
-            db.session.commit()
-        return selected
-
-    monkeypatch.setattr(NewsItem, "get_bulk", staticmethod(read_then_move))
-    assert Story.move_items_to_story(destination.id, [first["id"], second["id"]])[1] == 409
-    db.session.expire_all()
-    assert NewsItem.get(first["id"]).story_id == competitor_id
-    assert NewsItem.get(second["id"]).story_id == source.id
-    assert [item.id for item in destination.ordered_news_items] == before
 
 
 def test_failed_story_group_restores_item_ownership(stories, monkeypatch):
