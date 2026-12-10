@@ -29,7 +29,7 @@
       </div>
     </div>
   {% endif %}
-  {% with messages = get_flashed_messages(with_categories=true) %}
+  {% with messages = get_flashed_messages(with_categories=true) | rejectattr(0, "equalto", "template_warning") | list %}
     {% if messages %}
       <div x-show="show" x-transition class="toast toast-center toast-bottom w-1/2 z-50">
         {% for category, message in messages %}
