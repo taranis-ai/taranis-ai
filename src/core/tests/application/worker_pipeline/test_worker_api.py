@@ -282,6 +282,18 @@ class TestWorkerApi:
         assert response.status_code == 409
         assert response.json["skipped_news_item_story_id"] == unlinked_item.story_id
 
+        incoming = {"id": unlinked_item.story_id, "conflict": True, "news_items": [unlinked_item.to_dict()]}
+        assert client.post(f"{self.base_uri}/stories", json=incoming, headers=api_header).status_code == 409
+        conflict_url = f"/api/connectors/conflicts/stories/{unlinked_item.story_id}"
+        version = client.get(conflict_url, headers=auth_header).json["version"]
+        resolution = {"version": version, "resolution": {"title": "Edited story title"}}
+        assert client.put(conflict_url, json=resolution, headers=auth_header).status_code == 200
+
+        recollected = {**without_url, "id": str(uuid.uuid4())}
+        response = client.post(endpoint, json=[recollected], headers=api_header)
+        assert response.status_code == 200
+        assert response.json["counts"]["unchanged"] == 1
+
     def test_collection_invalid_batch_is_not_unchanged(self, client, api_header, isolated_commits, monkeypatch):
         from core.model.news_item import NewsItem
         from tests.application.support.builders import build_news_item_payload, create_osint_source

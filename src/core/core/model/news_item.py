@@ -538,16 +538,18 @@ class NewsItem(BaseModel):
 
     def apply_resolution(self, payload: AssessNewsItem) -> tuple[dict, int]:
         fields = payload.model_fields_set
-        old_identity = self.get_hash(self.title, self.link, self.content)
+        previous_text = (self.title, self.link, self.content)
         for name in ("title", "review", "author", "link", "content", "language", "source"):
             if name in fields:
                 setattr(self, name, getattr(payload, name) or "")
         source = OSINTSource.get(payload.osint_source_id) or OSINTSource.get_manual()
+        # A collector may have hashed a missing title before generating the display title.
+        if previous_text != (self.title, self.link, self.content) or self.osint_source_id != source.id:
+            if self.hash == self.get_hash(*previous_text):
+                self.hash = self.get_hash(self.title, self.link, self.content)
+            else:
+                self.hash = self.collection_hash(source.id, self.title, self.link, self.content)
         self.osint_source = source
-        if self.hash == old_identity:
-            self.hash = self.get_hash(self.title, self.link, self.content)
-        else:
-            self.hash = self.collection_hash(source.id, self.title, self.link, self.content)
         if "content" in fields:
             self.fuzzy_hash = self.get_fuzzy_hash(self.content)
         if payload.published:
