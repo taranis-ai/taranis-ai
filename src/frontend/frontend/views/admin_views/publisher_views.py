@@ -68,8 +68,8 @@ class ProductTypeView(AdminBaseView):
     model = ProductType
     icon = "envelope"
     _index = 150
-    # Template warnings live in the session cookie, keyed by product type ID, so another tab neither consumes nor shows them.
-    # Keep them well below the browser's cookie size limit.
+    # Template warnings live in the session cookie in one slot tagged with the saved product type's ID: only that
+    # product type's edit page consumes them, and the slot keeps them well below the browser's cookie size limit.
     _template_warnings_session_key = "product_type_template_warnings"
     _max_template_warnings = 5
     _max_template_warning_length = 200
@@ -112,21 +112,16 @@ class ProductTypeView(AdminBaseView):
         ]
         if (hidden := len(template_warnings) - cls._max_template_warnings) > 0:
             warnings.append(f"... and {hidden} more warning{'s' if hidden > 1 else ''}.")
-        stored = dict(session.get(cls._template_warnings_session_key, {}))
-        stored[str(product_type_id)] = warnings
-        session[cls._template_warnings_session_key] = stored
+        # Overwrites unread warnings of any earlier save, so the session holds at most one product type's warnings.
+        session[cls._template_warnings_session_key] = {"id": str(product_type_id), "warnings": warnings}
 
     @classmethod
     def _pop_template_warnings(cls, product_type_id: str | None) -> list[str]:
-        stored = dict(session.get(cls._template_warnings_session_key, {}))
-        if not product_type_id or str(product_type_id) not in stored:
+        stored = session.get(cls._template_warnings_session_key)
+        if not product_type_id or not stored or stored.get("id") != str(product_type_id):
             return []
-        warnings = stored.pop(str(product_type_id))
-        if stored:
-            session[cls._template_warnings_session_key] = stored
-        else:
-            session.pop(cls._template_warnings_session_key)
-        return warnings
+        session.pop(cls._template_warnings_session_key)
+        return stored["warnings"]
 
     @classmethod
     def process_form_data(cls, object_id: str):
@@ -143,6 +138,8 @@ class ProductTypeView(AdminBaseView):
         product_type_id = core_response.get("id") or object_id
         template_warnings = core_response.get("warnings")
         if not template_warnings or cls.is_create_object_id(product_type_id):
+            # A compatible save makes unread warnings of an earlier save of this product type obsolete.
+            cls._pop_template_warnings(product_type_id)
             return super().handle_submit_success(object_id, core_response)
 
         # Saved: redirect to the edit page (Post/Redirect/Get) and show the warnings there.
