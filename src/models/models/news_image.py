@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from pydantic import AfterValidator, BaseModel, Field, HttpUrl
+from pydantic import AfterValidator, BaseModel, Field, HttpUrl, StringConstraints, TypeAdapter
 
 
 MAX_RETAINED_IMAGES = 8
@@ -14,6 +14,13 @@ MAX_DESCRIPTION_LENGTH = 16_000
 
 def normalize_alt_text(value: str | None) -> str | None:
     return (value or "").replace("\x00", "").strip()[:MAX_DESCRIPTION_LENGTH].rstrip() or None
+
+
+image_caption = TypeAdapter(
+    Annotated[
+        str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=MAX_DESCRIPTION_LENGTH, pattern=r"^[^\x00]+$")
+    ]
+)
 
 
 ImageAltText = Annotated[str | None, AfterValidator(normalize_alt_text)]

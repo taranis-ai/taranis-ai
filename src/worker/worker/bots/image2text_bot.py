@@ -3,12 +3,13 @@ from io import BytesIO
 from itertools import batched
 from urllib.parse import quote
 
-from models.news_image import MAX_DESCRIPTION_LENGTH
+from models.news_image import image_caption
 from models.task import FAILURE_MESSAGES
 from models.types import TLPLevel
 from niquests import Response, Session
 from niquests.exceptions import RequestException
 from PIL import Image
+from pydantic import ValidationError
 from rq import Retry
 
 from worker.bot_api import BotServiceUnavailableError
@@ -91,11 +92,11 @@ def media_int_image_service(session: Session, base_url: str, files: list[tuple[s
         if not isinstance(record, dict) or record.get("status") != "success" or not isinstance(record.get("result"), dict):
             continue
         name = record.get("name")
-        caption = record["result"].get("image_caption")
-        if isinstance(name, str) and isinstance(caption, str):
-            caption = caption.strip()
-            if caption and len(caption) <= MAX_DESCRIPTION_LENGTH and "\x00" not in caption:
-                captions[name] = caption
+        if isinstance(name, str):
+            try:
+                captions[name] = image_caption.validate_python(record["result"].get("image_caption"))
+            except ValidationError:
+                continue
     return captions
 
 

@@ -3,9 +3,10 @@
 from datetime import UTC, datetime
 from typing import Any
 
-from models.news_image import MAX_DESCRIPTION_LENGTH
+from models.news_image import image_caption
 from models.task import Task as TaskResponseModel
 from models.task import TaskSubmission
+from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
 from core.log import logger
@@ -188,14 +189,16 @@ class BotPipelineService:
                 raise InvalidBotRun
             changed_stories = set()
             for image_id, caption in captions.items():
-                if not isinstance(caption, str) or not caption.strip() or len(caption) > MAX_DESCRIPTION_LENGTH or "\x00" in caption:
-                    raise InvalidBotRun
+                try:
+                    caption = image_caption.validate_python(caption)
+                except ValidationError:
+                    raise InvalidBotRun from None
                 image = NewsItemImage.get(image_id)
                 item = NewsItem.get(image.news_item_id) if image else None
                 if not image or not item or item.id not in allowed_items or item.story_id not in story_ids or not item.story:
                     raise InvalidBotRun
-                if (image.description is None or item.story_id == regenerate_story_id) and image.description != caption.strip():
-                    image.description = caption.strip()
+                if (image.description is None or item.story_id == regenerate_story_id) and image.description != caption:
+                    image.description = caption
                     changed_stories.add(item.story)
             for story in changed_stories:
                 story.updated = story.utcnow()
