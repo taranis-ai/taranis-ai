@@ -164,7 +164,6 @@ class TestAdminApi(BaseTest):
         [
             ("story_bot", "clustering"),
             ("nlp_bot", "ner"),
-            ("sentiment_analysis_bot", "sentiment"),
         ],
     )
     def test_llm_endpoints_assignments_and_secrets(self, client, auth_header, app, monkeypatch, bot_type, feature):
@@ -301,16 +300,18 @@ class TestAdminApi(BaseTest):
         ).json["id"]
         for incompatible_format in ("responses", "chat_completions"):
             self.assert_post_ok(client, f"llm-endpoints/{incompatible_id}", {"api_format": incompatible_format}, auth_header)
-            response = client.patch(
-                self.concat_url("settings"), json={"settings": {"llm_classification_endpoint": incompatible_id}}, headers=auth_header
-            )
-            assert response.status_code == 400
-            response = client.post(
-                "/api/config/bots",
-                json={"name": "Invalid topics", "type": "cybersec_classifier_bot", "parameters": {"LLM_ENDPOINT": incompatible_id}},
-                headers=auth_header,
-            )
-            assert response.status_code == 400
+            for feature in ("classification", "sentiment"):
+                response = client.patch(
+                    self.concat_url("settings"), json={"settings": {f"llm_{feature}_endpoint": incompatible_id}}, headers=auth_header
+                )
+                assert response.status_code == 400
+            for bot_type in ("cybersec_classifier_bot", "sentiment_analysis_bot"):
+                response = client.post(
+                    "/api/config/bots",
+                    json={"name": "Invalid decisions", "type": bot_type, "parameters": {"LLM_ENDPOINT": incompatible_id}},
+                    headers=auth_header,
+                )
+                assert response.status_code == 400
         assert client.post(endpoint_url, json={"processing_mode": "openrouter_batch"}, headers=auth_header).status_code == 400
         assert client.post(endpoint_url, json={"api_format": "responses"}, headers=auth_header).status_code == 400
         for feature in ("default", "chat", "ner"):
@@ -318,12 +319,15 @@ class TestAdminApi(BaseTest):
                 self.concat_url("settings"), json={"settings": {f"llm_{feature}_endpoint": endpoint_id}}, headers=auth_header
             )
             assert response.status_code == 400
-        self.assert_patch_ok(client, "settings", {"settings": {"llm_classification_endpoint": endpoint_id}}, auth_header)
+        self.assert_patch_ok(client, "settings", {"settings": {"llm_sentiment_endpoint": endpoint_id}}, auth_header)
         for incompatible_format in ("responses", "chat_completions"):
             response = client.post(
                 endpoint_url, json={"base_url": "https://provider.example/v1", "api_format": incompatible_format}, headers=auth_header
             )
             assert response.status_code == 400
+        self.assert_patch_ok(
+            client, "settings", {"settings": {"llm_classification_endpoint": endpoint_id, "llm_sentiment_endpoint": ""}}, auth_header
+        )
         bot = client.post("/api/config/bots", json={"name": "Topics", "type": "cybersec_classifier_bot"}, headers=auth_header)
         assert bot.status_code == 201
         worker = client.get(f"/api/worker/bots/{bot.json['id']}", headers={"Authorization": "Bearer test_key"})
@@ -343,12 +347,13 @@ class TestAdminApi(BaseTest):
             from core.model.bot import Bot
             from core.model.settings import Settings
 
-            # Upgraded binary classifiers can retain assignments to non-Decisions providers.
+            # Upgraded binary classifiers and sentiment bots can retain assignments to non-Decisions providers.
             values = Settings.get_settings()
-            values["llm_classification_endpoint"] = incompatible_id
+            values["llm_classification_endpoint"] = values["llm_sentiment_endpoint"] = incompatible_id
             Settings.get_settings_entry().settings = values
             Bot.get(bot.json["id"]).parameters = {"LLM_ENDPOINT": incompatible_id}
             db.session.commit()
+            Settings.initialize()
         self.assert_post_ok(
             client,
             f"llm-endpoints/{incompatible_id}",
@@ -358,7 +363,9 @@ class TestAdminApi(BaseTest):
         with app.app_context():
             saved = Settings.get_settings()["llm_endpoints"][incompatible_id]
             assert (saved["enabled"], saved["api_key"], saved["timeout"]) == (False, "rotated-test-key", 45)
-        self.assert_patch_ok(client, "settings", {"settings": {"llm_classification_endpoint": endpoint_id}}, auth_header)
+        self.assert_patch_ok(
+            client, "settings", {"settings": {"llm_classification_endpoint": endpoint_id, "llm_sentiment_endpoint": ""}}, auth_header
+        )
         assert client.patch(bot_url, json={"parameters": {"LLM_ENDPOINT": endpoint_id}}, headers=auth_header).status_code == 200
         self.assert_patch_ok(client, "settings", {"settings": {"llm_classification_endpoint": ""}}, auth_header)
         for incompatible_format in ("responses", "chat_completions"):
