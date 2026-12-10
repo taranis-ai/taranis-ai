@@ -109,6 +109,29 @@ def test_check_template_compatibility_is_bounded(app, monkeypatch, template_cont
     assert started[0].returncode is not None
 
 
+@pytest.mark.parametrize(
+    ("template_content", "expected_result"),
+    [
+        pytest.param(
+            "\n{% for item in %}", {"status": "syntax_error", "detail": "TemplateSyntaxError at template line 2"}, id="syntax-error"
+        ),
+        pytest.param(
+            "{{ data[data.title] }}",
+            {"status": "rendered", "renders": [{"status": "undefined", "detail": "UndefinedError at template line 1"}]},
+            id="undefined",
+        ),
+        pytest.param(
+            "{% set computed = data.title %}\n{{ computed / 0 }}",
+            {"status": "rendered", "renders": [{"status": "error", "detail": "TypeError at template line 2"}]},
+            id="render-error",
+        ),
+    ],
+)
+def test_template_check_process_returns_only_short_diagnostic(template_content, expected_result):
+    # Exact results: neither a traceback nor the computed value "computed-value" leaves the child.
+    assert template_service._render_in_child_process(template_content, [{"title": "computed-value"}]) == expected_result
+
+
 @pytest.mark.parametrize("seed", SEEDED_TEMPLATE_PRODUCT_TYPES, ids=lambda seed: seed["parameters"]["TEMPLATE_PATH"])
 def test_seeded_product_type_templates_match_their_report_types(app, seed):
     from core.model.product_type import ProductType
