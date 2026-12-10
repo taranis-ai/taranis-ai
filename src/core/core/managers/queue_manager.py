@@ -186,8 +186,16 @@ class QueueManager:
             return
         key = "taranis:core:queue-bootstrap"
         if force or self._redis.get(key) != build.encode() or not self._redis.exists(CRON_DEFS_KEY):
-            # Publish the completed build only if Redis survived the entire restore.
-            self._redis.set(key, "")
+            from core.service.endpoint_health import STARTUP_RECHECKS
+
+            # Remember requested checks even if a probe cannot reach Redis before WATCH.
+            endpoint_ids = [key for key, config in Settings.get_settings()["llm_endpoints"].items() if config.get("enabled", True)]
+            with self._redis.pipeline() as pipe:
+                pipe.set(key, "")
+                pipe.delete(STARTUP_RECHECKS)
+                if endpoint_ids:
+                    pipe.sadd(STARTUP_RECHECKS, *endpoint_ids)
+                pipe.execute()
             self.post_init()
             if not self._redis.set(key, build, xx=True):
                 raise RuntimeError("Redis restarted during queue restoration")
@@ -525,11 +533,15 @@ class QueueManager:
 
         job_id = f"gather_word_list_{word_list_id}"
         job_key = Job.key_for(job_id)
+        queue_key = self._queues["misc"].key
+        already_claimed = False
 
         def enqueue(pipe):
+            nonlocal already_claimed
             status = active_job_status(pipe, job_id)
+            already_claimed = status == JobStatus.STARTED or (status == JobStatus.QUEUED and pipe.lpos(queue_key, job_id) is None)
             if status is not None:
-                if user_id and status == JobStatus.QUEUED:
+                if user_id and status == JobStatus.QUEUED and not already_claimed:
                     try:
                         job = OwnedJob.fetch(job_id, connection=pipe)
                     except NoSuchJobError:
@@ -541,6 +553,9 @@ class QueueManager:
                         pipe.hset(job_key, "taranis_user_id", user_id)
                 return
 
+            # EXEC can save a queued hash even when the list push fails with WRONGTYPE.
+            pipe.watch(queue_key)
+            pipe.llen(queue_key)
             pipe.multi()
             if not self.enqueue_task(
                 "misc",
@@ -554,6 +569,7 @@ class QueueManager:
 
         if self._redis.transaction(enqueue, job_key):
             notify_task_change([user_id] if user_id else None)
+        return already_claimed
 
     @batch_task_changes()
     def gather_all_word_lists(self, user_id: str | None = None):
@@ -1124,7 +1140,8 @@ class QueueManager:
     def gather_word_list(self, word_list_id: str, user_id: str | None = None):
         """Gather word list"""
         try:
-            self._enqueue_word_list(word_list_id, user_id=user_id)
+            if self._enqueue_word_list(word_list_id, user_id=user_id):
+                return {"error": "The previous download is no longer waiting. Check its status and retry after it finishes."}, 409
         except (RedisError, RuntimeError):
             logger.exception("Could not gather word list %s", word_list_id)
             return {"error": self.error or "Could not reach Redis"}, 503 if not Config.QUEUE_ENABLED else 500

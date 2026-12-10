@@ -86,7 +86,6 @@ class AttributeEnum(BaseModel):
     @classmethod
     def delete_unused(cls, attribute_id, used_enums):
         db.session.execute(db.delete(cls).where(cls.attribute_id == attribute_id).where(cls.id.notin_(used_enums)))
-        db.session.commit()
 
     @classmethod
     def delete_imported_for_attribute(cls, attribute_id):

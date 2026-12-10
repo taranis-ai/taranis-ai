@@ -4358,6 +4358,8 @@ paths:
                     type: string
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '409':
+          description: The previous download has left the waiting queue. Retry after it finishes.
         '500':
           description: could not connect to Redis
           content:
@@ -8575,6 +8577,8 @@ paths:
                 type: object
         '400':
           description: invalid request
+        '409':
+          description: A previous download has left the waiting queue. The response includes accepted and not_attempted counts.
         '500':
           description: A failed download submission stops the batch. The response includes accepted and not_attempted counts.
         '503':

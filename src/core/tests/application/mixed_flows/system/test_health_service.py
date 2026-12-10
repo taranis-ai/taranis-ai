@@ -23,13 +23,14 @@ def test_health_reports_configured_debug(client, app, monkeypatch, debug, databa
 def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_persistent_session, redis_client, monkeypatch):
     from copy import deepcopy
 
+    from redis.exceptions import ConnectionError as RedisConnectionError
     from rq import Worker
     from rq.job import Job
 
     from core.managers.queue_manager import CRON_DEFS_KEY
     from core.model.bot import Bot
     from core.model.settings import Settings
-    from core.service.endpoint_health import read_state, schedule_all
+    from core.service.endpoint_health import read_state, schedule_all, state_key
 
     session = db_persistent_session
     with app.app_context():
@@ -125,6 +126,20 @@ def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_pers
             assert misc_queue.fetch_job(retry_id) is not None
             assert client.post(route, json=result, headers=api_header).json == {"accepted": False}
             assert client.get(route, query_string={"check_id": state["check_id"]}, headers=api_header).json == {"skip": True}
+            assert client.post(route, json={"check_id": retry_id, "healthy": True}, headers=api_header).json["accepted"]
+            transaction = redis_client.transaction
+            with monkeypatch.context() as offline:
+
+                def fail_probe_watch(func, *keys, **kwargs):
+                    if state_key("llm", endpoint_id) in keys:
+                        raise RedisConnectionError()
+                    return transaction(func, *keys, **kwargs)
+
+                offline.setattr(redis_client, "transaction", fail_probe_watch)
+                qm.restore_for_build("health-test", force=True)
+            assert read_state("llm", endpoint_id)["status"] == "up"
+            qm.restore_for_build("health-test", force=False)
+            assert read_state("llm", endpoint_id)["check_id"] != retry_id
             old_settings = Settings.get_settings()
             assert (
                 client.post(f"/api/settings/llm-endpoints/{endpoint_id}", json={"model": "new-model"}, headers=auth_header).status_code == 200
@@ -137,9 +152,9 @@ def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_pers
             assert read_state("llm", endpoint_id) == current
             assert client.post(route, json={"check_id": current["check_id"], "healthy": True}, headers=api_header).json["accepted"]
 
-            with monkeypatch.context() as unavailable_queue:
-                unavailable_queue.setattr(app.extensions["rq"], "enqueue_task", lambda *args, **kwargs: False)
-                response = client.post(endpoint_url, json={}, headers=auth_header)
+            redis_client.set(misc_queue.key, "invalid queue type")
+            response = client.post(endpoint_url, json={}, headers=auth_header)
+            redis_client.delete(misc_queue.key)
             assert response.status_code == 200 and response.json["probe_queued"] is False
             assert read_state("llm", endpoint_id)["status"] == "down"
             assert client.get(route, headers=api_header).json == {"skip": True}

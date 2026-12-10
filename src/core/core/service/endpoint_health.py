@@ -21,6 +21,7 @@ from core.service.task_events import notify_task_change
 if TYPE_CHECKING:
     from core.model.bot import Bot
 
+STARTUP_RECHECKS = "taranis:endpoint-health:startup-rechecks"
 RETRY_INTERVALS = [10, 30, 120, 300]
 MESSAGES = {
     "pending": "Endpoint check pending.",
@@ -116,7 +117,7 @@ def schedule_check(kind: str, endpoint_id: str, preserve_active: bool = False, p
             return
         current_fingerprint = fingerprint(config)
         if state.get("fingerprint") == current_fingerprint:
-            if state.get("status") == "up" and preserve_success:
+            if state.get("status") == "up" and preserve_success and not pipe.sismember(STARTUP_RECHECKS, endpoint_id):
                 return
             if (
                 state.get("status") != "up"
@@ -127,7 +128,8 @@ def schedule_check(kind: str, endpoint_id: str, preserve_active: bool = False, p
                 return
 
         check_id = uuid4().hex
-        attempted = (raw_state, current_fingerprint)
+        pending = json.dumps({"check_id": check_id, "fingerprint": current_fingerprint, "status": "pending"}).encode()
+        attempted = (raw_state, pending, current_fingerprint)
         pipe.multi()
         if not qm.enqueue_task(
             "misc",
@@ -141,7 +143,7 @@ def schedule_check(kind: str, endpoint_id: str, preserve_active: bool = False, p
             pipeline=pipe,
         ):
             raise RuntimeError("Could not enqueue endpoint check")
-        pipe.set(key, json.dumps({"check_id": check_id, "fingerprint": current_fingerprint, "status": "pending"}))
+        pipe.set(key, pending)
 
     try:
         changed = qm.redis.transaction(enqueue, key)
@@ -150,10 +152,10 @@ def schedule_check(kind: str, endpoint_id: str, preserve_active: bool = False, p
     except (RedisError, RuntimeError, ValueError):
         logger.exception("Failed to schedule endpoint check for %s %s", kind, endpoint_id)
         if attempted:
-            previous, attempted_fingerprint = attempted
+            previous, pending, attempted_fingerprint = attempted
 
             def mark_failed(pipe):
-                if pipe.get(key) == previous:
+                if pipe.get(key) in (previous, pending):
                     pipe.multi()
                     pipe.set(key, json.dumps({"fingerprint": attempted_fingerprint, "status": "down", "enqueue_failed": True}))
 
@@ -193,6 +195,7 @@ def record_result(kind: str, endpoint_id: str, check_id: str, healthy: bool) -> 
             state.update(status="up" if healthy else "down", checked_at=datetime.now(UTC).isoformat())
             pipe.multi()
             pipe.set(key, json.dumps(state))
+            pipe.srem(STARTUP_RECHECKS, endpoint_id)
             pipe.execute()
     except WatchError:
         return False
