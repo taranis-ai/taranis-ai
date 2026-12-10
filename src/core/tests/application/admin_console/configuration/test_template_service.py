@@ -39,7 +39,10 @@ def _seeded_report_types(titles: list[str]) -> list:
         pytest.param(
             "{{ data[data.title] }}",
             ["OSINT Report"],
-            ["The template uses a value that is not available for report type 'OSINT Report'."],
+            [
+                "The template could not be rendered for a product without reports.",
+                "The template uses a value that is not available for report type 'OSINT Report'.",
+            ],
             id="dynamic-lookup-does-not-leak-computed-key",
         ),
         pytest.param(PDF_TEMPLATE, ["OSINT Report", "CERT Report"], [], id="generic-template"),
@@ -47,8 +50,17 @@ def _seeded_report_types(titles: list[str]) -> list:
         pytest.param(
             "{{ data.report_items[0].revision + 'x' }}",
             ["OSINT Report"],
-            ["The template could not be rendered for report type 'OSINT Report'."],
+            [
+                "The template could not be rendered for a product without reports.",
+                "The template could not be rendered for report type 'OSINT Report'.",
+            ],
             id="render-error",
+        ),
+        pytest.param(
+            "{{ data.report_items[0].title }}",
+            ["OSINT Report"],
+            ["The template could not be rendered for a product without reports."],
+            id="report-types-render-fails-without-reports",
         ),
         pytest.param("{{ data.title }}", [], [], id="no-report-types-renders"),
         pytest.param(
@@ -69,7 +81,7 @@ def test_check_template_compatibility(app, template_content, report_type_titles,
 @pytest.mark.parametrize(
     ("template_content", "expected_warnings"),
     [
-        pytest.param("{{ data.report_items[0].title }}", [], id="normal-template"),
+        pytest.param("{{ data.title }}", [], id="normal-template"),
         pytest.param(
             "{% for a in range(100000) %}{% for b in range(100000) %}{% endfor %}{% endfor %}",
             ["Template compatibility could not be checked."],
