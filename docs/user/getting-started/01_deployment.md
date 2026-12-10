@@ -53,6 +53,13 @@ Optional [Chat](../chat/_index.md) is disabled by default. Enable `CHAT_ENABLED=
 
 See [Chat deployment](09_chat.md) for setup, proxy timeouts, validation, and disabling the feature while preserving history.
 
+### Template compatibility check
+
+| Variable | Used by | Purpose |
+| --- | --- | --- |
+| `TEMPLATE_CHECK_TIMEOUT` | core | Time limit in seconds for the template check when a Product Type is saved. Default: `3`. |
+| `TEMPLATE_CHECK_MEMORY_LIMIT_MB` | core | Memory limit in MB for the template check when a Product Type is saved; enforced only where the OS supports `RLIMIT_AS` (e.g. Linux), otherwise only the time limit applies. Default: `256`. |
+
 ### Images and tags
 
 Taranis AI images are tagged as follows:
