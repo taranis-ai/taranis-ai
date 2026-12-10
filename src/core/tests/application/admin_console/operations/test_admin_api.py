@@ -380,7 +380,7 @@ class TestAdminApi(BaseTest):
         assert worker.json["llm_endpoint"] is None
         self.assert_patch_ok(client, "settings", {"settings": {assignment: endpoint_id}}, auth_header)
         assert client.patch(bot_url, json={"parameters": {"LLM_ENDPOINT": endpoint_id}}, headers=auth_header).status_code == 200
-        self.assert_patch_ok(client, "settings", {"settings": {assignment: ""}}, auth_header)
+        self.assert_patch_ok(client, "settings", {"settings": {assignment: "", "llm_default_endpoint": ""}}, auth_header)
         for incompatible_format in ("responses", "chat_completions"):
             response = client.post(
                 endpoint_url, json={"base_url": "https://provider.example/v1", "api_format": incompatible_format}, headers=auth_header
