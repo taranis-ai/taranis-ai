@@ -8578,11 +8578,27 @@ paths:
         '400':
           description: invalid request
         '409':
-          description: A previous download has left the waiting queue. The response includes accepted and not_attempted counts.
+          description: A previous download has left the waiting queue.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BulkGatherError'
+                required: [accepted, not_attempted]
         '500':
-          description: A failed download submission stops the batch. The response includes accepted and not_attempted counts.
+          description: Queue unavailable or a submission failed. A partial batch includes both counts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BulkGatherError'
         '503':
           description: The worker queue is disabled.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: {type: string}
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -9690,7 +9706,7 @@ paths:
               required: [name, base_url]
       responses:
         '200':
-          description: Returns the saved endpoint ID and a message. If its health check could not be queued, probe_queued is false.
+          $ref: '#/components/responses/LLMEndpointSaved'
         '400':
           description: Invalid endpoint or duplicate name
         '401':
@@ -9724,7 +9740,7 @@ paths:
               type: object
       responses:
         '200':
-          description: Returns the saved endpoint ID and a message. If its health check could not be queued, probe_queued is false.
+          $ref: '#/components/responses/LLMEndpointSaved'
         '400':
           description: Invalid endpoint or duplicate name
         '401':
@@ -10625,6 +10641,16 @@ paths:
           $ref: '#/components/responses/404NotFound'
 components:
   schemas:
+    BulkGatherError:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+        accepted: {type: integer, minimum: 0}
+        not_attempted: {type: integer, minimum: 0}
+      dependentRequired:
+        accepted: [not_attempted]
+        not_attempted: [accepted]
     CollectorState:
       type: object
       required: [stopped, resumed_at]
@@ -12503,6 +12529,17 @@ components:
       in: header
       name: X-Realtime-Proxy-Key
   responses:
+    LLMEndpointSaved:
+      description: Endpoint saved. A failed health-check submission sets probe_queued to false.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [id, message]
+            properties:
+              id: {type: string}
+              message: {type: string}
+              probe_queued: {type: boolean, const: false}
     404NotFound:
       description: Not found response
     401Unauthorized:

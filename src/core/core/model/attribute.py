@@ -171,7 +171,7 @@ class Attribute(BaseModel):
 
     @classmethod
     def update(cls, attribute_id, data) -> tuple[dict, int]:
-        attribute = cls.get(attribute_id)
+        attribute = db.session.get(cls, attribute_id, with_for_update=True)
         if not attribute:
             return {"error": "Attribute not found"}, 404
 

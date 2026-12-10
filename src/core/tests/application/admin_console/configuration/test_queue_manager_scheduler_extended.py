@@ -794,10 +794,17 @@ def test_reschedule_all_prunes_stale_managed_cron_jobs(db, monkeypatch):
     renewed_source = FakeSource("stale")
 
     concurrent = FakeSource("concurrent")
-    sources = [live_source]
+    deleted_source = FakeSource("deleted")
+    sources = [live_source, deleted_source]
 
     def read_sources(cls):
         if concurrent in sources:
+            if deleted_source in sources:
+                snapshot = sources.copy()
+                sources.remove(deleted_source)
+                # The definition was missing before deletion. Only the cron event changes.
+                assert qm.unregister_cron_job(deleted_source.get_cron_spec().job_id)
+                return snapshot
             return sources
         # Redis ends with the original definition after two edits. Our first SQL read saw the intermediate one.
         stale = FakeSource(live_source.id)

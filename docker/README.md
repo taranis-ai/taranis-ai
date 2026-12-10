@@ -68,7 +68,7 @@ Keep a database backup and previous images/configuration for rollback. See [depl
 
 ### Scaling Core
 
-Run `docker compose up -d --wait --scale core=2` to serve frontend and worker traffic through the same `core` service. When scaling a running stack, use `docker compose exec ingress nginx -s reload` to refresh Nginx's Core addresses. Use a trailing slash in `TARANIS_BASE_PATH` for subpath deployments (for example, `/q/`).
+Run `docker compose up -d --wait --scale core=2` to serve frontend and worker traffic through the same `core` service. When scaling a running stack, use `docker compose exec ingress nginx -s reload` to refresh Nginx's Core addresses. In Compose, use a trailing slash in `TARANIS_BASE_PATH` for subpath deployments (for example, `/q/`). The raw Kubernetes frontend and workers derive their Core URL from the normalized base path and `TARANIS_CORE_HOST`. For a subpath, also set the Centrifugo connect proxy endpoint to the corresponding Core API path.
 
 Run matching Core images and configuration against the same writable PostgreSQL database and Redis. Core takes a transaction-scoped PostgreSQL advisory lock during startup. The first replica initializes or upgrades the database and records the installed build. Later starts of that build skip migrations, including after a full stop. An empty Redis triggers schedule recovery and startup preserves queued jobs. For an incompatible schema upgrade, drain workers and stop old replicas before starting the new build.
 

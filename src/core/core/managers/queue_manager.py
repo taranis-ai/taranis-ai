@@ -259,7 +259,7 @@ class QueueManager:
         try:
             with self._redis.pipeline() as pipe:
                 for attempt in range(3):
-                    pipe.watch(CRON_DEFS_KEY)
+                    pipe.watch(CRON_DEFS_KEY, CRON_EVENTS_KEY)
                     saved_specs = TypeAdapter(dict[str, bytes]).validate_python(pipe.hgetall(CRON_DEFS_KEY))
                     managed_specs = self._get_managed_cron_specs()
                     removed_ids = sorted(saved_specs.keys() - managed_specs.keys())
