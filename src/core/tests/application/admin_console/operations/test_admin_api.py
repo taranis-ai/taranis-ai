@@ -402,6 +402,11 @@ class TestAdminApi(BaseTest):
             chat = ChatClient()
             assert (chat.api_format, chat.model, chat.base_url) == ("responses", "conversation-model", "https://provider.example/v1")
         worker = client.get(f"/api/worker/bots/{bot.json['id']}", headers={"Authorization": "Bearer test_key"})
+        rejected = client.patch(
+            self.concat_url("settings"), json={"settings": {"llm_default_endpoint": incompatible_id}}, headers=auth_header
+        )
+        assert rejected.status_code == 400
+        assert "Decisions endpoint" in rejected.json["error"]
         assert worker.json["llm_endpoint"]["model"] == "topic-model"
         assert worker.json["llm_endpoint"]["base_url"] == "https://provider.example/api/classify"
         other = client.post(

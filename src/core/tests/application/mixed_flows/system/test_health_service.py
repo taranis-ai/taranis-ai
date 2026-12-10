@@ -183,7 +183,10 @@ def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_pers
             assert bot_id not in {item.id for item in Bot.get_collector_run_graph()[0]}
             assert bot_id not in {item.id for item in Bot.get_dependent_run_graph(parent_id)[0]}
             assert bot_id not in {item["bot_id"] for item in Bot.get_enabled_schedule_entries()}
-            assert app.extensions["rq"].execute_bot_task(bot_id) == ({"error": "LLM endpoint is disabled"}, 400)
+            assert app.extensions["rq"].execute_bot_task(bot_id) == (
+                {"error": "LLM endpoint is disabled or lacks a compatible API format"},
+                400,
+            )
 
             # Inherited assignments also pause, and edits refresh their registrations.
             assert (

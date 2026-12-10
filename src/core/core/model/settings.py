@@ -147,16 +147,27 @@ class Settings(BaseModel):
                 not isinstance(update_data[key], str) or (update_data[key] and update_data[key] not in current_settings["llm_endpoints"])
             ):
                 return {"error": "Select an existing LLM endpoint"}, 400
-        if cls._chat_uses_batch({**current_settings, **update_data}):
+        assignments = {**current_settings, **update_data}
+        if cls._chat_uses_batch(assignments):
             return {"error": "Chat requires a realtime LLM endpoint. Assign Chat explicitly before using a batch default."}, 400
-        if cls._generative_feature_uses_decisions({**current_settings, **update_data}):
+        if cls._generative_feature_uses_decisions(assignments):
             return {
                 "error": "Decisions endpoints support only topic classification and sentiment. Use a Responses or Chat Completions default."
             }, 400
         for feature in DECISIONS_FEATURES:
-            endpoint_id = update_data.get(f"llm_{feature}_endpoint")
-            if endpoint_id and not LLMProvider.model_validate(current_settings["llm_endpoints"][endpoint_id]).supports(feature):
+            key = f"llm_{feature}_endpoint"
+            if key not in update_data and "llm_default_endpoint" not in update_data:
+                continue
+            endpoint_id = assignments.get(key) or assignments.get("llm_default_endpoint")
+            if not endpoint_id or LLMProvider.model_validate(assignments["llm_endpoints"][endpoint_id]).supports(feature):
+                continue
+            if update_data.get(key):
                 return {"error": f"{LLM_FEATURES[feature]} requires a realtime Decisions endpoint."}, 400
+            if cls.get_llm_endpoint(feature, current_settings):
+                from core.model.bot import Bot
+
+                if any(bot.llm_feature == feature and not bot.parameters.get("LLM_ENDPOINT") for bot in db.session.scalars(db.select(Bot))):
+                    return {"error": f"Assign {LLM_FEATURES[feature].lower()} to a Decisions endpoint before changing its default."}, 400
         if "chat_max_stories" in update_data:
             try:
                 value = cls._validate_non_negative_int(update_data["chat_max_stories"])

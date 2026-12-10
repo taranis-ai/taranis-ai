@@ -194,7 +194,7 @@ class Bot(BaseModel):
 
         settings = Settings.get_settings()
         bots_by_id = {bot.id: bot for bot in cls._get_all_ordered()}
-        enabled_bots_by_id = {bot_id: bot for bot_id, bot in bots_by_id.items() if bot.enabled and bot.is_llm_endpoint_enabled(settings)}
+        enabled_bots_by_id = {bot_id: bot for bot_id, bot in bots_by_id.items() if bot.enabled and bot.is_llm_endpoint_available(settings)}
         dependencies = cls._dependency_map(bots_by_id)
         order, scheduled_dependencies = cls._build_run_graph(
             enabled_bots_by_id,
@@ -350,7 +350,7 @@ class Bot(BaseModel):
 
         warnings_by_id: list[tuple[str, str]] = []
         bots_by_id = {bot.id: bot for bot in bots}
-        enabled_by_id = {bot_id: bot for bot_id, bot in bots_by_id.items() if bot.enabled and bot.is_llm_endpoint_enabled(settings)}
+        enabled_by_id = {bot_id: bot for bot_id, bot in bots_by_id.items() if bot.enabled and bot.is_llm_endpoint_available(settings)}
         dependencies: dict[str, set[str]] = {bot.id: set() for bot in bots}
         edges: list[dict[str, Any]] = []
         for bot_id, bot in bots_by_id.items():
@@ -518,14 +518,16 @@ class Bot(BaseModel):
             data["llm_endpoint"] = LLMProvider.model_validate(endpoint).for_feature(feature) if endpoint else None
         return data
 
-    def is_llm_endpoint_enabled(self, settings: dict | None = None) -> bool:
+    def is_llm_endpoint_available(self, settings: dict | None = None) -> bool:
+        from models.llm import LLMProvider
+
         from core.model.settings import Settings
 
-        if not self.llm_feature:
+        if not (feature := self.llm_feature):
             return True
         settings = settings if settings is not None else Settings.get_settings()
         endpoint = settings.get("llm_endpoints", {}).get(self.get_llm_endpoint_id(settings))
-        return endpoint is None or endpoint.get("enabled", True)
+        return endpoint is None or (endpoint.get("enabled", True) and LLMProvider.model_validate(endpoint).supports(feature))
 
     def get_cron_spec(self) -> CronSpec:
         return CronSpec(
@@ -547,7 +549,7 @@ class Bot(BaseModel):
         from core.managers import queue_manager
 
         cron_schedule = self.get_schedule()
-        if not self.enabled or not cron_schedule or not self.is_llm_endpoint_enabled():
+        if not self.enabled or not cron_schedule or not self.is_llm_endpoint_available():
             return False
 
         return queue_manager.queue_manager.register_cron_job(self.get_cron_spec())
@@ -616,7 +618,7 @@ class Bot(BaseModel):
 
         settings = Settings.get_settings()
         query = db.select(cls).where(cls.enabled.is_(True)).order_by(cls.index)
-        return [bot for bot in db.session.execute(query).scalars() if bot.is_llm_endpoint_enabled(settings)]
+        return [bot for bot in db.session.execute(query).scalars() if bot.is_llm_endpoint_available(settings)]
 
     @classmethod
     @batch_task_changes()
@@ -626,7 +628,7 @@ class Bot(BaseModel):
             bot._refresh_schedule_registration()
 
     def _refresh_schedule_registration(self) -> None:
-        if self.enabled and self.get_schedule() and self.is_llm_endpoint_enabled():
+        if self.enabled and self.get_schedule() and self.is_llm_endpoint_available():
             self.schedule_bot()
         else:
             self.unschedule_bot()
