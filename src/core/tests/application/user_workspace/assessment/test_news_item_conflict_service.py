@@ -74,6 +74,70 @@ def test_import_resolves_an_identity_match_under_a_different_id(stories, news_it
     assert NewsItemConflict.get(target_id) is None
 
 
+def test_multiple_collected_matches_preserve_the_keep_local_decision(
+    client, isolated_commits, api_header, auth_header, auth_header_user_permissions, conflict_store
+):
+    from core.model.osint_source import OSINTSource
+    from core.model.role import Role
+    from core.model.role_based_access import ItemType
+    from core.service.collection import CollectionService
+    from tests.application.support.builders import create_osint_source
+    from tests.application.support.rbac import grant_acl
+
+    incoming_item = build_news_item_payload()
+    incoming_item.pop("id")
+    target = str(uuid.uuid4())
+    endpoint = "/api/connectors/conflicts/news-items"
+    owners = {}
+    for rank in [1, 2]:
+        source = create_osint_source(rank)
+        result, status = CollectionService.ingest([{**incoming_item, "osint_source_id": source.id}])
+        assert status == 200
+        owners[result["news_item_ids"][0]] = result["story_ids"][0]
+
+    incoming = {"id": target, "news_items": [incoming_item]}
+    staged = client.post("/api/worker/stories", json=incoming, headers=api_header)
+    assert staged.status_code == 409 and staged.json["error"]["conflicts_number"] == 1
+    (form,) = client.get(endpoint, headers=auth_header).json["items"]
+    (match,) = form["matches"]
+    assert form["local_story_ids"] == [match["existing_story_id"]]
+    response = client.put(
+        f"{endpoint}/resolve",
+        headers=auth_header,
+        json={
+            "version": form["version"],
+            "existing_story_ids": form["local_story_ids"],
+            "incoming_news_item_ids": [match["news_item_id"]],
+            "incoming_story": incoming,
+        },
+    )
+    assert response.status_code == 409
+    assert "matches multiple local articles" in response.json["error"]
+    assert all(story_id not in response.json["error"] for story_id in owners.values())
+    assert client.get(endpoint, headers=auth_header).json["items"] == [form]
+
+    # The second source neither grants access to the first owner's draft nor needs to be disclosed.
+    primary = NewsItem.get(match["news_item_id"])
+    other = NewsItem.get(next(article_id for article_id in owners if article_id != primary.id))
+    role = Role.filter_by_name("User")
+    grant_acl(role, ItemType.OSINT_SOURCE, OSINTSource.get_by_key("manual").id)
+    acl = grant_acl(role, ItemType.OSINT_SOURCE, other.osint_source_id, read_only=False)
+    assert client.get(endpoint, headers=auth_header_user_permissions).json["items"] == []
+    acl.item_id = primary.osint_source_id
+    isolated_commits.commit()
+    assert client.get(endpoint, headers=auth_header_user_permissions).json["items"] == [form]
+    assert (
+        client.post(
+            f"{endpoint}/resolve",
+            headers=auth_header_user_permissions,
+            json={"incoming_story_id": target, "version": form["version"], "news_items": []},
+        ).status_code
+        == 200
+    )
+    assert {article_id: NewsItem.get(article_id).story_id for article_id in owners} == owners
+    assert Story.get(target) is None
+
+
 def test_keep_local_stories_adds_selected_new_articles(client, isolated_commits, auth_header, api_header, conflict_store):
     duplicate, fresh, distinct = (build_news_item_payload() for _ in range(3))
     distinct.pop("id")

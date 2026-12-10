@@ -29,7 +29,8 @@
             {% set internal_story_ids = conflict_group.existing_story_ids %}
             {% set has_internal = conflict_group.local_story_ids | length > 0 %}
             {% set unique_news_items = conflict_group.unique_news_items %}
-            {% set keep_items = unique_news_items if current_user and "ASSESS_CREATE" in current_user.permissions else [] %}
+            {% set can_create = current_user and "ASSESS_CREATE" in current_user.permissions %}
+            {% set keep_items = unique_news_items if can_create else [] %}
 
             <div class="space-y-4">
               {% if has_internal %}
@@ -98,7 +99,10 @@
               {% for news_id in conflict_group.matches | map(attribute='news_item_id') | unique %}
                 <input type="hidden" name="incoming_news_item_ids[]" value="{{ news_id }}">
               {% endfor %}
-              <button type="submit" class="btn btn-error">Take Incoming Story (Replace Local)</button>
+              <button type="submit" class="btn btn-error" {% if unique_news_items and not can_create %}disabled{% endif %}>
+                Take Incoming Story (Replace Local)
+              </button>
+              {% if unique_news_items and not can_create %}<p class="text-sm">Assess Create is required to add the new articles in this story.</p>{% endif %}
             </form>
           </div>
 

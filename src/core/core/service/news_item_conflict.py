@@ -9,7 +9,7 @@ from core.log import logger
 from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.model.import_locks import reserve_article_identities, reserve_import_destination
 from core.model.news_item import NewsItem
-from core.model.news_item_conflict import NewsItemConflict
+from core.model.news_item_conflict import AMBIGUOUS_ARTICLE_IDENTITY, NewsItemConflict
 from core.model.pending_conflict import ConflictAccess
 from core.model.story import Story
 from core.model.user import User
@@ -112,7 +112,7 @@ class NewsItemConflictService:
                 return {"error": "User is not allowed to update story"}, 403
             if matches.ambiguous:
                 db.session.rollback()
-                return {"error": "Article ID and content match different local articles. Correct the incoming article before retrying."}, 409
+                return {"error": AMBIGUOUS_ARTICLE_IDENTITY}, 409
             # Keep the matched rows locked through ORM deletion, including its attribute and tag cascades.
             query = select(NewsItem).where(tuple_(NewsItem.id, NewsItem.story_id).in_(list(expected_owners.items())))
             matched = db.session.scalars(query.order_by(NewsItem.id).with_for_update()).all()
@@ -136,6 +136,7 @@ class NewsItemConflictService:
                 edit_articles=True,
                 user=user,
                 create_only=incoming_story_id not in locked,
+                replaced_positions=frozenset(m["incoming_index"] for m in matches.owned if m["existing_story_id"] != incoming_story_id),
             )
             if code != 200:
                 db.session.rollback()

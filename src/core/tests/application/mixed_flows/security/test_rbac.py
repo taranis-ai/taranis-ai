@@ -103,8 +103,16 @@ class TestRBAC:
         role.permissions = [permission for permission in role.permissions if permission.code != "ASSESS_CREATE"]
         isolated_commits.commit()
         assert client.post(f"{endpoint}/resolve", headers=auth_header_user_permissions, json=keep).status_code == 403
+        assert client.put(f"{endpoint}/resolve", headers=auth_header_user_permissions, json=replace).status_code == 403
         assert client.post(f"{endpoint}/resolve", headers=auth_header_user_permissions, json={**keep, "news_items": []}).status_code == 200
         assert article.story_id == owner.id
+
+        # Updating an existing match is allowed when the incoming story adds no articles.
+        incoming = {**incoming, "news_items": [article.to_dict()]}
+        assert client.post("/api/worker/stories", headers=api_header, json=incoming).status_code == 409
+        (form,) = client.get(endpoint, headers=auth_header_user_permissions).json["items"]
+        replace.update(incoming_story=incoming, version=form["version"])
+        assert client.put(f"{endpoint}/resolve", headers=auth_header_user_permissions, json=replace).status_code == 200
 
     def test_selected_export_requires_read_access_to_every_item(self, client, session, auth_header_user_permissions):
         from core.model.news_item_attribute import NewsItemAttribute

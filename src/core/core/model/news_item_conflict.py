@@ -19,6 +19,9 @@ if TYPE_CHECKING:
     from core.model.story import Story
 
 
+AMBIGUOUS_ARTICLE_IDENTITY = "An incoming article matches multiple local articles. Correct its identity before replacing local articles."
+
+
 @dataclass
 class LiveArticleMatches:
     owned: list[dict] = field(default_factory=list)
@@ -30,7 +33,8 @@ class LiveArticleMatches:
     @classmethod
     def from_identities(cls, items: list[IncomingNewsItem], identities) -> "LiveArticleMatches":
         matches = cls()
-        for index, (incoming, (by_id, by_content)) in enumerate(zip(items, identities, strict=True)):
+        for index, (incoming, (by_id, by_content, multiple)) in enumerate(zip(items, identities, strict=True)):
+            matches.ambiguous |= multiple
             if by_id is None and by_content is None:
                 matches.fresh.append((index, incoming))
                 continue
@@ -60,7 +64,8 @@ class LiveArticleMatches:
         indices = []
         for index, item in self.fresh:
             item_id = item.import_id
-            if item_id in self.matched_incoming_ids or item_id in offered.ids or offered.by_content(item):
+            by_content, _ = offered.content_match(item)
+            if item_id in self.matched_incoming_ids or item_id in offered.ids or by_content:
                 continue
             offered.add(item)
             indices.append(index)

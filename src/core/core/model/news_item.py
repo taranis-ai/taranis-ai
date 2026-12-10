@@ -238,9 +238,9 @@ class NewsItem(BaseModel):
     @classmethod
     def import_identity_matches_bulk(
         cls, items: Sequence[AssessNewsItem], load_clearance: bool = False
-    ) -> list[tuple["NewsItem | None", "NewsItem | None"]]:
+    ) -> list[tuple["NewsItem | None", "NewsItem | None", bool]]:
         """Resolve submitted IDs and content identities in bounded SQL batches, in payload order."""
-        matches: list[tuple[NewsItem | None, NewsItem | None]] = []
+        matches: list[tuple[NewsItem | None, NewsItem | None, bool]] = []
         # At most four bound values per entry, including a (title, link) pair.
         for batch in batched(items, 200):
             keys = ImportIdentityIndex[NewsItem]()
@@ -259,15 +259,15 @@ class NewsItem(BaseModel):
                 keys.add(row)
             for item in batch:
                 by_id = keys.ids.get(item_id) if (item_id := item.import_id) else None
+                by_content, multiple = keys.content_match(item)
                 if (
                     by_id is not None
                     and by_id.title == (item.title or "")
                     and by_id.link == (item.link or "")
                     and (item.title or item.link or by_id.content == (item.content or ""))
                 ):
-                    matches.append((by_id, by_id))
-                else:
-                    matches.append((by_id, keys.by_content(item)))
+                    by_content = by_id
+                matches.append((by_id, by_content, multiple))
         return matches
 
     @classmethod
@@ -734,9 +734,8 @@ class ImportIdentityIndex[Article: (NewsItem, AssessNewsItem)]:
     def __init__(self):
         self.ids: dict[str, Article] = {}
         self.hashes: dict[str, Article] = {}
-        self.titles: dict[tuple[str, str], Article] = {}
-        self.links: dict[str, Article] = {}
-        self.linkless_content: dict[str, Article] = {}
+        self.fields: dict[tuple[str, ...], Article] = {}
+        self.multiple: set[tuple[str, ...]] = set()
 
     def add(self, item: Article) -> None:
         # New rows persist an omitted link as an empty string. Preserve SQL NULL semantics for existing rows.
@@ -748,21 +747,31 @@ class ImportIdentityIndex[Article: (NewsItem, AssessNewsItem)]:
             self.ids[item_id] = item
         if item.hash:
             self.hashes.setdefault(item.hash, item)
+        fields: list[tuple[str, ...]] = []
         if item.title and link is not None:
-            self.titles.setdefault((item.title, link), item)
+            fields.append(("title", item.title, link))
         if link:
-            self.links.setdefault(link, item)
+            fields.append(("link", link))
         elif link == "" and item.content is not None:
-            self.linkless_content.setdefault(item.content, item)
+            fields.append(("content", item.content))
+        for key in fields:
+            if key in self.fields:
+                self.multiple.add(key)
+            else:
+                self.fields[key] = item
 
-    def by_content(self, item: AssessNewsItem) -> Article | None:
-        if item.hash and item.hash in self.hashes:
-            return self.hashes[item.hash]
+    def content_match(self, item: AssessNewsItem) -> tuple[Article | None, bool]:
         if item.title:
-            return self.titles.get((item.title, item.link or ""))
-        if item.link:
-            return self.links.get(item.link)
-        return self.linkless_content.get(item.content or "")
+            key = ("title", item.title, item.link or "")
+        elif item.link:
+            key = ("link", item.link)
+        else:
+            key = ("content", item.content or "")
+        by_hash = self.hashes.get(item.hash) if item.hash else None
+        by_fields = self.fields.get(key)
+        # Deleting the preferred hash match may uncover a different row on the next field lookup.
+        multiple = key in self.multiple or (by_hash is not None and by_fields is not None and by_hash is not by_fields)
+        return by_hash or by_fields, multiple
 
 
 class NewsItemNewsItemAttribute(BaseModel):

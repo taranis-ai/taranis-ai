@@ -85,12 +85,14 @@ def test_conflict_form_uses_local_id_for_replacement_and_offers_only_new_items(
     assert form.xpath("//form/@hx-post") == ["/conflicts/news-items/resolve"]
     assert form.xpath("//form/@hx-put") == ["/conflicts/news-items/resolve"]
     assert form.xpath('//input[@name="incoming_news_item_ids[]"]/@value') == ["local"]
+    assert form.xpath("//form[@hx-put]//button[@disabled]")
     assert json.loads(form.xpath('//input[@name="news_items"]/@value')[0]) == []
 
     author = auth_user.model_copy(update={"permissions": [*auth_user.permissions, "ASSESS_CREATE"]})
     add_user_to_cache(author.model_dump(mode="json"))
     with app.app_context():
         form = html.fromstring(authenticated_client.get("/conflicts/news-items", headers=htmx_header).text)
+    assert not form.xpath("//form[@hx-put]//button[@disabled]")
     assert json.loads(form.xpath('//input[@name="news_items"]/@value')[0]) == [fresh]
 
 

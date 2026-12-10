@@ -9008,7 +9008,10 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: Resolve the reviewed incoming snapshot against the selected local owners.
+      description: >-
+        Resolve the reviewed incoming snapshot against the selected local owners.
+        Assess Update and write access to the affected stories are required.
+        Assess Create is also required when the replacement adds a previously unmatched article.
       operationId: connectors.resolve_news_item_conflict.put
       requestBody:
         required: true

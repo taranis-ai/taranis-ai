@@ -27,7 +27,7 @@ Expand a card to compare the incoming News Items with the existing local Stories
 | Action | Result |
 | --- | --- |
 | **Keep Local Stories + Add Unique Items** | Keeps local Stories unchanged and ingests incoming News Items that are not already present separately. The button shows the number of unique items. When there are none, **Keep Local Stories** discards the incoming conflict. Analysts with Assess Update alone can choose **Keep Local Stories and Discard Incoming Items** to discard new articles too. |
-| **Take Incoming Story (Replace Local)** | Ungroups the affected local Stories and ingests the incoming Story as supplied. Review the local grouping and content before selecting this option. |
+| **Take Incoming Story (Replace Local)** | Ungroups the affected local Stories and ingests the incoming Story as supplied. Replacing matched articles or adopting an existing article requires Assess Update and write access. Adding a new article also requires Assess Create. If an incoming article matches multiple local articles, use Keep Local or correct its identity before retrying. |
 
 ![News Item conflict comparison](../images/conflict_news_item_view.png)
 

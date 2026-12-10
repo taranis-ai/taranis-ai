@@ -24,9 +24,9 @@ from core.log import logger
 from core.managers.db_manager import TRANSACTION_ERRORS, db, handle_database_error
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
 from core.model.import_locks import reserve_article_identities, reserve_import_destination
-from core.model.news_item import NewsItem
+from core.model.news_item import ImportIdentityIndex, NewsItem
 from core.model.news_item_attribute import NewsItemAttribute
-from core.model.news_item_conflict import NewsItemConflict
+from core.model.news_item_conflict import AMBIGUOUS_ARTICLE_IDENTITY, NewsItemConflict
 from core.model.news_item_tag import NewsItemTag
 from core.model.osint_source import OSINTSource, OSINTSourceGroup, OSINTSourceGroupOSINTSource
 from core.model.revision import StoryRevision, advance_revision, check_edit_revision
@@ -700,8 +700,9 @@ class Story(BaseModel):
         check_internal: bool = False,
         create_only: bool = False,
         user: User | None = None,
+        replaced_positions: frozenset[int] = frozenset(),
     ) -> tuple[dict, int]:
-        """Stage an import or its pending conflict in the caller's transaction."""
+        """Stage an import in the caller's transaction. Replacement positions identify live matches removed by the reviewed decision."""
         story_id = data.get("id")
         if story_id is not None and not isinstance(story_id, str):
             return {"error": "Story ID must be a string"}, 400
@@ -718,6 +719,12 @@ class Story(BaseModel):
 
         reserve_import_destination(story_id)
         reserve_article_identities(items)
+        if db.engine.dialect.name == "sqlite":
+            # SQLite can release an outermost SAVEPOINT as a commit when no physical transaction has begun.
+            connection = db.session.connection()
+            driver = connection.connection.driver_connection
+            if driver is not None and not driver.in_transaction:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
         story = cls.lock_for_update([story_id]).get(story_id) if story_id else None
         if create_only and story is not None:
             return {"error": "The destination story was created. Reload before resolving it."}, 409
@@ -730,14 +737,27 @@ class Story(BaseModel):
                 return conflict
         articles = []
         matches = []
+        fresh_by_position = {}
+        incoming_identities = ImportIdentityIndex[AssessNewsItem]()
         identities = NewsItem.import_identity_matches_bulk(items)
-        for index, (item, (by_id, by_content)) in enumerate(zip(items, identities, strict=True)):
+        multiple_matches = False
+        for index, (item, (by_id, by_content, multiple)) in enumerate(zip(items, identities, strict=True)):
+            multiple_matches |= multiple
             if by_id and by_content and by_id.id != by_content.id:
+                if user is not None:
+                    return {"error": AMBIGUOUS_ARTICLE_IDENTITY}, 409
                 return {
                     "error": "Article ID and content match different local articles. Correct the incoming article before retrying.",
                     "matching_story_ids": [by_id.story_id, by_content.story_id],
                 }, 409
             local = by_id or by_content
+            if local is None:
+                # Match earlier accepted articles as if each had been inserted in payload order.
+                earlier, _ = incoming_identities.content_match(item)
+                if earlier is not None:
+                    continue
+                incoming_identities.add(item)
+                fresh_by_position[index] = raw_items[index]
             if (
                 user
                 and local
@@ -758,7 +778,7 @@ class Story(BaseModel):
                     {"news_item_id": local.id, "existing_story_id": local.story_id, "incoming_news_item_id": item.id, "incoming_index": index}
                 )
 
-        if story_id and any(match["existing_story_id"] != story_id for match in matches):
+        if story_id and matches and (multiple_matches or any(match["existing_story_id"] != story_id for match in matches)):
             retained = NewsItemConflict.save(
                 story_id,
                 incoming_story=data,
@@ -770,6 +790,11 @@ class Story(BaseModel):
             if not retained:
                 return {"error": "Article conflict could not be retained. Check the conflict retention setting."}, 409
             return {"error": {"conflicts_number": len(matches)}}, 409
+        if multiple_matches:
+            return {"error": AMBIGUOUS_ARTICLE_IDENTITY}, 409
+
+        if user and fresh_by_position.keys() - replaced_positions and "ASSESS_CREATE" not in user.get_permissions():
+            return {"error": "Assess Create is required to add new articles."}, 403
 
         with db.session.begin_nested() as changes:
             if story:
@@ -779,9 +804,8 @@ class Story(BaseModel):
             else:
                 if matches:
                     return {"error": "An existing article already belongs to another story."}, 409
-                fresh = [raw for raw, (_, local) in zip(raw_items, articles, strict=True) if local is None]
                 adopted = [(local, item if edit_articles else None) for item, local in articles if local is not None]
-                result, status = cls.add({**data, "news_items": fresh}, commit=False, adopted=adopted)
+                result, status = cls.add({**data, "news_items": list(fresh_by_position.values())}, commit=False, adopted=adopted)
             if status != 200:
                 changes.rollback()
         if create_only and status != 200 and story_id and cls.get(story_id) is not None:
