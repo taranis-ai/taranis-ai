@@ -141,7 +141,6 @@ class StoryOperationsService:
         target_story: Story,
         news_items: Iterable[NewsItem],
         user: User | None = None,
-        *,
         locked_stories: dict[str, Story] | None = None,
     ) -> list[Story]:
         from core.model.news_item import NewsItem
