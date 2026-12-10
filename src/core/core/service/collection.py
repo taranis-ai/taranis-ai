@@ -45,8 +45,7 @@ class CollectionService:
                     if has_post_collection_bots is None:
                         has_post_collection_bots = bool(Bot.get_collector_run_graph()[0])
                     if has_post_collection_bots:
-                        for item_id in result["news_item_ids"]:
-                            db.session.merge(PendingEnrichment(id=item_id, generation=Story.uuid7_str()))
+                        PendingEnrichment.mark(result["news_item_ids"])
                 db.session.commit()
                 counts[action] += 1
                 if action in ("created", "updated", "grouped"):

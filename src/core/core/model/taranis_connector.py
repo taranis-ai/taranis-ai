@@ -63,12 +63,15 @@ class FeedRecord(BaseModel):
     __table_args__ = (db.UniqueConstraint("kind", "object_id"),)
 
     seq: Mapped[int] = db.Column(db.BigInteger, primary_key=True, autoincrement=False)
+    # Withheld snapshots keep their original sequence for history cutoffs and article identity.
+    delivery_seq: Mapped[int | None] = db.Column(db.BigInteger, unique=True)
     kind: Mapped[str] = db.Column(db.String, nullable=False)
     object_id: Mapped[str] = db.Column(db.String(36), nullable=False)
     collected: Mapped[datetime | None] = db.Column(db.DateTime)
     payload: Mapped[dict | None] = db.Column(db.JSON(none_as_null=True))
 
     def __init__(self, seq: int, kind: str, object_id: str, collected: datetime | None = None, payload: dict | None = None):
+        self.delivery_seq = seq
         self.seq, self.kind, self.object_id = seq, kind, object_id
         self.collected, self.payload = collected, payload
 
@@ -88,6 +91,11 @@ class PendingEnrichment(BaseModel):
     id: Mapped[str] = db.Column(db.String(36), db.ForeignKey("news_item.id", ondelete="CASCADE"), primary_key=True)
     generation: Mapped[str] = db.Column(db.String(36), nullable=False)
     marked_at: Mapped[datetime] = db.Column(db.DateTime, nullable=False, index=True)
+
+    @classmethod
+    def mark(cls, item_ids: list[str]) -> None:
+        for item_id in item_ids:
+            db.session.merge(cls(id=item_id, generation=cls.uuid7_str()))
 
     def __init__(self, id: str, generation: str):
         self.id = id

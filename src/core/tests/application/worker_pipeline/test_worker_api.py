@@ -836,8 +836,10 @@ class TestWorkerApi:
             assert _tag_names(news_item.get("tags", [])) == _tag_names(expected_item.get("tags", []))
         assert len(story.get("attributes", {})) == len(full_story[0].get("attributes", [])) + 1  # TLP is automatically added
 
-    def test_worker_post_to_misp_endpoint(self, client, full_story: list[dict], api_header):
-        """Test if MISP endpoint handles updates without conflicts correctly"""
+    def test_worker_post_to_misp_endpoint(self, client, full_story: list[dict], api_header, monkeypatch):
+        from core.model.taranis_connector import PendingEnrichment
+
+        monkeypatch.setattr("core.api.worker.Bot.get_collector_run_graph", lambda: (["enrichment-bot"], {}))
         story_id = full_story[0].get("id")
 
         response = client.post(
@@ -850,6 +852,7 @@ class TestWorkerApi:
         result = response.get_json()
         assert result.get("message") == "Stories added or updated successfully"
         assert result.get("details").get("story_ids")[0] == story_id
+        assert all(PendingEnrichment.get(item["id"]) for item in full_story[0]["news_items"])
 
         response = client.get(
             f"{self.base_uri}/stories",

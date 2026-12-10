@@ -65,7 +65,7 @@ An administrator with **Admin Operations** opens **Admin → Connectors → Tara
 3. Choose **Initial history in days**. Leave it blank for all eligible history, use 0 for newly published articles, or enter a lookback. If any article was collected within the window, the subscriber receives its complete story. Every selection includes the publishing group and its member sources.
 4. Choose **Sync interval in minutes** and save. The first pull starts immediately. Enable the connectors worker queue and the deployment’s RQ cron process for recurring pulls. **Sync now** also runs on demand. Check the last successful sync or the error displayed on this page.
 
-Every article in a story must have a known source in the selected group. Removing a source immediately withholds its stories from future downloads. Deleting the selected group stops downloads until an administrator selects another. Changes leave copies already downloaded on subscribers intact.
+Every article in a story must have a known source in the selected group. Grouping a published article with a private article withholds its snapshot. If it becomes shareable again, subscribers can receive the original snapshot within their chosen history window. Removing a source immediately withholds its stories from future downloads. Deleting the selected group stops downloads until an administrator selects another. Changes leave copies already downloaded on subscribers intact.
 
 Selecting or updating a publishing group containing MISP or Request Tracker (RT) sources shows a warning. Their events and tickets can contain private information or conflict with data on a subscriber. Collector feed URLs and integration control attributes are omitted from snapshots.
 

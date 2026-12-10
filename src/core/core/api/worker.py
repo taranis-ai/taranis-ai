@@ -247,7 +247,7 @@ class Stories(MethodView):
     @api_key_required
     def post(self):
         configured_story_ids = _configured_misp_story_ids()
-        response, status = Story.add_or_update(request.json)
+        response, status = Story.add_or_update(request.json, pending_enrichment=bool(Bot.get_collector_run_graph()[0]))
         _cancel_deleted_misp_story_jobs(configured_story_ids)
         return make_response(jsonify(response), status)
 
@@ -314,7 +314,7 @@ class MISPStories(MethodView):
         if not isinstance(data, list):
             return {"error": "Expected a list of stories"}, 400
         configured_story_ids = _configured_misp_story_ids()
-        result, status = Story.add_or_update_for_misp(data)
+        result, status = Story.add_or_update_for_misp(data, pending_enrichment=bool(Bot.get_collector_run_graph()[0]))
         _cancel_deleted_misp_story_jobs(configured_story_ids)
         if 200 <= status < 300:
             realtime_publisher.assess_changed()

@@ -75,6 +75,14 @@ def _shareable_story(member_ids):
     return ~Story.news_items.any(or_(NewsItem.osint_source_id.is_(None), NewsItem.osint_source_id.not_in(member_ids)))
 
 
+def _restricted_publications(member_ids):
+    return (
+        db.select(PublishedArticle.publication_seq)
+        .outerjoin(NewsItem, NewsItem.id == PublishedArticle.id)
+        .where(~NewsItem.story.has(_shareable_story(member_ids)))
+    )
+
+
 def _publish_new(state: TaranisConnector, member_ids, limit: int) -> bool:
     """Append at most one page under the provider lock. Return whether another batch may be needed."""
     start = state.head
@@ -89,6 +97,22 @@ def _publish_new(state: TaranisConnector, member_ids, limit: int) -> bool:
             db.session.add(FeedRecord(seq=state.head, kind=kind, object_id=object_id))
         if state.head - start == limit:
             return True
+
+    # Requeue a withheld snapshot once its articles are shareable again. Keep its original history boundary.
+    recovered = (
+        db.select(FeedRecord)
+        .where(
+            FeedRecord.delivery_seq.is_(None),
+            ~_restricted_publications(member_ids).where(PublishedArticle.publication_seq == FeedRecord.seq).exists(),
+        )
+        .order_by(FeedRecord.seq)
+        .limit(limit - (state.head - start))
+    )
+    for row in db.session.scalars(recovered):
+        state.head += 1
+        row.delivery_seq = state.head
+    if state.head - start == limit:
+        return True
 
     new_items = db.select(NewsItem.story_id).where(~db.exists().where(PublishedArticle.id == NewsItem.id))
     stories = (
@@ -139,15 +163,14 @@ def _records(rows: list[FeedRecord], group_id: str, member_ids, members: set[str
     # Recheck current provenance before releasing even an earlier, already enriched snapshot.
     excluded = set(
         db.session.scalars(
-            db.select(PublishedArticle.publication_seq)
-            .outerjoin(NewsItem, NewsItem.id == PublishedArticle.id)
-            .where(PublishedArticle.publication_seq.in_([row.seq for row in rows]), ~NewsItem.story.has(_shareable_story(member_ids)))
-            .distinct()
+            _restricted_publications(member_ids).where(PublishedArticle.publication_seq.in_([row.seq for row in rows])).distinct()
         )
     )
     for row in rows:
         if row.payload:
-            if row.seq not in excluded and all(article["osint_source_id"] in members for article in row.payload["articles"]):
+            if row.seq in excluded:
+                row.delivery_seq = None
+            elif all(article["osint_source_id"] in members for article in row.payload["articles"]):
                 yield PublishedStory.model_validate(row.payload)
         elif row.kind == "source":
             source = OSINTSource.get(row.object_id)
@@ -201,15 +224,15 @@ def feed_page(state: TaranisConnector, position: Position | None, days: int | No
         # Establish the history boundary in bounded transactions without sending pre-existing articles to future-only subscribers.
         position = position.model_copy(update={"baseline": state.head, "initializing": more})
         return FeedPage(version=1, records=[], position=position, caught_up=False)
-    query = db.select(FeedRecord).where(FeedRecord.seq > position.after)
+    query = db.select(FeedRecord).where(FeedRecord.delivery_seq > position.after)
     if position.skip_history or position.cutoff:
         included = or_(FeedRecord.seq > position.baseline, FeedRecord.kind != "story")
         if position.cutoff:
             included = or_(included, FeedRecord.collected >= position.cutoff)
         query = query.where(included)
-    rows = list(db.session.scalars(query.order_by(FeedRecord.seq).limit(limit)))
-    end = len(rows) < limit or rows[-1].seq == state.head
-    position = position.model_copy(update={"after": state.head if end else rows[-1].seq})
+    rows = list(db.session.scalars(query.order_by(FeedRecord.delivery_seq).limit(limit)))
+    end = len(rows) < limit or rows[-1].delivery_seq == state.head
+    position = position.model_copy(update={"after": state.head if end else rows[-1].delivery_seq})
     return FeedPage(
         version=1,
         records=list(_records(rows, group_id, member_ids, members)),

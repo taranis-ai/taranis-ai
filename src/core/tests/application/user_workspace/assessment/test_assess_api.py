@@ -290,11 +290,12 @@ class TestAssessNewsItems(BaseTest):
         from core.model.news_item import NewsItem
 
         captured = {}
+        content = "An untitled article with useful text"
 
         def fake_fetch_and_create_story(parameters, user_id=None):
             captured["parameters"] = parameters
             captured["user_id"] = user_id
-            return [{"osint_source_id": "manual", "content": "An untitled article with useful text", "link": "https://example.com/story"}]
+            return [{"osint_source_id": "manual", "content": content, "link": "https://example.com/story"}]
 
         monkeypatch.setattr("core.service.story.queue_manager.queue_manager.fetch_single_news_item", fake_fetch_and_create_story)
 
@@ -308,6 +309,9 @@ class TestAssessNewsItems(BaseTest):
 
         assert response.status_code == 200
         assert NewsItem.get(response.json["news_item_ids"][0]).title == "An untitled article"
+        content = "A different opening on the same page"
+        repeated = client.post(self.concat_url("news-items/fetch"), json=payload, headers=auth_header)
+        assert repeated.status_code == 200 and repeated.json["news_item_ids"] == []
         assert captured["parameters"] == payload
         assert captured["user_id"] == admin_user.id
 

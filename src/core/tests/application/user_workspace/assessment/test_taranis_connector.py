@@ -148,7 +148,16 @@ def test_provider_shares_only_the_selected_group(client, session, auth_header):
     safe.news_items.append(NewsItem(title="Private ticket", osint_source_id=rt.id))
     session.commit()
     assert feed_page(TaranisConnector.current(), position, None).records == []
-    assert not any(row.kind == "story" for row in _pull_history(client, token)[0])
+    withheld, withheld_position = _pull_history(client, token)
+    assert not any(row.kind == "story" for row in withheld)
+    _, future_only = _pull_history(client, token, 0)
+    private_item = next(item for item in safe.news_items if item.osint_source_id == rt.id)
+    assert Story.create_from_item(private_item)
+    recovered = feed_page(TaranisConnector.current(), withheld_position, None)
+    assert [str(row.id) for row in recovered.records] == [safe.id]
+    assert not feed_page(TaranisConnector.current(), recovered.position, None).records
+    assert not feed_page(TaranisConnector.current(), future_only, None).records
+    assert Story.group_stories([safe.id, private_item.story_id])[1] == 200
     changed = client.put(f"/api/config/osint-source-groups/{group.id}", json={"osint_sources": [source.id, misp.id]}, headers=auth_header)
     assert changed.status_code == 201 and "MISP" in changed.json["warning"]
     chosen = client.put(ROOT + "/settings", json={"mode": "provider", "source_group_id": group.id}, headers=auth_header)
@@ -296,3 +305,11 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     assert receive({**page, "records": [recreated], "position": {**pos, "after": 6}}, {**pos, "after": 5}).status_code == 200
     assert OSINTSource.get(source).name == "Provider Newsroom"
     assert OSINTSource.get(new_source).name == f"Provider Newsroom ({new_source})"
+    manual_id, manual_story_id = str(uuid4()), str(uuid4())
+    manual_source = {**page["records"][0], "id": manual_id, "manual": True, "name": "Manual", "key": "manual"}
+    manual_item = {**article, "id": str(uuid4()), "hash": "manual-provider-hash", "osint_source_id": manual_id}
+    manual_story = {**snapshot, "id": manual_story_id, "articles": [manual_item]}
+    assert (
+        receive({**page, "records": [manual_source, manual_story], "position": {**pos, "after": 8}}, {**pos, "after": 6}).status_code == 200
+    )
+    assert Story.get(manual_story_id).news_items[0].source == "manual"

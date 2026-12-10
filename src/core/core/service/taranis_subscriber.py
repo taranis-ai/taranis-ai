@@ -124,7 +124,8 @@ def _story(record: PublishedStory):
         if NewsItem.get(item_id) or NewsItem.get_by_hash(article.hash):
             raise SyncConflict("news item", item_id)
         mapping = _mapping("source", article.osint_source_id) if article.osint_source_id else None
-        if article.osint_source_id and (not mapping or not OSINTSource.get(mapping.local_id)):
+        source = OSINTSource.get(mapping.local_id) if mapping else None
+        if article.osint_source_id and not source:
             raise SyncConflict("source reference", article.osint_source_id)
         item = NewsItem(
             id=item_id,
@@ -135,7 +136,7 @@ def _story(record: PublishedStory):
             author=article.author or "",
             link=article.link or "",
             review=article.review or "",
-            source="",
+            source="manual" if source and source.key == "manual" else "",
             language=article.language or "",
             last_change=article.last_change,
         )
@@ -144,11 +145,12 @@ def _story(record: PublishedStory):
             item.osint_source = None
         item.collected, item.published, item.updated = _utc(article.collected), _utc(article.published), _utc(article.updated)
         item.attributes = _attributes(article.attributes)
+        with db.session.no_autoflush:
+            story.news_items.append(item)
         if item.tlp_level != article.tlp_level and not item.has_attribute("TLP"):
             item.attributes.append(NewsItemAttribute("TLP", article.tlp_level.value))
         item.tags = [NewsItemTag(tag.name, tag.tag_type) for tag in article.tags if not tag.tag_type.lower().startswith("report_")]
         tag_keys.update(item.get_tag_summary_keys())
-        story.news_items.append(item)
     story.news_item_order = [str(article.id) for article in record.articles]
     for result in record.enrichments:
         if IOC.get_by_value(result.value):

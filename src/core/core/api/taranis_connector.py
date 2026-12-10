@@ -42,7 +42,7 @@ def _status(state: TaranisConnector | None):
         "provider_url": state.provider_url,
         "lookback_days": state.lookback_days,
         "interval_minutes": state.interval_minutes,
-        "subscribers": [dict(row) for row in db.session.execute(db.select(TaranisSubscriber.id, TaranisSubscriber.name)).mappings()],
+        "subscribers": [dict(row) for row in db.session.execute(select(TaranisSubscriber.id, TaranisSubscriber.name)).mappings()],
         "initialized": bool(state.position),
         "last_success": state.serialize_datetime(state.last_success) if state.last_success else None,
         "provider_id": (state.position or {}).get("provider"),
