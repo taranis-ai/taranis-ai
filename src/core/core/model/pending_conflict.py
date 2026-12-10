@@ -15,6 +15,7 @@ from core.service.role_based_access import RBACQuery, RoleBasedAccessService
 
 
 if TYPE_CHECKING:
+    from core.model.news_item import NewsItem
     from core.model.story import Story
 
 
@@ -26,6 +27,7 @@ class ConflictAccess:
         self.write = write
         self.levels = set(user.get_highest_tlp().get_accessible_levels())
         self.source_levels: dict[str, str | None] = {}
+        self.unowned_source_access: dict[str | None, bool] = {}
 
     def source_level(self, reference: str) -> str | None:
         if reference not in self.source_levels:
@@ -38,6 +40,12 @@ class ConflictAccess:
 
     def permits_articles(self, story: "Story") -> bool:
         return all(item.tlp_level.value in self.levels for item in story.news_items)
+
+    def permits_unowned(self, item: "NewsItem") -> bool:
+        source_id = item.osint_source_id
+        if source_id not in self.unowned_source_access:
+            self.unowned_source_access[source_id] = item.allowed_with_acl(self.user, require_write_access=self.write)
+        return self.unowned_source_access[source_id] and item.tlp_level.value in self.levels
 
     def permits(self, snapshot: dict) -> bool:
         def markings(document: dict, keys: set[str]) -> set[str]:

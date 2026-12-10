@@ -11,6 +11,7 @@ from sqlalchemy.orm import Mapped
 
 from core.managers.db_manager import db
 from core.model.base_model import UUID_STR_LENGTH
+from core.model.import_locks import reserve_article_identities, reserve_import_destination
 from core.model.pending_conflict import ConflictAccess, PendingConflict
 from core.model.settings import Settings
 from core.model.user import User
@@ -57,6 +58,11 @@ class StoryConflict(PendingConflict):
 
         if not isinstance(resolution, dict):
             return {"error": "Invalid story resolution"}, 400
+        reserve_import_destination(story_id)
+        pending = db.session.get(cls, story_id, populate_existing=True)
+        incoming = pending.incoming_story.get("news_items") or [] if pending else []
+        submitted = resolution.get("news_items")
+        reserve_article_identities([*incoming, *submitted] if isinstance(submitted, list) else incoming)
         story = Story.lock_for_update([story_id]).get(story_id)
         if not story:
             return {"error": "Story not found"}, 404

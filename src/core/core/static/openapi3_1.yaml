@@ -6559,7 +6559,10 @@ paths:
         content:
           application/json:
             schema:
-              type: object
+              type: array
+              minItems: 1
+              items:
+                type: string
       responses:
         '200':
           description: success
@@ -7540,6 +7543,12 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: The article moved while its language was being updated. Reload the article and retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/error_message'
   /bots/stories/group-multiple:
     put:
       security:
@@ -8895,7 +8904,7 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [incoming_story_id, version, incoming_story, local_story_ids, matches]
+                      required: [incoming_story_id, version, incoming_story, local_story_ids, matches, unique_news_item_indices]
                       properties:
                         incoming_story_id:
                           type: string
@@ -8907,6 +8916,12 @@ paths:
                           type: array
                           items:
                             type: string
+                        unique_news_item_indices:
+                          description: Zero-based positions in incoming_story.news_items that Keep Local can add.
+                          type: array
+                          items:
+                            type: integer
+                            minimum: 0
                         matches:
                           type: array
                           items:
@@ -8975,7 +8990,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/error_message'
         '409':
-          description: The reviewed version changed or further conflict resolution is required.
+          description: Follow the error message. Reload a stale selection before retrying.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/error_message'
         '400':
           description: invalid request
         '401':
@@ -9023,7 +9042,11 @@ paths:
               schema:
                 type: object
         '409':
-          description: The reviewed version changed or further conflict resolution is required.
+          description: Follow the error message. Reload a stale selection before retrying.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/error_message'
         '400':
           description: invalid request
         '401':
@@ -10303,7 +10326,7 @@ paths:
                     type: array
                     description: Omit to keep existing membership. An empty array removes all articles.
                     items:
-                      type: object
+                      $ref: '#/components/schemas/news_item_import'
       responses:
         '200':
           description: All stories imported.
@@ -11716,6 +11739,32 @@ components:
       - title
       - source
       - content
+    news_item_import:
+      type: object
+      required: [osint_source_id]
+      description: An imported article needs a source ID and text in its title or content after HTML sanitization.
+      properties:
+        id:
+          type: [string, 'null']
+        osint_source_id:
+          type: string
+        title:
+          type: [string, 'null']
+        content:
+          type: [string, 'null']
+        link:
+          type: [string, 'null']
+      anyOf:
+      - required: [title]
+        properties:
+          title:
+            type: string
+            pattern: '\S'
+      - required: [content]
+        properties:
+          content:
+            type: string
+            pattern: '\S'
     news_item_create:
       type: object
       additionalProperties: false

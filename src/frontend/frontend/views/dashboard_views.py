@@ -279,14 +279,12 @@ class DashboardView(BaseView):
             body = cls._response_payload(resp) or {}
             errors = body.get("details", {}).get("errors", [])
             error = errors[0].get("error") if errors else body.get("error")
-            if resp.status_code != 409 or not isinstance(error, dict) or not error.get("conflicts_number"):
-                message = error if isinstance(error, str) else None
-                return cls._conflict_error(message or "Story conflict resolution failed", resp.status_code)
+            if resp.status_code == 409 and isinstance(error, dict) and error.get("conflicts_number"):
+                return cls.redirect_htmx(url_for("base.news_item_conflicts", story_id=story_id, _anchor=f"conflict-{story_id}"))
+            message = error if isinstance(error, str) else None
+            return cls._conflict_error(message or "Story conflict resolution failed", resp.status_code)
 
-        result = api.get_story_conflicts() or {}
-        conflict_list = [StoryConflict(**c) for c in result.get("conflicts", [])]
-        template = "conflicts/_story_conflicts_list.html" if is_htmx_request() else "conflicts/story_conflicts.html"
-        return render_template(template, story_conflicts=conflict_list)
+        return cls.story_conflict_view()
 
     @classmethod
     @auth_required("ASSESS_UPDATE")

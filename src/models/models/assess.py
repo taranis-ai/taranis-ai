@@ -4,6 +4,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal, Self, get_origin
 from urllib.parse import quote, unquote
+from uuid import UUID
 
 import language_tags
 from bs4 import BeautifulSoup
@@ -13,6 +14,14 @@ from pydantic_core import PydanticCustomError
 from models.base import TaranisBaseModel
 from models.classification import Classification
 from models.types import CONNECTOR_TYPES, TLPLevel
+
+
+def canonical_import_id(value: str) -> str:
+    """Compare UUID spellings consistently while preserving an opaque producer ID."""
+    try:
+        return str(UUID(value))
+    except ValueError:
+        return value
 
 
 def validate_attribute(value: Any) -> Any:
@@ -218,9 +227,12 @@ class NewsItem(TaranisBaseModel):
         normalized = dict(data)
         normalized.pop("updated", None)
         normalized.pop("hash", None)
-        if normalized.get("language") in ("", None):
-            normalized.pop("language", None)
         return normalized
+
+    @property
+    def import_id(self) -> str | None:
+        """Use the stored UUID spelling for lookups and preserve opaque producer IDs."""
+        return canonical_import_id(self.id) if self.id else None
 
     @classmethod
     def from_input(cls, data: Any) -> Self:

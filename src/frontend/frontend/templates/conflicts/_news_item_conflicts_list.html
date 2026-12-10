@@ -3,7 +3,9 @@
 
   {% for conflict_group in conflicts %}
     {% set incoming_story_id = conflict_group.incoming_story_id %}
-    <details class="border rounded-lg bg-base-200 shadow">
+    <details id="conflict-{{ incoming_story_id }}"
+             class="border rounded-lg bg-base-200 shadow"
+             {% if request.args.get("story_id") == incoming_story_id %}open{% endif %}>
       <summary class="p-4 bg-base-300 flex justify-between items-center cursor-pointer">
         <div>
           <h2 class="font-bold text-lg">Incoming Story — ID: {{ incoming_story_id }}</h2>
@@ -63,7 +65,7 @@
             </div>
 
             <form class="space-y-4"
-                  hx-post="{{ url_for('base.news_item_conflicts') }}"
+                  hx-post="{{ url_for('base.resolve_news_item_conflict') }}"
                   hx-target="#newsitem-conflicts-wrapper"
                   hx-status:400="target:#notification-bar swap:outerHTML"
                   hx-status:4xx="target:#notification-bar swap:outerHTML"
@@ -83,7 +85,7 @@
             </form>
 
             <form class="flex flex-wrap gap-4"
-                  hx-put="{{ url_for('base.news_item_conflicts') }}"
+                  hx-put="{{ url_for('base.resolve_news_item_conflict') }}"
                   hx-target="#newsitem-conflicts-wrapper"
                   hx-status:400="target:#notification-bar swap:outerHTML"
                   hx-status:4xx="target:#notification-bar swap:outerHTML"

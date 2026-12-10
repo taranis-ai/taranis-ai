@@ -876,10 +876,13 @@ class TestWorkerApi:
         destination = create_story(news_items=[article])
         destination.last_change = "connector_misp"
         session.commit()
-        update = {"id": destination.id, "title": "Updated incident"}
+        update = {"id": destination.id.upper(), "title": "Updated incident", "news_items_to_delete": [article["id"]]}
         endpoint = f"{self.base_uri}/misp/stories"
 
-        assert client.post(endpoint, headers=api_header, json=[update]).status_code == 200
+        unknown = {**update, "id": str(uuid.uuid4())}
+        response = client.post(endpoint, headers=api_header, json=[unknown, update])
+        assert response.status_code == 400
+        assert response.json["details"]["story_ids"] == [destination.id]
         assert destination.title == update["title"]
         assert client.post(endpoint, headers=api_header, json=[{**update, "news_items": None}]).status_code == 400
         assert [item.id for item in destination.news_items] == [article["id"]]
@@ -917,12 +920,13 @@ class TestWorkerApi:
         session.commit()
         ambiguous = {"id": owner.id, "news_items": [{**second, "id": first["id"]}]}
         fresh = build_story_payload(news_items=[build_news_item_payload()])
-        fresh["id"] = str(uuid.uuid4())
+        stored_id = uuid.uuid4()
+        fresh["id"] = stored_id.hex.upper()
         notify = Mock()
         monkeypatch.setattr("core.api.worker.realtime_publisher.assess_changed", notify)
         response = client.post(f"{self.base_uri}/misp/stories", headers=api_header, json=[ambiguous, fresh, None])
         assert response.status_code == 409
-        assert response.json["details"]["story_ids"] == [fresh["id"]]
+        assert response.json["details"]["story_ids"] == [str(stored_id)]
         assert len(response.json["details"]["errors"]) == 2
         assert set(response.json["details"]["errors"][0]["matching_story_ids"]) == {owner.id, other.id}
         assert owner.news_items[0].id == first["id"] and other.news_items[0].id == second["id"]

@@ -3,6 +3,7 @@ import json
 import unicodedata
 from collections.abc import Sequence
 from datetime import datetime, timedelta
+from itertools import batched
 from typing import TYPE_CHECKING, Any, cast
 
 import fuzzbite
@@ -10,10 +11,10 @@ from models.assess import NewsItem as AssessNewsItem
 from models.assess import Story as AssessStory
 from models.assess import validate_bcp47
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.orm import Mapped, relationship
+from sqlalchemy.orm import Mapped, joinedload, relationship, selectinload
 from sqlalchemy.sql import Select
 
 from core.log import logger
@@ -232,19 +233,42 @@ class NewsItem(BaseModel):
             query = query.where(cls.title == payload.title)
         elif not payload.link:
             query = query.where(cls.content == (payload.content or ""))
-        return cls.get_by_hash(payload.hash) or cls.get_first(query)
+        return cls.get_by_hash(payload.hash) or cls.get_first(query.order_by(cls.id).limit(1))
 
     @classmethod
-    def import_identity_matches(cls, payload: AssessNewsItem) -> tuple["NewsItem | None", "NewsItem | None"]:
-        by_id = cls.get(payload.id) if payload.id else None
-        if (
-            by_id
-            and by_id.title == (payload.title or "")
-            and by_id.link == (payload.link or "")
-            and (payload.title or payload.link or by_id.content == (payload.content or ""))
-        ):
-            return by_id, by_id
-        return by_id, cls.get_by_payload_identity(payload)
+    def import_identity_matches_bulk(
+        cls, items: Sequence[AssessNewsItem], load_clearance: bool = False
+    ) -> list[tuple["NewsItem | None", "NewsItem | None"]]:
+        """Resolve submitted IDs and content identities in bounded SQL batches, in payload order."""
+        matches: list[tuple[NewsItem | None, NewsItem | None]] = []
+        # At most four bound values per entry, including a (title, link) pair.
+        for batch in batched(items, 200):
+            keys = ImportIdentityIndex[NewsItem]()
+            query = select(cls).where(
+                db.or_(
+                    cls.id.in_({item.import_id for item in batch if item.id}),
+                    cls.hash.in_({item.hash for item in batch}),
+                    tuple_(cls.title, cls.link).in_({(item.title, item.link or "") for item in batch if item.title}),
+                    cls.link.in_({item.link for item in batch if not item.title and item.link}),
+                    db.and_(cls.link == "", cls.content.in_({item.content for item in batch if not item.title and not item.link})),
+                )
+            )
+            if load_clearance:
+                query = query.options(joinedload(cls.osint_source), selectinload(cls.attributes))
+            for row in db.session.scalars(query.order_by(cls.id).execution_options(populate_existing=True)):
+                keys.add(row)
+            for item in batch:
+                by_id = keys.ids.get(item_id) if (item_id := item.import_id) else None
+                if (
+                    by_id is not None
+                    and by_id.title == (item.title or "")
+                    and by_id.link == (item.link or "")
+                    and (item.title or item.link or by_id.content == (item.content or ""))
+                ):
+                    matches.append((by_id, by_id))
+                else:
+                    matches.append((by_id, keys.by_content(item)))
+        return matches
 
     @classmethod
     def get_source_distribution(cls, total: int, user: User | None = None) -> list[dict[str, Any]]:
@@ -374,13 +398,24 @@ class NewsItem(BaseModel):
 
     @classmethod
     def update_news_item_lang(cls, news_item_id, lang, actor: str | None = None):
+        from core.model.story import Story
+
         news_item = cls.get(news_item_id)
         if news_item is None:
             return {"error": "Invalid news item id"}, 400
         try:
-            news_item.language = cls._normalize_language(lang)
+            language = cls._normalize_language(lang)
         except (TypeError, ValueError):
             return {"error": "Invalid news item data: Invalid BCP 47 language tag"}, 400
+        owner_id = news_item.story_id
+        if owner_id:
+            Story.lock_for_update([owner_id])
+        query = select(cls).where(cls.id == news_item_id, cls.story_id == owner_id).with_for_update()
+        news_item = db.session.scalar(query.execution_options(populate_existing=True))
+        if news_item is None:
+            db.session.rollback()
+            return {"error": "Article ownership changed. Retry the language update."}, 409
+        news_item.language = language
         news_item._update_status(actor or "internal")
         if story := news_item.story:
             story.record_revision(note="update_news_item_lang")
@@ -691,6 +726,43 @@ class NewsItem(BaseModel):
 
     def delete_item(self):
         db.session.delete(self)
+
+
+class ImportIdentityIndex[Article: (NewsItem, AssessNewsItem)]:
+    """Match normalized payloads to stored or newly offered articles, in insertion order."""
+
+    def __init__(self):
+        self.ids: dict[str, Article] = {}
+        self.hashes: dict[str, Article] = {}
+        self.titles: dict[tuple[str, str], Article] = {}
+        self.links: dict[str, Article] = {}
+        self.linkless_content: dict[str, Article] = {}
+
+    def add(self, item: Article) -> None:
+        # New rows persist an omitted link as an empty string. Preserve SQL NULL semantics for existing rows.
+        if isinstance(item, AssessNewsItem):
+            item_id, link = item.import_id, item.link or ""
+        else:
+            item_id, link = item.id, item.link
+        if item_id:
+            self.ids[item_id] = item
+        if item.hash:
+            self.hashes.setdefault(item.hash, item)
+        if item.title and link is not None:
+            self.titles.setdefault((item.title, link), item)
+        if link:
+            self.links.setdefault(link, item)
+        elif link == "" and item.content is not None:
+            self.linkless_content.setdefault(item.content, item)
+
+    def by_content(self, item: AssessNewsItem) -> Article | None:
+        if item.hash and item.hash in self.hashes:
+            return self.hashes[item.hash]
+        if item.title:
+            return self.titles.get((item.title, item.link or ""))
+        if item.link:
+            return self.links.get(item.link)
+        return self.linkless_content.get(item.content or "")
 
 
 class NewsItemNewsItemAttribute(BaseModel):

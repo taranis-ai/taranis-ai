@@ -7,6 +7,7 @@ from sqlalchemy import select, tuple_
 
 from core.log import logger
 from core.managers.db_manager import TRANSACTION_ERRORS, db
+from core.model.import_locks import reserve_article_identities, reserve_import_destination
 from core.model.news_item import NewsItem
 from core.model.news_item_conflict import NewsItemConflict
 from core.model.pending_conflict import ConflictAccess
@@ -37,6 +38,10 @@ class NewsItemConflictService:
 
     @staticmethod
     def _retry_conflict(story_id: str, version: str) -> None:
+        reserve_import_destination(story_id)
+        pending = db.session.get(NewsItemConflict, story_id, populate_existing=True)
+        if pending:
+            reserve_article_identities(pending.incoming_story.get("news_items") or [])
         destination = Story.lock_for_update([story_id]).get(story_id)
         conflict = NewsItemConflict.lock_version(story_id, version)
         if conflict is None:
@@ -77,23 +82,26 @@ class NewsItemConflictService:
         stale = {"error": "The conflict changed. Reload before resolving it."}
         story_ids = selection.existing_story_ids
         try:
+            reserve_import_destination(incoming_story_id)
+            submitted = selection.incoming_story.get("news_items")
+            if isinstance(submitted, list):
+                reserve_article_identities(submitted)
             locked = Story.lock_for_update(story_ids | {incoming_story_id})
             conflict = NewsItemConflict.lock_version(incoming_story_id, selection.version.partition(":")[0])
-            matches, ambiguous = conflict.current_matches() if conflict else ([], False)
-            if (
-                conflict is None
-                or conflict.form_version(locked, matches, ambiguous) != selection.version
-                or conflict.incoming_story != selection.incoming_story
-            ):
+            if conflict is None:
+                db.session.rollback()
+                return stale, 409
+            matches = conflict.current_matches()
+            if conflict.form_version(locked, matches) != selection.version or conflict.incoming_story != selection.incoming_story:
                 db.session.rollback()
                 return stale, 409
             snapshot = conflict.incoming_story
-            expected_owners = {entry["news_item_id"]: entry["existing_story_id"] for entry in matches}
+            expected_owners = {entry["news_item_id"]: entry["existing_story_id"] for entry in matches.owned}
             if selection.incoming_news_item_ids != expected_owners.keys() or story_ids != set(expected_owners.values()):
                 db.session.rollback()
                 return stale, 409
             access = ConflictAccess(user, write=True)
-            if not access.permits(snapshot):
+            if not access.permits(snapshot) or any(not access.permits_unowned(item) for _, item in matches.unowned):
                 db.session.rollback()
                 return {"error": "User is not allowed to import these articles"}, 403
             if not story_ids.issubset(locked):
@@ -102,7 +110,7 @@ class NewsItemConflictService:
             if any(not story.allowed_to_update(user) or not access.permits_articles(story) for story in locked.values()):
                 db.session.rollback()
                 return {"error": "User is not allowed to update story"}, 403
-            if ambiguous:
+            if matches.ambiguous:
                 db.session.rollback()
                 return {"error": "Article ID and content match different local articles. Correct the incoming article before retrying."}, 409
             # Keep the matched rows locked through ORM deletion, including its attribute and tag cascades.
@@ -156,10 +164,12 @@ class NewsItemConflictService:
         story_id = data_json.get("incoming_story_id") or data_json.get("story_id")
         if not isinstance(story_id, str) or not isinstance(data_json.get("version"), str):
             return {"error": "Reload the conflict before resolving it."}, 409
-        pending = NewsItemConflict.get(story_id)
+        reserve_import_destination(story_id)
+        pending = db.session.get(NewsItemConflict, story_id, populate_existing=True)
         locked = {}
         if pending:
-            matches, _ = pending.current_matches()
+            reserve_article_identities(pending.incoming_story.get("news_items") or [])
+            matches = pending.current_matches()
             locked = Story.lock_for_update(pending.local_story_ids(matches))
             # Refresh any identities read before waiting for the owner locks.
             db.session.expire_all()

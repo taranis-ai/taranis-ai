@@ -1,19 +1,70 @@
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, field
 from hashlib import sha256
+from itertools import batched, chain, islice
 from typing import TYPE_CHECKING, Any
 
 from models.assess import NewsItem as IncomingNewsItem
 from sqlalchemy import func, select
-from sqlalchemy.orm import Mapped
+from sqlalchemy.orm import Mapped, selectinload
 
 from core.managers.db_manager import db
+from core.model.news_item import ImportIdentityIndex, NewsItem
 from core.model.pending_conflict import ConflictAccess, PendingConflict
 from core.model.settings import Settings
 
 
 if TYPE_CHECKING:
     from core.model.story import Story
+
+
+@dataclass
+class LiveArticleMatches:
+    owned: list[dict] = field(default_factory=list)
+    unowned: list[tuple[int, NewsItem]] = field(default_factory=list)
+    fresh: list[tuple[int, IncomingNewsItem]] = field(default_factory=list)
+    matched_incoming_ids: set[str] = field(default_factory=set)
+    ambiguous: bool = False
+
+    @classmethod
+    def from_identities(cls, items: list[IncomingNewsItem], identities) -> "LiveArticleMatches":
+        matches = cls()
+        for index, (incoming, (by_id, by_content)) in enumerate(zip(items, identities, strict=True)):
+            if by_id is None and by_content is None:
+                matches.fresh.append((index, incoming))
+                continue
+            if item_id := incoming.import_id:
+                matches.matched_incoming_ids.add(item_id)
+            matched_rows = [by_id or by_content]
+            if by_id and by_content and by_id.id != by_content.id:
+                matches.ambiguous = True
+                matched_rows.append(by_content)
+            for item in matched_rows:
+                if item.story_id is None:
+                    matches.unowned.append((index, item))
+                else:
+                    matches.owned.append(
+                        {
+                            "incoming_index": index,
+                            "incoming_news_item_id": incoming.id,
+                            "news_item_id": item.id,
+                            "existing_story_id": item.story_id,
+                        }
+                    )
+        return matches
+
+    def unique_indices(self) -> list[int]:
+        # Mirror sequential inserts, including the broader match for an incoming article with only a URL.
+        offered = ImportIdentityIndex[IncomingNewsItem]()
+        indices = []
+        for index, item in self.fresh:
+            item_id = item.import_id
+            if item_id in self.matched_incoming_ids or item_id in offered.ids or offered.by_content(item):
+                continue
+            offered.add(item)
+            indices.append(index)
+        return indices
 
 
 class NewsItemConflict(PendingConflict):
@@ -23,64 +74,74 @@ class NewsItemConflict(PendingConflict):
     destination_revision: Mapped[int | None] = db.Column(db.Integer)
     edit_articles: Mapped[bool] = db.Column(db.Boolean, nullable=False)
 
-    def current_matches(self) -> tuple[list[dict], bool]:
-        from core.model.news_item import NewsItem
+    @staticmethod
+    def matching_documents(conflicts: Sequence["NewsItemConflict"]) -> Iterator[tuple["NewsItemConflict", LiveArticleMatches]]:
+        articles = [[IncomingNewsItem.from_input(raw) for raw in conflict.incoming_story["news_items"]] for conflict in conflicts]
+        identities = iter(NewsItem.import_identity_matches_bulk(list(chain.from_iterable(articles)), load_clearance=True))
+        for conflict, items in zip(conflicts, articles, strict=True):
+            yield conflict, LiveArticleMatches.from_identities(items, islice(identities, len(items)))
 
-        matches = []
-        ambiguous_identity = False
-        for index, raw in enumerate(self.incoming_story["news_items"]):
-            incoming = IncomingNewsItem.from_input(raw)
-            by_id, by_content = NewsItem.import_identity_matches(incoming)
-            ambiguous = by_id is not None and by_content is not None and by_id.id != by_content.id
-            ambiguous_identity |= ambiguous
-            for item in (by_id, by_content) if ambiguous else (by_id or by_content,):
-                if item is not None and item.story_id is not None:
-                    match = {
-                        "incoming_index": index,
-                        "incoming_news_item_id": incoming.id,
-                        "news_item_id": item.id,
-                        "existing_story_id": item.story_id,
-                    }
-                    matches.append(match)
-        return matches, ambiguous_identity
+    def current_matches(self) -> LiveArticleMatches:
+        return next(self.matching_documents([self]))[1]
 
-    def local_story_ids(self, matches: list[dict]) -> set[str]:
-        return {self.id, *(match["existing_story_id"] for match in matches)}
+    def local_story_ids(self, matches: LiveArticleMatches) -> set[str]:
+        return {self.id, *(match["existing_story_id"] for match in matches.owned)}
 
-    def form_version(self, stories: dict[str, "Story"], matches: list[dict], ambiguous: bool) -> str:
+    def form_version(self, stories: dict[str, "Story"], matches: LiveArticleMatches) -> str:
         revisions = sorted((sid, story.revision) for sid, story in stories.items())
-        ownership = [(m["incoming_index"], m["news_item_id"], m["existing_story_id"]) for m in matches]
-        digest = sha256(json.dumps([revisions, ownership, ambiguous]).encode()).hexdigest()
+        ownership = [(m["incoming_index"], m["news_item_id"], m["existing_story_id"]) for m in matches.owned]
+        unowned = [(position, row.id, row.updated.isoformat() if row.updated is not None else None) for position, row in matches.unowned]
+        digest = sha256(json.dumps([revisions, ownership, unowned, matches.ambiguous]).encode()).hexdigest()
         return f"{self.version}:{digest}"
 
-    def form_for(self, access: ConflictAccess) -> dict[str, Any] | None:
+    @classmethod
+    def visible_reviews(cls, access: ConflictAccess, conflicts: Sequence["NewsItemConflict"]):
         from core.model.story import Story
 
-        matches, ambiguous = self.current_matches()
-        stories, missing = Story.get_visible_bulk(sorted(self.local_story_ids(matches)), access.user)
-        owners = {m["existing_story_id"] for m in matches}
-        if any(sid in owners or Story.get(sid) is not None for sid in missing):
-            return None
-        if any(not access.permits_articles(story) for story in stories) or not access.permits(self.incoming_story):
-            return None
-        return {
-            "incoming_story_id": self.id,
-            "version": self.form_version({story.id: story for story in stories}, matches, ambiguous),
-            "incoming_story": self.incoming_story,
-            "matches": matches,
-            "local_story_ids": [story.id for story in stories],
-        }
+        reviews = list(cls.matching_documents([row for row in conflicts if access.permits(row.incoming_story)]))
+        local_ids = {story_id for row, matches in reviews for story_id in row.local_story_ids(matches)}
+        visible = {}
+        hidden_destinations = set()
+        for ids in batched(sorted(local_ids), 500):
+            query = Story.visible_query(access.user, select(Story).where(Story.id.in_(ids))).options(
+                selectinload(Story.news_items).selectinload(NewsItem.attributes),
+                selectinload(Story.news_items).joinedload(NewsItem.osint_source),
+            )
+            for story in db.session.scalars(query):
+                if access.permits_articles(story):
+                    visible[story.id] = story
+            missing = set(ids) - visible.keys()
+            if missing:
+                hidden_destinations.update(db.session.scalars(select(Story.id).where(Story.id.in_(missing))))
+        for row, matches in reviews:
+            if row.id in hidden_destinations or any(m["existing_story_id"] not in visible for m in matches.owned):
+                continue
+            if all(access.permits_unowned(item) for _, item in matches.unowned):
+                yield row, matches, {sid: visible[sid] for sid in sorted(row.local_story_ids(matches)) if sid in visible}
+
+    def form_for(self, access: ConflictAccess) -> dict[str, Any] | None:
+        return next(self.visible_forms(access, [self]), None)
 
     @classmethod
-    def visible_forms(cls, access: ConflictAccess) -> Iterator[dict]:
-        for conflict in cls.pending():
-            if form := conflict.form_for(access):
-                yield form
+    def visible_forms(cls, access: ConflictAccess, conflicts: Sequence["NewsItemConflict"] | None = None) -> Iterator[dict]:
+        for row, matches, stories in cls.visible_reviews(access, cls.pending() if conflicts is None else conflicts):
+            yield {
+                "incoming_story_id": row.id,
+                "version": row.form_version(stories, matches),
+                "incoming_story": row.incoming_story,
+                "matches": matches.owned,
+                "local_story_ids": list(stories),
+                "unique_news_item_indices": matches.unique_indices(),
+            }
 
     @classmethod
     def item_count(cls, access: ConflictAccess | None = None) -> int:
-        matches = (form["matches"] for form in cls.visible_forms(access)) if access else (row.current_matches()[0] for row in cls.pending())
-        return sum(len({match["news_item_id"] for match in group}) for group in matches)
+        pending = cls.pending()
+        if access:
+            groups = (matches for _, matches, _ in cls.visible_reviews(access, pending))
+        else:
+            groups = (matches for _, matches in cls.matching_documents(pending))
+        return sum(len({m["news_item_id"] for m in matches.owned}) for matches in groups)
 
     @classmethod
     def enforce_quota(cls) -> None:

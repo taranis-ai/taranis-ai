@@ -23,6 +23,7 @@ from sqlalchemy.sql.expression import false, true
 from core.log import logger
 from core.managers.db_manager import TRANSACTION_ERRORS, db, handle_database_error
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
+from core.model.import_locks import reserve_article_identities, reserve_import_destination
 from core.model.news_item import NewsItem
 from core.model.news_item_attribute import NewsItemAttribute
 from core.model.news_item_conflict import NewsItemConflict
@@ -665,6 +666,14 @@ class Story(BaseModel):
 
     @classmethod
     def add_or_update(cls, data, *, misp: bool = False) -> tuple[dict, int]:
+        if misp:
+            # MISP supplies the complete membership only when news_items is present.
+            data = {key: value for key, value in data.items() if key != "news_items_to_delete"}
+        if isinstance(story_id := data.get("id"), str) and story_id:
+            try:
+                data = {**data, "id": cls.normalize_uuid_id(story_id)}
+            except ValueError:
+                return {"error": "Story ID must be a UUID"}, 400
         try:
             result, status = cls.import_story(data, replace_membership=misp, check_internal=misp)
             if story_id := data.get("id"):
@@ -707,9 +716,13 @@ class Story(BaseModel):
                 return error or {"error": "Invalid news item data"}, 400
             items.append(item)
 
+        reserve_import_destination(story_id)
+        reserve_article_identities(items)
         story = cls.lock_for_update([story_id]).get(story_id) if story_id else None
         if create_only and story is not None:
             return {"error": "The destination story was created. Reload before resolving it."}, 409
+        if story is None and not items:
+            return {"error": "A new story requires at least one article"}, 400
         if story:
             if data.get("conflict") or check_internal and cls.check_internal_changes(story.last_change):
                 return cls.update_with_conflicts(story, data, replace_membership)
@@ -717,8 +730,8 @@ class Story(BaseModel):
                 return conflict
         articles = []
         matches = []
-        for index, item in enumerate(items):
-            by_id, by_content = NewsItem.import_identity_matches(item)
+        identities = NewsItem.import_identity_matches_bulk(items)
+        for index, (item, (by_id, by_content)) in enumerate(zip(items, identities, strict=True)):
             if by_id and by_content and by_id.id != by_content.id:
                 return {
                     "error": "Article ID and content match different local articles. Correct the incoming article before retrying.",
@@ -767,8 +780,8 @@ class Story(BaseModel):
                 if matches:
                     return {"error": "An existing article already belongs to another story."}, 409
                 fresh = [raw for raw, (_, local) in zip(raw_items, articles, strict=True) if local is None]
-                unowned = [local for _, local in articles if local is not None]
-                result, status = cls.add({**data, "news_items": fresh}, commit=False, unowned=unowned)
+                adopted = [(local, item if edit_articles else None) for item, local in articles if local is not None]
+                result, status = cls.add({**data, "news_items": fresh}, commit=False, adopted=adopted)
             if status != 200:
                 changes.rollback()
         if create_only and status != 200 and story_id and cls.get(story_id) is not None:
@@ -788,31 +801,29 @@ class Story(BaseModel):
             except NewsItemOwnershipChanged:
                 return {"error": "Article ownership changed. Retry the import."}, 409
         fresh = []
-        for index, (item, local) in enumerate(articles):
+        for item, local in articles:
             if local is None:
-                fresh.append((index, item))
+                fresh.append(item)
                 continue
             removed.discard(local.id)
             if edit_articles and local.story_id == story.id:
                 result, status = local.apply_resolution(item)
                 if status != 200:
                     return result, status
-        added_stories = {}
-        # Acquire unique article keys in the same order across overlapping worker imports.
-        for index, item in sorted(fresh, key=lambda entry: (entry[1].hash or "", entry[1].id or "")):
+        added_stories = []
+        for item in fresh:
             result, status = cls.add_from_news_item(item, commit=False)
-            if status == 409 and result.get("skipped_news_item_story_id") in added_stories.values():
+            if status == 409 and result.get("skipped_news_item_story_id") in added_stories:
                 continue
             if status != 200:
                 return result, status
-            added_stories[index] = result["story_id"]
+            added_stories.append(result["story_id"])
         if removed:
             if not cls._delete_imported_items(story.id, removed):
                 return {"error": "Article ownership changed. Retry the import."}, 409
             db.session.expire(story, ["news_items"])
         if added_stories:
-            ordered = [added_stories[index] for index in sorted(added_stories)]
-            result, status = cls.group_stories([story.id, *ordered], commit=False)
+            result, status = cls.group_stories([story.id, *added_stories], commit=False)
             if status != 200:
                 return result, status
         result, status = cls.apply_update(story, data, external=True)
@@ -820,11 +831,17 @@ class Story(BaseModel):
 
     @classmethod
     def add(
-        cls, data, user: User | None = None, actor: str | None = None, commit: bool = True, unowned: Sequence[NewsItem] = ()
+        cls,
+        data,
+        user: User | None = None,
+        actor: str | None = None,
+        commit: bool = True,
+        adopted: Sequence[tuple[NewsItem, AssessNewsItem | None]] = (),
     ) -> tuple[dict[str, Any], int]:
         try:
             if attributes := data.get("attributes"):
                 data["attributes"] = NewsItemAttribute.unify_attributes_to_old_format(attributes)
+            unowned = [item for item, _ in adopted]
             source = cls._first_news_item_source(data.get("news_items")) or (unowned[0].osint_source if unowned else None)
             resolved_actor = cls._resolve_actor(user=user, actor=actor, source=source)
             if resolved_actor is None and cls._is_actor_change(data.get("last_change")):
@@ -839,14 +856,17 @@ class Story(BaseModel):
                     continue
                 if source and (actor := cls.last_change_for_source(source)):
                     news_item.last_change = actor
-            # New destinations use the same unique-key insertion order as additions to existing stories.
-            original_order = story.news_items[:]
-            story.news_items.sort(key=lambda item: (item.hash, item.id))
             db.session.add(story)
             db.session.flush()
-            story.news_items[:] = original_order
-            if unowned:
+            if adopted:
                 StoryOperationsService.transfer_news_items_to_story(story, unowned, locked_stories={story.id: story})
+                for item, edits in adopted:
+                    if edits is not None:
+                        result, status = item.apply_resolution(edits)
+                        if status != 200:
+                            if commit:
+                                db.session.rollback()
+                            return result, status
                 story.created, story.updated = story.get_story_dates(data.get("created"), data.get("updated"))
             cls.refresh_tag_summaries_for_news_items(story.news_items)
             story.update_status(change=resolved_actor, refresh_timestamps=False)
@@ -886,6 +906,8 @@ class Story(BaseModel):
 
     @classmethod
     def add_from_news_item(cls, news_item: AssessNewsItem, user: User | None = None, *, commit: bool = True) -> "tuple[dict, int]":
+        if commit:
+            reserve_article_identities([news_item])
         if news_item_obj := NewsItem.get_by_payload_identity(news_item):
             logger.warning("Identical news item found. Skipping...")
             return {
@@ -921,7 +943,7 @@ class Story(BaseModel):
                 status = max(status, story_status)
                 results.append(result)
             else:
-                story_ids.append(story["id"])
+                story_ids.append(result["story_id"] if "story_id" in result else result["id"])
         if results:
             return {"error": "Some stories could not be added", "details": {"errors": results, "story_ids": story_ids}}, status
         return {"message": "Stories added or updated successfully", "details": {"story_ids": story_ids}}, 200

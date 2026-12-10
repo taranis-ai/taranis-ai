@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from core.log import logger
 from core.managers.db_manager import db
+from core.model.import_locks import reserve_article_identities
 from core.model.news_item import NewsItem
 from core.model.osint_source import OSINTSource
 from core.model.story import Story
@@ -76,6 +77,11 @@ class CollectionService:
                 return {"action": "unchanged"}, 200
             return {**result, "action": "created"}, status
 
+        fallback_hash = None
+        if not payload.link and not payload.title:
+            display_title = cls._fallback_title(payload.content or "")
+            fallback_hash = NewsItem.get_hash(title=display_title, content=payload.content or "")
+        reserve_article_identities([payload], additional_hash=fallback_hash)
         now = NewsItem.utcnow()
         payload.published = payload.published or now
         # Keep the legacy title/URL hash contract outside this ingestion boundary.
@@ -85,13 +91,19 @@ class CollectionService:
         return cls._create_item(payload, collection_hash)
 
     @staticmethod
-    def _find_existing_item(payload: AssessNewsItem, collection_hash: str) -> NewsItem | None:
-        item = NewsItem.get_by_hash(collection_hash)
-        if item is not None or not payload.link:
+    def _matches_imported_article(payload: AssessNewsItem):
+        if payload.link:
+            return NewsItem.link == payload.link
+        # A linkless collector uses exact source/title/body identity. The same imported article has a legacy hash.
+        return (NewsItem.hash == payload.hash) & (NewsItem.link == "") & (NewsItem.content == (payload.content or ""))
+
+    @classmethod
+    def _find_existing_item(cls, payload: AssessNewsItem, collection_hash: str) -> NewsItem | None:
+        if item := NewsItem.get_by_hash(collection_hash):
             return item
         return db.session.execute(
             db.select(NewsItem)
-            .where(NewsItem.osint_source_id == payload.osint_source_id, NewsItem.link == payload.link)
+            .where(NewsItem.osint_source_id == payload.osint_source_id, cls._matches_imported_article(payload))
             .order_by(NewsItem.collected.desc(), NewsItem.id.desc())
             .limit(1)
         ).scalar_one_or_none()
@@ -101,9 +113,7 @@ class CollectionService:
         # A move or conflict decision may have changed the article while we waited for its original parent.
         owner_id = item.story_id
         story = Story.lock_for_update([owner_id]).get(owner_id) if owner_id else None
-        identity = NewsItem.hash == collection_hash
-        if payload.link:
-            identity |= NewsItem.link == payload.link
+        identity = (NewsItem.hash == collection_hash) | cls._matches_imported_article(payload)
         query = db.select(NewsItem).where(
             NewsItem.id == item.id, NewsItem.story_id == owner_id, NewsItem.osint_source_id == payload.osint_source_id, identity
         )
