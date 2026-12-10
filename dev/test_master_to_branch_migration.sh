@@ -42,18 +42,12 @@ run_core_db_setup() {
     env \
       SQLALCHEMY_DATABASE_URI="$database_url" \
       DEBUG=true \
-      DISABLE_SCHEDULER=true \
+      QUEUE_ENABLED=false \
       TARANIS_CORE_SENTRY_DSN= \
       uv run --frozen python - <<'PY'
-from flask import Flask
+from core import create_app
 
-from core.managers import db_manager
-
-
-app = Flask(__name__)
-app.config.from_object("core.config.Config")
-with app.app_context():
-    db_manager.initialize(app, initial_setup=True)
+create_app(db_setup=True)
 PY
   )
 }

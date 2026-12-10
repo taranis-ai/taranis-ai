@@ -159,13 +159,31 @@ paths:
       tags:
       - health
       operationId: readiness.get
-      description: Check that Core can read its seeded database and reach its configured queue broker.
+      description: Check that Core can read its built-in manual source and reach its configured queue broker.
       security: []
       responses:
         '200':
           description: Core is ready to accept requests
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ready]
+                properties:
+                  ready:
+                    type: boolean
+                    const: true
         '503':
           description: Core dependencies are unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ready]
+                properties:
+                  ready:
+                    type: boolean
+                    const: false
   /health:
     get:
       tags:

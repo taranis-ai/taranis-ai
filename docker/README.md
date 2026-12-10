@@ -125,7 +125,7 @@ For an existing PostgreSQL 14–17 installation, follow the [database upgrade pr
 docker compose up -d
 ```
 
-The `core` healthcheck uses `/api/ready` to verify seed data and the configured queue broker. It can pass before workers register. Use `/api/health` for worker and endpoint diagnostics. Worker-related services (`collector`, `workers`, `cron`) use the packaged `taranis-worker-healthcheck` command for container health probes.
+The `core` healthcheck uses `/api/ready` to verify the built-in manual source and the configured queue broker. Compose starts collectors, workers, and cron after Core is healthy. Use `/api/health` for seed, worker, and endpoint diagnostics. Worker-related services use the packaged `taranis-worker-healthcheck` command for container health probes.
 
 **Note:** If you have development environment variables set (e.g., from sourcing `dev/env.dev`), unset `TARANIS_CORE_URL` for the Docker command to avoid configuration conflicts:
 

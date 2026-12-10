@@ -20,7 +20,7 @@ def test_health_reports_configured_debug(client, app, monkeypatch, debug, databa
     assert response.json["healthy"] is (expected_status == 200)
 
 
-def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_persistent_session, redis_client):
+def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_persistent_session, redis_client, monkeypatch):
     from copy import deepcopy
 
     from rq import Worker
@@ -81,6 +81,8 @@ def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_pers
             assert "private-health-key" not in public.text
             assert public.json["items"][0]["settings"]["llm_endpoints"][endpoint_id]["health"]["status"] == "down"
             assert client.get("/api/health").status_code == 503
+            schedule_all(only_missing_or_failed=True)
+            assert read_state("llm", endpoint_id)["check_id"] == state["check_id"]
 
             response = client.post(
                 "/api/config/bots",
@@ -115,11 +117,16 @@ def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_pers
             assert read_state("llm", endpoint_id)["check_id"] != state["check_id"]
             assert client.post(route, json=result, headers=api_header).json == {"accepted": False}
             assert client.get(route, query_string={"check_id": state["check_id"]}, headers=api_header).json == {"skip": True}
+            old_settings = Settings.get_settings()
             assert (
                 client.post(f"/api/settings/llm-endpoints/{endpoint_id}", json={"model": "new-model"}, headers=auth_header).status_code == 200
             )
             current = read_state("llm", endpoint_id)
             assert current["status"] == "pending"
+            with monkeypatch.context() as joining_replica:
+                joining_replica.setattr(Settings, "get_settings", classmethod(lambda cls: old_settings))
+                schedule_all(only_missing_or_failed=True)
+            assert read_state("llm", endpoint_id) == current
             assert client.post(route, json={"check_id": current["check_id"], "healthy": True}, headers=api_header).json["accepted"]
 
             for bot_type in ("nlp_bot", "sentiment_analysis_bot", "cybersec_classifier_bot"):
@@ -226,11 +233,15 @@ def test_readiness_without_product_types_or_workers(client, session, monkeypatch
     monkeypatch.setattr(health.Config, "QUEUE_ENABLED", True)
     services = client.get("/api/health").json["services"]
     assert services["workers"] == "down"
-    assert services["seed_data"] == "up"
-    assert client.get("/api/ready").status_code == 200
+    assert services["seed_data"] == "down"
+    response = client.get("/api/ready")
+    assert response.status_code == 200
+    assert response.json == {"ready": True}
 
     monkeypatch.setattr(health, "check_broker", lambda: "down")
-    assert client.get("/api/ready").status_code == 503
+    response = client.get("/api/ready")
+    assert response.status_code == 503
+    assert response.json == {"ready": False}
     monkeypatch.setattr(health.Config, "QUEUE_ENABLED", False)
     assert client.get("/api/ready").status_code == 200
 

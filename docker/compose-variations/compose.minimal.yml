@@ -177,6 +177,8 @@ services:
 
   workers:
     depends_on:
+      core:
+        condition: service_healthy
       redis:
         condition: service_healthy
     deploy:

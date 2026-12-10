@@ -13,7 +13,9 @@ from rq import Retry
 from core.config import Config
 from core.log import logger
 from core.managers import queue_manager
+from core.managers.db_manager import db
 from core.service.cache_invalidation import invalidate_frontend_cache_on_success
+from core.service.task_events import notify_task_change
 
 
 if TYPE_CHECKING:
@@ -80,20 +82,45 @@ def bot_status(bot: "Bot") -> dict | None:
     return None
 
 
-def schedule_check(kind: str, endpoint_id: str) -> None:
+def schedule_check(kind: str, endpoint_id: str, preserve_active: bool = False, preserve_success: bool = False) -> None:
+    from core.model.settings import Settings
+
     qm = getattr(queue_manager, "queue_manager", None)
     if not Config.QUEUE_ENABLED or not qm or not qm.redis:
         return
-    config = endpoint_config(kind, endpoint_id)
-    invalidate_frontend_cache_on_success(200, models=("settings", "bot", "core_health", "dashboard", "admin_menu_badges"))
-    try:
-        if config is None or not config.get("enabled", True):
-            qm.redis.delete(state_key(kind, endpoint_id))
+    key = state_key(kind, endpoint_id)
+
+    def enqueue(pipe):
+        # Read live settings after WATCH, bypassing the transaction's cached settings snapshot.
+        raw_state = pipe.get(key)
+        try:
+            state = json.loads(raw_state or "{}")
+        except ValueError:
+            logger.exception("Failed to read endpoint health")
+            state = {}
+        query = db.select(Settings.settings).filter_by(singleton_key=Settings.SINGLETON_KEY)
+        settings = Settings.with_defaults(db.session.execute(query).scalar_one_or_none())
+        config = settings["llm_endpoints"].get(endpoint_id) if kind == "llm" else None
+        if not config or not config.get("enabled", True):
+            if raw_state:
+                pipe.multi()
+                pipe.delete(key)
             return
+        current_fingerprint = fingerprint(config)
+        if state.get("fingerprint") == current_fingerprint:
+            if state.get("status") == "up" and preserve_success:
+                return
+            if (
+                state.get("status") != "up"
+                and preserve_active
+                and (check_id := state.get("check_id"))
+                and queue_manager.active_job_status(pipe, check_id)
+            ):
+                return
+
         check_id = uuid4().hex
-        state = {"check_id": check_id, "fingerprint": fingerprint(config), "status": "pending"}
-        qm.redis.set(state_key(kind, endpoint_id), json.dumps(state))
-        job = qm.enqueue_task(
+        pipe.multi()
+        if not qm.enqueue_task(
             "misc",
             "check_endpoint",
             kind,
@@ -102,31 +129,27 @@ def schedule_check(kind: str, endpoint_id: str) -> None:
             job_id=check_id,
             retry=Retry(max=len(RETRY_INTERVALS), interval=RETRY_INTERVALS),
             job_timeout=180 * len(config.get("api_formats", {"responses": {}})),
-        )
-        if not job:
-            record_result(kind, endpoint_id, check_id, False)
-    except RedisError:
+            pipeline=pipe,
+        ):
+            raise RuntimeError("Could not enqueue endpoint check")
+        pipe.set(key, json.dumps({"check_id": check_id, "fingerprint": current_fingerprint, "status": "pending"}))
+
+    try:
+        changed = qm.redis.transaction(enqueue, key)
+        if changed:
+            notify_task_change()
+    except (RedisError, RuntimeError, ValueError):
         logger.exception("Failed to schedule endpoint check for %s %s", kind, endpoint_id)
+        changed = False
+    if changed or not preserve_active:
+        invalidate_frontend_cache_on_success(200, models=("settings", "bot", "core_health", "dashboard", "admin_menu_badges"))
 
 
 def schedule_all(only_missing_or_failed: bool = False) -> None:
     from core.model.settings import Settings
 
-    for endpoint_id, config in Settings.get_settings()["llm_endpoints"].items():
-        if only_missing_or_failed:
-            if not config.get("enabled", True):
-                continue
-            state = read_state("llm", endpoint_id)
-            if state.get("fingerprint") == fingerprint(config):
-                if state.get("status") == "up":
-                    continue
-                if (
-                    state.get("status") == "pending"
-                    and (check_id := state.get("check_id"))
-                    and queue_manager.active_job_status(queue_manager.queue_manager.redis, check_id)
-                ):
-                    continue
-        schedule_check("llm", endpoint_id)
+    for endpoint_id in Settings.get_settings()["llm_endpoints"]:
+        schedule_check("llm", endpoint_id, preserve_active=True, preserve_success=only_missing_or_failed)
 
 
 def record_result(kind: str, endpoint_id: str, check_id: str, healthy: bool) -> bool:

@@ -28,7 +28,8 @@ def initial_database_setup(engine: Engine, fresh: bool | None = None):
     if fresh is None:
         fresh = not inspect(engine).get_table_names()
     db.metadata.create_all(bind=engine)
-    setup_fts(engine)
+    if engine.dialect.name == "postgresql":
+        setup_fts(engine, fresh)
     if fresh:
         logger.debug("Create new Database")
         pre_seed()
@@ -61,6 +62,8 @@ def startup_transaction():
             with conn.begin():
                 # Migrations and seeds use other connections while this transaction holds the lock.
                 conn.execute(text("SET LOCAL idle_in_transaction_session_timeout = 0"))
+                if (conn.dialect.server_version_info or ()) >= (17,):
+                    conn.execute(text("SET LOCAL transaction_timeout = 0"))
                 conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('taranis.core.startup', 0))"))
                 yield conn
             return
@@ -86,8 +89,10 @@ def setup_postgresql_build(coordinator: Connection, build: str, skip_current_bui
         raise RuntimeError(f"Resume the interrupted first startup using Core {previous.removeprefix('initializing:')}.")
 
     initial_database_setup(db.engine, fresh=previous == fresh_install)
-    coordinator.execute(core_bootstrap.delete())
-    coordinator.execute(core_bootstrap.insert().values(build=build))
+    # Commit database setup independently of Redis while the coordinator still holds the lock.
+    with db.engine.begin() as conn:
+        conn.execute(core_bootstrap.delete())
+        conn.execute(core_bootstrap.insert().values(build=build))
     return True
 
 
@@ -98,10 +103,11 @@ def initialize(app: Flask):
     logger.debug(f"DB Engine created with {db.engine.pool.status()}")
 
 
-def setup_fts(engine: Engine):
-    if engine.dialect.name != "postgresql":
-        return
+def setup_fts(engine: Engine, fresh: bool):
     with engine.begin() as conn:
+        # Older releases need this function before their search-vector migrations can run.
+        if not fresh and conn.scalar(text("SELECT to_regprocedure('fts_build_story_search_vector(character varying)')")) is not None:
+            return
         conn.execute(text(Path("core/sql/fulltext_search.sql").read_text(encoding="utf-8")))
 
 

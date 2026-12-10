@@ -10,7 +10,7 @@ Load for: Redis configuration, persistence, restart recovery, RQ durability, or 
 - Bundled Compose Redis disables both RDB (`save ""`) and AOF (`appendonly no`)
   and mounts `/data` as `tmpfs`. Kubernetes/Helm/ArgoCD retain external Redis;
   operators must apply the same policy at the server and prevent old RDB loading.
-- Core rebuilds recurring schedules, endpoint probes and empty word-list downloads on a new build or after Redis loses its startup marker or cron definitions. Same-build starts reconcile cron definitions, preserve registrations created during the database read and due times for unchanged schedules, and retry missing or failed endpoint probes, including pending checks whose RQ job has ended. Recovery preserves the owner of an existing word-list download. If cron finds no `rq:cron:def`, it calls
+- Core rebuilds recurring schedules, endpoint probes and empty word-list downloads on a new build or after Redis loses its startup marker or cron definitions. Same-build starts restore the persisted collector gate, preserve registrations edited during the database read and due times for unchanged schedules, and retry missing or failed endpoint probes whose RQ jobs have ended. Recovery and explicit word-list requests share one active download per list and preserve the existing owner. If cron finds no `rq:cron:def`, it calls
   authenticated `POST /worker/cron-jobs` to rebuild through Core. Recovery must
   preserve jobs already accepted into the new Redis instance. Starting or restarting Core also preserves queued jobs. Cron retries
   Redis/Core outages on its polling interval. Restoring the collector gate keeps

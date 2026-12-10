@@ -11,7 +11,7 @@ class Health(MethodView):
 
 
 def readiness():
-    ready = health_service.check_seed_data() == "up" and (not Config.QUEUE_ENABLED or health_service.check_broker() == "up")
+    ready = health_service.check_manual_source() == "up" and (not Config.QUEUE_ENABLED or health_service.check_broker() == "up")
     return {"ready": ready}, 200 if ready else 503
 
 

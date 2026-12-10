@@ -58,6 +58,7 @@ jobs:
         working-directory: docker
         env:
           COMPOSE_FILE: compose.yml:compose.scale.yaml
+          USE_LATEST_PUBLISHED_IMAGES: ${{ inputs.use_latest_published_images || false }}
         run: |
           # Give each replica private files, as it would have on a separate host.
           cat > compose.scale.yaml <<'YAML'
@@ -68,7 +69,28 @@ jobs:
           YAML
           read -r -a support_services <<< "$SUPPORT_SERVICES"
           docker compose pull "${support_services[@]}"
-          docker compose up core --pull=never --wait-timeout=180 --wait
+          if [[ "$USE_LATEST_PUBLISHED_IMAGES" != true ]]; then
+            docker compose up core --scale core=2 --pull=never --wait-timeout=180 --wait
+            docker compose exec -T core python - <<'PYTHON'
+          from sqlalchemy import text
+
+          from core import granian_app
+          from core.managers.db_manager import db
+
+          with granian_app().app_context():
+              builds = db.session.execute(text("SELECT build FROM core_bootstrap")).scalars().all()
+              if len(builds) != 1 or builds[0].startswith("initializing:"):
+                  raise SystemExit(f"Expected one completed database build, got {builds}")
+              for seed_query in (
+                  "SELECT count(*) FROM osint_source WHERE name = 'Manual'",
+                  "SELECT count(*) FROM role WHERE name = 'Admin'",
+                  "SELECT count(*) FROM settings",
+              ):
+                  if db.session.scalar(text(seed_query)) != 1:
+                      raise SystemExit(f"Expected one seed row for: {seed_query}")
+          PYTHON
+          fi
+          docker compose up core --scale core=1 --pull=never --wait-timeout=180 --wait
           docker compose exec -T core python - <<'PYTHON'
           from core import granian_app
           queue = granian_app().extensions["rq"].get_queue("bots")

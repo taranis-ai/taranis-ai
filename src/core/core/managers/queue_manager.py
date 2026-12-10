@@ -193,31 +193,38 @@ class QueueManager:
         else:
             from core.service.endpoint_health import schedule_all
 
+            if not self._restore_collector_state():
+                raise RuntimeError("Could not restore collector state")
             if not self.reschedule_all(purge_stale_runs=False):
                 raise RuntimeError("Could not reconcile queue schedules")
             schedule_all(only_missing_or_failed=True)
+
+    def _restore_collector_state(self) -> bool:
+        from core.managers.db_manager import db
+
+        assert self._redis is not None
+        # Initialize the witness before the first admission and serialize with Stop and Resume.
+        entry = Settings.get_settings_entry(for_update=True)
+        if entry is None:
+            return False
+        if "collector_state" not in entry.settings:
+            state = QueueState(stopped=False, resumed_at=0)
+            self._redis.set(COLLECTOR_REGISTRY_WITNESS, "1")
+            entry.settings = {**entry.settings, "collector_state": state.model_dump()}
+            db.session.commit()
+        if not self.set_queue_state("collectors", Settings.get_collector_state(for_update=True)):
+            db.session.rollback()
+            return False
+        db.session.commit()
+        return True
 
     def restore_runtime_state(self, purge_stale_runs: bool = True) -> bool:
         """Rebuild disposable Redis state from the database without clearing queued work."""
         if not Config.QUEUE_ENABLED or self._redis is None:
             return False
         try:
-            from core.managers.db_manager import db
-
-            # Initialize the witness once, before the first gate can admit work. Restoration
-            # after Redis data loss must leave it missing until an operator checks the workers.
-            entry = Settings.get_settings_entry(for_update=True)
-            if entry is None:
+            if not self._restore_collector_state():
                 return False
-            if "collector_state" not in entry.settings:
-                state = QueueState(stopped=False, resumed_at=0)
-                self._redis.set(COLLECTOR_REGISTRY_WITNESS, "1")
-                entry.settings = {**entry.settings, "collector_state": state.model_dump()}
-                db.session.commit()
-            # Serialize gate restoration with Stop and Resume.
-            if not self.set_queue_state("collectors", Settings.get_collector_state(for_update=True)):
-                return False
-            db.session.commit()
             self.error = ""
             if not self.reschedule_all(purge_stale_runs=purge_stale_runs):
                 return False
@@ -236,7 +243,7 @@ class QueueManager:
         if self.error or self._redis is None:
             return False
         try:
-            # Only prune registrations that existed before we read the configured schedules.
+            # Preserve registrations another replica changes while we read the configured schedules.
             saved_specs = TypeAdapter(dict[str, bytes]).validate_python(self._redis.hgetall(CRON_DEFS_KEY))
             managed_specs = self._get_managed_cron_specs()
             stale_ids = sorted(saved_specs.keys() - managed_specs.keys())
@@ -245,7 +252,7 @@ class QueueManager:
             source_count = 0
             bot_count = 0
             for job_id, spec in managed_specs.items():
-                if self.register_cron_job(spec, saved_definition=saved_specs.get(job_id)):
+                if self.register_cron_job(spec, snapshot=saved_specs):
                     registered += 1
 
                 if job_id.startswith("osint_source_"):
@@ -255,18 +262,16 @@ class QueueManager:
 
             purged_jobs = 0
             purged_tasks = 0
-            if stale_ids:
-                for stale_id in stale_ids:
-                    self.unregister_cron_job(stale_id)
-                if purge_stale_runs:
-                    purged_jobs, purged_tasks = self.purge_job_artifacts(prefixes=[f"cron_{job_id}_" for job_id in stale_ids])
+            removed_ids = [stale_id for stale_id in stale_ids if self.unregister_cron_job(stale_id, snapshot=saved_specs)]
+            if removed_ids and purge_stale_runs:
+                purged_jobs, purged_tasks = self.purge_job_artifacts(prefixes=[f"cron_{job_id}_" for job_id in removed_ids])
 
             logger.info(
                 "Synchronized %s source cron jobs and %s bot cron jobs, removed %s stale registrations, "
                 "purged %s stale Redis jobs and %s task rows.",
                 source_count,
                 bot_count,
-                len(stale_ids),
+                len(removed_ids),
                 purged_jobs,
                 purged_tasks,
             )
@@ -507,23 +512,44 @@ class QueueManager:
         if self.error or self._redis is None:
             return
 
-        def enqueue_if_inactive(pipe, word_list_id: str):
-            job_id = f"gather_word_list_{word_list_id}"
-            pipe.watch(Job.key_for(job_id))
-            if active_job_status(pipe, job_id) is not None:
+        for word_list in WordList.get_all_empty() or []:
+            self._enqueue_word_list(word_list.id)
+
+    def _enqueue_word_list(self, word_list_id: str, user_id: str | None = None):
+        if self.error or self._redis is None:
+            raise RuntimeError("The word-list queue is unavailable")
+
+        job_id = f"gather_word_list_{word_list_id}"
+        job_key = Job.key_for(job_id)
+
+        def enqueue(pipe):
+            status = active_job_status(pipe, job_id)
+            if status is not None:
+                if user_id and status == JobStatus.QUEUED:
+                    try:
+                        job = OwnedJob.fetch(job_id, connection=pipe)
+                    except NoSuchJobError:
+                        return  # Redis will retry if the watched job disappeared.
+                    if not job.meta.get("user_id"):
+                        job.meta["user_id"] = user_id
+                        pipe.multi()
+                        job.save_meta()
+                        pipe.hset(job_key, "taranis_user_id", user_id)
                 return
+
             pipe.multi()
-            self.enqueue_task(
+            if not self.enqueue_task(
                 "misc",
                 "gather_word_list",
                 word_list_id,
                 job_id=job_id,
                 pipeline=pipe,
-                meta=self._build_task_meta("gather_word_list", user_id=None, worker_id=word_list_id, worker_type="gather_word_list"),
-            )
+                meta=self._build_task_meta("gather_word_list", user_id=user_id, worker_id=word_list_id, worker_type="gather_word_list"),
+            ):
+                raise RuntimeError("Could not enqueue word-list download")
 
-        for word_list in WordList.get_all_empty() or []:
-            self._redis.transaction(partial(enqueue_if_inactive, word_list_id=word_list.id))
+        if self._redis.transaction(enqueue, job_key):
+            notify_task_change([user_id] if user_id else None)
 
     @batch_task_changes()
     def gather_all_word_lists(self, user_id: str | None = None):
@@ -535,18 +561,9 @@ class QueueManager:
 
         word_lists = WordList.get_all_for_gathering() or []
         for word_list in word_lists:
-            self.enqueue_task(
-                "misc",
-                "gather_word_list",
-                word_list.id,
-                job_id=f"gather_word_list_{word_list.id}",
-                meta=self._build_task_meta(
-                    "gather_word_list",
-                    user_id=user_id,
-                    worker_id=word_list.id,
-                    worker_type="gather_word_list",
-                ),
-            )
+            result, status = self.gather_word_list(word_list.id, user_id=user_id)
+            if status != 200:
+                return result, status
         return {"message": "Gathering for all WordLists scheduled"}, 200
 
     def get_queued_tasks(self):
@@ -626,8 +643,9 @@ class QueueManager:
                     pipe.execute()
             else:
                 job = enqueue(task_func, *args, job_id=job_id, at_front=user_triggered, **kwargs)
-            user_id = (meta or {}).get("user_id")
-            notify_task_change([user_id] if user_id else None)
+            if kwargs.get("pipeline") is None:
+                user_id = (meta or {}).get("user_id")
+                notify_task_change([user_id] if user_id else None)
             return job
         except WatchError:
             return False
@@ -1096,21 +1114,12 @@ class QueueManager:
 
     def gather_word_list(self, word_list_id: str, user_id: str | None = None):
         """Gather word list"""
-        if self.enqueue_task(
-            "misc",
-            "gather_word_list",
-            word_list_id,
-            job_id=f"gather_word_list_{word_list_id}",
-            meta=self._build_task_meta(
-                "gather_word_list",
-                user_id=user_id,
-                worker_id=word_list_id,
-                worker_type="gather_word_list",
-            ),
-        ):
-            logger.info(f"Gathering for WordList {word_list_id} scheduled")
-            return {"message": "Gathering for WordList scheduled"}, 200
-        return {"error": self.error or "Could not reach Redis"}, 503 if not Config.QUEUE_ENABLED else 500
+        try:
+            self._enqueue_word_list(word_list_id, user_id=user_id)
+        except (RedisError, RuntimeError):
+            logger.exception("Could not gather word list %s", word_list_id)
+            return {"error": self.error or "Could not reach Redis"}, 503 if not Config.QUEUE_ENABLED else 500
+        return {"message": "Gathering for WordList scheduled"}, 200
 
     def execute_bot_task(
         self,
@@ -1651,7 +1660,7 @@ class QueueManager:
             logger.exception(f"Failed to get scheduled jobs: {e}")
             return {"error": "Failed to get scheduled jobs"}, 500
 
-    def register_cron_job(self, spec: CronSpec, saved_definition: bytes | None = None) -> bool:
+    def register_cron_job(self, spec: CronSpec, snapshot: dict[str, bytes] | None = None) -> bool:
         if self.error or not self._redis:
             logger.error("QueueManager not initialized, cannot register cron job")
             return False
@@ -1663,33 +1672,44 @@ class QueueManager:
         except Exception as exc:
             logger.warning(f"Unable to precompute next run for cron job {spec.job_id}: {exc}")
 
+        saved_definition = snapshot.get(spec.job_id) if snapshot is not None else None
+
+        def register(pipe):
+            if snapshot is not None and pipe.hget(CRON_DEFS_KEY, spec.job_id) != saved_definition:
+                return
+            pipe.multi()
+            pipe.hset(CRON_DEFS_KEY, spec.job_id, payload)
+            if next_ts is not None:
+                # During recovery an unchanged job may already be due or advancing in cron.
+                pipe.zadd(CRON_NEXT_KEY, {spec.job_id: next_ts}, nx=saved_definition == payload)
+            pipe.xadd(CRON_EVENTS_KEY, {"op": "upsert", "job_id": spec.job_id})
+
         try:
-            with self._redis.pipeline() as p:
-                p.hset(CRON_DEFS_KEY, spec.job_id, payload)
-                if next_ts is not None:
-                    # During recovery an unchanged job may already be due or advancing in cron.
-                    p.zadd(CRON_NEXT_KEY, {spec.job_id: next_ts}, nx=saved_definition == payload)
-                p.xadd(CRON_EVENTS_KEY, {"op": "upsert", "job_id": spec.job_id})
-                p.execute()
+            if self._redis.transaction(register, *([CRON_DEFS_KEY] if snapshot is not None else [])):
                 notify_task_change()
-                return True
+            return True
         except Exception as e:
             logger.error(f"Failed to register cron job {spec.job_id}: {e}")
             return False
 
-    def unregister_cron_job(self, job_id: str) -> bool:
+    def unregister_cron_job(self, job_id: str, snapshot: dict[str, bytes] | None = None) -> bool:
         if self.error or not self._redis:
             logger.error("QueueManager not initialized, cannot unregister cron job")
             return False
 
+        def unregister(pipe):
+            if snapshot is not None and pipe.hget(CRON_DEFS_KEY, job_id) != snapshot[job_id]:
+                return
+            pipe.multi()
+            pipe.hdel(CRON_DEFS_KEY, job_id)
+            pipe.zrem(CRON_NEXT_KEY, job_id)
+            pipe.xadd(CRON_EVENTS_KEY, {"op": "delete", "job_id": job_id})
+
         try:
-            with self._redis.pipeline() as p:
-                p.hdel(CRON_DEFS_KEY, job_id)
-                p.zrem(CRON_NEXT_KEY, job_id)
-                p.xadd(CRON_EVENTS_KEY, {"op": "delete", "job_id": job_id})
-                p.execute()
+            if self._redis.transaction(unregister, *([CRON_DEFS_KEY] if snapshot is not None else [])):
                 notify_task_change()
                 return True
+            return False
         except Exception as e:
             logger.error(f"Failed to unregister cron job {job_id}: {e}")
             return False

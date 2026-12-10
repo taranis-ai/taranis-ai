@@ -1,4 +1,5 @@
 # pyright: reportPrivateUsage=false, reportAttributeAccessIssue=false
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -784,10 +785,19 @@ def test_reschedule_all_prunes_stale_managed_cron_jobs(monkeypatch):
 
     purged_calls: list[tuple[set[str], list[str]]] = []
 
+    live_source = FakeSource("live-source")
+    assert qm.register_cron_job(live_source.get_cron_spec())
+    publication.reset_mock()
+    renewed_source = FakeSource("stale")
+
     def read_sources(cls):
-        # Another replica registers a new source just after the database query returns.
+        # Another replica creates, edits, and re-enables sources after this replica reads Redis.
         assert qm.register_cron_job(FakeSource("concurrent").get_cron_spec())
-        return [FakeSource("live-source")]
+        edited = live_source.get_cron_spec()
+        edited.cron = "*/9 * * * *"
+        assert qm.register_cron_job(edited)
+        assert qm.register_cron_job(renewed_source.get_cron_spec())
+        return [live_source]
 
     monkeypatch.setattr(OSINTSource, "get_all_for_collector", classmethod(read_sources))
     monkeypatch.setattr(Bot, "get_all_for_collector", classmethod(lambda cls: [FakeBot("live-bot")]))
@@ -803,15 +813,16 @@ def test_reschedule_all_prunes_stale_managed_cron_jobs(monkeypatch):
     assert set(qm._redis.hkeys("rq:cron:def")) == {
         b"osint_source_concurrent",
         b"osint_source_live-source",
+        b"osint_source_stale",
         b"bot_live-bot",
         b"cleanup_token_blacklist",
         b"cleanup_task_history",
     }
-    assert not set(qm._redis.zrange("rq:cron:next", 0, -1)) & {job_id.encode() for job_id in stale_job_ids}
+    assert json.loads(qm._redis.hget("rq:cron:def", "osint_source_live-source"))["cron"] == "*/9 * * * *"
+    assert not set(qm._redis.zrange("rq:cron:next", 0, -1)) & {job_id.encode() for job_id in stale_job_ids[1:]}
     assert len(purged_calls) == 1
     assert purged_calls[0][0] == set()
     assert set(purged_calls[0][1]) == {
-        "cron_osint_source_stale_",
         "cron_bot_stale_",
         "cron_reconcile_task_failures_",
         "cron_unconfigured_job_",

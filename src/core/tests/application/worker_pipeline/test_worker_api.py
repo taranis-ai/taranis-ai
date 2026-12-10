@@ -66,6 +66,7 @@ class TestWorkerApi:
 
         from core.config import Config
         from core.managers.queue_manager import CRON_DEFS_KEY, CRON_NEXT_KEY
+        from core.model.settings import Settings
         from core.model.word_list import WordList
         from tests.application.support.builders import create_osint_source
 
@@ -123,7 +124,13 @@ class TestWorkerApi:
         redis_client.hset(CRON_DEFS_KEY, "deleted_source", "{}")
         stale_run = manager.enqueue_task("misc", "cleanup_task_history", job_id="cron_deleted_source_1")
         due = redis_client.zscore(CRON_NEXT_KEY, "cleanup_token_blacklist")
+        # Same-build startup must restore a durable Stop even when Redis retained its old gate.
+        entry = Settings.get_settings_entry(for_update=True)
+        stopped_gate = gate.model_copy(update={"stopped": True})
+        entry.settings = {**entry.settings, "collector_state": stopped_gate.model_dump()}
+        session.commit()
         manager.restore_for_build("test-build", force=False)
+        assert read_queue_state(redis_client, "collectors") == stopped_gate
         assert redis_client.hexists(CRON_DEFS_KEY, spec.job_id)
         assert redis_client.zscore(CRON_NEXT_KEY, spec.job_id) is not None
         assert redis_client.zscore(CRON_NEXT_KEY, "cleanup_token_blacklist") == due
@@ -136,6 +143,18 @@ class TestWorkerApi:
         assert client.post(f"{self.base_uri}/cron-jobs", headers=api_header).status_code == 200
         assert queue.job_ids.count(job_id) == 1
         assert queue.fetch_job(job_id).meta["user_id"] is None
+        assert manager.gather_word_list(word_list.id, user_id="request-owner")[1] == 200
+        assert queue.job_ids.count(job_id) == 1
+        assert queue.fetch_job(job_id).meta["user_id"] == "request-owner"
+
+        queue.fetch_job(job_id).delete()
+        with monkeypatch.context() as failed_enqueue:
+            failed_enqueue.setattr(manager, "enqueue_task", lambda *args, **kwargs: False)
+            with pytest.raises(RuntimeError, match="Could not initialize queue runtime state"):
+                manager.restore_for_build("test-build", force=True)
+        assert redis_client.get("taranis:core:queue-bootstrap") is None
+        manager.restore_for_build("test-build", force=False)
+        assert queue.job_ids.count(job_id) == 1
 
         monkeypatch.setattr(Config, "QUEUE_ENABLED", False)
         response = client.post(f"{self.base_uri}/cron-jobs", headers=api_header)
