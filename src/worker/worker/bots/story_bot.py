@@ -13,13 +13,18 @@ from .base_bot import BaseBot
 
 
 CLUSTER_LEAD_CHARS = 100
+# Keeps the summary under llm-bot's per-story limit (800 chars) so date, source, and lead survive long titles.
+CLUSTER_TITLE_CHARS = 300
 HOSTLESS_SCHEMES = ("mailto:", "tel:", "urn:", "data:")
 
 
-def _host(url: str | None) -> str:
+def _host(url: str | None, *, bare_host: bool = True) -> str:
     # hostname drops credentials and port; malformed URLs yield no host instead of failing the batch.
     url = url or ""
-    if url and "://" not in url and not url.startswith("//") and not url.lower().startswith(HOSTLESS_SCHEMES):
+    if url and "://" not in url and not url.startswith("//"):
+        if not bare_host or url.lower().startswith(HOSTLESS_SCHEMES):
+            # Relative links ("articles/story") and hostless schemes have no host of their own.
+            return ""
         # Bare hosts like "example.org:8080" would otherwise parse as a scheme or path.
         url = f"//{url}"
     try:
@@ -51,9 +56,9 @@ def cluster_summary(story: dict) -> str:
     """Describe a story by its earliest news item: title, publication time, source host, and text lead."""
     items = [item for item in story.get("news_items") or [] if isinstance(item, dict)]
     item = min(items, key=_earliest_first, default={})
-    title = item.get("title") or story.get("title") or ""
+    title = (item.get("title") or story.get("title") or "")[:CLUSTER_TITLE_CHARS]
     published = _published(item.get("published"))
-    host = _host(item.get("link")) or _host(item.get("source"))
+    host = _host(item.get("link"), bare_host=False) or _host(item.get("source"))
     lead = (item.get("content") or "")[:CLUSTER_LEAD_CHARS]
     return f"Title: {title}\nPublished: {published.strftime('%Y-%m-%d %H:%M') if published else ''}\nSource: {host}\nLead: {lead}"
 

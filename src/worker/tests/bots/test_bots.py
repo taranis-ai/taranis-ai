@@ -69,6 +69,26 @@ def test_story_bot_summary_uses_earliest_item_and_source_fallback():
     assert cluster_summary(story) == ("Title: Same minute, earlier\nPublished: 2023-08-01 21:30\nSource: feed.example\nLead: Lead text")
 
 
+def test_story_bot_summary_falls_back_to_source_for_relative_links():
+    from worker.bots.story_bot import cluster_summary
+
+    story = {"news_items": [{"title": "Relative", "link": "articles/story", "source": "https://feed.example/rss"}]}
+
+    assert cluster_summary(story) == "Title: Relative\nPublished: \nSource: feed.example\nLead: "
+
+
+def test_story_bot_summary_keeps_all_fields_for_long_titles():
+    from worker.bots.story_bot import cluster_summary
+
+    story = {
+        "news_items": [{"title": "T" * 800, "published": "2023-08-01T21:30:00+00:00", "link": "https://example.org/a", "content": "L" * 200}]
+    }
+
+    summary = cluster_summary(story)
+    assert len(summary) < 800
+    assert summary.endswith("\nPublished: 2023-08-01 21:30\nSource: example.org\nLead: " + "L" * 100)
+
+
 @pytest.mark.parametrize(
     "url, expected",
     [
