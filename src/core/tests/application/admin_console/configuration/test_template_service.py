@@ -1,5 +1,6 @@
 import base64
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -87,7 +88,13 @@ def test_check_template_compatibility(app, template_content, report_type_titles,
             ["Template compatibility could not be checked."],
             id="endless-loop",
         ),
-        pytest.param("{{ data.title * 100000000 }}", ["Template compatibility could not be checked."], id="memory-hog"),
+        pytest.param(
+            "{{ data.title * 100000000 }}",
+            ["Template compatibility could not be checked."],
+            id="memory-hog",
+            # Without RLIMIT_AS (macOS hosts via dev/testpipeline.sh) this would allocate about 1.4 GB.
+            marks=pytest.mark.skipif(sys.platform == "darwin", reason="RLIMIT_AS is not enforced on macOS"),
+        ),
     ],
 )
 def test_check_template_compatibility_is_bounded(app, monkeypatch, template_content, expected_warnings):
