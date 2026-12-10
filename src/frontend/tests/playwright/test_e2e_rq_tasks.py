@@ -447,7 +447,7 @@ def test_url_news_item_creation(logged_in_page, worker_process, rq_harness: RqE2
         check_status.click()
     else:
         page.evaluate("document.documentElement.dataset.realtimeConnected = 'true'")
-        expect(check_status).to_be_hidden()
+        expect(check_status).to_be_visible()
         page.evaluate("document.dispatchEvent(new CustomEvent('realtime:task.changed'))")
     page.wait_for_url("**/story/*/edit")
     story_id = page.url.split("/story/")[1].split("/")[0]

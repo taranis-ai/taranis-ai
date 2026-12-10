@@ -196,7 +196,7 @@ def test_rss_publish_error_propagates(rss_collector, requests_mock, monkeypatch)
     from models.assess import NewsItem
     from rq.timeouts import JobTimeoutException
 
-    from worker.collectors.base_collector import CollectedArticle
+    from worker.collectors.base_collector import CollectedArticle, CollectionPublishError
 
     requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", status_code=500, text="failed")
 
@@ -208,12 +208,10 @@ def test_rss_publish_error_propagates(rss_collector, requests_mock, monkeypatch)
         status_code=400,
         json={"error": "Later item failed", "story_ids": ["committed-story"]},
     )
-    bots = requests_mock.put(f"{Config.TARANIS_CORE_URL}/worker/post-collection-bots", json={})
-    with pytest.raises(RuntimeError, match="Cannot add news items"):
+    with pytest.raises(CollectionPublishError) as failure:
         rss_collector.publish([NewsItem(osint_source_id="source-1", title="Item")], {"id": "source-1", "parameters": {}})
     assert rss_collector.affected_story_ids == {"committed-story"}
-    assert bots.call_count == 1
-    assert bots.last_request.json()["story_ids"] == ["committed-story"]
+    assert failure.value.story_ids == ["committed-story"]
 
     rss_collector.affected_story_ids.clear()
     saved = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"story_ids": ["first-story"]})
@@ -223,11 +221,10 @@ def test_rss_publish_error_propagates(rss_collector, requests_mock, monkeypatch)
         NewsItem(osint_source_id="source-1", title="First"),
         CollectedArticle(osint_source_id="source-1", title="Second", select_images=lambda: ({"https://example.com/image.png": None}, {})),
     ]
-    with pytest.raises(RuntimeError, match="Cannot add news items"):
+    with pytest.raises(CollectionPublishError) as failure:
         rss_collector.publish(items, {"id": "source-1", "parameters": {"COLLECT_IMAGES": True}})
     assert saved.call_count == 1
-    assert bots.call_count == 2
-    assert bots.last_request.json()["story_ids"] == ["first-story"]
+    assert failure.value.story_ids == ["first-story"]
 
 
 def test_primary_http_validator_lifecycle(base_web_collector, requests_mock):
@@ -862,7 +859,7 @@ def test_rss_thumbnail_and_article_photo_share_a_versioned_asset(rss_collector, 
         text=f"""
         <rss version="2.0"><channel><title>Feed</title><item><title>Charts</title>
         <enclosure url="{thumbnail}" type="image/jpeg" length="100"/>
-        <description><![CDATA[<p>Report</p><script>hidden</script><img src="/placeholder" data-src="{full}" alt="Chart">
+        <description xml:base="{cdn}/"><![CDATA[<p>Report</p><script>hidden</script><img src="/placeholder" data-src="{full.removeprefix(cdn + "/")}" alt="Chart">
         <img src="/placeholder" data-srcset="{changed} 932w" alt="Chart">]]></description>
         </item></channel></rss>""",
     )
@@ -890,9 +887,11 @@ def test_article_and_image_share_cookies(simple_web_collector, monkeypatch, brow
     Image.new("RGB", (16, 16)).save(gif_buffer, "GIF")
     placeholder = gif_buffer.getvalue()
     release_slow_image = Event()
+    slow_body_started = Event()
     slow_body_completed = Event()
 
     def slow_body():
+        slow_body_started.set()
         yield image[:16]
         if not browser:
             sleep(0.2)
@@ -973,6 +972,7 @@ def test_article_and_image_share_cookies(simple_web_collector, monkeypatch, brow
                 else:
                     monkeypatch.setattr("worker.collectors.news_images.IMAGE_TIMEOUT_SECONDS", 0.1)
                 assert simple_web_collector.fetch_image(slow_url) is None
+                assert slow_body_started.is_set()
                 assert not slow_body_completed.is_set()
         finally:
             release_slow_image.set()

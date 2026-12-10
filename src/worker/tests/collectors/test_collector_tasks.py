@@ -511,6 +511,8 @@ def test_fetch_single_news_item_persists_failure_result(current_job, requests_mo
 
 @pytest.mark.parametrize("from_url", [False, True])
 def test_image_collection_keeps_progress_when_publication_stops(current_job, requests_mock, from_url):
+    from rq.timeouts import JobTimeoutException
+
     url = "https://example.com/index"
     parameters = {"COLLECT_IMAGES": True}
     if from_url:
@@ -540,12 +542,13 @@ def test_image_collection_keeps_progress_when_publication_stops(current_job, req
         f"{Config.TARANIS_CORE_URL}/worker/news-items",
         [{"json": {"story_ids": ["first-story"], "news_item_ids": ["first-item"]}}, {"status_code": 500}],
     )
-    bots = requests_mock.put(f"{Config.TARANIS_CORE_URL}/worker/post-collection-bots", json={})
+    bots = requests_mock.put(f"{Config.TARANIS_CORE_URL}/worker/post-collection-bots", [{"exc": JobTimeoutException}, {"json": {}}])
     tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
 
     if from_url:
         result = collector_tasks.fetch_single_news_item({"id": "manual", "type": "simple_web_collector", "parameters": parameters})
-        assert result["warning"]
+        assert "before all articles were saved" in result["warning"]
+        assert "bot scheduling" in result["warning"]
         assert tasks.last_request.json()["status"] == "WARNING"
     else:
         with pytest.raises(RuntimeError, match="Cannot add news items"):
@@ -565,10 +568,13 @@ def test_image_collection_keeps_progress_when_publication_stops(current_job, req
         source["http_validators"] = result["http_validators"]
         requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/osint-sources/source-1", json=source)
         requests_mock.post(prepare_url, [{"json": {"counts": {"unchanged": 1}}}, {"json": {"needs_images": [0]}}])
-        requests_mock.post(
+        retry_publish = requests_mock.post(
             f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"story_ids": ["second-story"], "news_item_ids": ["second-item"]}
         )
         assert "Collected 1 stories" in collector_tasks.collector_task("source-1")
+        assert retry_publish.call_count == 1
+        (retried_article,) = retry_publish.last_request.json()
+        assert retried_article["title"] == "Second"
         assert "If-None-Match" not in feed_request.last_request.headers
         assert bots.last_request.json()["story_ids"] == ["second-story"]
 

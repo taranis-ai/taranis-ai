@@ -246,6 +246,8 @@ def collector_task(osint_source_id: str, manual: bool = False):
                 reason="collection_failed",
                 data=data,
             )
+            if exc.story_ids:
+                core_api.run_post_collection_bots(osint_source_id, exc.story_ids)
             raise
         except MastodonCollectorError as e:
             logger.error(f"Mastodon collector task failed: {task_description}")
@@ -390,8 +392,6 @@ def fetch_single_news_item(parameters: dict[str, Any]):
                 with collector.open_source(parameters):
                     collector.configure_primary_http_resource(parameters, collector.web_url, manual=True)
                     result = collector.publish_articles(collector.collect_news(), parameters, parameters["parameters"].get("TLP_LEVEL"))
-                if collector.collect_images and collector.affected_story_ids:
-                    core_api.run_post_collection_bots(parameters["id"], sorted(collector.affected_story_ids))
             except CollectionPublishError as exc:
                 if not exc.story_ids:
                     raise
@@ -402,6 +402,14 @@ def fetch_single_news_item(parameters: dict[str, Any]):
                     "story_ids": exc.story_ids,
                     "news_item_ids": exc.news_item_ids,
                 }
+            if (
+                collector.collect_images
+                and result["story_ids"]
+                and core_api.run_post_collection_bots(parameters["id"], result["story_ids"]) is None
+            ):
+                warning = "Could not confirm post-collection bot scheduling."
+                result["warning"] = f"{result['warning']} {warning}" if result.get("warning") else warning
+                result["message"] += f" {warning}"
         except NoChangeError as e:
             logger.info(f"No changes detected: {e}")
             result_message = "No changes detected."

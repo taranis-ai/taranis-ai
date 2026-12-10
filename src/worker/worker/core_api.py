@@ -486,7 +486,8 @@ class CoreApi:
                     "story_ids": story_ids,
                 },
             )
-        except requests.exceptions.RequestException:
+        except Exception:
+            # Publication has committed. Dispatch errors, including RQ timeouts, must preserve its result.
             logger.exception("Can't run Post Collection Bots")
             return None
 

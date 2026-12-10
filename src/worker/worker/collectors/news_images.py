@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Iterable
+from functools import partial
 from time import monotonic
 from urllib.parse import parse_qs, urldefrag, urljoin, urlsplit
 
@@ -18,7 +19,7 @@ IMAGE_TIMEOUT_SECONDS = 15
 ARTICLE_IMAGE_WIDTH = 960
 _CHROME_MARKER = re.compile(r"(?:^|[^a-z0-9])(?:authors?|authorline|avatar|byline|comments?|toolbar)(?:$|[^a-z0-9])", re.IGNORECASE)
 _SRCSET_URL = re.compile(r"[^,\s]\S*")
-_DESCRIPTOR = re.compile(r"(?:([0-9]+)w|([0-9]*\.?[0-9]+)x)")
+_DESCRIPTOR = re.compile(r"(?:([0-9]+)w|([0-9]+(?:\.[0-9]+)?|\.[0-9]+)x)")
 _CFS_RENDITION = re.compile(r"/images/(?:cfs_(?:landscape_)?([0-9]{1,5})w(?:_[0-9]+h)?|cfs_square_([0-9]{1,5})|facebook)/([0-9]+/[^/]+)")
 
 
@@ -197,7 +198,7 @@ def markup_images(
         if displayed_url:
             url = displayed_url
             if fallback_url := next((variant for variant in variants if variant != url), None):
-                fallbacks[url] = fallback_url
+                fallbacks.setdefault(url, fallback_url)
         elif full_url := _image_url(base, img.get("data-full-url") or img.get("data-orig-file")):
             url = full_url
         elif (
@@ -279,12 +280,14 @@ def resolve_candidates(base: str, candidates: Iterable[tuple[str, str | None]], 
     return {url: alt for url, _, alt in chosen.values()}
 
 
-def _close_redirect(response, **kwargs):
+def _close_redirect(response, deadline: float, **kwargs):
     if response.is_redirect:
         with response:
             # Release empty responses to the connection pool. Close other redirects without buffering their bodies.
             if response.headers.get("Content-Length") == "0" and "Transfer-Encoding" not in response.headers:
                 response.raw.read(1, decode_content=False)
+        if monotonic() >= deadline:
+            raise TimeoutError("Image download deadline reached")
         destination = urlsplit(urljoin(response.url, response.headers["Location"]))
         if destination.scheme not in {"http", "https"} or destination.username is not None:
             raise ValueError("Invalid image URL")
@@ -296,7 +299,7 @@ def read_http_image(get, url: str, user_agent: str | None = None) -> bytes | Non
         headers["User-Agent"] = user_agent
     deadline = monotonic() + IMAGE_TIMEOUT_SECONDS
     try:
-        with get(url, headers=headers, stream=True, timeout=5, hooks={"response": _close_redirect}) as response:
+        with get(url, headers=headers, stream=True, timeout=5, hooks={"response": partial(_close_redirect, deadline=deadline)}) as response:
             if response.status_code != 200 or response.headers.get("Content-Encoding", "identity") != "identity":
                 return None
             data = bytearray()
@@ -310,6 +313,6 @@ def read_http_image(get, url: str, user_agent: str | None = None) -> bytes | Non
                 if len(data) + len(chunk) > MAX_IMAGE_BYTES:
                     return None
                 data.extend(chunk)
-    except (RequestsStreamError, NiquestsStreamError):
+    except (RequestsStreamError, NiquestsStreamError, TimeoutError):
         pass
     return None

@@ -345,13 +345,14 @@ class BaseWebCollector(BaseCollector):
 
         select_images = article_images if self.collect_images and web_content else None
         # Image-only pages need a candidate to qualify as articles in the first place.
-        if not content and not (select_images and select_images()[0]):
+        has_text = bool(content and content.strip())
+        if not has_text and not (select_images and select_images()[0]):
             return {"author": "", "title": "", "content": "", "published_date": None, "language": "", "review": "", "select_images": None}
 
         author, title = self.extract_meta(web_content, web_url)
         return {
             "author": author,
-            "title": title or (web_url if not content and select_images else ""),
+            "title": title or (web_url if not has_text and select_images else ""),
             "select_images": select_images,
             "content": content,
             "published_date": published_date,

@@ -8,7 +8,6 @@
     </span>
     <button type="button"
             class="btn btn-sm"
-            {% if not status_unavailable %}data-realtime-fallback{% endif %}
             hx-get="{{ url_for('assess.url_import_status', fetch_id=fetch_id) }}"
             hx-trigger="{% if not status_unavailable %}load, {% endif %}click, realtime:task.changed from:document, realtime:connected from:document, realtime:resync from:document"
             hx-target="#url-import-controls"

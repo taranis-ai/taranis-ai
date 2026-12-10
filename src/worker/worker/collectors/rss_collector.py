@@ -128,7 +128,7 @@ class RSSCollector(BaseWebCollector):
         self,
         feed_entry: feedparser.FeedParserDict,
         source: dict,
-    ) -> str:
+    ) -> tuple[str, str]:
         params = source.get("parameters", {})
         custom_location = params.get("CONTENT_LOCATION")
 
@@ -145,15 +145,17 @@ class RSSCollector(BaseWebCollector):
 
             value = feed_entry[location]
 
-            if isinstance(value, list) and value:
-                first = value[0]
-                if isinstance(first, dict) and "value" in first and (content := str(first["value"]).strip()):
-                    return content
+            if isinstance(value, list) and value and isinstance(value[0], dict):
+                detail = value[0]
+                value = detail.get("value")
+            else:
+                detail = feed_entry.get(f"{location}_detail")
 
             if isinstance(value, str) and (content := value.strip()):
-                return content
+                base = detail.get("base") if isinstance(detail, dict) else None
+                return content, base if isinstance(base, str) else ""
 
-        return ""
+        return "", ""
 
     def get_published_date(self, feed_entry: feedparser.FeedParserDict) -> datetime.datetime | None:
         for field in ("published", "pubDate", "created", "updated", "modified", "dc:date"):
@@ -207,12 +209,18 @@ class RSSCollector(BaseWebCollector):
         @cache
         def feed_images() -> ImageSelection:
             raw_markup = feed_entry.get("_image_markup")
-            markup = (raw_markup() if callable(raw_markup) else "") or self.extract_content_from_feed(feed_entry, source)
-            return markup_images(markup, image_base, self.xpath, enclosures())
+            markup, base = raw_markup() if callable(raw_markup) else ("", "")
+            if not markup:
+                markup, base = self.extract_content_from_feed(feed_entry, source)
+            try:
+                base = urljoin(image_base, base)
+            except ValueError:
+                base = image_base
+            return markup_images(markup, base, self.xpath, enclosures())
 
         select_images = None
         if self.use_feed_content:
-            content = self.extract_content_from_feed(feed_entry, source)
+            content, _ = self.extract_content_from_feed(feed_entry, source)
             select_images = feed_images if self.collect_images else None
 
             if self.xpath and content and (extracted := self.xpath_extraction(content, self.xpath)):
@@ -350,7 +358,7 @@ class RSSCollector(BaseWebCollector):
 
             def raw_markup(index: int):
                 entries = raw_entries()
-                return self.extract_content_from_feed(entries[index], source) if index < len(entries) else ""
+                return self.extract_content_from_feed(entries[index], source) if index < len(entries) else ("", "")
 
             for index, entry in enumerate(feed.entries[: self.max_entries]):
                 entry["_image_markup"] = partial(raw_markup, index)

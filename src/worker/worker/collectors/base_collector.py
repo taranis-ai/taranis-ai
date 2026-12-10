@@ -160,8 +160,6 @@ class BaseCollector:
                 images_at_capacity += result.get("images_at_capacity", 0)
                 images_on_duplicates += result.get("images_on_duplicates", 0)
         except Exception:
-            if source.get("parameters", {}).get("COLLECT_IMAGES") and self.affected_story_ids:
-                self.core_api.run_post_collection_bots(source["id"], sorted(self.affected_story_ids))
             logger.exception("Could not publish collected article")
             raise CollectionPublishError(self.affected_story_ids, news_item_ids) from None
         message = f"Collected {len(self.affected_story_ids)} stories" if self.affected_story_ids else "All news items were skipped"
@@ -191,8 +189,6 @@ class BaseCollector:
         if core_response := self.core_api.add_news_items(news_items_dicts):
             self.affected_story_ids.update(core_response.get("story_ids", []))
             if core_response.get("error"):
-                if self.affected_story_ids:
-                    self.core_api.run_post_collection_bots(source["id"], story_ids=sorted(self.affected_story_ids))
                 raise CollectionPublishError(self.affected_story_ids, core_response.get("news_item_ids", []))
             core_message = core_response.get("message")
             if core_message == "All news items were skipped":
