@@ -15,7 +15,8 @@ Read before application edits, validation, development setup changes, or local s
 
 Run component commands from that component's directory; CI definitions are in `.github/workflows`. Read [Test Design](test-design.md) before changing tests and [Frontend E2E Harness](frontend-e2e-harness.md) for browser-stack details.
 
-- For branch-wide validation, run `./dev/testpipeline.sh` from the repository root. It syncs environments and runs audits, lint, unit tests, and the full isolated frontend E2E suite. Narrow targets isolate failures but do not replace signoff.
+- For documentation-only changes (`docs/` or Markdown anywhere), check the affected links, examples, and formatting. For development tooling such as scripts under `dev/`, lint and exercise the changed tool. These changes can skip E2E and local signoff when application behavior, service integration, and the E2E harness are unaffected.
+- When broader checks are useful, run `./dev/testpipeline.sh --skip-e2e` or `SKIP_E2E=1 ./dev/testpipeline.sh` for audits, lint, and unit tests. The default pipeline includes fast frontend E2E. Use `--full-e2e` or `FULL_E2E=1` for the full headless suite.
 - `certifi` and Pillow are exempt from the one-week dependency cooling period so fixes for compromised CA roots and image-decoder advisories can be locked immediately. Upgrade only the affected packages with `uv lock --upgrade-package`; keep audit checks enabled.
 - For other urgent security fixes, use a temporary package-specific upload cutoff that admits the reviewed fix while excluding later releases. Remove the cutoff once the fixed artifacts satisfy the normal one-week delay. The worker's Brotli cutoffs admit the October 22 fixes for CVE-2026-111497.
 - Lint changed components with `uv run ruff check`; use `--fix` and `uv run ruff format` as appropriate. After Python edits, run `./dev/check_pyrefly.sh` from the repository root.
@@ -33,20 +34,21 @@ Run component commands from that component's directory; CI definitions are in `.
 
 ### Feature Signoff Loop
 
-After implementing and committing a feature, humans and agents run from the repository root:
+For changes that affect application behavior, service integration, or the E2E harness, commit the changes and run the following command from the repository root.
 
 ```bash
 ./dev/test_push_signoff.sh
 ```
 
-It requires a clean worktree, runs the full lint/unit/E2E pipeline, then pushes and signs off only on success. Each full E2E run uses a fresh isolated Compose stack and removes it afterward. If validation fails, fix and commit, then rerun this same script; focused E2E targets are not the feature gate.
+It requires a clean worktree, runs audits, lint, unit tests, and fast E2E by default, then pushes and signs off only on success. Pass `--full-e2e` for the full headless suite. Each E2E run uses a fresh isolated Compose stack and removes it afterward. If validation fails, fix and commit, then rerun this same script; focused E2E targets are not the feature gate.
 
-Complete this loop before creating a PR. `gh signoff` records a status on the pushed commit; it does not require an open PR. Do not pre-push or open a draft PR as a prerequisite. After the script succeeds, open a ready-for-review PR unless the user explicitly requests a draft.
+For changes that require full signoff, complete this loop before creating a PR. `gh signoff` records a status on the pushed commit; it does not require an open PR. Do not pre-push or open a draft PR as a prerequisite. After the script succeeds, open a ready-for-review PR unless the user explicitly requests a draft.
 
 Keep test/lint results, counts, commands, CI status, and signoff details out of PR titles/descriptions and commit messages. Report results through commit statuses and the task handoff.
 
 ## Development Conventions
 
+- Omit the bare `*` from Python function and method signatures by default. Keep it only when keyword-only arguments serve a concrete purpose, and explain why in that function's docstring. This rule also applies to test helpers. Variadic `*args` and `**kwargs` are unaffected.
 - Before PR work, read [Contributing](../../CONTRIBUTING.md). Apply the human contributor’s status and review rules from [AGENTS.md](../../AGENTS.md#pull-requests); core members are exempt from the outside-contributor process.
 - Follow [AGENTS.md](../../AGENTS.md#security-and-git) for root README and CODEOWNERS edits. On `master`, require Code Owner review and dismiss stale approvals. Ownership applies once CODEOWNERS reaches the base branch. GitHub cannot accept self-approval; PRs authored by Ben require his explicit manual decision.
 - Keep changes simple and focused. Prefer flat settings JSON and direct values; avoid forced DRY abstractions, unnecessary metadata, and compatibility aliases or migrations for unreleased branch-only behavior.

@@ -6,7 +6,7 @@ from pydantic import ValidationError
 from sqlalchemy import select, tuple_
 
 from core.log import logger
-from core.managers.db_manager import db
+from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.model.news_item import NewsItem
 from core.model.news_item_conflict import NewsItemConflict
 from core.model.pending_conflict import ConflictAccess
@@ -109,6 +109,8 @@ class NewsItemConflictService:
                 return {"error": response["error"]}, code
             db.session.delete(conflict)
             db.session.commit()
+        except TRANSACTION_ERRORS:
+            raise
         except Exception:
             db.session.rollback()
             logger.exception("Resolving news item conflict failed")

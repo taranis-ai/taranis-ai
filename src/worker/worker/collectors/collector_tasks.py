@@ -6,8 +6,12 @@ Functions for collecting news from OSINT sources.
 from contextlib import contextmanager
 from typing import Any
 
+from models.queue_suspension import read_queue_state
+from models.task import COLLECTION_STOPPED_MESSAGE, FAILURE_MESSAGES
 from models.worker_parameters import effective_parameter_values
-from rq import get_current_job
+from redis.exceptions import RedisError
+from rq import Retry, get_current_job
+from rq.job import Job
 
 import worker.collectors
 from worker.collectors.base_collector import BaseCollector, NoChangeError
@@ -34,6 +38,21 @@ def collector_log_fmt(logger: TaranisLogger, collector_formatter: TaranisLogForm
         yield
     finally:
         stream_handler.setFormatter(old_fmt)
+
+
+def collection_skip(job: Job | None) -> tuple[dict[str, str], int] | None:
+    try:
+        state = read_queue_state(job.connection, "collectors") if job else None
+    except (RedisError, ValueError):
+        logger.warning("Collector queue state could not be read")
+        state = None
+    if state is None or job is None:
+        return {"error": "Collector queue unavailable. Collection was skipped."}, 503
+    if state.stopped:
+        return {"error": COLLECTION_STOPPED_MESSAGE}, 409
+    if state.resumed_at != job.meta.get("collector_resumed_at", 0):
+        return {"error": "Collector job predates the last resume and was skipped."}, 409
+    return None
 
 
 class Collector:
@@ -74,7 +93,6 @@ def _persist_and_return_result(
     job,
     core_api: CoreApi,
     result_message: str,
-    *,
     worker_id: str | None = None,
     worker_type: str | None = None,
     meta_status: str | None = None,
@@ -124,6 +142,11 @@ def collector_task(osint_source_id: str, manual: bool = False):
         RuntimeError: If collection fails
     """
     job = get_current_job()
+    if skipped := collection_skip(job):
+        if not manual and job is not None and skipped[1] == 503:
+            # The delayed-job scheduler checks the original resume generation before promotion.
+            return Retry(max=(job.number_of_retries or 0) + 1, interval=15)
+        return skipped
     core_api = CoreApi()
     collector = Collector()
 
@@ -174,7 +197,8 @@ def collector_task(osint_source_id: str, manual: bool = False):
                 data=_collector_result_data(osint_source_id, manual, collector_impl),
             )
         except NoChangeError as e:
-            if isinstance(collector_impl, RSSCollector) and (warning := collector_impl.entry_limit_warning):
+            if isinstance(collector_impl, RSSCollector) and (rss_warning := collector_impl.collection_warning):
+                reason, warning = rss_warning
                 return _persist_and_return_result(
                     job,
                     core_api,
@@ -182,7 +206,7 @@ def collector_task(osint_source_id: str, manual: bool = False):
                     worker_id=osint_source_id,
                     worker_type=worker_type,
                     meta_status="WARNING",
-                    reason="rss_entry_limit",
+                    reason=reason,
                     data=_collector_result_data(osint_source_id, manual, collector_impl),
                 )
             previous_status = source.get("status")
@@ -195,14 +219,14 @@ def collector_task(osint_source_id: str, manual: bool = False):
                 previous_data = previous_result.get("data")
                 previous_data = previous_data if isinstance(previous_data, dict) else {}
                 previous_validators = previous_data.get("http_validators")
-                preserve_entry_limit = (
+                preserve_rss_warning = (
                     previous_task_status == "WARNING"
-                    and previous_result.get("reason") == "rss_entry_limit"
+                    and previous_result.get("reason") in ("rss_entry_limit", "rss_empty_entries")
                     and isinstance(collector_impl, RSSCollector)
                     and isinstance(previous_validators, dict)
                     and previous_validators.get("url") == e.url
                 )
-                preserve_previous_result = preserve_http_failure or preserve_empty_feed or preserve_entry_limit
+                preserve_previous_result = preserve_http_failure or preserve_empty_feed or preserve_rss_warning
                 if preserve_previous_result:
                     result_data = dict(previous_data)
                     result_data.update(_collector_result_data(osint_source_id, manual, collector_impl))
@@ -270,9 +294,12 @@ def collector_task(osint_source_id: str, manual: bool = False):
         core_api.run_post_collection_bots(osint_source_id, story_ids=sorted(collector_impl.affected_story_ids))
 
     reason = None
-    if isinstance(collector_impl, RSSCollector) and (warning := collector_impl.entry_limit_warning):
+    if isinstance(collector_impl, RSSCollector) and (rss_warning := collector_impl.collection_warning):
+        reason, warning = rss_warning
         task_status = "WARNING"
-        reason = "rss_entry_limit"
+        if collector_impl.empty_entries and not collector_impl.news_items:
+            task_status = "FAILURE"
+            result_message = f"'{source.get('name')}': No usable RSS entries were found."
         result_message = f"{result_message} {warning}"
         if job:
             job.meta["status"] = task_status
@@ -310,57 +337,41 @@ def collector_preview(osint_source_id: str):
         Preview data from the collector
     """
     job = get_current_job()
+    if skipped := collection_skip(job):
+        return skipped
     collector = Collector()
-    source = collector.get_source(osint_source_id)
-    source["parameters"] = effective_parameter_values(source["type"], source.get("parameters", {}))
-    collector_impl = collector.get_collector(source)
-    formatter = TaranisLogFormatter(logger.module, custom_prefix=f"{collector_impl.name} {job.id if job else 'preview'}")
-    task_description = (
-        f"Preview: source '{source.get('name')}' with id {source.get('id')} using collector: '{collector_impl.name}' "
-        f"with job id {job.id if job else 'preview'}"
-    )
-
-    logger.info(f"Starting preview task: {task_description}")
-    with collector_log_fmt(logger, formatter):
-        try:
+    task_description = f"source {osint_source_id}, job {job.id if job else 'preview'}"
+    try:
+        source = collector.get_source(osint_source_id)
+        source["parameters"] = effective_parameter_values(source["type"], source.get("parameters", {}))
+        collector_impl = collector.get_collector(source)
+        formatter = TaranisLogFormatter(logger.module, custom_prefix=f"{collector_impl.name} preview")
+        with collector_log_fmt(logger, formatter):
+            logger.info(f"Starting preview for {task_description}")
             preview_result = collector_impl.preview_collector(source)
-        except NoChangeError as e:
-            logger.info(f"No changes detected: {e}")
-            preview_result = []
-        except MastodonCollectorError as e:
-            logger.error(f"Mastodon collector preview failed: {task_description}")
-            if job:
-                collector.core_api.save_task_result(
-                    job.id,
-                    "collector_preview",
-                    "FAILURE",
-                    result=build_failure_task_result(
-                        e.public_message,
-                        reason=e.reason,
-                        data={"source_id": osint_source_id},
-                    ),
-                )
-            raise RuntimeError(e.public_message) from e
-        except Exception as e:
-            logger.error(f"Collector preview task failed: {task_description}")
-            if job:
-                collector.core_api.save_task_result(
-                    job.id,
-                    "collector_preview",
-                    "FAILURE",
-                    result=build_failure_task_result(
-                        str(e),
-                        reason="preview_failed",
-                        data={"source_id": osint_source_id},
-                    ),
-                )
-            raise RuntimeError(e) from e
+    except NoChangeError:
+        logger.info("No changes detected during preview")
+        preview_result = []
+    except Exception as exc:
+        reason = exc.reason if isinstance(exc, MastodonCollectorError) else "preview_failed"
+        message = FAILURE_MESSAGES[reason]
+        logger.error(f"Collector preview failed for {task_description} ({type(exc).__name__})")
+        if job:
+            collector.core_api.save_task_result(
+                job.id,
+                "collector_preview",
+                "FAILURE",
+                worker_id=osint_source_id,
+                result=build_failure_task_result(message, reason=reason, data={"source_id": osint_source_id}),
+            )
+        raise RuntimeError(message) from None
 
     if job:
         collector.core_api.save_task_result(
             job.id,
             "collector_preview",
             "PREVIEW",
+            worker_id=osint_source_id,
             result=build_success_task_result(
                 default_message=f"Preview for source {osint_source_id} collected",
                 data=preview_result,
@@ -375,6 +386,8 @@ def collector_preview(osint_source_id: str):
 @task_started
 def fetch_single_news_item(parameters: dict[str, Any]):
     job = get_current_job()
+    if skipped := collection_skip(job):
+        return skipped
     collector = worker.collectors.SimpleWebCollector()
     worker_type = "simple_web_collector"
     collector_parameters = parameters["parameters"]

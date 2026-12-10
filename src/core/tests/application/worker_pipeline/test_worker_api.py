@@ -1,5 +1,6 @@
 # pyright: reportAttributeAccessIssue=false
 import importlib.util
+import json
 import sys
 import uuid
 from datetime import datetime, timedelta
@@ -61,6 +62,8 @@ class TestWorkerApi:
         assert client.post(path, json=payload, headers=api_header).status_code == 200
 
     def test_restore_queue_state_after_redis_loss(self, client, api_header, session, redis_client, monkeypatch):
+        from models.queue_suspension import read_queue_state, suspension_key
+
         from core.config import Config
         from core.managers.queue_manager import CRON_DEFS_KEY, CRON_NEXT_KEY
         from tests.application.support.builders import create_osint_source
@@ -93,7 +96,20 @@ class TestWorkerApi:
         assert job.id in manager.get_queue("misc").job_ids
         restored_ids = {job_id.decode() for job_id in redis_client.hkeys(CRON_DEFS_KEY)}
         assert {f"osint_source_{source_id}", "cleanup_token_blacklist", "cleanup_task_history"} <= restored_ids
-        assert redis_client.zscore(CRON_NEXT_KEY, f"osint_source_{source_id}") is not None
+        assert redis_client.zscore(CRON_NEXT_KEY, spec.job_id) is not None
+
+        # A reconnect must restore the gate without skipping a run that fell due during the outage.
+        gate = read_queue_state(redis_client, "collectors")
+        assert gate is not None
+        redis_client.delete(suspension_key("collectors"))
+        redis_client.zadd(CRON_NEXT_KEY, {spec.job_id: 1000, "cleanup_token_blacklist": 1000})
+        redis_client.hset(CRON_DEFS_KEY, "cleanup_token_blacklist", '{"cron":"0 1 * * *"}')
+        redis_client.zrem(CRON_NEXT_KEY, "cleanup_task_history")
+        assert client.post(f"{self.base_uri}/cron-jobs", headers=api_header).status_code == 200
+        assert read_queue_state(redis_client, "collectors") == gate
+        assert redis_client.zscore(CRON_NEXT_KEY, spec.job_id) == 1000
+        assert redis_client.zscore(CRON_NEXT_KEY, "cleanup_token_blacklist") > 1000
+        assert redis_client.zscore(CRON_NEXT_KEY, "cleanup_task_history") is not None
 
         monkeypatch.setattr(Config, "QUEUE_ENABLED", False)
         response = client.post(f"{self.base_uri}/cron-jobs", headers=api_header)
@@ -225,6 +241,46 @@ class TestWorkerApi:
         response = client.post(f"{self.base_uri}/news-items", json=[corrected | {"osint_source_id": other_source.id}], headers=api_header)
         assert response.status_code == 200
         assert response.json["counts"]["created"] == 1
+
+    def test_collection_fills_missing_title_and_preserves_partial_refreshes(self, client, api_header, auth_header, session):
+        from core.model.news_item import NewsItem
+        from tests.application.support.builders import build_news_item_payload, create_osint_source
+
+        source = create_osint_source(rank=0)
+        endpoint = f"{self.base_uri}/news-items"
+        original = build_news_item_payload(source.id, content="<p>Opening,  lines.\nNow extra text</p>") | {"title": " \t "}
+        response = client.post(endpoint, json=[original], headers=api_header)
+        assert response.status_code == 200
+        item = NewsItem.get(original["id"])
+        story = item.story
+        assert item.title == story.title == "Opening, lines. Now"
+
+        manual_endpoint = "/api/assess/news-items"
+        response = client.post(manual_endpoint, json={"content": original["content"], "link": original["link"]}, headers=auth_header)
+        assert response.status_code == 409
+        assert response.json["skipped_news_item_story_id"] == story.id
+
+        body_only = original | {"content": "A completely different body arrives on the second collection."}
+        response = client.post(endpoint, json=[body_only], headers=api_header)
+        assert response.status_code == 200
+        assert response.json["news_item_ids"] == [item.id]
+        assert item.title == story.title == "Opening, lines. Now"
+
+        title_only = original | {"title": "Extracted headline", "content": "<p>&nbsp;</p>"}
+        without_url = build_news_item_payload(source.id, content="Another body-only article") | {"title": "", "link": ""}
+        response = client.post(endpoint, json=[title_only, without_url, without_url], headers=api_header)
+        assert response.status_code == 200
+        assert response.json["counts"] == {"created": 1, "updated": 1, "grouped": 0, "unchanged": 1, "stale": 0}
+        assert response.json["news_item_ids"] == [item.id, without_url["id"]]
+        assert item.content == body_only["content"]
+        assert item.title == title_only["title"]
+        assert item.story_id == story.id
+        assert story.title == "Opening, lines. Now"
+
+        unlinked_item = NewsItem.get(without_url["id"])
+        response = client.post(manual_endpoint, json={"content": without_url["content"]}, headers=auth_header)
+        assert response.status_code == 409
+        assert response.json["skipped_news_item_story_id"] == unlinked_item.story_id
 
     def test_collection_invalid_batch_is_not_unchanged(self, client, api_header, isolated_commits, monkeypatch):
         from core.model.news_item import NewsItem
@@ -538,10 +594,10 @@ class TestWorkerApi:
                     Task.delete(task_id)
 
     @pytest.mark.parametrize("status", ["PREVIEW", "FAILURE"])
-    def test_worker_preview_terminal_result_publishes_realtime_event(self, client, api_header, app, monkeypatch, status):
+    def test_worker_preview_terminal_result_publishes_realtime_event(self, client, api_header, app, fake_source, monkeypatch, status):
         from core.model.task import Task
 
-        source_id = uuid.uuid4().hex
+        source_id = fake_source
         user_id = str(uuid.uuid4())
         task_id = f"source_preview_{source_id}"
         publish = Mock(return_value=True)
@@ -1016,7 +1072,8 @@ class TestWorkerTaskResults:
         assert response.status_code == 400
         assert "task" in response.get_json()["error"]
 
-    def test_worker_task_results_updates_product_render(self, client, api_header, app, cleanup_product):
+    def test_worker_task_results_updates_product_render(self, client, api_header, auth_header, app, cleanup_product):
+        from core.managers.db_manager import db
         from core.model.product import Product
         from core.model.task import Task
 
@@ -1047,6 +1104,21 @@ class TestWorkerTaskResults:
                 product = Product.get(product_id)
                 assert product is not None
                 assert product.render_result == render_result
+
+            # The render lives on the Product, whose endpoints hide restricted renders; task history never returns it.
+            expected_data = {"product_id": product_id, "render_revision": render_revision}
+            assert response.get_json()["result"]["data"] == expected_data
+            task_response = client.get(f"{self.base_uri}/{task_id}", headers=auth_header)
+            assert task_response.status_code == 200
+            assert task_response.get_json()["result"]["data"] == expected_data
+            with app.app_context():
+                task = Task.get(task_id)
+                assert task is not None
+                assert render_result not in (task.result or "")
+                # Results stored before renders were dropped on write still hide them on read.
+                task.result = json.dumps({**payload["result"], "data": {**expected_data, "render_result": render_result}})
+                db.session.commit()
+            assert client.get(f"{self.base_uri}/{task_id}", headers=auth_header).get_json()["result"]["data"] == expected_data
         finally:
             with app.app_context():
                 if Task.get(task_id):

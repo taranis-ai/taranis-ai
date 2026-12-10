@@ -12,7 +12,7 @@ from requests import RequestException
 from requests import Response as RequestsResponse
 from werkzeug.exceptions import HTTPException
 
-from frontend.auth import admin_required
+from frontend.auth import admin_required, auth_required
 from frontend.config import Config
 from frontend.core_api import CoreApi
 from frontend.data_persistence import DataPersistenceLayer
@@ -74,12 +74,29 @@ class SourceView(AdminBaseView):
 
     @classmethod
     def get_extra_context(cls, base_context: dict[str, Any]) -> dict[str, Any]:
-        parameters = {}
-        parameter_values = {}
+        if cls.model_name() in base_context:
+            source = base_context[cls.model_name()]
+            collector_type = source.type if source else None
+            if source and source.id not in (None, "0", "manual"):
+                base_context["collector_status"] = CoreApi().get_collector_status()
+            return {
+                **base_context,
+                "parameters": cls.get_worker_parameters(worker_type=collector_type.name.lower()) if collector_type else {},
+                "parameter_values": source.parameters if collector_type else {},
+                "worker_parameters_selected": bool(collector_type),
+                "collector_types": cls.collector_types.values(),
+                "icon_accept": Config.OSINT_SOURCE_ICON_ALLOWED_MIMETYPES,
+                "secret_reveal_url": (
+                    f"{Config.TARANIS_BASE_PATH.rstrip('/')}/api/config/parameter-secrets/sources/{source.id}" if source and source.id else ""
+                ),
+            }
 
+        collector_status = CoreApi().get_collector_status(progress=True)
+        stopped = collector_status.get("stopped")
+        base_context["collector_status"] = collector_status
         osint_source_actions = [
             {
-                "label": "Preview",
+                "label": "View saved preview" if stopped else "Preview",
                 "icon": "eye",
                 "method": "post",
                 "url": url_for("admin.osint_source_preview", osint_source_id=""),
@@ -111,22 +128,7 @@ class SourceView(AdminBaseView):
             },
         ]
 
-        collector = base_context.get(cls.model_name())
-        if collector and (collector_type := collector.type):
-            parameter_values = collector.parameters
-            parameters = cls.get_worker_parameters(worker_type=collector_type.name.lower())
-
-        base_context["parameters"] = parameters
-        base_context["parameter_values"] = parameter_values
-        base_context["worker_parameters_selected"] = bool(collector and collector.type)
-        base_context["collector_types"] = cls.collector_types.values()
-        base_context["icon_accept"] = Config.OSINT_SOURCE_ICON_ALLOWED_MIMETYPES
-        base_context["actions"] = osint_source_actions
-        base_context["secret_reveal_url"] = (
-            f"{Config.TARANIS_BASE_PATH.rstrip('/')}/api/config/parameter-secrets/sources/{collector.id}"
-            if collector and collector.id
-            else ""
-        )
+        base_context["actions"] = [action for action in osint_source_actions if stopped is False or action["label"] != "Collect"]
         return base_context
 
     @classmethod
@@ -144,7 +146,7 @@ class SourceView(AdminBaseView):
         ]
 
     @classmethod
-    def get_osint_source_parameters_view(cls, osint_source_id: str, collector_type: str, *, bulk: bool = False):
+    def get_osint_source_parameters_view(cls, osint_source_id: str, collector_type: str, bulk: bool = False):
         if not osint_source_id and not collector_type:
             logger.warning("No OSINT source ID or collector type provided.")
 
@@ -412,6 +414,23 @@ class SourceView(AdminBaseView):
         return cls.redirect_htmx(cls.get_base_route())
 
     @classmethod
+    @auth_required("ADMIN_OPERATIONS")
+    def change_collector_state(cls, action: str):
+        # Core can commit the new state before interruption or response delivery fails.
+        headers = {"HX-Trigger": '{"realtime:collectors.changed":{"target":"body"}}'}
+        try:
+            response = CoreApi().api_post(f"/settings/collectors/{action}")
+        except RequestException:
+            return (
+                render_template(
+                    "notification/index.html", notification={"error": True, "message": "Collector status unavailable."}, oob=False
+                ),
+                502,
+                headers,
+            )
+        return cls.get_notification_from_response(response, oob=False), response.status_code, headers
+
+    @classmethod
     def _collect_source_view(cls, response: RequestsResponse | None):
         if response is None:
             logger.error("Failed to start OSINT source collection")
@@ -439,20 +458,26 @@ class SourceView(AdminBaseView):
     @classmethod
     @admin_required()
     def get_osint_source_preview_view(cls, osint_source_id: str):
-        task_result = None
-        response = CoreApi().get_osint_source_preview(osint_source_id)
-        if isinstance(response, dict):
-            task_result = Task.model_validate(response)
-        return render_template("osint_source/osint_source_preview.html", task_result=task_result, osint_source_id=osint_source_id)
+        return cls.render_preview(osint_source_id, CoreApi().get_osint_source_preview(osint_source_id))
 
     @classmethod
     @admin_required()
     def retrigger_osint_source_preview_view(cls, osint_source_id: str):
-        task_result = None
-        response = CoreApi().retrigger_osint_source_preview(osint_source_id)
-        if isinstance(response, dict):
-            task_result = Task.model_validate(response)
-        return render_template("osint_source/osint_source_preview.html", task_result=task_result, osint_source_id=osint_source_id)
+        return cls.render_preview(osint_source_id, CoreApi().retrigger_osint_source_preview(osint_source_id))
+
+    @staticmethod
+    def render_preview(source_id: str, response: RequestsResponse | None):
+        task = Task.model_validate(response.json()) if response is not None and response.ok else None
+        paused = response is not None and response.status_code == 409
+        if task and task.status == "FAILURE":
+            paused = CoreApi().get_collector_status().get("stopped") is not False
+        return render_template(
+            "osint_source/osint_source_preview.html",
+            task_result=task,
+            osint_source_id=source_id,
+            preview_paused=paused,
+            preview_unavailable=task is None and not paused,
+        ), 200 if task or paused else (response.status_code if response is not None else 502)
 
     @classmethod
     def delete_view(cls, object_id: str) -> ResponseReturnValue:

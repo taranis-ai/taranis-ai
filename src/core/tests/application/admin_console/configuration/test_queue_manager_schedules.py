@@ -1,16 +1,250 @@
 import logging
+import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta, timezone
+from threading import Barrier
 from unittest.mock import DEFAULT, Mock, call
 
 import pytest
+from models.queue_suspension import read_queue_state, write_queue_state
 from models.scheduler import ScheduledJob
 from redis.exceptions import AuthenticationError, AuthorizationError, BusyLoadingError, ConnectionError, TimeoutError
+from rq.executions import Execution
 from rq.job import JobStatus
 from rq.registry import ScheduledJobRegistry
 
-from core.managers.queue_manager import QueueManager
+from core.managers.queue_manager import COLLECTOR_REGISTRY_WITNESS, QueueManager
+from core.managers.realtime_publisher import realtime_publisher
 from core.model.bot import Bot
 from core.model.osint_source import OSINTSource
+from core.model.settings import Settings
+from tests.application.support.builders import create_osint_source
+
+
+def test_collector_stop_persists_across_queue_recovery_and_requires_explicit_resume(
+    app, client, session, redis_client, auth_header, auth_header_user_permissions, fake_source, monkeypatch
+):
+    control = "/api/settings/collectors"
+    sources = "/api/config/osint-sources"
+    manager = app.extensions["rq"]
+    queue = manager.get_queue("collectors")
+    collect = f"{sources}/{fake_source}/collect"
+    assert client.post(collect, headers=auth_header).status_code == 200
+    pending = queue.jobs[0]
+    redis_client.set(COLLECTOR_REGISTRY_WITNESS, "1")
+    publication = Mock(return_value=True)
+    monkeypatch.setattr(realtime_publisher, "publish", publication)
+    for action in ("stop", "resume", "confirm-interruption"):
+        assert client.post(f"{control}/{action}", headers=auth_header_user_permissions).status_code == 403
+    with monkeypatch.context() as offline:
+        offline.setattr(redis_client.connection_pool.connection_kwargs["server"], "connected", False)
+        assert client.post(f"{control}/stop", headers=auth_header).status_code == 202
+        assert client.get(f"{control}?progress=true", headers=auth_header_user_permissions).json["job_count"] is None
+        assert client.post(f"{control}/resume", headers=auth_header).status_code == 409
+    assert manager.restore_runtime_state()
+    assert read_queue_state(redis_client, "collectors").stopped
+    assert client.post(f"{control}/stop", headers=auth_header).status_code == 200
+    assert client.get(f"{control}?progress=true", headers=auth_header).json["job_count"] == 0
+    assert client.patch("/api/settings/settings", headers=auth_header, json={"settings": {"collector_state": {}}}).status_code == 400
+    preview = f"{sources}/{fake_source}/preview"
+    for url in (f"{sources}/collect", collect, preview):
+        assert client.post(url, headers=auth_header).status_code == 409
+    assert client.get(preview, headers=auth_header).status_code == 409
+    registry = queue.started_job_registry.key
+    redis_client.zadd(registry, {"job:execution": "+inf"})
+    assert client.post(f"{control}/resume", headers=auth_header).status_code == 409
+    redis_client.zrem(registry, "job:execution")
+    write_gate = manager.set_queue_state
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(manager, "set_queue_state", lambda queue, state: write_gate(queue, state) if state is None else False)
+        response = client.post(f"{control}/resume", headers=auth_header)
+        assert response.status_code == 202 and "Resume saved" in response.json["message"]
+    assert read_queue_state(redis_client, "collectors") is None
+    committed = client.get(control, headers=auth_header).json
+    assert committed["stopped"] is False and committed["resumed_at"] > 0
+    assert client.post(f"{control}/resume", headers=auth_header).status_code == 200
+    assert read_queue_state(redis_client, "collectors").resumed_at == committed["resumed_at"]
+    assert publication.call_args_list.count(call("global:events", "collectors.changed", "updated")) == 2
+
+    assert client.post(collect, headers=auth_header).status_code == 200
+    fresh, old = queue.jobs
+    assert old.id == pending.id and fresh.id != old.id
+    assert fresh.meta["collector_resumed_at"] > old.meta["collector_resumed_at"]
+
+
+def test_collector_status_requires_settings_row(client, session, auth_header):
+    entry = Settings.get_settings_entry()
+    entry.settings = {key: value for key, value in entry.settings.items() if key != "collector_state"}
+    session.flush()
+    control = "/api/settings/collectors"
+    assert client.get(control, headers=auth_header).json == {"stopped": False, "resumed_at": 0}
+    session.delete(entry)
+    session.flush()
+    response = client.get(control, headers=auth_header)
+    assert response.status_code == 503
+    assert response.json == {"error": "Collector status unavailable."}
+
+
+def test_redis_loss_while_collector_is_running(client, session, redis_client, auth_header, monkeypatch):
+    manager = client.application.extensions["rq"]
+    queue = manager.get_queue("collectors")
+    control = "/api/settings/collectors"
+    reader, writer = os.pipe()
+    with os.fdopen(reader, "rb") as source, os.fdopen(writer, "wb", buffering=0) as release, ThreadPoolExecutor(1) as pool:
+        job = queue.enqueue(os.read, source.fileno(), 1)
+        with redis_client.pipeline() as pipe:
+            execution = Execution.create(job, 60, pipe)
+            pipe.execute()
+        running = pool.submit(job.perform)
+        try:
+            assert redis_client.zcard(queue.started_job_registry.key) == 1
+            with monkeypatch.context() as offline:
+                offline.setattr(redis_client.connection_pool.connection_kwargs["server"], "connected", False)
+                assert client.post(f"{control}/stop", headers=auth_header).status_code == 202
+            redis_client.flushall()
+            assert manager.restore_runtime_state()
+            with redis_client.pipeline() as pipe:
+                execution.heartbeat(queue.started_job_registry, 60, pipe)
+                pipe.execute()
+            assert redis_client.zcard(queue.started_job_registry.key) == 0
+            assert not running.done()
+            assert client.get(control + "?progress=true", headers=auth_header).json["job_count"] is None
+            assert client.post(f"{control}/stop", headers=auth_header).status_code == 202
+            assert client.post(f"{control}/resume", headers=auth_header).status_code == 409
+        finally:
+            release.write(b"x")
+        assert running.result(timeout=5) == b"x"
+    assert client.post(f"{control}/confirm-interruption", headers=auth_header).status_code == 200
+    assert client.get(control + "?progress=true", headers=auth_header).json["stopped"] is True
+    assert client.post(f"{control}/resume", headers=auth_header).status_code == 200
+
+
+def test_stop_blocks_collect_all_already_entering_the_queue(app, client, session, redis_client, auth_header, fake_source, monkeypatch):
+    queue = app.extensions["rq"].get_queue("collectors")
+    enqueue = queue.enqueue
+
+    second = create_osint_source(rank=0)
+    monkeypatch.setattr(OSINTSource, "get_all_for_collector", lambda: [OSINTSource.get(fake_source), second])
+    redis_client.set(COLLECTOR_REGISTRY_WITNESS, "1")
+
+    def stop_before_commit(*args, **kwargs):
+        job = enqueue(*args, **kwargs)
+        if args[1] == second.id:
+            assert client.post("/api/settings/collectors/stop", headers=auth_header).status_code == 200
+        return job
+
+    monkeypatch.setattr(queue, "enqueue", stop_before_commit)
+    response = client.post("/api/config/osint-sources/collect", headers=auth_header)
+    assert response.status_code == 409 and "Queued 1 of 2 sources" in response.json["error"]
+    assert [job.args[0] for job in queue.jobs] == [fake_source]
+
+
+def test_source_preview_reuses_pending_job_and_preserves_last_result(
+    app, client, redis_client, auth_header, api_header, fake_source, monkeypatch
+):
+    preview = f"/api/config/osint-sources/{fake_source}/preview"
+    queue = app.extensions["rq"].get_queue("collectors")
+    enqueue = queue.enqueue
+    admissions = Barrier(2, timeout=10)
+    write_queue_state(redis_client, queue.name, Settings.get_collector_state())
+
+    def enqueue_together(*args, **kwargs):
+        admissions.wait()
+        return enqueue(*args, **kwargs)
+
+    def request_preview():
+        with app.test_client() as requester:
+            return requester.post(preview, headers=auth_header)
+
+    with monkeypatch.context() as race, ThreadPoolExecutor(2) as pool:
+        race.setattr(queue, "enqueue", enqueue_together)
+        requests = [pool.submit(request_preview) for _ in range(2)]
+        responses = [request.result() for request in requests]
+    assert sorted(response.status_code for response in responses) == [201, 202]
+    job_id = responses[0].json["id"]
+    assert responses[1].json["id"] == job_id and queue.job_ids.count(job_id) == 1
+    pending = client.get(preview, headers=auth_header)
+    assert pending.status_code == 202
+    assert pending.json == {"id": job_id, "status": "QUEUED", "worker_id": fake_source}
+
+    job = client.application.extensions["rq"].get_queue("collectors").fetch_job(job_id)
+    job.set_status(JobStatus.STARTED)
+    failure = {"message": "private signed feed URL", "reason": "work_horse_killed"}
+    result = {"id": job_id, "task": "collector_preview", "status": "FAILURE", "result": failure}
+    assert client.post("/api/tasks", headers=api_header, json=result).status_code == 200
+    assert client.get(preview, headers=auth_header).status_code == 200
+    job.set_status(JobStatus.FAILED)
+    with monkeypatch.context() as offline:
+        offline.setattr(redis_client.connection_pool.connection_kwargs["server"], "connected", False)
+        assert client.post(preview, headers=auth_header).status_code == 503
+        saved = client.get(preview, headers=auth_header)
+        assert saved.status_code == 200
+        assert saved.json["status"] == "FAILURE"
+        assert "private signed feed URL" not in saved.text
+        assert saved.json["result"]["reason"] == failure["reason"]
+
+    assert client.post(preview, headers=auth_header).status_code == 201
+    assert client.get(preview, headers=auth_header).status_code == 202
+
+    # A retrigger keeps the last result readable if its replacement is interrupted.
+    redis_client.set(COLLECTOR_REGISTRY_WITNESS, "1")
+    assert client.post("/api/settings/collectors/stop", headers=auth_header).status_code == 200
+    try:
+        completed = client.get(preview, headers=auth_header)
+        assert completed.status_code == 200
+        assert completed.json["result"]["reason"] == failure["reason"]
+    finally:
+        assert client.post("/api/settings/collectors/resume", headers=auth_header).status_code == 200
+
+
+def test_editing_source_excludes_inflight_preview(client, session, redis_client, auth_header, api_header, fake_source):
+    source = f"/api/config/osint-sources/{fake_source}"
+    preview = f"{source}/preview"
+    control = "/api/settings/collectors"
+    old_id = client.post(preview, headers=auth_header).json["id"]
+    queue = client.application.extensions["rq"].get_queue("collectors")
+    # RQ claims the job before the worker records STARTED.
+    claimed = queue.dequeue_any([queue], timeout=None, connection=redis_client)
+    assert claimed and claimed[0].id == old_id
+    assert client.patch(source, headers=auth_header, json={"parameters": {"FEED_URL": "https://example.org/new.xml"}}).status_code == 200
+    assert queue.fetch_job(old_id) is not None
+    current = client.post(preview, headers=auth_header)
+    assert current.status_code == 201 and current.json["id"] != old_id
+    result = {"task": "collector_preview", "worker_id": fake_source, "status": "PREVIEW"}
+    redis_client.set(COLLECTOR_REGISTRY_WITNESS, "1")
+    assert client.post(f"{control}/stop", headers=auth_header).status_code == 200
+    try:
+        assert (
+            client.post("/api/tasks", headers=api_header, json={**result, "id": old_id, "result": {"message": "Old feed"}}).status_code == 200
+        )
+        assert client.get(preview, headers=auth_header).status_code == 409
+        result.update(id=current.json["id"], result={"message": "New feed"})
+        assert client.post("/api/tasks", headers=api_header, json=result).status_code == 200
+        saved = client.get(preview, headers=auth_header)
+        assert saved.status_code == 200 and saved.json["result"]["message"] == "New feed"
+    finally:
+        client.post(f"{control}/resume", headers=auth_header)
+
+
+def test_preview_isolated_by_source_key(client, session, redis_client, auth_header):
+    from core.model.task import Task
+
+    source = create_osint_source(rank=0, source_id="feed")
+    other = create_osint_source(rank=1, source_id="feed--east")
+    saved_id = f"source_preview_{other.key}--00000000000000000001"
+    Task.add_or_update(
+        {"id": saved_id, "task": "collector_preview", "status": "PREVIEW", "result": {"message": "Preview for source feed--east collected"}}
+    )
+    preview = "/api/config/osint-sources/feed/preview"
+    control = "/api/settings/collectors"
+    redis_client.set(COLLECTOR_REGISTRY_WITNESS, "1")
+    assert client.post(control + "/stop", headers=auth_header).status_code == 200
+    assert client.get(preview, headers=auth_header).status_code == 409
+    assert client.get(preview.replace("feed/", "feed--east/"), headers=auth_header).json["job_id"] == saved_id
+    assert client.post(control + "/resume", headers=auth_header).status_code == 200
+    started = client.post(preview, headers=auth_header)
+    assert started.status_code == 201 and source.id in started.json["id"]
+    assert Task.get_by_job_id(saved_id) is not None
 
 
 def test_get_scheduled_jobs_includes_cleanup_cron(app, redis_client, monkeypatch):
@@ -186,10 +420,11 @@ def test_core_startup_waits_for_redis_readiness(redis_client, monkeypatch, caplo
     assert sleep.call_args_list == [call(delay) for delay in range(1, len(startup_errors) + 1)]
     for attempt in range(1, len(startup_errors) + 1):
         assert f"Redis connection attempt {attempt}/5 failed; retrying in {attempt} seconds." in caplog.text
-    for queue_name in manager.queue_names:
-        job = manager.enqueue_task(queue_name, "gather_word_list", "test")
-        assert job
-        assert job.id in manager.get_queue(queue_name).job_ids
+    with ready_app.app_context():
+        for queue_name in manager.queue_names:
+            job = manager.enqueue_task(queue_name, "gather_word_list", "test")
+            assert job
+            assert job.id in manager.get_queue(queue_name).job_ids
 
 
 @pytest.mark.parametrize("error_type", [AuthenticationError, AuthorizationError])
@@ -274,15 +509,14 @@ def test_core_startup_without_redis_requires_explicit_queue_disable(
     )
     assert response.status_code == 503
     assert response.json == {"error": "Queue is disabled"}
-    assert manager.get_task("missing") == ({"error": "Queue is disabled"}, 503)
     assert manager.execute_bot_task("invalid.id") == ({"error": "Queue is disabled"}, 503)
-    assert manager.collect_osint_source("missing", "missing") == ({"error": "Queue is disabled"}, 503)
+    assert manager.collect_osint_sources("missing") == ({"error": "Queue is disabled"}, 503)
     assert manager.post_collection_bots("missing", story_ids=[]) == ({"error": "Queue is disabled"}, 503)
     assert manager.schedule_bot_dependents("missing") == ({"error": "Queue is disabled"}, 503)
 
     with disabled_app.app_context():
         from core.managers.db_manager import db
-        from core.model.osint_source import OSINTSourceGroup
+        from core.model.osint_source import OSINTSource, OSINTSourceGroup
 
         curated_list = OSINTSource.get_curated_catalog().lists[0]
         source_ids = set(db.session.scalars(db.select(OSINTSource.id)))

@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from core.managers.db_manager import db
 from core.model.attribute import AttributeType
-from core.model.story import ReportItemStory
 from core.service.misp_auto_update import refresh_misp_auto_update_jobs
 from core.service.story import StoryService
 
@@ -16,7 +15,7 @@ if TYPE_CHECKING:
     from core.model.user import User
 
 
-ReportStoryAction = Literal["attach", "detach", "retag"]
+ReportStoryAction = Literal["attach", "detach"]
 
 
 class ReportStorySyncService:
@@ -29,20 +28,6 @@ class ReportStorySyncService:
     @staticmethod
     def refresh_auto_update_jobs(stories: Iterable[Story]) -> None:
         refresh_misp_auto_update_jobs(story.id for story in stories)
-
-    @classmethod
-    def update_affected_stories(cls, stories: Iterable[Story], flush: bool = True) -> list[Story]:
-        stories = list(stories)
-        if not stories:
-            return []
-
-        if flush:
-            db.session.flush()
-
-        for story in stories:
-            story.recompute_relevance()
-
-        return stories
 
     @classmethod
     def _clear_detached_story_attributes(cls, report: ReportItem, stories: Iterable[Story]) -> None:
@@ -72,31 +57,31 @@ class ReportStorySyncService:
             attribute.value = ",".join(dict.fromkeys(replaced_ids))
 
     @classmethod
-    def sync_report_membership(cls, report: ReportItem, stories: Iterable[Story], action: ReportStoryAction) -> list[Story]:
+    def sync_report_membership(
+        cls,
+        report: ReportItem,
+        stories: Iterable[Story],
+        action: ReportStoryAction,
+        user: User | None = None,
+        record_revision: bool = True,
+    ) -> None:
         stories = list(stories)
         if not stories:
-            return []
-
-        if action == "attach":
-            for story in stories:
-                StoryService.add_report_attribute(story, report)
-            cls.update_affected_stories(stories)
-            return stories
+            return
 
         if action == "detach":
             cls._clear_detached_story_attributes(report, stories)
-            for story in stories:
-                StoryService.remove_report_attribute(story, report.id)
-            cls.update_affected_stories(stories)
-            return stories
-
-        if action == "retag":
-            for story in stories:
-                StoryService.remove_report_attribute(story, report.id)
+        for story in stories:
+            if action == "attach":
                 StoryService.add_report_attribute(story, report)
-            return stories
+            else:
+                StoryService.remove_report_attribute(story, report.id)
 
-        raise ValueError(f"Unsupported report story sync action: {action}")
+        db.session.flush()
+        for story in stories:
+            story.recompute_relevance()
+            if record_revision:
+                story.record_revision(user, note=f"report_{action}")
 
     @classmethod
     def keep_memberships_after_merge(
@@ -113,26 +98,35 @@ class ReportStorySyncService:
         from core.model.report_item import ReportItem
 
         story_ids = [target_story.id, *(story.id for story in source_stories)]
-        query = (
-            db.select(ReportItem)
-            .join(ReportItemStory, ReportItemStory.report_item_id == ReportItem.id)
-            .where(ReportItemStory.story_id.in_(story_ids))
-            .distinct()
-        )
         absorbed = set(absorbed_story_ids)
-        reports = list(db.session.execute(query).scalars())
+        reports = ReportItem.get_for_stories(story_ids)
         for report in reports:
             cls._replace_absorbed_story_attributes(report, absorbed, target_story.id)
             remaining = [story for story in report.stories if story.id not in absorbed]
             if len(remaining) != len(report.stories) and target_story not in remaining:
                 report.stories = [*remaining, target_story]
-                cls.sync_report_membership(report, [target_story], "attach")
+                cls.sync_report_membership(report, [target_story], "attach", record_revision=False)
             else:
                 report.stories = remaining
         return reports
 
-    @staticmethod
-    def record_report_revisions(reports: Iterable[ReportItem], user: User | None, note: str) -> None:
-        """Record a revision for each report; call after story status is recomputed so snapshots are current."""
+    @classmethod
+    def clear_product_renders(cls, reports: Iterable[ReportItem]) -> None:
+        """Discard renders that could expose content from an earlier version of these Reports."""
+        from core.model.product import Product, ProductReportItem
+
+        if report_ids := [report.id for report in reports]:
+            product_ids = db.select(ProductReportItem.product_id).where(ProductReportItem.report_item_id.in_(report_ids))
+            db.session.execute(db.update(Product).where(Product.id.in_(product_ids)).values(render_result=None, last_rendered=None))
+
+    @classmethod
+    def record_report_revisions(cls, reports: Iterable[ReportItem], user: User | None, note: str) -> None:
+        """Record a revision for each report after Assess moved News Items between their Stories.
+
+        Call after story status is recomputed so snapshots are current. News Items may have left the Reports, so their
+        Products' renders are cleared.
+        """
+        reports = list(reports)
+        cls.clear_product_renders(reports)
         for report in reports:
             report.record_revision(user, note=note)

@@ -4,7 +4,7 @@ from playwright.sync_api import Page, expect
 from tests.playwright.notification_helpers import dismiss_notifications
 
 
-pytestmark = pytest.mark.e2e_ci
+pytestmark = [pytest.mark.e2e_ci, pytest.mark.e2e_fast]
 
 
 def test_dismiss_notifications_handles_animated_alert(page: Page):

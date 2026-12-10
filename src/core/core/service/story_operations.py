@@ -20,6 +20,10 @@ if TYPE_CHECKING:
     from core.model.user import User
 
 
+class NewsItemOwnershipChanged(StaleDataError):
+    """An article or its expected owner changed before the transfer completed."""
+
+
 class StoryOperationsService:
     IMPORTANT_RELEVANCE_BONUS = 3
     IN_REPORT_RELEVANCE_BONUS = 3
@@ -159,7 +163,7 @@ class StoryOperationsService:
         source_ids = list(dict.fromkeys(item.story_id for item in moved.values() if item.story_id is not None))
         locked = locked_stories if locked_stories is not None else type(target_story).lock_for_update([target_story.id, *source_ids])
         if target_story.id not in locked or any(source_id not in locked for source_id in source_ids):
-            raise StaleDataError("A story disappeared during transfer")
+            raise NewsItemOwnershipChanged("A story disappeared during transfer")
         sources = [locked[source_id] for source_id in source_ids]
         overrides = [story.find_attribute_by_key("tlp_override") for story in [target_story, *sources]]
         if levels := [attribute.tlp_level for attribute in overrides if attribute and attribute.value]:
@@ -173,7 +177,7 @@ class StoryOperationsService:
             expected_owner |= NewsItem.story_id.is_(None) & NewsItem.id.in_(unowned)
         updated = db.session.scalars(db.update(NewsItem).where(expected_owner).values(story_id=target_story.id).returning(NewsItem.id))
         if len(updated.all()) != len(moved):
-            raise StaleDataError("News item ownership changed during transfer")
+            raise NewsItemOwnershipChanged("News item ownership changed during transfer")
         # Bulk DML synchronizes columns, but loaded relationships still describe the old graph.
         for story in [target_story, *sources]:
             db.session.expire(story, ["news_items"])
@@ -191,6 +195,7 @@ class StoryOperationsService:
         user: User | None = None,
         revision_note: str,
     ) -> set[Story]:
+        """Keep revision_note required while preserving the existing positional slot for the optional actor."""
         # Local import: report_story_sync imports core.model.story, which imports this module.
         from core.service.report_story_sync import ReportStorySyncService
 
@@ -206,10 +211,7 @@ class StoryOperationsService:
         target_story.relevance_override = max(absorbed_overrides)
         if absorbed_story_ids:
             from core.model.comment import Comment
-            from core.model.story import Story
 
-            # Block new comments on absorbed stories until this transaction deletes them.
-            db.session.execute(db.select(Story.id).where(Story.id.in_(absorbed_story_ids)).order_by(Story.id).with_for_update()).all()
             db.session.execute(db.update(Comment).where(Comment.story_id.in_(absorbed_story_ids)).values(story_id=target_story.id))
         cls.merge_votes_into_story(target_story, absorbed_story_ids)
         # Absorbed stories are deleted below; ON DELETE CASCADE would otherwise drop their report links.
