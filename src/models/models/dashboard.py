@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
-from typing import Any, Literal, Self
+from typing import Any, ClassVar, Literal, Self
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from models.assess import StoryTag
 from models.base import TaranisBaseModel
@@ -148,3 +148,98 @@ class NewsItemConflict(TaranisBaseModel):
     existing_story_id: str
     incoming_story: dict[str, Any]
     misp_address: str | None = None
+
+
+DASHBOARD_LIBRARY_ENDPOINT = "/dashboard/library"
+
+
+class DashboardLibraryResource(TaranisBaseModel):
+    _model_name = "dashboard_library"
+    _cache_timeout = 30
+    _cache_revalidate: ClassVar[bool] = False
+
+
+class DashboardLibrarySummary(BaseModel):
+    id: str
+    kind: Literal["dashboard", "search", "bookmark"]
+    name: str
+    owner: str
+    owned: bool
+    pinned: bool
+
+
+class DashboardNavigation(DashboardLibraryResource):
+    _core_endpoint = f"{DASHBOARD_LIBRARY_ENDPOINT}/navigation"
+    items: list[DashboardLibrarySummary]
+
+
+class DashboardDirectory(DashboardNavigation):
+    _core_endpoint = f"{DASHBOARD_LIBRARY_ENDPOINT}/directory"
+    page: int
+    more: bool
+
+
+class DashboardCardOption(BaseModel):
+    key: str
+    name: str
+    private: bool = False
+
+
+class DashboardCardOptions(DashboardLibraryResource):
+    _core_endpoint = f"{DASHBOARD_LIBRARY_ENDPOINT}/options"
+    items: list[DashboardCardOption]
+
+
+class DashboardSourceSharing(DashboardLibraryResource):
+    _core_endpoint = f"{DASHBOARD_LIBRARY_ENDPOINT}/sources"
+    name: str
+    shared: bool
+
+
+class DashboardCard(BaseModel):
+    key: str
+    name: str
+    kind: Literal["assess", "analyze", "publish", "connectors", "pizzint", "tag", "search", "bookmark", "unavailable"]
+    count: int | None = None
+    cluster: TrendingCluster | None = None
+
+
+class DashboardBookmarkStory(BaseModel):
+    id: str
+    title: str
+
+
+class DashboardLibraryDetail(DashboardLibraryResource):
+    _core_endpoint = f"{DASHBOARD_LIBRARY_ENDPOINT}/items"
+    # Card access, search criteria and visible stories are authorized anew on every open.
+    _cache_revalidate = True
+    kind: Literal["dashboard", "search", "bookmark"]
+    name: str
+    id: str | None = None
+    owned: bool = False
+    shared: bool = False
+    cards: list[DashboardCard] = Field(default_factory=list)
+    filters: dict[str, Any] = Field(default_factory=dict)
+    stories: list[DashboardBookmarkStory] = Field(default_factory=list)
+    page: int = 1
+    more: bool = False
+
+
+class DashboardSaved(BaseModel):
+    id: str
+
+
+class DashboardLayoutInput(TaranisBaseModel):
+    model_config = ConfigDict(extra="ignore", coerce_numbers_to_str=False)
+    _core_endpoint = DashboardLibraryDetail._core_endpoint
+
+    name: str = Field(min_length=1, max_length=120, pattern=r"\S")
+    cards: list[str] = Field(max_length=100)
+    shared: bool = False
+
+    @model_validator(mode="after")
+    def unique_cards(self) -> Self:
+        self.name = self.name.strip()
+        if len(set(self.cards)) != len(self.cards):
+            raise ValueError("Choose each card only once")
+        return self

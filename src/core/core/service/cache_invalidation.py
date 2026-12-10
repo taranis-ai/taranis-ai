@@ -42,9 +42,10 @@ SCOPE_MODEL_NAMES: dict[str, tuple[str, ...]] = {
         "job",
         "task_history_response",
     ),
-    SCOPE_TRENDING_CLUSTERS: ("trending_clusters",),
-    SCOPE_ASSESS_VIEWS: ("story", "news_item", "filter_lists", "story_bookmark"),
+    SCOPE_TRENDING_CLUSTERS: ("trending_clusters", "dashboard_library"),
+    SCOPE_ASSESS_VIEWS: ("story", "news_item", "filter_lists", "story_bookmark", "dashboard_library"),
     SCOPE_STORY_VIEWS: (
+        "dashboard_library",
         "story",
         "news_item",
         "report",
@@ -57,6 +58,7 @@ SCOPE_MODEL_NAMES: dict[str, tuple[str, ...]] = {
         "product_metadata",
     ),
     SCOPE_STORY_REPORT_VIEWS: (
+        "dashboard_library",
         "story",
         "news_item",
         "report",
@@ -71,6 +73,7 @@ SCOPE_MODEL_NAMES: dict[str, tuple[str, ...]] = {
     SCOPE_REPORT_VIEWS: ("report", "report_editor", "story", "product", "product_metadata", "product_type"),
     SCOPE_PUBLISH_VIEWS: ("product", "product_metadata"),
     SCOPE_USER_VIEWS: (
+        "dashboard_library",
         "dashboard",
         "trending_clusters",
         "clusters",

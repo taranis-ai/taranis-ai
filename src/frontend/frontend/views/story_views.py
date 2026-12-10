@@ -48,6 +48,7 @@ from frontend.utils.form_data_parser import parse_formdata
 from frontend.utils.router_helpers import is_htmx_request, parse_paging_data
 from frontend.utils.validation_helpers import format_pydantic_errors
 from frontend.views.base_view import BaseView
+from frontend.views.dashboard_library import assess_pins
 from frontend.views.discussion_views import discussion_preview
 
 
@@ -448,6 +449,7 @@ class StoryView(BaseView):
         saved_filters = saved_filters if saved_filters is not None else cls._get_saved_assess_filters()
         return {
             "saved_filters": cls.get_saved_filter_links(saved_filters),
+            "pins": assess_pins("search"),
             "has_current_filters": bool(cls._extract_assess_filters_from_request()),
             "assess_saved_filter_name_max_length": ASSESS_SAVED_FILTER_NAME_MAX_LENGTH,
         }

@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% from "dashboard/library_controls.html" import csrf with context %}
+{% block content %}
+  <section class="p-6 space-y-4 max-w-3xl">
+    <h1 class="text-3xl font-bold">{{ 'Edit dashboard' if board.id else 'New dashboard' }}</h1>
+    {% if error %}<p role="alert" class="alert alert-error">{{ error }}</p>{% endif %}
+    <form method="post" class="space-y-5">
+      {{ csrf() }}
+      <label class="form-control block">
+        Name
+        <input required maxlength="120" class="input w-full" name="name" value="{{ board.name }}">
+      </label>
+      <fieldset class="space-y-2"
+                x-data='{ cards: {{ selected | tojson }}, choices: {{ choices | tojson }}, next: "", move(i, step) { const other = this.cards[i + step]; this.cards[i + step] = this.cards[i]; this.cards[i] = other } }'>
+        <legend class="font-semibold">Cards in display order</legend>
+        <ol class="space-y-1">
+          <template x-for="(key, i) in cards" :key="key">
+            <li class="bg-base-100 flex items-center justify-between p-2 gap-3">
+              <input type="hidden" name="card" :value="key">
+              <div>
+                <span x-text="choices[key].name"></span>
+                <span class="text-sm" x-show="choices[key].private">· Private item, visible to readers if you share this dashboard</span>
+              </div>
+              <div class="flex gap-1">
+                <button type="button"
+                        class="btn btn-sm"
+                        :disabled="i === 0"
+                        :aria-label="'Move up ' + choices[key].name"
+                        @click="move(i, -1)">↑</button>
+                <button type="button"
+                        class="btn btn-sm"
+                        :disabled="i === cards.length - 1"
+                        :aria-label="'Move down ' + choices[key].name"
+                        @click="move(i, 1)">↓</button>
+                <button type="button"
+                        class="btn btn-sm"
+                        :aria-label="'Remove ' + choices[key].name"
+                        @click="cards.splice(i, 1)">Remove</button>
+              </div>
+            </li>
+          </template>
+        </ol>
+        <div class="flex gap-2">
+          <select class="select flex-1" aria-label="Available cards" x-model="next">
+            <option value="">Choose a card</option>
+            {% for key, choice in choices.items() %}
+              <option value="{{ key }}" :disabled="cards.includes($el.value)">{{ choice.name }}</option>
+            {% endfor %}
+          </select>
+          <button type="button" class="btn" :disabled="!next || cards.includes(next)" @click="cards.push(next); next = ''">Add card</button>
+        </div>
+        <noscript>
+          {% for key in selected + (choices | reject('in', selected) | list) %}
+            <label class="block"><input type="checkbox"
+                                        name="card"
+                                        value="{{ key }}"
+                                        {% if key in selected %}checked{% endif %}> {{ choices[key].name }}</label>
+          {% endfor %}
+        </noscript>
+      </fieldset>
+      <label class="label"><input class="checkbox"
+                                  type="checkbox"
+                                  name="shared"
+                                  {% if board.shared %}checked{% endif %}> Share this dashboard</label>
+      <p class="text-sm">Signed-in colleagues can discover and pin a shared dashboard. Included private searches and bookmark collections become readable through it.</p>
+      <button class="btn btn-primary">Save dashboard</button>
+      <a class="btn btn-ghost"
+         href="{{ url_for('base.library.item', item_id=board.id) if board.id else url_for('base.dashboard') }}">Cancel</a>
+    </form>
+    {% if board.id %}
+      <details>
+        <summary class="cursor-pointer">Delete dashboard</summary>
+        <form method="post" action="{{ url_for('base.library.delete_board', item_id=board.id) }}" class="mt-2">
+          {{ csrf() }}
+          <p>Deleting this dashboard removes it from everyone’s sidebar.</p>
+          <button class="btn btn-error">Confirm deletion</button>
+        </form>
+      </details>
+    {% endif %}
+  </section>
+{% endblock content %}

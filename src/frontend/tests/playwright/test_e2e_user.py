@@ -153,6 +153,106 @@ class TestEndToEndUser(BaseE2ETest):
         finally:
             core_request_client.delete(f"/assess/stories/{story_id}")
 
+    def _capture_dashboard(self, page: Page, filename: str):
+        page.wait_for_function("""() => {
+            const sidebar = document.querySelector('#sidebar').getBoundingClientRect();
+            const main = document.querySelector('main').getBoundingClientRect();
+            return sidebar.width >= 255 && main.left >= sidebar.right - 1;
+        }""")
+        self.capture_screenshot(page, f"./tests/playwright/screenshots/{filename}")
+
+    def test_shared_dashboard(self, browser, non_admin_logged_in_page: Page, authenticated_page_factory, completed_admin_user):
+        # The login factory switches cookies in its context. Give the reader an independent session.
+        with browser.new_context(
+            storage_state=non_admin_logged_in_page.context.storage_state(), viewport={"width": 1500, "height": 840}
+        ) as reader_context:
+            reader = reader_context.new_page()
+            owner = authenticated_page_factory("admin")
+            owner.goto(url_for("base.dashboard", _external=True))
+            owner.get_by_role("button", name="Toggle sidebar").click()
+            owner.get_by_role("button", name="Toggle sidebar").click()
+            owner.get_by_role("link", name="New dashboard").click()
+            owner.get_by_label("Name", exact=True).fill("Morning watch")
+            for card in ("assess", "analyze"):
+                owner.get_by_label("Available cards").select_option(card)
+                owner.get_by_role("button", name="Add card", exact=True).click()
+            owner.get_by_role("button", name="Move up Analyze").click()
+            owner.get_by_label("Share this dashboard").check()
+            owner.get_by_role("button", name="Save dashboard").click()
+            expect(owner.get_by_role("heading", name="Morning watch")).to_be_visible()
+            reader.goto(url_for("base.library.browse", _external=True))
+            reader.get_by_label("Search by name or owner").fill("Morning watch")
+            reader.get_by_role("button", name="Search", exact=True).click()
+            reader.get_by_role("button", name="Pin", exact=True).click()
+            reader.locator("#sidebar").get_by_role("link", name="Morning watch").click()
+            reader.reload()
+            expect(reader.locator("main [data-testid$='-card']").first).to_have_attribute("data-testid", "dashboard-analyze-card")
+            expect(reader.get_by_role("link", name="Edit dashboard")).to_have_count(0)
+            self._capture_dashboard(reader, "docs_dashboard-pinned.png")
+            owner.get_by_role("link", name="Edit dashboard").click()
+            owner.get_by_label("Share this dashboard").uncheck()
+            owner.get_by_role("button", name="Save dashboard").click()
+            expect(owner.get_by_role("heading", name="Morning watch")).to_be_visible()
+            reader.goto(url_for("base.dashboard", _external=True))
+            expect(reader.locator("#sidebar").get_by_role("link", name="Morning watch")).to_have_count(0)
+            owner.get_by_role("link", name="Edit dashboard").click()
+            owner.get_by_text("Delete dashboard", exact=True).click()
+            owner.get_by_role("button", name="Confirm deletion").click()
+            expect(owner.locator("#sidebar").get_by_role("link", name="Morning watch")).to_have_count(0)
+
+    def test_pinned_assess_items(
+        self, browser, non_admin_logged_in_page: Page, authenticated_page_factory, completed_admin_user, core_request_client
+    ):
+        with browser.new_context(
+            storage_state=non_admin_logged_in_page.context.storage_state(), viewport={"width": 1500, "height": 840}
+        ) as reader_context:
+            reader = reader_context.new_page()
+            owner = authenticated_page_factory("admin")
+            owner.goto(url_for("assess.assess", search="morning-watch", _external=True))
+            owner.get_by_test_id("assess-saved-filters-button").click()
+            dialog = owner.get_by_test_id("assess-saved-filters-dialog")
+            dialog.get_by_test_id("saved-filter-name-input").fill("Morning search")
+            dialog.get_by_role("button", name="Save current search").click()
+            dialog.get_by_test_id("saved-filters-list").locator(":scope > div").filter(has_text="Morning search").get_by_role(
+                "link", name="Sharing"
+            ).click()
+            search_id = urlparse(owner.url).path.split("/")[-1]
+            owner.get_by_label("Share this saved search").check()
+            owner.get_by_role("button", name="Save sharing").click()
+            expect(owner.get_by_label("Share this saved search")).to_be_checked()
+
+            owner.goto(url_for("assess.bookmarks", _external=True))
+            owner.get_by_label("New collection name").fill("Morning collection")
+            owner.get_by_test_id("create-bookmark-button").click()
+            owner.locator("[data-bookmark-card]").filter(has_text="Morning collection").get_by_role("link", name="Sharing").click()
+            collection_id = urlparse(owner.url).path.split("/")[-1]
+            owner.get_by_label("Share this bookmark collection").check()
+            owner.get_by_role("button", name="Save sharing").click()
+            expect(owner.get_by_label("Share this bookmark collection")).to_be_checked()
+
+            reader.goto(url_for("base.library.browse", q="Morning", _external=True))
+            for name in ("Morning search", "Morning collection"):
+                row = reader.locator("main li").filter(has_text=name)
+                row.get_by_role("button", name="Pin", exact=True).click()
+                expect(reader.locator("#sidebar").get_by_role("link", name=name)).to_be_visible()
+
+            self._capture_dashboard(reader, "docs_dashboard-directory.png")
+            reader.locator("#sidebar").get_by_role("link", name="Morning search").click()
+            expect(reader.get_by_role("searchbox", name="Search stories")).to_have_value("morning-watch")
+            reader.get_by_test_id("assess-saved-filters-button").click()
+            search_pins = reader.locator("#assess-pins")
+            expect(search_pins.get_by_role("link", name="Morning search")).to_be_visible()
+            search_pins.get_by_role("button", name="Unpin").click()
+            expect(search_pins.get_by_role("link", name="Morning search")).to_have_count(0)
+            reader.goto(url_for("assess.bookmarks", _external=True))
+            reader.locator("#assess-pins").get_by_role("link", name="Morning collection").click()
+            expect(reader.get_by_text("No visible stories in this collection.")).to_be_visible()
+            expect(reader.locator("#sidebar").get_by_role("link", name="Morning search")).to_have_count(0)
+            allow_requests_passthru(core_request_client.base_url)
+            core_request_client.delete(f"/assess/bookmarks/{collection_id}")
+            searches = core_request_client.get("/users/profile").json()["assess_saved_filters"]
+            core_request_client.put("/users/profile", json_data={"assess_saved_filters": [s for s in searches if s["id"] != search_id]})
+
     def test_user_dashboard(self, non_admin_logged_in_page: Page, forward_console_and_page_errors_non_admin, stories_function_wrapper):
         page = non_admin_logged_in_page
 

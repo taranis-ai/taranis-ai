@@ -101,8 +101,9 @@ class CoreApi:
     def api_delete(self, endpoint: str, params: dict[str, Any] | None = None) -> requests.Response:
         return self.session.delete(url=f"{self.api_url}{endpoint}", headers=self.headers, params=params, timeout=self.timeout)
 
-    def api_get_response(self, endpoint: str, params: dict | None = None) -> requests.Response:
-        return self.session.get(url=f"{self.api_url}{endpoint}", headers=self.headers, timeout=self.timeout, params=params)
+    def api_get_response(self, endpoint: str, params: dict | None = None, etag: str | None = None) -> requests.Response:
+        headers = self.headers | {"If-None-Match": etag} if etag else self.headers
+        return self.session.get(url=f"{self.api_url}{endpoint}", headers=headers, timeout=self.timeout, params=params)
 
     def api_get(self, endpoint: str, params: dict | None = None):
         url = f"{self.api_url}{endpoint}"

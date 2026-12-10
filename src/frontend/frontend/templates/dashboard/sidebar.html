@@ -1,0 +1,18 @@
+<nav class="p-3" aria-label="Dashboards">
+  <ul class="menu w-full">
+    <li><a href="{{ url_for('base.dashboard') }}">Overview</a></li>
+    {% for kind, title in [('dashboard', 'Dashboards'), ('search', 'Pinned searches'), ('bookmark', 'Pinned collections')] %}
+      {% set group = library_items | selectattr('kind', 'equalto', kind) | list %}
+      {% if group %}
+        <li class="menu-title">{{ title }}</li>
+        {% for item in group %}
+          <li><a href="{{ url_for('base.library.item', item_id=item.id) }}"
+                 title="{{ item.name }} · {{ item.owner }}">{{ item.name }}{% if not item.owned %} · {{ item.owner }}{% endif %}</a></li>
+        {% endfor %}
+      {% endif %}
+    {% endfor %}
+    {% if library_unavailable %}<li class="menu-title">Dashboard list unavailable</li>{% endif %}
+    <li><a href="{{ url_for('base.library.editor') }}">{{ heroicon_outline('plus', class='size-4') }} New dashboard</a></li>
+    <li><a href="{{ url_for('base.library.browse') }}">{{ heroicon_outline('magnifying-glass', class='size-4') }} Browse shared</a></li>
+  </ul>
+</nav>
