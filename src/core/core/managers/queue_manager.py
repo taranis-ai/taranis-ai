@@ -580,16 +580,27 @@ class QueueManager:
             return {"error": self.error}, 503 if not Config.QUEUE_ENABLED else 500
 
         word_lists = WordList.get_all_for_gathering() or []
-        for accepted, word_list in enumerate(word_lists):
+        accepted = 0
+        skipped = 0
+        for word_list in word_lists:
             result, status = self.gather_word_list(word_list.id, user_id=user_id)
-            if status != 200:
-                not_attempted = len(word_lists) - accepted - 1
+            if status == 200:
+                accepted += 1
+            elif status == 409:
+                skipped += 1
+            else:
+                not_attempted = len(word_lists) - accepted - skipped - 1
                 return {
-                    "error": f"{result['error']}. Accepted {accepted} word lists. {not_attempted} were not attempted.",
+                    "error": f"{result['error']}. Accepted {accepted} word lists, skipped {skipped}. {not_attempted} were not attempted.",
                     "accepted": accepted,
+                    "skipped": skipped,
                     "not_attempted": not_attempted,
                 }, status
-        return {"message": "Gathering for all WordLists scheduled"}, 200
+        return {
+            "message": f"Accepted {accepted} word lists for download. Skipped {skipped} already in progress.",
+            "accepted": accepted,
+            "skipped": skipped,
+        }, 200
 
     def get_queued_tasks(self):
         """Get queued tasks from all queues"""

@@ -133,11 +133,7 @@ The `core` healthcheck uses `/api/ready` to verify the built-in manual source an
 env -u TARANIS_CORE_URL docker compose up -d
 ```
 
-Use the application
-
-```
-http://<url>:<TARANIS_PORT>/login
-```
+Open `/frontend/` on the ingress host and port. For example, with `TARANIS_BASE_PATH=/q/`, open `/q/frontend/`.
 
 ### Upgrade the bundled PostgreSQL database to 18
 

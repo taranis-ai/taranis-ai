@@ -8554,7 +8554,7 @@ paths:
       - UserAuth: []
       tags:
       - config
-      description: Queue downloads for all eligible word lists in order.
+      description: Queue downloads for all eligible word lists in order, skipping downloads already in progress.
       operationId: config.config_word_list_gather_all.post
       requestBody:
         required: true
@@ -8569,6 +8569,11 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [message, accepted, skipped]
+                properties:
+                  message: {type: string}
+                  accepted: {type: integer, minimum: 0}
+                  skipped: {type: integer, minimum: 0}
         '201':
           description: created
           content:
@@ -8577,15 +8582,8 @@ paths:
                 type: object
         '400':
           description: invalid request
-        '409':
-          description: A previous download has left the waiting queue.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/BulkGatherError'
-                required: [accepted, not_attempted]
         '500':
-          description: Queue unavailable or a submission failed. A partial batch includes both counts.
+          description: Queue unavailable or a submission failed. A partial batch includes accepted, skipped, and unattempted counts.
           content:
             application/json:
               schema:
@@ -10647,10 +10645,12 @@ components:
       properties:
         error: {type: string}
         accepted: {type: integer, minimum: 0}
+        skipped: {type: integer, minimum: 0}
         not_attempted: {type: integer, minimum: 0}
       dependentRequired:
-        accepted: [not_attempted]
-        not_attempted: [accepted]
+        accepted: [skipped, not_attempted]
+        skipped: [accepted, not_attempted]
+        not_attempted: [accepted, skipped]
     CollectorState:
       type: object
       required: [stopped, resumed_at]

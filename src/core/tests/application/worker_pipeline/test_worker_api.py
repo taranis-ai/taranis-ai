@@ -173,10 +173,17 @@ class TestWorkerApi:
         assert read_queue_state(redis_client, "collectors") == stopped_gate
 
         with monkeypatch.context() as bulk:
-            bulk.setattr(WordList, "get_all_for_gathering", lambda: [word_list] * 3)
-            bulk.setattr(manager, "gather_word_list", Mock(side_effect=[({}, 200), ({"error": "Could not reach Redis"}, 500)]))
+            next_list = WordList.add({"name": "Next list", "link": "https://example.test/next"})
+            bulk.setattr(WordList, "get_all_for_gathering", lambda: [word_list, next_list])
+            redis_client.lrem(queue.key, 1, job_id)
             result, status = manager.gather_all_word_lists()
-            assert status == 500 and result["accepted"] == 1 and result["not_attempted"] == 1
+            assert status == 200 and result["accepted"] == result["skipped"] == 1
+            assert job_id not in queue.job_ids and f"gather_word_list_{next_list.id}" in queue.job_ids
+
+            bulk.setattr(WordList, "get_all_for_gathering", lambda: [word_list] * 4)
+            bulk.setattr(manager, "gather_word_list", Mock(side_effect=[({}, 409), ({}, 200), ({"error": "Could not reach Redis"}, 500)]))
+            result, status = manager.gather_all_word_lists()
+            assert status == 500 and result["accepted"] == 1 and result["skipped"] == 1 and result["not_attempted"] == 1
 
         monkeypatch.setattr(Config, "QUEUE_ENABLED", False)
         response = client.post(f"{self.base_uri}/cron-jobs", headers=api_header)
