@@ -305,6 +305,7 @@ def test_pre_seed_settings_initialization(session, admin_user, monkeypatch):
     initialized = PersistentSettings.get_settings()
     expected["llm_endpoints"] = initialized["llm_endpoints"]
     expected["llm_default_endpoint"] = initialized["llm_default_endpoint"]
+    expected["internal_llm_endpoint_id"] = initialized["llm_default_endpoint"]
     assert PersistentSettings.get_settings() == expected
     assert admin_user.profile["onboarding_enabled"] is False
     assert config.PRE_SEED_SETTINGS == seed
@@ -365,6 +366,8 @@ def test_persistent_settings_cache(session):
 
 @pytest.mark.parametrize("debug", [False, True])
 def test_deployment_llm_default_initialization(session, monkeypatch, debug):
+    from sqlalchemy.orm.attributes import flag_modified
+
     from core.managers.db_manager import db
     from core.managers.db_seed_manager import pre_seed_assets, pre_seed_update, refresh_internal_llm_endpoint
     from core.model.settings import Config
@@ -404,6 +407,13 @@ def test_deployment_llm_default_initialization(session, monkeypatch, debug):
     assert PersistentSettings.get_llm_endpoint("chat")["enabled"] is True
     assert PersistentSettings.get_llm_endpoint("chat")["model"] == "administrator-model"
     assert PersistentSettings.get_llm_endpoint("chat")["api_key"] == "inference-test-key"
+
+    entry = PersistentSettings.get_settings_entry()
+    entry.settings = {key: value for key, value in entry.settings.items() if key != "internal_llm_endpoint_id"}
+    session.commit()
+    assert refresh_internal_llm_endpoint()
+    assert PersistentSettings.get_settings()["internal_llm_endpoint_id"] == endpoint_id
+    assert PersistentSettings.update({"settings": {"internal_llm_endpoint_id": "custom"}})[1] == 400
 
     # A same-build restart with no default reuses the saved local endpoint.
     PersistentSettings.update({"settings": {"llm_default_endpoint": ""}})
@@ -447,8 +457,16 @@ def test_deployment_llm_default_initialization(session, monkeypatch, debug):
     assert saved["llm_endpoints"][saved["llm_default_endpoint"]]["api_key"] == ""
 
     # A second provider may use the same URL with the new key before the managed provider rotates.
-    _, status = PersistentSettings.save_llm_endpoint({"name": "Second internal", "base_url": endpoint["base_url"], "api_key": "next-key"})
+    second, status = PersistentSettings.save_llm_endpoint(
+        {"name": "Second internal", "base_url": endpoint["base_url"], "api_key": "next-key"}
+    )
     assert status == 200
+    entry = PersistentSettings.get_settings_entry()
+    values = PersistentSettings.get_settings()
+    values["llm_endpoints"] = {second["id"]: values["llm_endpoints"][second["id"]], **values["llm_endpoints"]}
+    entry.settings = values
+    flag_modified(entry, "settings")  # JSON object equality ignores key order.
+    session.commit()
     monkeypatch.setattr(Config, "LLM_INFERENCE_API_KEY", SecretStr("next-key"))
     assert refresh_internal_llm_endpoint()
     assert PersistentSettings.get_settings()["llm_endpoints"][saved["llm_default_endpoint"]]["api_key"] == "next-key"

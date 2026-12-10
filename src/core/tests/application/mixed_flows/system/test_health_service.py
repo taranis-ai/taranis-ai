@@ -129,6 +129,16 @@ def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_pers
             assert read_state("llm", endpoint_id) == current
             assert client.post(route, json={"check_id": current["check_id"], "healthy": True}, headers=api_header).json["accepted"]
 
+            with monkeypatch.context() as unavailable_queue:
+                unavailable_queue.setattr(app.extensions["rq"], "enqueue_task", lambda *args, **kwargs: False)
+                response = client.post(endpoint_url, json={}, headers=auth_header)
+            assert response.status_code == 200 and response.json["probe_queued"] is False
+            assert read_state("llm", endpoint_id)["status"] == "down"
+            assert client.get(route, headers=api_header).json == {"skip": True}
+            schedule_all(only_missing_or_failed=True)
+            current = read_state("llm", endpoint_id)
+            assert client.post(route, json={"check_id": current["check_id"], "healthy": True}, headers=api_header).json["accepted"]
+
             for bot_type in ("nlp_bot", "sentiment_analysis_bot", "cybersec_classifier_bot"):
                 selected_endpoint_id = endpoint_id
                 if bot_type == "cybersec_classifier_bot":

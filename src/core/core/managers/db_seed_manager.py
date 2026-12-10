@@ -29,7 +29,7 @@ def pre_seed():
         pre_seed_default_user()
         logger.debug("Default users seeded")
 
-        pre_seed_attributes()
+        pre_seed_attributes(repair_options=True)
         logger.debug("Attributes seeded")
 
         pre_seed_report_items()
@@ -110,8 +110,16 @@ def pre_seed_update(db_engine: Engine):
     pre_seed_llm_endpoints()
 
 
-def _internal_llm_endpoint_id(endpoints: dict) -> str | None:
-    return next((key for key, endpoint in endpoints.items() if endpoint["base_url"] == INTERNAL_LLM_URL), None)
+def _internal_llm_endpoint_id(settings: dict) -> str | None:
+    endpoints = settings["llm_endpoints"]
+    managed_id = settings.get("internal_llm_endpoint_id")
+    if managed_id is not None:
+        if isinstance(managed_id, str) and endpoints.get(managed_id, {}).get("base_url") == INTERNAL_LLM_URL:
+            return managed_id
+        return None
+    # Adopt a legacy endpoint only when the bundled URL identifies it unambiguously.
+    matches = [key for key, endpoint in endpoints.items() if endpoint["base_url"] == INTERNAL_LLM_URL]
+    return matches[0] if len(matches) == 1 else None
 
 
 def refresh_internal_llm_endpoint() -> bool:
@@ -119,9 +127,14 @@ def refresh_internal_llm_endpoint() -> bool:
 
     settings = Settings.get_settings()
     endpoints = settings["llm_endpoints"]
-    endpoint_id = _internal_llm_endpoint_id(endpoints)
+    endpoint_id = _internal_llm_endpoint_id(settings)
     api_key = Config.LLM_INFERENCE_API_KEY.get_secret_value()
-    if settings["llm_default_endpoint"] and endpoint_id is not None and endpoints[endpoint_id].get("api_key", "") == api_key:
+    if (
+        endpoint_id is not None
+        and endpoint_id == settings.get("internal_llm_endpoint_id")
+        and settings["llm_default_endpoint"]
+        and endpoints[endpoint_id].get("api_key", "") == api_key
+    ):
         return False
     pre_seed_llm_endpoints()
     return True
@@ -143,7 +156,7 @@ def pre_seed_llm_endpoints():
     endpoint["api_key"] = Config.LLM_INFERENCE_API_KEY.get_secret_value()
     values = deepcopy(settings.settings)
     endpoints = values["llm_endpoints"]
-    endpoint_id = _internal_llm_endpoint_id(endpoints)
+    endpoint_id = _internal_llm_endpoint_id(values)
     if endpoint_id is None:
         endpoint_id = Settings.uuid7_str()
         if any(item["name"].casefold() == endpoint["name"].casefold() for item in endpoints.values()):
@@ -151,6 +164,7 @@ def pre_seed_llm_endpoints():
         endpoints[endpoint_id] = endpoint
     else:
         endpoints[endpoint_id]["api_key"] = endpoint["api_key"]
+    values["internal_llm_endpoint_id"] = endpoint_id
     if not values["llm_default_endpoint"]:
         values["llm_default_endpoint"] = endpoint_id
     Settings._validate_llm_settings(values)
@@ -486,9 +500,10 @@ def pre_seed_roles():
         )
 
 
-def pre_seed_attributes():
+def pre_seed_attributes(repair_options: bool = False):
+    from core.managers.db_manager import db
     from core.managers.pre_seed_data import attrs_with_enum
-    from core.model.attribute import Attribute
+    from core.model.attribute import Attribute, AttributeEnum
 
     base_attr = {
         "name": "Text",
@@ -516,9 +531,16 @@ def pre_seed_attributes():
     ]
 
     for attr in attrs + attrs_with_enum:
-        if not Attribute.filter_by_name(attr["name"]):
-            attr = {**base_attr, **attr}
-            Attribute.add(attr)
+        attr = cast(dict[str, Any], attr)
+        existing = Attribute.filter_by_name(attr["name"])
+        if existing is None:
+            Attribute.add({**base_attr, **attr})
+        elif repair_options and (options := attr.get("attribute_enums")):
+            saved = {item.value for item in AttributeEnum.get_all_for_attribute(existing.id)}
+            db.session.add_all(
+                AttributeEnum.from_dict({**option, "attribute_id": existing.id}) for option in options if option["value"] not in saved
+            )
+            db.session.commit()
 
 
 def pre_seed_report_items():

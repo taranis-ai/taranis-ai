@@ -186,10 +186,11 @@ class QueueManager:
             return
         key = "taranis:core:queue-bootstrap"
         if force or self._redis.get(key) != build.encode() or not self._redis.exists(CRON_DEFS_KEY):
-            # A failed restore or empty Redis must be retried on the next startup.
-            self._redis.delete(key)
+            # Publish the completed build only if Redis survived the entire restore.
+            self._redis.set(key, "")
             self.post_init()
-            self._redis.set(key, build)
+            if not self._redis.set(key, build, xx=True):
+                raise RuntimeError("Redis restarted during queue restoration")
         else:
             from core.service.endpoint_health import schedule_all
 
@@ -198,6 +199,8 @@ class QueueManager:
             if not self.reschedule_all(purge_stale_runs=False):
                 raise RuntimeError("Could not reconcile queue schedules")
             schedule_all(only_missing_or_failed=True)
+            if self._redis.get(key) != build.encode():
+                raise RuntimeError("Redis restarted during queue reconciliation")
 
     def _restore_collector_state(self) -> bool:
         from core.managers.db_manager import db
@@ -242,41 +245,42 @@ class QueueManager:
         """Reconcile Redis cron definitions with the currently enabled sources and bots."""
         if self.error or self._redis is None:
             return False
+
+        from core.managers.db_manager import db
+
         try:
-            # Preserve registrations another replica changes while we read the configured schedules.
-            saved_specs = TypeAdapter(dict[str, bytes]).validate_python(self._redis.hgetall(CRON_DEFS_KEY))
-            managed_specs = self._get_managed_cron_specs()
-            stale_ids = sorted(saved_specs.keys() - managed_specs.keys())
-
-            registered = 0
-            source_count = 0
-            bot_count = 0
-            for job_id, spec in managed_specs.items():
-                if self.register_cron_job(spec, snapshot=saved_specs):
-                    registered += 1
-
-                if job_id.startswith("osint_source_"):
-                    source_count += 1
-                elif job_id.startswith("bot_"):
-                    bot_count += 1
-
+            with self._redis.pipeline() as pipe:
+                for attempt in range(3):
+                    pipe.watch(CRON_DEFS_KEY)
+                    saved_specs = TypeAdapter(dict[str, bytes]).validate_python(pipe.hgetall(CRON_DEFS_KEY))
+                    managed_specs = self._get_managed_cron_specs()
+                    removed_ids = sorted(saved_specs.keys() - managed_specs.keys())
+                    pipe.multi()
+                    for job_id, spec in managed_specs.items():
+                        self._write_cron_job(pipe, spec, saved_specs.get(job_id))
+                    for job_id in removed_ids:
+                        self._delete_cron_job(pipe, job_id)
+                    try:
+                        pipe.execute()
+                        break
+                    except WatchError:
+                        if attempt == 2:
+                            raise
+                        # End the read transaction so the retry reloads models and cached settings.
+                        db.session.rollback()
+            notify_task_change()
             purged_jobs = 0
             purged_tasks = 0
-            removed_ids = [stale_id for stale_id in stale_ids if self.unregister_cron_job(stale_id, snapshot=saved_specs)]
             if removed_ids and purge_stale_runs:
                 purged_jobs, purged_tasks = self.purge_job_artifacts(prefixes=[f"cron_{job_id}_" for job_id in removed_ids])
 
             logger.info(
-                "Synchronized %s source cron jobs and %s bot cron jobs, removed %s stale registrations, "
-                "purged %s stale Redis jobs and %s task rows.",
-                source_count,
-                bot_count,
+                "Reconciled cron definitions, removed %s stale registrations, purged %s stale Redis jobs and %s task rows.",
                 len(removed_ids),
                 purged_jobs,
                 purged_tasks,
             )
-            logger.debug("Registered %s managed cron definitions", registered)
-            return registered == len(managed_specs)
+            return True
         except Exception:
             logger.exception("Failed to check sources and bots")
             return False
@@ -560,10 +564,15 @@ class QueueManager:
             return {"error": self.error}, 503 if not Config.QUEUE_ENABLED else 500
 
         word_lists = WordList.get_all_for_gathering() or []
-        for word_list in word_lists:
+        for accepted, word_list in enumerate(word_lists):
             result, status = self.gather_word_list(word_list.id, user_id=user_id)
             if status != 200:
-                return result, status
+                not_attempted = len(word_lists) - accepted - 1
+                return {
+                    "error": f"{result['error']}. Accepted {accepted} word lists. {not_attempted} were not attempted.",
+                    "accepted": accepted,
+                    "not_attempted": not_attempted,
+                }, status
         return {"message": "Gathering for all WordLists scheduled"}, 200
 
     def get_queued_tasks(self):
@@ -1660,11 +1669,8 @@ class QueueManager:
             logger.exception(f"Failed to get scheduled jobs: {e}")
             return {"error": "Failed to get scheduled jobs"}, 500
 
-    def register_cron_job(self, spec: CronSpec, snapshot: dict[str, bytes] | None = None) -> bool:
-        if self.error or not self._redis:
-            logger.error("QueueManager not initialized, cannot register cron job")
-            return False
-
+    @staticmethod
+    def _write_cron_job(pipe, spec: CronSpec, saved_definition: bytes | None = None):
         payload = json.dumps(spec.model_dump(mode="json")).encode()
         next_ts: float | None = None
         try:
@@ -1672,46 +1678,44 @@ class QueueManager:
         except Exception as exc:
             logger.warning(f"Unable to precompute next run for cron job {spec.job_id}: {exc}")
 
-        saved_definition = snapshot.get(spec.job_id) if snapshot is not None else None
+        pipe.hset(CRON_DEFS_KEY, spec.job_id, payload)
+        if next_ts is not None:
+            # During recovery an unchanged job may already be due or advancing in cron.
+            pipe.zadd(CRON_NEXT_KEY, {spec.job_id: next_ts}, nx=saved_definition == payload)
+        pipe.xadd(CRON_EVENTS_KEY, {"op": "upsert", "job_id": spec.job_id})
 
-        def register(pipe):
-            if snapshot is not None and pipe.hget(CRON_DEFS_KEY, spec.job_id) != saved_definition:
-                return
-            pipe.multi()
-            pipe.hset(CRON_DEFS_KEY, spec.job_id, payload)
-            if next_ts is not None:
-                # During recovery an unchanged job may already be due or advancing in cron.
-                pipe.zadd(CRON_NEXT_KEY, {spec.job_id: next_ts}, nx=saved_definition == payload)
-            pipe.xadd(CRON_EVENTS_KEY, {"op": "upsert", "job_id": spec.job_id})
+    @staticmethod
+    def _delete_cron_job(pipe, job_id: str):
+        pipe.hdel(CRON_DEFS_KEY, job_id)
+        pipe.zrem(CRON_NEXT_KEY, job_id)
+        pipe.xadd(CRON_EVENTS_KEY, {"op": "delete", "job_id": job_id})
 
+    def register_cron_job(self, spec: CronSpec) -> bool:
+        if self.error or not self._redis:
+            logger.error("QueueManager not initialized, cannot register cron job")
+            return False
         try:
-            if self._redis.transaction(register, *([CRON_DEFS_KEY] if snapshot is not None else [])):
-                notify_task_change()
+            with self._redis.pipeline() as pipe:
+                self._write_cron_job(pipe, spec)
+                pipe.execute()
+            notify_task_change()
             return True
-        except Exception as e:
-            logger.error(f"Failed to register cron job {spec.job_id}: {e}")
+        except Exception:
+            logger.exception("Failed to register cron job %s", spec.job_id)
             return False
 
-    def unregister_cron_job(self, job_id: str, snapshot: dict[str, bytes] | None = None) -> bool:
+    def unregister_cron_job(self, job_id: str) -> bool:
         if self.error or not self._redis:
             logger.error("QueueManager not initialized, cannot unregister cron job")
             return False
-
-        def unregister(pipe):
-            if snapshot is not None and pipe.hget(CRON_DEFS_KEY, job_id) != snapshot[job_id]:
-                return
-            pipe.multi()
-            pipe.hdel(CRON_DEFS_KEY, job_id)
-            pipe.zrem(CRON_NEXT_KEY, job_id)
-            pipe.xadd(CRON_EVENTS_KEY, {"op": "delete", "job_id": job_id})
-
         try:
-            if self._redis.transaction(unregister, *([CRON_DEFS_KEY] if snapshot is not None else [])):
-                notify_task_change()
-                return True
-            return False
-        except Exception as e:
-            logger.error(f"Failed to unregister cron job {job_id}: {e}")
+            with self._redis.pipeline() as pipe:
+                self._delete_cron_job(pipe, job_id)
+                pipe.execute()
+            notify_task_change()
+            return True
+        except Exception:
+            logger.exception("Failed to unregister cron job %s", job_id)
             return False
 
     def get_cron_job_configs(self) -> tuple[dict[str, list[dict[str, Any]]] | dict[str, str], int]:

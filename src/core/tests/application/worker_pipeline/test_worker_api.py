@@ -152,9 +152,31 @@ class TestWorkerApi:
             failed_enqueue.setattr(manager, "enqueue_task", lambda *args, **kwargs: False)
             with pytest.raises(RuntimeError, match="Could not initialize queue runtime state"):
                 manager.restore_for_build("test-build", force=True)
-        assert redis_client.get("taranis:core:queue-bootstrap") is None
+        assert redis_client.get("taranis:core:queue-bootstrap") == b""
         manager.restore_for_build("test-build", force=False)
         assert queue.job_ids.count(job_id) == 1
+
+        read_specs = manager._get_managed_cron_specs
+        with monkeypatch.context() as restart:
+            # Make Redis disappear after the first snapshot but before its writes.
+            def restart_once():
+                restart.setattr(manager, "_get_managed_cron_specs", read_specs)
+                redis_client.flushall()
+                return {}
+
+            restart.setattr(manager, "_get_managed_cron_specs", restart_once)
+            with pytest.raises(RuntimeError, match="Redis restarted"):
+                manager.restore_for_build("test-build", force=True)
+        assert redis_client.get("taranis:core:queue-bootstrap") is None
+        manager.restore_for_build("test-build", force=False)
+        assert redis_client.hexists(CRON_DEFS_KEY, spec.job_id)
+        assert read_queue_state(redis_client, "collectors") == stopped_gate
+
+        with monkeypatch.context() as bulk:
+            bulk.setattr(WordList, "get_all_for_gathering", lambda: [word_list] * 3)
+            bulk.setattr(manager, "gather_word_list", Mock(side_effect=[({}, 200), ({"error": "Could not reach Redis"}, 500)]))
+            result, status = manager.gather_all_word_lists()
+            assert status == 500 and result["accepted"] == 1 and result["not_attempted"] == 1
 
         monkeypatch.setattr(Config, "QUEUE_ENABLED", False)
         response = client.post(f"{self.base_uri}/cron-jobs", headers=api_header)

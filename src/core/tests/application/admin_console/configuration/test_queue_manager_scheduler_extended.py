@@ -728,7 +728,7 @@ def test_get_scheduled_jobs_uses_safe_paging_defaults(app, monkeypatch):
     }
 
 
-def test_reschedule_all_prunes_stale_managed_cron_jobs(monkeypatch):
+def test_reschedule_all_prunes_stale_managed_cron_jobs(db, monkeypatch):
     publication = Mock(return_value=True)
     monkeypatch.setattr(realtime_publisher, "publish", publication)
 
@@ -758,12 +758,15 @@ def test_reschedule_all_prunes_stale_managed_cron_jobs(monkeypatch):
 
         def __init__(self, source_id: str):
             self.id = source_id
+            self.cron = "0 * * * *"
 
         def get_schedule_with_default(self):
             return "0 * * * *"
 
         def get_cron_spec(self):
-            return FakeSpec(f"osint_source_{self.id}", "collector_task", "collectors")
+            spec = FakeSpec(f"osint_source_{self.id}", "collector_task", "collectors")
+            spec.cron = self.cron
+            return spec
 
     class FakeBot:
         enabled = True
@@ -790,14 +793,21 @@ def test_reschedule_all_prunes_stale_managed_cron_jobs(monkeypatch):
     publication.reset_mock()
     renewed_source = FakeSource("stale")
 
+    concurrent = FakeSource("concurrent")
+    sources = [live_source]
+
     def read_sources(cls):
-        # Another replica creates, edits, and re-enables sources after this replica reads Redis.
-        assert qm.register_cron_job(FakeSource("concurrent").get_cron_spec())
-        edited = live_source.get_cron_spec()
-        edited.cron = "*/9 * * * *"
-        assert qm.register_cron_job(edited)
+        if concurrent in sources:
+            return sources
+        # Redis ends with the original definition after two edits. Our first SQL read saw the intermediate one.
+        stale = FakeSource(live_source.id)
+        stale.cron = "*/9 * * * *"
+        assert qm.register_cron_job(stale.get_cron_spec())
+        assert qm.register_cron_job(live_source.get_cron_spec())
+        assert qm.register_cron_job(concurrent.get_cron_spec())
         assert qm.register_cron_job(renewed_source.get_cron_spec())
-        return [live_source]
+        sources.extend([concurrent, renewed_source])
+        return [stale]
 
     monkeypatch.setattr(OSINTSource, "get_all_for_collector", classmethod(read_sources))
     monkeypatch.setattr(Bot, "get_all_for_collector", classmethod(lambda cls: [FakeBot("live-bot")]))
@@ -818,7 +828,7 @@ def test_reschedule_all_prunes_stale_managed_cron_jobs(monkeypatch):
         b"cleanup_token_blacklist",
         b"cleanup_task_history",
     }
-    assert json.loads(qm._redis.hget("rq:cron:def", "osint_source_live-source"))["cron"] == "*/9 * * * *"
+    assert json.loads(qm._redis.hget("rq:cron:def", "osint_source_live-source"))["cron"] == live_source.cron
     assert not set(qm._redis.zrange("rq:cron:next", 0, -1)) & {job_id.encode() for job_id in stale_job_ids[1:]}
     assert len(purged_calls) == 1
     assert purged_calls[0][0] == set()
@@ -828,8 +838,13 @@ def test_reschedule_all_prunes_stale_managed_cron_jobs(monkeypatch):
         "cron_unconfigured_job_",
     }
 
-    # Committed registrations still need one refresh when later cleanup fails.
     qm._redis.hset("rq:cron:def", "bot_stale", "{}")
+    with monkeypatch.context() as failed_removal:
+        failed_removal.setattr(qm, "_delete_cron_job", lambda pipe, job_id: pipe.zrem("rq:cron:def", job_id))
+        assert not qm.reschedule_all()
+    assert qm._redis.hexists("rq:cron:def", "bot_stale")
+
+    # Committed registrations still need one refresh when later cleanup fails.
     monkeypatch.setattr(qm, "purge_job_artifacts", Mock(side_effect=RuntimeError("cleanup failed")))
     publication.reset_mock()
     assert not qm.reschedule_all()

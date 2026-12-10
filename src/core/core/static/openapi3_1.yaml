@@ -8552,7 +8552,7 @@ paths:
       - UserAuth: []
       tags:
       - config
-      description: handle word lists gather
+      description: Queue downloads for all eligible word lists in order.
       operationId: config.config_word_list_gather_all.post
       requestBody:
         required: true
@@ -8575,6 +8575,10 @@ paths:
                 type: object
         '400':
           description: invalid request
+        '500':
+          description: A failed download submission stops the batch. The response includes accepted and not_attempted counts.
+        '503':
+          description: The worker queue is disabled.
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -9682,7 +9686,7 @@ paths:
               required: [name, base_url]
       responses:
         '200':
-          description: Endpoint saved; returns its id and a message
+          description: Returns the saved endpoint ID and a message. If its health check could not be queued, probe_queued is false.
         '400':
           description: Invalid endpoint or duplicate name
         '401':
@@ -9716,7 +9720,7 @@ paths:
               type: object
       responses:
         '200':
-          description: Endpoint saved; returns its id and a message
+          description: Returns the saved endpoint ID and a message. If its health check could not be queued, probe_queued is false.
         '400':
           description: Invalid endpoint or duplicate name
         '401':

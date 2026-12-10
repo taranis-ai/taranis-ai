@@ -94,14 +94,14 @@ class AttributeEnum(BaseModel):
         db.session.commit()
 
     @classmethod
-    def add_or_update(cls, data):
-        if "id" not in data:
-            return cls.add(data), 201
-        if entry := cls.get(data["id"]):
-            entry.update(data)
-            db.session.commit()
-            return entry, 200
-        return cls.add(data), 201
+    def stage_for_attribute(cls, attribute_id, data):
+        if data.get("id") and (entry := cls.get(data["id"])):
+            for key, value in data.items():
+                if key != "id" and hasattr(entry, key):
+                    setattr(entry, key, value)
+            entry.attribute_id = attribute_id
+        else:
+            db.session.add(cls.from_dict({**data, "attribute_id": attribute_id}))
 
     def to_dict(self):
         data = super().to_dict()
@@ -158,17 +158,15 @@ class Attribute(BaseModel):
 
     @classmethod
     def add(cls, data):
+        data = dict(data)
         attribute_enums = data.pop("attribute_enums", None)
         item = cls.from_dict(data)
         db.session.add(item)
-        db.session.commit()
-
         if attribute_enums:
+            db.session.flush()
             for enum in attribute_enums:
-                enum["attribute_id"] = item.id
-                AttributeEnum.add_or_update(enum)
-
-            db.session.commit()
+                AttributeEnum.stage_for_attribute(item.id, enum)
+        db.session.commit()
 
         return item
 
@@ -182,8 +180,7 @@ class Attribute(BaseModel):
             used_enums = [enum["id"] for enum in attribute_enums if "id" in enum]
             AttributeEnum.delete_unused(attribute_id, used_enums)
             for enum in attribute_enums:
-                enum["attribute_id"] = attribute_id
-                AttributeEnum.add_or_update(enum)
+                AttributeEnum.stage_for_attribute(attribute_id, enum)
 
         data = cls.convert_enum(data)
 

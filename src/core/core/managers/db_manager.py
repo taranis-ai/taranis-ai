@@ -84,7 +84,8 @@ def setup_postgresql_build(coordinator: Connection, build: str, skip_current_bui
     previous = coordinator.execute(core_bootstrap.select()).scalar_one_or_none()
     if skip_current_build and previous == build:
         sync_presenter_templates()
-        return refresh_internal_llm_endpoint()
+        refresh_internal_llm_endpoint()
+        return False
     if previous and previous.startswith("initializing:") and previous != fresh_install:
         raise RuntimeError(f"Resume the interrupted first startup using Core {previous.removeprefix('initializing:')}.")
 

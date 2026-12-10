@@ -65,7 +65,10 @@ def get_status(kind: str, endpoint_id: str, config: dict) -> dict:
     status = state.get("status", "pending") if state.get("fingerprint") == fingerprint(config) else "pending"
     if not Config.QUEUE_ENABLED:
         status = "n/a"
-    return {"status": status, "message": MESSAGES[status], "checked_at": state.get("checked_at")}
+    message = (
+        "Endpoint check could not be queued. Save to test again." if status == "down" and state.get("enqueue_failed") else MESSAGES[status]
+    )
+    return {"status": status, "message": message, "checked_at": state.get("checked_at")}
 
 
 def bot_status(bot: "Bot") -> dict | None:
@@ -82,15 +85,20 @@ def bot_status(bot: "Bot") -> dict | None:
     return None
 
 
-def schedule_check(kind: str, endpoint_id: str, preserve_active: bool = False, preserve_success: bool = False) -> None:
+def schedule_check(kind: str, endpoint_id: str, preserve_active: bool = False, preserve_success: bool = False) -> bool:
     from core.model.settings import Settings
 
     qm = getattr(queue_manager, "queue_manager", None)
-    if not Config.QUEUE_ENABLED or not qm or not qm.redis:
-        return
+    if not Config.QUEUE_ENABLED:
+        return True
+    if not qm or not qm.redis:
+        return False
     key = state_key(kind, endpoint_id)
+    attempted = None
 
     def enqueue(pipe):
+        nonlocal attempted
+        attempted = None
         # Read live settings after WATCH, bypassing the transaction's cached settings snapshot.
         raw_state = pipe.get(key)
         try:
@@ -119,6 +127,7 @@ def schedule_check(kind: str, endpoint_id: str, preserve_active: bool = False, p
                 return
 
         check_id = uuid4().hex
+        attempted = (raw_state, current_fingerprint)
         pipe.multi()
         if not qm.enqueue_task(
             "misc",
@@ -140,9 +149,23 @@ def schedule_check(kind: str, endpoint_id: str, preserve_active: bool = False, p
             notify_task_change()
     except (RedisError, RuntimeError, ValueError):
         logger.exception("Failed to schedule endpoint check for %s %s", kind, endpoint_id)
-        changed = False
+        if attempted and not preserve_active:
+            previous, attempted_fingerprint = attempted
+
+            def mark_failed(pipe):
+                if pipe.get(key) == previous:
+                    pipe.multi()
+                    pipe.set(key, json.dumps({"fingerprint": attempted_fingerprint, "status": "down", "enqueue_failed": True}))
+
+            try:
+                qm.redis.transaction(mark_failed, key)
+            except RedisError:
+                logger.exception("Failed to record endpoint check submission failure")
+        invalidate_frontend_cache_on_success(200, models=("settings", "bot", "core_health", "dashboard", "admin_menu_badges"))
+        return False
     if changed or not preserve_active:
         invalidate_frontend_cache_on_success(200, models=("settings", "bot", "core_health", "dashboard", "admin_menu_badges"))
+    return True
 
 
 def schedule_all(only_missing_or_failed: bool = False) -> None:
