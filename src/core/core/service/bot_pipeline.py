@@ -60,7 +60,9 @@ class BotPipelineService:
             if existing and existing.status == "SUCCESS":
                 return TaskResponseModel.model_validate(existing.to_dict()).model_dump(mode="json", exclude_none=False), 200, False
 
-            stories = {story.id: story for story in Story.get_bulk(list(revisions))}
+            # Match collection's lock order before any stage can flush image or item changes.
+            locked_stories = db.select(Story).where(Story.id.in_(revisions)).order_by(Story.id).with_for_update()
+            stories = {story.id: story for story in db.session.scalars(locked_stories)}
             if len(stories) != len(revisions) or any(stories[story_id].revision != revision for story_id, revision in revisions.items()):
                 raise StaleBotRun
             allowed_items = {item.id for story in stories.values() for item in story.news_items}
