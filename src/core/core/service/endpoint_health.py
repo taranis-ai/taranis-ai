@@ -149,7 +149,7 @@ def schedule_check(kind: str, endpoint_id: str, preserve_active: bool = False, p
             notify_task_change()
     except (RedisError, RuntimeError, ValueError):
         logger.exception("Failed to schedule endpoint check for %s %s", kind, endpoint_id)
-        if attempted and not preserve_active:
+        if attempted:
             previous, attempted_fingerprint = attempted
 
             def mark_failed(pipe):

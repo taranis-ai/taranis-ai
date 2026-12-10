@@ -113,8 +113,16 @@ def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_pers
             assert client.get("/api/health").status_code == 200
             assert client.get(f"/api/config/bots/{bot_id}", headers=auth_header).json["endpoint_health"]["status"] == "up"
             # Startup rechecks and edits each invalidate results from older check runs.
-            app.extensions["rq"].post_init()
-            assert read_state("llm", endpoint_id)["check_id"] != state["check_id"]
+            qm = app.extensions["rq"]
+            with monkeypatch.context() as unavailable_queue:
+                unavailable_queue.setattr(qm, "enqueue_task", lambda *args, **kwargs: False)
+                qm.restore_for_build("health-test", force=True)
+            assert read_state("llm", endpoint_id)["enqueue_failed"] is True
+            assert client.get("/api/health").json["services"]["worker_endpoints"] == "down"
+            qm.restore_for_build("health-test", force=False)
+            retry_id = read_state("llm", endpoint_id)["check_id"]
+            assert retry_id != state["check_id"]
+            assert misc_queue.fetch_job(retry_id) is not None
             assert client.post(route, json=result, headers=api_header).json == {"accepted": False}
             assert client.get(route, query_string={"check_id": state["check_id"]}, headers=api_header).json == {"skip": True}
             old_settings = Settings.get_settings()
