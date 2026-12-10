@@ -31,7 +31,7 @@ services:
     volumes:
       - "../../../core:/app/core:z"
       - "../../../models:/app/models:z"
-      - "core-uv-cache:/tmp/.cache/uv"
+      - "uv-cache:/tmp/.cache/uv"
     ports:
       - "8080"
     depends_on:
@@ -82,7 +82,7 @@ services:
     volumes:
       - "../../../worker:/app/worker:z"
       - "../../../models:/app/models:z"
-      - "worker-uv-cache:/tmp/.cache/uv"
+      - "uv-cache:/tmp/.cache/uv"
       - "worker-venv:/tmp/.venv"
     depends_on:
       core:
@@ -146,6 +146,7 @@ services:
       start_period: 2s
 
 volumes:
-  core-uv-cache:
-  worker-uv-cache:
+  uv-cache:
+    name: taranis-e2e-uv-cache
+    external: true
   worker-venv:

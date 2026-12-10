@@ -6,7 +6,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 
-pytestmark = pytest.mark.e2e_ci
+pytestmark = [pytest.mark.e2e_ci, pytest.mark.e2e_fast]
 
 MAIN_JS_PATH = Path(__file__).parents[2] / "frontend/static/js/main.js"
 STORY_CONFLICTS_TEMPLATE_PATH = Path(__file__).parents[2] / "frontend/templates/conflicts/story_conflicts.html"

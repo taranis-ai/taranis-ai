@@ -43,9 +43,15 @@ from core.model import (
     word_list,
 )
 from core.model.permission import Permission
-from core.model.settings import Settings
 from core.service.cache_invalidation import invalidate_frontend_cache_on_success
-from core.service.template_service import build_template_response, build_templates_list, create_or_update_template, validate_template_content
+from core.service.template_service import (
+    TEMPLATE_CHECK_FAILED_WARNING,
+    build_template_response,
+    build_templates_list,
+    create_or_update_template,
+    product_type_compatibility_warnings,
+    validate_template_content,
+)
 from core.service.worker_parameters import reveal_parameter
 
 
@@ -223,6 +229,23 @@ class ReportItemTypes(MethodView):
         return response, status
 
 
+def _with_product_type_warnings(response: dict, status: int, type_id: str) -> tuple[dict, int]:
+    if status not in (200, 201):
+        return response, status
+    # Best effort: the save is already committed, so a failure here must not turn into an error response.
+    try:
+        product = product_type.ProductType.get(type_id)
+        # Report Type titles are only exposed to callers who may read Report Types.
+        show_report_type_titles = "CONFIG_REPORT_TYPE_ACCESS" in current_user.get_permissions()
+        response["warnings"] = (
+            product_type_compatibility_warnings(product, show_report_type_titles=show_report_type_titles) if product else []
+        )
+    except Exception:
+        logger.exception("Template compatibility warnings failed for product type %s", type_id)
+        response["warnings"] = [TEMPLATE_CHECK_FAILED_WARNING]
+    return response, status
+
+
 class ProductTypes(MethodView):
     @auth_required("CONFIG_PRODUCT_TYPE_ACCESS")
     @extract_args("search", "page", "limit", "sort", "order", "fetch_all")
@@ -236,7 +259,8 @@ class ProductTypes(MethodView):
         try:
             product = product_type.ProductType.add(request.json)
             _invalidate_admin_cache(201)
-            return jsonify({"message": "Product type created", "id": product.id}), 201
+            response, status = _with_product_type_warnings({"message": "Product type created", "id": product.id}, 201, product.id)
+            return jsonify(response), status
         except InvalidPresenterTemplatePathError as e:
             db.session.rollback()
             logger.warning("Invalid product type template path: %s", e)
@@ -259,7 +283,7 @@ class ProductTypes(MethodView):
         try:
             response, status = product_type.ProductType.update(type_id, request.json)
             _invalidate_admin_cache(status)
-            return response, status
+            return _with_product_type_warnings(response, status, type_id)
         except InvalidPresenterTemplatePathError as e:
             db.session.rollback()
             logger.warning("Invalid product type template path: %s", e)
@@ -282,7 +306,7 @@ class ProductTypes(MethodView):
         try:
             response, status = product_type.ProductType.update(type_id, request.json or {}, patch=True)
             _invalidate_admin_cache(status)
-            return response, status
+            return _with_product_type_warnings(response, status, type_id)
         except (InvalidPresenterTemplatePathError, ValueError) as exc:
             db.session.rollback()
             logger.warning("Invalid product type patch payload: %s", exc)
@@ -869,26 +893,11 @@ class OSINTSourceCollect(MethodView):
 class OSINTSourcePreview(MethodView):
     @auth_required("CONFIG_OSINT_SOURCE_UPDATE")
     def get(self, source_id: str):
-        source = osint_source.OSINTSource.get(source_id)
-        if source is None:
-            return {"error": "OSINT source not found"}, 404
-        state = Settings.get_collector_state()
-        result = next(source.saved_previews(), None)
-        job_id = state.job_id(source.preview_bases[0])
-        if result and (state.stopped or result.job_id == job_id):
-            return result.to_dict(), 200
-        if state.stopped:
-            return {"error": "No saved preview. Collection is stopped."}, 409
-        preview_result, status = queue_manager.queue_manager.get_task(job_id)
-        if status == 202 and preview_result.get("status") not in {"STOPPED", "CANCELED"}:
-            return {**preview_result, "worker_id": source.id}, status
-        if result:
-            return result.to_dict(), 200
         return queue_manager.queue_manager.preview_osint_source(source_id, user_id=current_user.id)
 
     @auth_required("CONFIG_OSINT_SOURCE_UPDATE")
     def post(self, source_id: str):
-        return queue_manager.queue_manager.preview_osint_source(source_id, user_id=current_user.id)
+        return queue_manager.queue_manager.preview_osint_source(source_id, user_id=current_user.id, retrigger=True)
 
 
 class OSINTSourcesExport(MethodView):

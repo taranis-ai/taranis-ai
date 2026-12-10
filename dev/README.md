@@ -248,7 +248,9 @@ See the [Playwright recording guide](../src/frontend/tests/playwright/README.md#
 
 ## Optional local signoff
 
-Run `./dev/testpipeline.sh` for the full pipeline. Use `./dev/testpipeline.sh --skip-e2e` or `SKIP_E2E=1 ./dev/testpipeline.sh` to run audits, lint, and unit tests without the Compose-backed frontend E2E suite. Signoff always includes E2E.
+Run `./dev/testpipeline.sh` for audits, lint, unit tests, and fast frontend E2E. Choose `--full-e2e` or `FULL_E2E=1` for all headless tests, or `--skip-e2e` or `SKIP_E2E=1` to omit E2E. Both signoff scripts always run at least fast E2E and accept `--full-e2e`. See the [Playwright guide](../src/frontend/tests/playwright/README.md#run-headless-tests) for standalone runs.
+
+PR CI uses fast E2E. After approval, the Compose smoke workflow checks the deployment and runs full E2E on a separate isolated stack. A manual source-build smoke run checks both as well. The published-images-only option checks the deployed images.
 
 This repo accepts either a successful `test and lint` workflow run or a successful local `gh signoff` on the current PR head commit. See [basecamp/gh-signoff](https://github.com/basecamp/gh-signoff/blob/main/README.md) for upstream details.
 
