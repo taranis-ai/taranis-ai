@@ -293,7 +293,7 @@ class Settings(BaseModel):
             feature for feature in LLM_FEATURES if provider and previous and previous.supports(feature) and not provider.supports(feature)
         }
         for feature in sorted(DECISIONS_FEATURES & lost_features):
-            if endpoint_id == values.get(f"llm_{feature}_endpoint"):
+            if endpoint_id == (values.get(f"llm_{feature}_endpoint") or values.get("llm_default_endpoint")):
                 return {"error": f"Reassign {LLM_FEATURES[feature].lower()} before changing this endpoint's API format."}, 400
         for bot in db.session.execute(db.select(Bot)).scalars():
             if bot.parameters.get("LLM_ENDPOINT") == endpoint_id and LLM_BOT_FEATURES.get(bot.type.value) in lost_features:
