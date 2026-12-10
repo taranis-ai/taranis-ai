@@ -135,7 +135,7 @@ jobs:
           read -r -a application_services <<< "$APPLICATION_SERVICES"
           read -r -a support_services <<< "$SUPPORT_SERVICES"
           # Published releases can wait five minutes between Core health checks.
-          docker compose up "${application_services[@]}" "${support_services[@]}" --scale core="$CORE_REPLICAS" --pull=never --wait-timeout=480 --wait
+          docker compose up --detach "${application_services[@]}" "${support_services[@]}" --scale core="$CORE_REPLICAS" --pull=never --wait-timeout=480 --wait
 
       - name: Check container status
         # Show status/logs only when a previous step failed (e.g. compose --wait)
