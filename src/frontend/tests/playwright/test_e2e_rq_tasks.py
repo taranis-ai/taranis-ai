@@ -19,6 +19,7 @@ from rq.results import Result
 from tests.core_requests import CoreRequestClient
 from tests.external_e2e import external_core_api_url, external_frontend_base_url
 from tests.playwright.e2e_harness import compose_logs
+from tests.playwright.htmx_helpers import with_htmx_wait
 from tests.playwright.notification_helpers import dismiss_notifications
 
 
@@ -458,10 +459,16 @@ def test_rq_wordlist_queue_flow(
     worker_process: None,
     rq_harness: RqE2EHarness,
     wordlist_server: str,
+    logged_in_page,
 ) -> None:
     wordlist_id = rq_harness.create_wordlist(name="E2E Wordlist", link=wordlist_server, usage=0)
-    payload = rq_harness.gather_wordlist(wordlist_id)
-    assert (payload.get("entry_count") or 0) > 0
+    page = logged_in_page
+    page.goto(url_for("admin.word_lists", _external=True))
+    with_htmx_wait(page, lambda: page.get_by_role("button", name="Update Wordlists", exact=True).click())
+    expect(page.get_by_test_id("word_list-table-container")).to_have_count(1)
+    rq_harness.wait_for_job_result(f"gather_word_list_{wordlist_id}")
+    payload = rq_harness.core_client.json_request("GET", f"/config/word-lists/{wordlist_id}")
+    assert payload["entry_count"] == 2
 
 
 @pytest.mark.e2e_ci
