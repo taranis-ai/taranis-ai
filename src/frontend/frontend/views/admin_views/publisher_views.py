@@ -1,6 +1,6 @@
 from typing import Any, ClassVar
 
-from flask import flash, get_flashed_messages, render_template, request
+from flask import render_template, request, session
 from flask.typing import ResponseReturnValue
 from models.admin import ProductType, PublisherPreset, ReportItemType, Template
 from models.types import PRESENTER_TYPES, PUBLISHER_TYPES
@@ -68,9 +68,11 @@ class ProductTypeView(AdminBaseView):
     model = ProductType
     icon = "envelope"
     _index = 150
-    # Flashed messages live in the session cookie; keep them well below the browser's cookie size limit.
-    _max_flashed_warnings = 5
-    _max_flashed_warning_length = 200
+    # Template warnings live in the session cookie, keyed by product type ID, so another tab neither consumes nor shows them.
+    # Keep them well below the browser's cookie size limit.
+    _template_warnings_session_key = "product_type_template_warnings"
+    _max_template_warnings = 5
+    _max_template_warning_length = 200
 
     presenter_types: ClassVar[dict[str, dict[str, str]]] = {
         member.name.lower(): {"id": member.name.lower(), "name": " ".join(part.capitalize() for part in member.name.split("_"))}
@@ -99,8 +101,32 @@ class ProductTypeView(AdminBaseView):
             ),
         }
         base_context["template_options"] = cls.get_template_options()
-        base_context["template_warnings"] = get_flashed_messages(category_filter=["template_warning"])
+        base_context["template_warnings"] = cls._pop_template_warnings(getattr(presenter, "id", None))
         return base_context
+
+    @classmethod
+    def _store_template_warnings(cls, product_type_id: str, template_warnings: list[str]) -> None:
+        warnings = [
+            warning if len(warning) <= cls._max_template_warning_length else f"{warning[: cls._max_template_warning_length - 3]}..."
+            for warning in template_warnings[: cls._max_template_warnings]
+        ]
+        if (hidden := len(template_warnings) - cls._max_template_warnings) > 0:
+            warnings.append(f"... and {hidden} more warning{'s' if hidden > 1 else ''}.")
+        stored = dict(session.get(cls._template_warnings_session_key, {}))
+        stored[str(product_type_id)] = warnings
+        session[cls._template_warnings_session_key] = stored
+
+    @classmethod
+    def _pop_template_warnings(cls, product_type_id: str | None) -> list[str]:
+        stored = dict(session.get(cls._template_warnings_session_key, {}))
+        if not product_type_id or str(product_type_id) not in stored:
+            return []
+        warnings = stored.pop(str(product_type_id))
+        if stored:
+            session[cls._template_warnings_session_key] = stored
+        else:
+            session.pop(cls._template_warnings_session_key)
+        return warnings
 
     @classmethod
     def process_form_data(cls, object_id: str):
@@ -122,12 +148,7 @@ class ProductTypeView(AdminBaseView):
         # Saved: redirect to the edit page (Post/Redirect/Get) and show the warnings there.
         cls._invalidate_model_cache(product_type_id)
         cls.add_flash_notification(core_response)
-        for warning in template_warnings[: cls._max_flashed_warnings]:
-            if len(warning) > cls._max_flashed_warning_length:
-                warning = f"{warning[: cls._max_flashed_warning_length - 3]}..."
-            flash(warning, "template_warning")
-        if (hidden := len(template_warnings) - cls._max_flashed_warnings) > 0:
-            flash(f"... and {hidden} more warning{'s' if hidden > 1 else ''}.", "template_warning")
+        cls._store_template_warnings(product_type_id, template_warnings)
         return cls.redirect_htmx(cls.get_edit_route(**{cls._get_object_key(): product_type_id}))
 
     @classmethod

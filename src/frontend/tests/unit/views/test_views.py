@@ -886,7 +886,7 @@ def test_product_type_save_redirects_to_edit_page_with_template_compatibility_wa
     assert compatible.location == ProductTypeView.get_base_route()
 
 
-def test_product_type_save_caps_flashed_template_warnings(authenticated_client, responses_mock, mock_core_get_endpoints):
+def test_product_type_save_caps_template_warnings(authenticated_client, responses_mock, mock_core_get_endpoints):
     product_type_id = "product-type-1"
     core_url = f"{Config.TARANIS_CORE_URL}/config/product-types/{product_type_id}"
     # Random titles: Flask compresses the session cookie, so repeated characters would not grow it.
@@ -910,6 +910,34 @@ def test_product_type_save_caps_flashed_template_warnings(authenticated_client, 
     assert len(shown) == 6
     assert all(len(warning) <= 200 for warning in shown[:5])
     assert shown[-1] == "... and 3 more warnings."
+
+
+def test_product_type_template_warnings_stay_with_their_product_type(authenticated_client, responses_mock, mock_core_get_endpoints):
+    core_base_url = f"{Config.TARANIS_CORE_URL}/config/product-types"
+    warnings = {"product-type-a": "Warning for A.", "product-type-b": "Warning for B."}
+    form = {"title": "CERT Daily", "type": "html_presenter", "parameters[TEMPLATE_PATH]": "cert_at_daily_report.html"}
+    for product_type_id, warning in warnings.items():
+        core_url = f"{core_base_url}/{product_type_id}"
+        responses_mock.patch(core_url, json={"message": "Product type updated", "id": product_type_id, "warnings": [warning]})
+        responses_mock.get(
+            core_url,
+            json={"id": product_type_id, "title": "CERT Daily", "type": "html_presenter", "parameters": {}, "report_types": []},
+        )
+
+    def warnings_on(product_type_id: str) -> list[str]:
+        page = authenticated_client.get(ProductTypeView.get_edit_route(product_type_id=product_type_id))
+        tree = html.fromstring(page.text)
+        return [item.text_content().strip() for item in tree.xpath('//*[@data-test-id="product-type-template-warnings"]//li')]
+
+    # Tab 1 saves A; before its redirect is followed, tab 2 saves B and opens B.
+    for product_type_id in warnings:
+        saved = authenticated_client.post(ProductTypeView.get_edit_route(product_type_id=product_type_id), data=form)
+        assert saved.status_code == 302
+
+    assert warnings_on("product-type-b") == ["Warning for B."]
+    assert warnings_on("product-type-a") == ["Warning for A."]
+    assert warnings_on("product-type-a") == []
+    assert warnings_on("product-type-b") == []
 
 
 def test_osint_source_form_shows_current_icon_and_delete_option(app):
