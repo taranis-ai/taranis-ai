@@ -19,15 +19,7 @@ from core.service.news_item_conflict import NewsItemConflictService
 class StoryConflicts(MethodView):
     @auth_required("ASSESS_ACCESS")
     def get(self, story_id=None):
-        query = Story.visible_query(current_user, db.select(Story, StoryConflict).join(StoryConflict, StoryConflict.id == Story.id))
-        if story_id:
-            query = query.where(Story.id == story_id)
-        access = ConflictAccess(current_user)
-        conflicts = [
-            conflict.editor_form(story)
-            for story, conflict in db.session.execute(query.order_by(StoryConflict.created, StoryConflict.id))
-            if access.permits_articles(story) and access.permits(conflict.incoming_story)
-        ]
+        conflicts = [conflict.editor_form(story) for story, conflict in StoryConflict.visible(ConflictAccess(current_user), story_id)]
         if story_id:
             return (conflicts[0], 200) if conflicts else ({"error": "No pending conflict"}, 404)
         return {"conflicts": conflicts}, 200
@@ -55,11 +47,9 @@ class StoryConflicts(MethodView):
 class NewsItemConflicts(MethodView):
     @auth_required("ASSESS_ACCESS")
     def get(self):
-        access = ConflictAccess(current_user)
-        conflicts = [form for conflict in NewsItemConflict.pending() if (form := conflict.form_for(access))]
-        return {"items": conflicts}, 200
+        return {"items": list(NewsItemConflict.visible_forms(ConflictAccess(current_user)))}, 200
 
-    @auth_required("ASSESS_CREATE")
+    @auth_required("ASSESS_UPDATE")
     @validate_json
     def post(self):
         data_json = request.json
@@ -120,8 +110,14 @@ def initialize(app: Flask):
     conflicts_bp = Blueprint("connectors", __name__, url_prefix=f"{Config.APPLICATION_ROOT}api/connectors")
 
     conflicts_bp.add_url_rule("/conflicts/stories", view_func=StoryConflicts.as_view("story_conflicts"), methods=["GET"])
-    conflicts_bp.add_url_rule("/conflicts/stories/<string:story_id>", view_func=StoryConflicts.as_view("story_conflict"))
-    conflicts_bp.add_url_rule("/conflicts/news-items", view_func=NewsItemConflicts.as_view("news_item_conflicts"))
+    conflicts_bp.add_url_rule("/conflicts/stories/<string:story_id>", view_func=StoryConflicts.as_view("story_conflict"), methods=["GET"])
+    conflicts_bp.add_url_rule(
+        "/conflicts/stories/<string:story_id>/resolve", view_func=StoryConflicts.as_view("resolve_story_conflict"), methods=["PUT"]
+    )
+    conflicts_bp.add_url_rule("/conflicts/news-items", view_func=NewsItemConflicts.as_view("news_item_conflicts"), methods=["GET"])
+    conflicts_bp.add_url_rule(
+        "/conflicts/news-items/resolve", view_func=NewsItemConflicts.as_view("resolve_news_item_conflict"), methods=["POST", "PUT"]
+    )
     conflicts_bp.add_url_rule("/story-summary/<string:story_id>", view_func=StoryInfo.as_view("story_summary"))
     conflicts_bp.add_url_rule("/conflicts/clear", view_func=ConflictStore.as_view("clear_conflicts"))
 

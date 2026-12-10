@@ -1,5 +1,6 @@
 import json
-from typing import Any
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, Any
 
 from models.assess import NEWS_ITEM_IMPORT_FIELDS
 from models.assess import Story as StoryPayload
@@ -15,6 +16,10 @@ from core.model.settings import Settings
 from core.model.user import User
 
 
+if TYPE_CHECKING:
+    from core.model.story import Story
+
+
 EDITABLE_STORY_FIELDS = frozenset({"attributes", "description", "news_items", "summary", "title"})
 EDITABLE_ARTICLE_FIELDS = NEWS_ITEM_IMPORT_FIELDS - {"hash", "last_change", "story_id"}
 
@@ -24,6 +29,17 @@ class StoryConflict(PendingConflict):
 
     id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), db.ForeignKey("story.id", ondelete="CASCADE"), primary_key=True)
     has_proposals: Mapped[str | None] = db.Column(db.String)
+
+    @classmethod
+    def visible(cls, access: ConflictAccess, story_id: str | None = None) -> Iterator[tuple["Story", "StoryConflict"]]:
+        from core.model.story import Story
+
+        query = Story.visible_query(access.user, select(Story, cls).join(cls, cls.id == Story.id))
+        if story_id is not None:
+            query = query.where(Story.id == story_id)
+        for story, conflict in db.session.execute(query.order_by(cls.created, cls.id)):
+            if access.permits_articles(story) and access.permits(conflict.incoming_story):
+                yield story, conflict
 
     def editor_form(self, story) -> dict[str, Any]:
         existing, incoming = self.normalize_data(story.to_worker_dict(), self.incoming_story)
@@ -57,16 +73,19 @@ class StoryConflict(PendingConflict):
             return {"error": "Edit tags on individual articles."}, 400
         updated_data = {key: value for key, value in conflict.incoming_story.items() if key in EDITABLE_STORY_FIELDS}
         updated_data.update({key: value for key, value in resolution.items() if key in EDITABLE_STORY_FIELDS})
+        if "news_items" in updated_data and updated_data["news_items"] is None:
+            return {"error": "news_items must be an array"}, 400
         try:
             resolved = StoryPayload.model_validate(updated_data)
         except ValidationError as exc:
             return StoryPayload.validation_error_response(exc, prefix="Invalid story resolution"), 400
         if not access.permits(updated_data):
             return {"error": "User is not allowed to update story"}, 403
-        payload = resolved.model_dump(mode="json", include=EDITABLE_STORY_FIELDS - {"news_items"}, exclude_unset=True)
+        payload = resolved.model_dump(mode="json", include=EDITABLE_STORY_FIELDS - {"news_items"}, exclude_unset=True, exclude_none=False)
         if resolved.news_items is not None:
             payload["news_items"] = [
-                item.model_dump(mode="json", include=EDITABLE_ARTICLE_FIELDS, exclude_unset=True) for item in resolved.news_items
+                item.model_dump(mode="json", include=EDITABLE_ARTICLE_FIELDS, exclude_unset=True, exclude_none=False)
+                for item in resolved.news_items
             ]
         response, code = Story.import_story(
             {**payload, "id": story_id}, replace_membership=conflict.replace_membership, edit_articles=True, user=user

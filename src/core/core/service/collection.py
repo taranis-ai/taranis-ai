@@ -81,7 +81,7 @@ class CollectionService:
         # Keep the legacy title/URL hash contract outside this ingestion boundary.
         collection_hash = NewsItem.collection_hash(source.id, payload.title, payload.link, payload.content)
         if item := cls._find_existing_item(payload, collection_hash):
-            return cls._update_item(item, payload, now)
+            return cls._update_item(item, payload, collection_hash, now)
         return cls._create_item(payload, collection_hash)
 
     @staticmethod
@@ -97,7 +97,20 @@ class CollectionService:
         ).scalar_one_or_none()
 
     @classmethod
-    def _update_item(cls, item: NewsItem, payload: AssessNewsItem, now: datetime) -> tuple[dict, int]:
+    def _update_item(cls, item: NewsItem, payload: AssessNewsItem, collection_hash: str, now: datetime) -> tuple[dict, int]:
+        # A move or conflict decision may have changed the article while we waited for its original parent.
+        owner_id = item.story_id
+        story = Story.lock_for_update([owner_id]).get(owner_id) if owner_id else None
+        identity = NewsItem.hash == collection_hash
+        if payload.link:
+            identity |= NewsItem.link == payload.link
+        query = db.select(NewsItem).where(
+            NewsItem.id == item.id, NewsItem.story_id == owner_id, NewsItem.osint_source_id == payload.osint_source_id, identity
+        )
+        current = db.session.scalar(query.with_for_update().execution_options(populate_existing=True))
+        if current is None or (owner_id and story is None):
+            return {"error": "Collected article changed. Retry collection."}, 409
+        item = current
         published = payload.published or now
         if item.published and published < item.published:
             return {"action": "stale"}, 200
@@ -115,7 +128,6 @@ class CollectionService:
                 db.session.execute(db.update(NewsItem).where(NewsItem.id == item.id).values(published=published, updated=item.updated))
             return {"action": "unchanged"}, 200
 
-        story = db.session.execute(db.select(Story).where(Story.id == item.story_id).with_for_update()).scalar_one_or_none()
         if story is None or any(attribute.key == "rt_id" for attribute in story.attributes):
             return {"error": "Collected article belongs to a story that cannot be updated"}, 409
         # Preserve the actual pre-change state, including items moved into this story.

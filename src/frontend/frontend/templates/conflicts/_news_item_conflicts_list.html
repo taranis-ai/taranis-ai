@@ -25,8 +25,9 @@
 
           <div class="space-y-6">
             {% set internal_story_ids = conflict_group.existing_story_ids %}
-            {% set has_internal = internal_story_ids | length > 0 %}
-            {% set unique_news_items = conflict_group.unique_news_items or [] %}
+            {% set has_internal = conflict_group.local_story_ids | length > 0 %}
+            {% set unique_news_items = conflict_group.unique_news_items %}
+            {% set keep_items = unique_news_items if current_user and "ASSESS_CREATE" in current_user.permissions else [] %}
 
             <div class="space-y-4">
               {% if has_internal %}
@@ -70,11 +71,11 @@
                   hx-swap="outerHTML">
               <input type="hidden" name="version" value="{{ conflict_group.version }}">
               <input type="hidden" name="incoming_story_id" value="{{ incoming_story_id }}">
-              <input type="hidden" name="news_items" value='{{ unique_news_items | tojson | forceescape }}'>
+              <input type="hidden" name="news_items" value='{{ keep_items | tojson | forceescape }}'>
 
               <div class="flex flex-wrap gap-4">
                 <button type="submit" class="btn btn-primary" {% if not has_internal %}disabled aria-disabled="true"{% endif %}>
-                  Keep Local Stories{% if unique_news_items %} + Add Unique Items ({{ unique_news_items | length }}){% endif %}
+                  Keep Local Stories{% if keep_items %} + Add Unique Items ({{ keep_items | length }}){% elif unique_news_items %} and Discard Incoming Items{% endif %}
                 </button>
               </div>
 

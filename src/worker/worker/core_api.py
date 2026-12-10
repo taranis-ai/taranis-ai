@@ -555,19 +555,35 @@ class CoreApi:
             logger.exception("Cannot add or update story.")
             return None
 
-    def add_or_update_for_misp(self, stories: list[dict]):
-        """
-        Add or update a story for MISP.
-        """
+    def add_or_update_for_misp(self, stories: list[dict]) -> tuple[list[str], bool]:
+        """Return committed story IDs and whether the batch completed or awaits analyst review."""
         try:
-            url = f"{self.api_url}/worker/misp/stories"
             response = http_request(
-                "POST", url=url, headers=self.get_request_headers(), verify=self.verify, json=stories, timeout=self.timeout
+                "POST",
+                url=f"{self.api_url}/worker/misp/stories",
+                headers=self.get_request_headers(),
+                verify=self.verify,
+                json=stories,
+                timeout=self.timeout,
             )
-            if not response.ok:
-                logger.warning(f"MISP import returned {response.status_code}")
             result = response.json()
-            return result if isinstance(result, dict) else None
         except requests.exceptions.RequestException:
-            logger.exception("Cannot add or update story.")
-            return None
+            logger.exception("Cannot import MISP stories")
+            return [], False
+        details = result.get("details") if isinstance(result, dict) else None
+        if not isinstance(details, dict) or not isinstance(story_ids := details.get("story_ids"), list):
+            return [], False
+        if response.ok:
+            return story_ids, True
+        errors = details.get("errors")
+        if response.status_code != 409 or not isinstance(errors, list) or not errors:
+            return story_ids, False
+        for entry in errors:
+            if not isinstance(entry, dict):
+                return story_ids, False
+            if isinstance(entry.get("conflict"), dict):
+                continue
+            error = entry.get("error")
+            if not isinstance(error, dict) or not error.get("conflicts_number"):
+                return story_ids, False
+        return story_ids, True

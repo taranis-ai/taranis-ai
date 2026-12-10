@@ -4,7 +4,7 @@ Load for: Dashboard workflow cards, weekly counts, the analyst review entry, or 
 
 ## Contracts
 
-Assess counts news items/stories, Analyze separates completed/in-progress reports, Publish counts products (not published or ready products), and Connectors separates story/news-item conflicts. Keep existing dashboard-wide scope and the [analyst review](analyst-review.md) permission gate.
+Assess counts news items/stories, Analyze separates completed/in-progress reports, Publish counts products (not published or ready products), and Connectors separates story/news-item conflicts. Count only conflicts visible in the analyst’s review list, counting distinct live matched articles per incoming story. Other totals keep their dashboard-wide scope and the [analyst review](analyst-review.md) permission gate.
 
 Weekly counts run from Monday 00:00 UTC through now, inclusive, excluding future content. News items use publication time; stories/reports/products use creation time. This is not a rolling seven-day window. The shared Dashboard response uses the 30-second frontend cache.
 

@@ -562,16 +562,23 @@ def test_rt_collector_malformed_json_error(rt_mock, rt_collector):
     assert str(exception.value) == error_msg
 
 
-@pytest.mark.parametrize("status", [200, 409])
-def test_misp_collector_collect(misp_collector_mock, misp_collector, requests_mock, status):
+@pytest.mark.parametrize("status,errors", [(200, []), (409, [{"error": {"conflicts_number": 1}}]), (400, [{"error": "Invalid story"}])])
+def test_misp_collector_collect(misp_collector_mock, misp_collector, requests_mock, status, errors):
     from tests.misp_collector_test_data import source
 
     requests_mock.post(
-        f"{Config.TARANIS_CORE_URL}/worker/misp/stories", status_code=status, json={"details": {"story_ids": ["misp-story-1"]}}
+        f"{Config.TARANIS_CORE_URL}/worker/misp/stories",
+        status_code=status,
+        json={"details": {"story_ids": ["misp-story-1"], "errors": errors}},
     )
-    result = misp_collector.collect(source)
-
-    assert result is None
+    if status == 400:
+        bots = requests_mock.put(f"{Config.TARANIS_CORE_URL}/worker/post-collection-bots", json={})
+        with pytest.raises(RuntimeError, match="Cannot import MISP stories"):
+            misp_collector.collect(source)
+        assert bots.call_count == 1
+        assert bots.last_request.json()["story_ids"] == ["misp-story-1"]
+    else:
+        assert misp_collector.collect(source) is None
     assert misp_collector.affected_story_ids == {"misp-story-1"}
 
 

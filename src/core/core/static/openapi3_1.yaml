@@ -2280,64 +2280,77 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: Group News Items to an Story
+      description: Group the selected stories into the first story in the array.
       operationId: assess.group_action.put
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: array
-              minItems: 2
-              items:
-                type: string
-      responses:
-        '200':
-          description: successfully grouped news items to an story
-          content:
-            application/json:
-              schema:
-                items:
-                  type: string
-        '400':
-          description: no newsitem_ids provided
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
-        '404':
-          $ref: '#/components/responses/404NotFound'
-    post:
-      security:
-      - UserAuth: []
-      tags:
-      - assess
-      description: handle stories group
-      operationId: assess.group_action.post
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
+              $ref: '#/components/schemas/story_group'
       responses:
         '200':
-          description: success
+          description: Stories grouped.
           content:
             application/json:
               schema:
-                type: object
-        '201':
-          description: created
-          content:
-            application/json:
-              schema:
-                type: object
+                $ref: '#/components/schemas/story_group_result'
         '400':
-          description: invalid request
+          description: Invalid grouping request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/error_message'
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: Ownership changed. Reload the stories and retry the entire request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/error_message'
+    post:
+      security:
+      - UserAuth: []
+      tags:
+      - assess
+      description: Group the selected stories into the first story in the array.
+      operationId: assess.group_action.post
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/story_group'
+      responses:
+        '200':
+          description: Stories grouped.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/story_group_result'
+        '400':
+          description: Invalid grouping request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/error_message'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: forbidden
+        '404':
+          $ref: '#/components/responses/404NotFound'
+        '409':
+          description: Ownership changed. Reload the stories and retry the entire request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/error_message'
   /assess/stories/ungroup:
     put:
       security:
@@ -2616,7 +2629,7 @@ paths:
     post:
       security:
       - APIKey: []
-      description: create stories
+      description: Create or update a story and stage reviewable conflicts.
       operationId: worker.stories_worker.post
       requestBody:
         required: true
@@ -2626,25 +2639,29 @@ paths:
               type: object
       responses:
         '200':
-          description: success
-          content:
-            application/json:
-              schema:
-                type: object
-        '201':
-          description: created
+          description: Story imported.
           content:
             application/json:
               schema:
                 type: object
         '400':
-          description: invalid request
+          description: Invalid story document.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/error_message'
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: Review staged conflicts in the indicated editor. For an error message, correct the input or retry as directed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/story_import_problem'
   /worker/bot-pipeline/stories:
     post:
       security:
@@ -3074,27 +3091,43 @@ paths:
       - APIKey: []
       tags:
       - bots
-      description: Group News Items to a Story
+      description: Group the selected stories into the first story in the array.
       operationId: bots.group_stories.put
       requestBody:
+        required: true
         content:
           application/json:
             schema:
-              type: array
-              items:
-                type: string
+              oneOf:
+              - $ref: '#/components/schemas/story_group'
+              - type: object
+                required: [story_ids]
+                properties:
+                  story_ids:
+                    $ref: '#/components/schemas/story_group'
       responses:
         '200':
-          description: successfully grouped news items to a story
+          description: Stories grouped.
           content:
             application/json:
               schema:
-                items:
-                  type: string
+                $ref: '#/components/schemas/story_group_result'
+        '400':
+          description: Invalid grouping request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/error_message'
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: Ownership changed. Reload the stories and retry the entire request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/error_message'
   /config/attributes:
     get:
       security:
@@ -7513,29 +7546,47 @@ paths:
       - APIKey: []
       tags:
       - bots
-      description: update stories group multiple
+      description: Group all selected stories atomically. The first ID in each group is its destination.
       operationId: bots.group_multiple_stories.put
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
+              oneOf:
+              - $ref: '#/components/schemas/story_groups'
+              - type: object
+                required: [story_ids]
+                properties:
+                  story_ids:
+                    $ref: '#/components/schemas/story_groups'
       responses:
         '200':
-          description: success
+          description: Stories grouped.
           content:
             application/json:
               schema:
                 type: object
+                required: [message]
+                properties:
+                  message:
+                    type: string
         '400':
-          description: invalid request
+          description: Invalid grouping request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/error_message'
         '401':
           $ref: '#/components/responses/401Unauthorized'
-        '403':
-          description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: Ownership changed. Reload the stories and retry the entire request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/error_message'
   /bots/stories/ungroup:
     put:
       security:
@@ -8838,6 +8889,7 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [items]
                 properties:
                   items:
                     type: array
@@ -8859,7 +8911,12 @@ paths:
                           type: array
                           items:
                             type: object
+                            required: [existing_story_id, news_item_id, incoming_news_item_id, incoming_index]
                             properties:
+                              incoming_index:
+                                type: integer
+                                minimum: 0
+                                description: Zero-based position in incoming_story.news_items.
                               news_item_id:
                                 type: string
                               incoming_news_item_id:
@@ -8872,13 +8929,14 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+  /connectors/conflicts/news-items/resolve:
     post:
       security:
       - UserAuth: []
       tags:
       - assess
-      description: Keep local stories and import the selected unique articles.
-      operationId: connectors.news_item_conflicts.post
+      description: Keep local stories and import selected unique articles. Creating articles requires Assess Create in addition to Assess Update.
+      operationId: connectors.resolve_news_item_conflict.post
       requestBody:
         required: true
         content:
@@ -8897,17 +8955,25 @@ paths:
                     type: object
       responses:
         '200':
-          description: success
+          description: Local stories kept and selected articles added.
           content:
             application/json:
               schema:
                 type: object
-        '201':
-          description: created
+                required: [message, added_ids]
+                properties:
+                  message:
+                    type: string
+                  added_ids:
+                    type: array
+                    items:
+                      type: string
+        '422':
+          description: The JSON body must be a nonempty object.
           content:
             application/json:
               schema:
-                type: object
+                $ref: '#/components/schemas/error_message'
         '409':
           description: The reviewed version changed or further conflict resolution is required.
         '400':
@@ -8924,24 +8990,28 @@ paths:
       tags:
       - assess
       description: Resolve the reviewed incoming snapshot against the selected local owners.
-      operationId: connectors.news_item_conflicts.put
+      operationId: connectors.resolve_news_item_conflict.put
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [incoming_story, version, existing_story_ids, incoming_news_item_ids]
+              required: [incoming_story, version]
               properties:
                 incoming_story:
                   type: object
                 version:
                   type: string
                 existing_story_ids:
+                  description: Distinct local matches[].existing_story_id values from the reviewed form.
+                  default: []
                   type: array
                   items:
                     type: string
                 incoming_news_item_ids:
+                  description: Distinct local matches[].news_item_id values from the reviewed form.
+                  default: []
                   type: array
                   items:
                     type: string
@@ -8977,6 +9047,12 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [conflicts]
+                properties:
+                  conflicts:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/story_conflict_editor'
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -9003,20 +9079,27 @@ paths:
           content:
             application/json:
               schema:
-                type: object
+                $ref: '#/components/schemas/story_conflict_editor'
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+  /connectors/conflicts/stories/{story_id}/resolve:
+    parameters:
+    - name: story_id
+      in: path
+      required: true
+      schema:
+        type: string
     put:
       security:
       - UserAuth: []
       tags:
       - assess
       description: Apply the reviewed editor document. Edit tags on individual articles.
-      operationId: connectors.story_conflict.put
+      operationId: connectors.resolve_story_conflict.put
       requestBody:
         required: true
         content:
@@ -9037,7 +9120,13 @@ paths:
               schema:
                 type: object
         '409':
-          description: The reviewed version changed or further conflict resolution is required.
+          description: Reload a stale story. If details.errors contains error.conflicts_number, continue in News Item Conflicts.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/simple_import_error'
+                - $ref: '#/components/schemas/story_import_batch_error'
         '400':
           description: invalid request
         '401':
@@ -10194,35 +10283,66 @@ paths:
     post:
       security:
       - APIKey: []
-      description: handle misp stories
+      description: Import each MISP story independently. Committed IDs remain available when other entries fail.
       operationId: worker.misp_stories_worker.post
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
+              type: array
+              minItems: 1
+              items:
+                type: object
+                required: [id]
+                properties:
+                  id:
+                    type: string
+                    minLength: 1
+                  news_items:
+                    type: array
+                    description: Omit to keep existing membership. An empty array removes all articles.
+                    items:
+                      type: object
       responses:
         '200':
-          description: success
+          description: All stories imported.
           content:
             application/json:
               schema:
-                type: object
-        '201':
-          description: created
-          content:
-            application/json:
-              schema:
-                type: object
+                $ref: '#/components/schemas/story_import_batch_success'
         '400':
-          description: invalid request
+          description: Invalid request or story entries.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/simple_import_error'
+                - $ref: '#/components/schemas/story_import_batch_error'
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
-          description: forbidden
-        '404':
-          $ref: '#/components/responses/404NotFound'
+          description: A story update was forbidden.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/story_import_batch_error'
+        '409':
+          description: Inspect each error for staged review or an import requiring correction or retry.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/simple_import_error'
+                - $ref: '#/components/schemas/story_import_batch_error'
+        '500':
+          description: Import failed. The batch response lists earlier committed IDs.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/simple_import_error'
+                - $ref: '#/components/schemas/story_import_batch_error'
     put:
       security:
       - APIKey: []
@@ -11674,6 +11794,127 @@ components:
             oneOf:
               - type: string
               - $ref: "#/components/schemas/news_item_tag"
+    error_message:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+    simple_import_error:
+      description: A request or concurrency error outside a batch result.
+      allOf:
+      - $ref: '#/components/schemas/error_message'
+      - not:
+          required: [details]
+    story_group:
+      type: array
+      minItems: 2
+      description: Ordered story IDs, starting with the destination.
+      items:
+        type: string
+        minLength: 1
+    story_groups:
+      type: array
+      minItems: 1
+      items:
+        $ref: '#/components/schemas/story_group'
+    story_group_result:
+      type: object
+      required: [id, message]
+      properties:
+        id:
+          type: string
+          description: Destination story ID.
+        message:
+          type: string
+    story_conflict_editor:
+      type: object
+      required: [story_id, version, existing_story, incoming_story]
+      properties:
+        story_id:
+          type: string
+        version:
+          type: string
+          description: Submit the version that was reviewed with the resolution.
+        existing_story:
+          type: string
+          contentMediaType: application/json
+        incoming_story:
+          type: string
+          contentMediaType: application/json
+        has_proposals:
+          type: [string, 'null']
+    story_import_problem:
+      oneOf:
+      - type: object
+        description: Review the staged local and incoming documents in Story Conflicts.
+        required: [warning, conflict]
+        properties:
+          warning:
+            type: string
+          conflict:
+            type: object
+            required: [local, new]
+            properties:
+              local:
+                type: object
+              new:
+                type: object
+      - type: object
+        description: Review the matched articles in News Item Conflicts.
+        required: [error]
+        properties:
+          error:
+            type: object
+            required: [conflicts_number]
+            properties:
+              conflicts_number:
+                type: integer
+                minimum: 1
+      - type: object
+        description: Follow the error message. If matching_story_ids is present, correct the ambiguous article identity before retrying.
+        required: [error]
+        properties:
+          error:
+            type: string
+          matching_story_ids:
+            type: array
+            items:
+              type: [string, 'null']
+    story_import_batch_success:
+      type: object
+      required: [message, details]
+      properties:
+        message:
+          type: string
+        details:
+          type: object
+          required: [story_ids]
+          properties:
+            story_ids:
+              type: array
+              items:
+                type: string
+    story_import_batch_error:
+      type: object
+      required: [error, details]
+      properties:
+        error:
+          type: string
+        details:
+          type: object
+          required: [story_ids, errors]
+          properties:
+            story_ids:
+              type: array
+              description: Story IDs committed by this batch.
+              items:
+                type: string
+            errors:
+              type: array
+              minItems: 1
+              items:
+                $ref: '#/components/schemas/story_import_problem'
     story:
       type: object
       properties:

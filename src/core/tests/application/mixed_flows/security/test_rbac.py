@@ -62,9 +62,11 @@ class TestRBAC:
 
         assert client.post("/api/worker/misp/stories", json=[payload], headers=api_header).status_code == 409
         assert client.get(endpoint, headers=auth_header_user_permissions).status_code == 404
+        assert client.get("/api/dashboard", headers=auth_header_user_permissions).json["items"][0]["story_conflict_count"] == 0
 
         grant_acl(role, ItemType.OSINT_SOURCE, restricted.id, read_only=True)
         assert client.get(endpoint, headers=auth_header_user_permissions).status_code == 200
+        assert client.get("/api/dashboard", headers=auth_header_user_permissions).json["items"][0]["story_conflict_count"] == 1
 
     def test_article_resolution_requires_writable_stories(self, client, isolated_commits, api_header, auth_header_user_permissions):
         from core.model.role import Role
@@ -82,7 +84,7 @@ class TestRBAC:
         endpoint = "/api/connectors/conflicts/news-items"
         (form,) = client.get(endpoint, headers=auth_header_user_permissions).json["items"]
         keep = {"incoming_story_id": destination.id, "version": form["version"], "news_items": [fresh]}
-        assert client.post(endpoint, headers=auth_header_user_permissions, json=keep).status_code == 403
+        assert client.post(f"{endpoint}/resolve", headers=auth_header_user_permissions, json=keep).status_code == 403
 
         owner_acl.read_only, dest_acl.read_only = True, False
         isolated_commits.commit()
@@ -92,10 +94,17 @@ class TestRBAC:
             "existing_story_ids": [owner.id],
             "incoming_news_item_ids": [article.id],
         }
-        assert client.put(endpoint, headers=auth_header_user_permissions, json=replace).status_code == 403
+        assert client.put(f"{endpoint}/resolve", headers=auth_header_user_permissions, json=replace).status_code == 403
         isolated_commits.expire_all()
         assert article.story_id == owner.id
         assert client.get(endpoint, headers=auth_header_user_permissions).json["items"][0]["version"] == form["version"]
+
+        owner_acl.read_only = False
+        role.permissions = [permission for permission in role.permissions if permission.code != "ASSESS_CREATE"]
+        isolated_commits.commit()
+        assert client.post(f"{endpoint}/resolve", headers=auth_header_user_permissions, json=keep).status_code == 403
+        assert client.post(f"{endpoint}/resolve", headers=auth_header_user_permissions, json={**keep, "news_items": []}).status_code == 200
+        assert article.story_id == owner.id
 
     def test_selected_export_requires_read_access_to_every_item(self, client, session, auth_header_user_permissions):
         from core.model.news_item_attribute import NewsItemAttribute
@@ -714,7 +723,7 @@ class TestRBACAclBehavior:
         assert source_status == 200
         assert {source_a.id, source_b.id}.issubset({item["id"] for item in source_payload["items"]})
 
-    def test_inherited_group_acl_preserves_read_only_for_write_checks(self, session):
+    def test_inherited_group_acl_preserves_read_only_for_write_checks(self, isolated_commits):
         from core.model.role import Role
         from core.model.role_based_access import ItemType
         from core.model.story import Story
@@ -728,11 +737,11 @@ class TestRBACAclBehavior:
         assert user is not None
         assert user_role is not None
         acl = grant_acl(user_role, ItemType.OSINT_SOURCE_GROUP, group.id, read_only=True)
-        grant_acl(user_role, ItemType.OSINT_SOURCE, target_source.id)
+        grant_acl(user_role, ItemType.OSINT_SOURCE, target_source.id, read_only=False)
 
         assert item.allowed_with_acl(user, require_write_access=False)
         assert not item.allowed_with_acl(user, require_write_access=True)
-        assert Story.move_items_to_story(target.id, [item.id], user=user)[1] == 200
+        assert Story.move_items_to_story(target.id, [item.id], user=user)[1] == 403
         assert item.story_id == original.id
 
         acl.read_only = False

@@ -62,8 +62,11 @@ def test_native_delete_rejects_create_id(authenticated_client):
     assert response.status_code == 405
 
 
-def test_conflict_form_uses_local_id_for_replacement_and_offers_only_new_items(authenticated_client, responses_mock, htmx_header):
-    incoming = {"id": "target", "news_items": [{"id": "upstream", "title": "Duplicate"}, {"id": "fresh", "title": "New"}]}
+def test_conflict_form_uses_local_id_for_replacement_and_offers_only_new_items(
+    app, authenticated_client, auth_user, responses_mock, htmx_header
+):
+    fresh = {"id": "fresh", "title": "New"}
+    incoming = {"id": "target", "news_items": [{"id": "upstream", "title": "Duplicate"}, fresh, fresh]}
     conflict = {
         "incoming_story_id": "target",
         "version": "reviewed-version",
@@ -79,13 +82,19 @@ def test_conflict_form_uses_local_id_for_replacement_and_offers_only_new_items(a
     assert response.status_code == 200
     form = html.fromstring(response.text)
     assert form.xpath('//input[@name="incoming_news_item_ids[]"]/@value') == ["local"]
-    assert json.loads(form.xpath('//input[@name="news_items"]/@value')[0]) == [incoming["news_items"][1]]
+    assert json.loads(form.xpath('//input[@name="news_items"]/@value')[0]) == []
+
+    author = auth_user.model_copy(update={"permissions": [*auth_user.permissions, "ASSESS_CREATE"]})
+    add_user_to_cache(author.model_dump(mode="json"))
+    with app.app_context():
+        form = html.fromstring(authenticated_client.get("/conflicts/news-items", headers=htmx_header).text)
+    assert json.loads(form.xpath('//input[@name="news_items"]/@value')[0]) == [fresh]
 
 
 @pytest.mark.parametrize(("error", "status"), [("Reload before resolving it.", 409), ({"conflicts_number": 1}, 200)])
 def test_resolving_story_conflict_keeps_stale_form_or_refreshes_list(authenticated_client, responses_mock, htmx_header, error, status):
     put = responses_mock.put(
-        f"{Config.TARANIS_CORE_URL}/connectors/conflicts/stories/target", status=409, json={"details": {"errors": [{"error": error}]}}
+        f"{Config.TARANIS_CORE_URL}/connectors/conflicts/stories/target/resolve", status=409, json={"details": {"errors": [{"error": error}]}}
     )
     responses_mock.get(f"{Config.TARANIS_CORE_URL}/connectors/conflicts/stories", json={"conflicts": []})
     response = authenticated_client.post(

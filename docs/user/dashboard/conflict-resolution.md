@@ -6,7 +6,7 @@ weight: 20
 
 Conflict resolution is an experimental feature for reviewing incoming MISP changes that cannot be applied automatically because the local content has also changed.
 
-Select **Connectors** from the Dashboard or Admin Dashboard to open **Conflict Overview**, then choose **Story Conflicts** or **News Item Conflicts**. Resolving conflicts requires Assess update permission. For connector setup and sharing, see [Connectors](../admin/connectors.md).
+Select **Connectors** from the Dashboard or Admin Dashboard to open **Conflict Overview**, then choose **Story Conflicts** or **News Item Conflicts**. Resolving a conflict requires Assess Update and write access to the affected Stories. Adding unique News Items also requires Assess Create. For connector setup and sharing, see [Connectors](../admin/connectors.md).
 
 ## Story conflicts
 
@@ -26,9 +26,11 @@ Expand a card to compare the incoming News Items with the existing local Stories
 
 | Action | Result |
 | --- | --- |
-| **Keep Local Stories + Add Unique Items** | Keeps local Stories unchanged and ingests incoming News Items that are not already present separately. The button shows the number of unique items and is disabled if there are none or no local Stories remain. |
+| **Keep Local Stories + Add Unique Items** | Keeps local Stories unchanged and ingests incoming News Items that are not already present separately. The button shows the number of unique items. When there are none, **Keep Local Stories** discards the incoming conflict. Analysts with Assess Update alone can choose **Keep Local Stories and Discard Incoming Items** to discard new articles too. |
 | **Take Incoming Story (Replace Local)** | Ungroups the affected local Stories and ingests the incoming Story as supplied. Review the local grouping and content before selecting this option. |
 
 ![News Item conflict comparison](../images/conflict_news_item_view.png)
 
-Conflicts are held in temporary memory. Run a fresh MISP collection before resolving them so the comparison reflects current incoming data; treat the conflict list as a working queue rather than a permanent history.
+Core saves pending conflicts in the database, so you can resume review after a restart. If a local edit or new collection changes a conflict while you review it, reload the conflict and compare the latest versions before submitting again. A Story resolution that uncovers an article match continues in **News Item Conflicts**.
+
+When upgrading from a version that kept conflicts in memory, resolve those drafts before restarting Core or collect the affected MISP events again after the upgrade.

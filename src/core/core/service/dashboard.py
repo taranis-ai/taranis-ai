@@ -5,6 +5,7 @@ from core.managers.db_manager import db
 from core.model.base_model import BaseModel
 from core.model.news_item import NewsItem
 from core.model.news_item_conflict import NewsItemConflict
+from core.model.pending_conflict import ConflictAccess
 from core.model.product import Product
 from core.model.report_item import ReportItem
 from core.model.story import Story
@@ -30,8 +31,14 @@ class DashboardService:
         report_items_in_progress = ReportItem.count_all(False)
         latest_collected = NewsItem.latest_collected()
         schedule_length = queue_manager.queue_manager.get_scheduled_job_count()
-        story_conflicts = StoryConflict.get_count()
-        article_conflicts = NewsItemConflict.item_count()
+        story_conflicts = article_conflicts = 0
+        if user is None:
+            story_conflicts = StoryConflict.get_count()
+            article_conflicts = NewsItemConflict.item_count()
+        elif "ASSESS_ACCESS" in user.get_permissions():
+            access = ConflictAccess(user)
+            story_conflicts = sum(1 for _ in StoryConflict.visible(access))
+            article_conflicts = NewsItemConflict.item_count(access)
         health_status, _ = get_health_response()
         task_status_totals = Task.get_status_totals()
         top_sources = NewsItem.get_source_distribution(total=total_news_items, user=user)

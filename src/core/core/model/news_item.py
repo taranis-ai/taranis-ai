@@ -235,6 +235,18 @@ class NewsItem(BaseModel):
         return cls.get_by_hash(payload.hash) or cls.get_first(query)
 
     @classmethod
+    def import_identity_matches(cls, payload: AssessNewsItem) -> tuple["NewsItem | None", "NewsItem | None"]:
+        by_id = cls.get(payload.id) if payload.id else None
+        if (
+            by_id
+            and by_id.title == (payload.title or "")
+            and by_id.link == (payload.link or "")
+            and (payload.title or payload.link or by_id.content == (payload.content or ""))
+        ):
+            return by_id, by_id
+        return by_id, cls.get_by_payload_identity(payload)
+
+    @classmethod
     def get_source_distribution(cls, total: int, user: User | None = None) -> list[dict[str, Any]]:
         """Return the top sources and an Other entry, with shares of all news items."""
         if total == 0:
@@ -543,11 +555,11 @@ class NewsItem(BaseModel):
             if name in fields:
                 setattr(self, name, getattr(payload, name) or "")
         source = OSINTSource.get(payload.osint_source_id) or OSINTSource.get_manual()
-        # A collector may have hashed a missing title before generating the display title.
         if previous_text != (self.title, self.link, self.content) or self.osint_source_id != source.id:
             if self.hash == self.get_hash(*previous_text):
                 self.hash = self.get_hash(self.title, self.link, self.content)
-            else:
+            # For collected articles, an analyst's display edits retain the collector's original lookup key.
+            elif self.osint_source_id != source.id or self.link != previous_text[1]:
                 self.hash = self.collection_hash(source.id, self.title, self.link, self.content)
         self.osint_source = source
         if "content" in fields:

@@ -54,17 +54,19 @@ class BotPipelineService:
         ):
             return {"error": "Invalid bot run"}, 400, False
         try:
+            stories = Story.lock_for_update(revisions)
             existing = Task.get_by_job_id(submission.id)
             if existing and existing.status == "SUCCESS":
-                return TaskResponseModel.model_validate(existing.to_dict()).model_dump(mode="json", exclude_none=False), 200, False
+                result = TaskResponseModel.model_validate(existing.to_dict()).model_dump(mode="json", exclude_none=False)
+                db.session.commit()
+                return result, 200, False
 
-            stories = {story.id: story for story in Story.get_bulk(list(revisions))}
             if len(stories) != len(revisions) or any(stories[story_id].revision != revision for story_id, revision in revisions.items()):
                 raise StaleBotRun
             allowed_items = {item.id for story in stories.values() for item in story.news_items}
             affected_story_ids: set[str] = set()
             for stage in stages:
-                cls._apply_stage(stage, set(revisions), allowed_items, affected_story_ids)
+                cls._apply_stage(stage, stories, allowed_items, affected_story_ids)
 
             result_payload = submission.result.model_dump(mode="json", exclude_none=False)
             task_data: dict[str, Any] = {
@@ -139,7 +141,7 @@ class BotPipelineService:
             db.session.add(entry)
 
     @classmethod
-    def _apply_stage(cls, stage: Any, allowed_stories: set[str], allowed_items: set[str], affected_story_ids: set[str]) -> None:
+    def _apply_stage(cls, stage: Any, locked_stories: dict[str, Story], allowed_items: set[str], affected_story_ids: set[str]) -> None:
         if not isinstance(stage, dict):
             raise InvalidBotRun
         bot_id, bot_type, result = stage.get("bot_id"), stage.get("bot_type"), stage.get("result")
@@ -147,7 +149,7 @@ class BotPipelineService:
         if not bot or bot.type.name != bot_type or not isinstance(result, dict):
             raise InvalidBotRun
         story_ids = stage.get("story_ids")
-        if not isinstance(story_ids, list) or any(not isinstance(story_id, str) or story_id not in allowed_stories for story_id in story_ids):
+        if not isinstance(story_ids, list) or any(not isinstance(story_id, str) or story_id not in locked_stories for story_id in story_ids):
             raise InvalidBotRun
         changes = result.get("changes") or {}
         if not isinstance(changes, dict) or set(changes) - CHANGE_KEYS:
@@ -192,7 +194,7 @@ class BotPipelineService:
         if not isinstance(story_attributes, dict):
             raise InvalidBotRun
         for story_id, attributes in story_attributes.items():
-            if story_id not in allowed_stories or not isinstance(attributes, list):
+            if story_id not in locked_stories or not isinstance(attributes, list):
                 raise InvalidBotRun
             story = Story.get(story_id)
             if not story:
@@ -206,7 +208,7 @@ class BotPipelineService:
         if not isinstance(updates, dict):
             raise InvalidBotRun
         for story_id, values in updates.items():
-            if story_id not in allowed_stories or not isinstance(values, dict) or not values or set(values) - {"title", "summary"}:
+            if story_id not in locked_stories or not isinstance(values, dict) or not values or set(values) - {"title", "summary"}:
                 raise InvalidBotRun
             story = Story.get(story_id)
             if not story or any(not isinstance(value, str) for value in values.values()):
@@ -221,9 +223,9 @@ class BotPipelineService:
         if not isinstance(groups, list):
             raise InvalidBotRun
         for group in groups:
-            if not isinstance(group, list) or len(group) < 2 or any(story_id not in allowed_stories for story_id in group):
+            if not isinstance(group, list) or len(group) < 2 or any(story_id not in locked_stories for story_id in group):
                 raise InvalidBotRun
-            _, status = Story.group_stories(group, actor="bot", commit=False)
+            _, status = Story.group_stories(group, actor="bot", commit=False, locked_stories=locked_stories)
             if status == 409:
                 raise StaleBotRun
             if status != 200:

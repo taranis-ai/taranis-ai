@@ -1,7 +1,9 @@
 import json
+from collections.abc import Iterator
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any
 
+from models.assess import NewsItem as IncomingNewsItem
 from sqlalchemy import func, select
 from sqlalchemy.orm import Mapped
 
@@ -21,26 +23,40 @@ class NewsItemConflict(PendingConflict):
     destination_revision: Mapped[int | None] = db.Column(db.Integer)
     edit_articles: Mapped[bool] = db.Column(db.Boolean, nullable=False)
 
-    def current_matches(self) -> list[dict]:
+    def current_matches(self) -> tuple[list[dict], bool]:
         from core.model.news_item import NewsItem
 
-        item_ids = [match["news_item_id"] for match in self.matches]
-        owners = dict(db.session.execute(select(NewsItem.id, NewsItem.story_id).where(NewsItem.id.in_(item_ids))).all())
-        return [{**match, "existing_story_id": owner} for match in self.matches if (owner := owners.get(match["news_item_id"])) is not None]
+        matches = []
+        ambiguous_identity = False
+        for index, raw in enumerate(self.incoming_story["news_items"]):
+            incoming = IncomingNewsItem.from_input(raw)
+            by_id, by_content = NewsItem.import_identity_matches(incoming)
+            ambiguous = by_id is not None and by_content is not None and by_id.id != by_content.id
+            ambiguous_identity |= ambiguous
+            for item in (by_id, by_content) if ambiguous else (by_id or by_content,):
+                if item is not None and item.story_id is not None:
+                    match = {
+                        "incoming_index": index,
+                        "incoming_news_item_id": incoming.id,
+                        "news_item_id": item.id,
+                        "existing_story_id": item.story_id,
+                    }
+                    matches.append(match)
+        return matches, ambiguous_identity
 
     def local_story_ids(self, matches: list[dict]) -> set[str]:
         return {self.id, *(match["existing_story_id"] for match in matches)}
 
-    def form_version(self, stories: dict[str, "Story"], matches: list[dict]) -> str:
+    def form_version(self, stories: dict[str, "Story"], matches: list[dict], ambiguous: bool) -> str:
         revisions = sorted((sid, story.revision) for sid, story in stories.items())
-        ownership = [(match["news_item_id"], match["existing_story_id"]) for match in matches]
-        digest = sha256(json.dumps([revisions, ownership]).encode()).hexdigest()
+        ownership = [(m["incoming_index"], m["news_item_id"], m["existing_story_id"]) for m in matches]
+        digest = sha256(json.dumps([revisions, ownership, ambiguous]).encode()).hexdigest()
         return f"{self.version}:{digest}"
 
     def form_for(self, access: ConflictAccess) -> dict[str, Any] | None:
         from core.model.story import Story
 
-        matches = self.current_matches()
+        matches, ambiguous = self.current_matches()
         stories, missing = Story.get_visible_bulk(sorted(self.local_story_ids(matches)), access.user)
         owners = {m["existing_story_id"] for m in matches}
         if any(sid in owners or Story.get(sid) is not None for sid in missing):
@@ -49,15 +65,22 @@ class NewsItemConflict(PendingConflict):
             return None
         return {
             "incoming_story_id": self.id,
-            "version": self.form_version({story.id: story for story in stories}, matches),
+            "version": self.form_version({story.id: story for story in stories}, matches, ambiguous),
             "incoming_story": self.incoming_story,
             "matches": matches,
             "local_story_ids": [story.id for story in stories],
         }
 
     @classmethod
-    def item_count(cls) -> int:
-        return db.session.scalar(select(func.sum(func.json_array_length(cls.matches)))) or 0
+    def visible_forms(cls, access: ConflictAccess) -> Iterator[dict]:
+        for conflict in cls.pending():
+            if form := conflict.form_for(access):
+                yield form
+
+    @classmethod
+    def item_count(cls, access: ConflictAccess | None = None) -> int:
+        matches = (form["matches"] for form in cls.visible_forms(access)) if access else (row.current_matches()[0] for row in cls.pending())
+        return sum(len({match["news_item_id"] for match in group}) for group in matches)
 
     @classmethod
     def enforce_quota(cls) -> None:

@@ -83,7 +83,7 @@ class TestStoryAssessWorkerUpdates:
         first_version = client.get(endpoint, headers=auth_header).json["version"]
         newer = {**story_data, "summary": "New connector revision"}
         assert client.post(f"{self.base_uri_worker}/misp/stories", json=[newer], headers=api_header).status_code == 409
-        response = client.put(endpoint, json={**story_conflict_resolution_1, "version": first_version}, headers=auth_header)
+        response = client.put(f"{endpoint}/resolve", json={**story_conflict_resolution_1, "version": first_version}, headers=auth_header)
         assert response.status_code == 409
 
         current = client.get(endpoint, headers=auth_header).json
@@ -91,7 +91,7 @@ class TestStoryAssessWorkerUpdates:
         selected = copy.deepcopy(story_conflict_resolution_1["resolution"])
         reviewed = next(article for article in selected["news_items"] if article["id"] in expected_ids)
         reviewed["language"] = "fr"
-        response = client.put(endpoint, json={"resolution": selected, "version": current["version"]}, headers=auth_header)
+        response = client.put(f"{endpoint}/resolve", json={"resolution": selected, "version": current["version"]}, headers=auth_header)
         assert response.status_code == 200, "Conflict resolution should succeed"
 
         # Check if story is resolved correctly

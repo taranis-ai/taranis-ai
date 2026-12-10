@@ -246,8 +246,11 @@ class Stories(MethodView):
 
     @api_key_required
     def post(self):
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return {"error": "Expected a story object"}, 400
         configured_story_ids = _configured_misp_story_ids()
-        response, status = Story.add_or_update(request.json)
+        response, status = Story.add_or_update(data)
         _cancel_deleted_misp_story_jobs(configured_story_ids)
         return make_response(jsonify(response), status)
 

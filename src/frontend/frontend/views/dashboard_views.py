@@ -318,7 +318,7 @@ class DashboardView(BaseView):
                 "version": payload.get("version"),
             }
 
-            response = CoreApi().api_post("/connectors/conflicts/news-items", json_data=api_payload)
+            response = CoreApi().api_post("/connectors/conflicts/news-items/resolve", json_data=api_payload)
 
             if not response.ok:
                 logger.error(f"Core API error: {response.status_code} {response.text}")
@@ -348,7 +348,7 @@ class DashboardView(BaseView):
             payload["incoming_story"] = incoming_story
 
             api = CoreApi()
-            response = api.api_put("/connectors/conflicts/news-items", json_data=payload)
+            response = api.api_put("/connectors/conflicts/news-items/resolve", json_data=payload)
 
             if not response.ok:
                 return make_response(cls.get_notification_from_response(response, oob=False), response.status_code)

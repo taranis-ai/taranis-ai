@@ -286,9 +286,11 @@ class TestWorkerApi:
         assert client.post(f"{self.base_uri}/stories", json=incoming, headers=api_header).status_code == 409
         conflict_url = f"/api/connectors/conflicts/stories/{unlinked_item.story_id}"
         version = client.get(conflict_url, headers=auth_header).json["version"]
-        resolution = {"version": version, "resolution": {"title": "Edited story title"}}
-        assert client.put(conflict_url, json=resolution, headers=auth_header).status_code == 200
+        edited_article = unlinked_item.to_dict() | {"title": "Analyst headline"}
+        resolution = {"version": version, "resolution": {"news_items": [edited_article]}}
+        assert client.put(f"{conflict_url}/resolve", json=resolution, headers=auth_header).status_code == 200
 
+        assert unlinked_item.title == "Analyst headline"
         recollected = {**without_url, "id": str(uuid.uuid4())}
         response = client.post(endpoint, json=[recollected], headers=api_header)
         assert response.status_code == 200
@@ -696,7 +698,8 @@ class TestWorkerApi:
         assert len(original_story.get("attributes", {})) == 3, "Number of expected attributes is 3"
 
         update_data = cleanup_story_update_data.copy()
-        update_data["id"] = story_1_id  # reuse the story id from the previous test
+        update_data["id"] = story_1_id
+        update_data["revision"] = original_story["revision"]
         expected_tags = [{"name": "tag1", "tag_type": "misc"}, {"name": "tag2", "tag_type": "misc"}]
         update_data["news_items"] = [{**cleanup_news_item, "tags": expected_tags}]
         update_data["attributes"].append({"key": "status", "value": "updated"})
@@ -866,6 +869,44 @@ class TestWorkerApi:
         assert [item.id for item in updated.news_items] == [retained["id"]]
         assert updated.find_attribute_by_key("sentiment").value == "none"
 
+    def test_misp_metadata_update_preserves_membership_until_explicitly_cleared(self, session, client, api_header):
+        from tests.application.support.builders import build_news_item_payload, create_story
+
+        article = build_news_item_payload()
+        destination = create_story(news_items=[article])
+        destination.last_change = "connector_misp"
+        session.commit()
+        update = {"id": destination.id, "title": "Updated incident"}
+        endpoint = f"{self.base_uri}/misp/stories"
+
+        assert client.post(endpoint, headers=api_header, json=[update]).status_code == 200
+        assert destination.title == update["title"]
+        assert client.post(endpoint, headers=api_header, json=[{**update, "news_items": None}]).status_code == 400
+        assert [item.id for item in destination.news_items] == [article["id"]]
+        assert client.post(endpoint, headers=api_header, json=[{**update, "news_items": []}]).status_code == 200
+        assert destination.news_items == []
+
+    def test_worker_adopts_a_parentless_article_into_a_new_story(self, session, client, api_header):
+        from core.model.news_item import NewsItem
+        from core.model.story import Story
+        from tests.application.support.builders import build_news_item_payload
+
+        article = build_news_item_payload()
+        unowned = NewsItem.from_dict(article)
+        unowned.story_id = None
+        session.add(unowned)
+        session.commit()
+        story_id = str(uuid.uuid4())
+        response = client.post(
+            f"{self.base_uri}/stories",
+            headers=api_header,
+            json={"id": story_id, "title": "Imported incident", "news_items": [{**article, "id": str(uuid.uuid4())}]},
+        )
+
+        assert response.status_code == 200
+        assert response.json["news_item_ids"] == [article["id"]]
+        assert [item.id for item in Story.get(story_id).news_items] == [article["id"]]
+
     def test_misp_batch_reports_and_announces_only_committed_stories(self, session, client, api_header, monkeypatch):
         from tests.application.support.builders import build_news_item_payload, build_story_payload, create_story
 
@@ -879,9 +920,10 @@ class TestWorkerApi:
         fresh["id"] = str(uuid.uuid4())
         notify = Mock()
         monkeypatch.setattr("core.api.worker.realtime_publisher.assess_changed", notify)
-        response = client.post(f"{self.base_uri}/misp/stories", headers=api_header, json=[ambiguous, fresh])
+        response = client.post(f"{self.base_uri}/misp/stories", headers=api_header, json=[ambiguous, fresh, None])
         assert response.status_code == 409
         assert response.json["details"]["story_ids"] == [fresh["id"]]
+        assert len(response.json["details"]["errors"]) == 2
         assert set(response.json["details"]["errors"][0]["matching_story_ids"]) == {owner.id, other.id}
         assert owner.news_items[0].id == first["id"] and other.news_items[0].id == second["id"]
         notify.assert_called_once_with()

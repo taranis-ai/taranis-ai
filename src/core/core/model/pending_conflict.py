@@ -1,7 +1,8 @@
 from datetime import datetime
 from typing import TYPE_CHECKING, Self
 
-from sqlalchemy import select
+from models.assess import normalize_story_attributes
+from sqlalchemy import inspect, select
 from sqlalchemy.orm import Mapped
 
 from core.managers.db_manager import db
@@ -40,11 +41,7 @@ class ConflictAccess:
 
     def permits(self, snapshot: dict) -> bool:
         def markings(document: dict, keys: set[str]) -> set[str]:
-            attributes = document.get("attributes") or []
-            if isinstance(attributes, dict):
-                attributes = [
-                    value if isinstance(value, dict) and "key" in value else {"key": key, "value": value} for key, value in attributes.items()
-                ]
+            attributes = normalize_story_attributes(document.get("attributes") or [])
             return {a["value"] for a in attributes if isinstance(a, dict) and a.get("key") in keys and a.get("value")}
 
         try:
@@ -83,21 +80,23 @@ class PendingConflict(BaseModel):
             db.session.execute(select(Settings.id).where(Settings.singleton_key == Settings.SINGLETON_KEY).with_for_update())
 
     @classmethod
-    def save(cls, story_id: str, **fields) -> None:
+    def save(cls, story_id: str, **fields) -> bool:
+        """Return whether the staged snapshot survived quota enforcement."""
         cls.lock_store()
         query = select(cls).where(cls.id == story_id).with_for_update().execution_options(populate_existing=True)
-        previous = db.session.scalar(query)
-        if previous and all(getattr(previous, field) == value for field, value in fields.items()):
-            return
-        if previous is None:
-            previous = cls()
-            previous.id = story_id
-            db.session.add(previous)
-        for field, value in fields.items():
-            setattr(previous, field, value)
-        previous.version = cls.uuid7_str()
-        db.session.flush()
+        conflict = db.session.scalar(query)
+        if conflict is None or any(getattr(conflict, field) != value for field, value in fields.items()):
+            if conflict is None:
+                conflict = cls()
+                conflict.id = story_id
+                db.session.add(conflict)
+            for field, value in fields.items():
+                setattr(conflict, field, value)
+            conflict.version = cls.uuid7_str()
+            conflict.created = cls.utcnow()
+            db.session.flush()
         cls.enforce_quota()
+        return not inspect(conflict).deleted
 
     @classmethod
     def enforce_quota(cls) -> None:

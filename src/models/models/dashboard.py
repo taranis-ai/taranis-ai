@@ -171,11 +171,13 @@ class NewsItemConflict(TaranisBaseModel):
     @property
     def unique_news_items(self) -> list[dict]:
         positions = {match.incoming_index for match in self.matches}
-        matched_ids = {
-            match.incoming_news_item_id for match in self.matches if match.incoming_index is None and match.incoming_news_item_id is not None
-        }
-        return [
-            item
-            for index, item in enumerate(self.incoming_story["news_items"])
-            if index not in positions and item.get("id") not in matched_ids
-        ]
+        seen_ids = {match.incoming_news_item_id for match in self.matches if match.incoming_news_item_id is not None}
+        unique = []
+        for index, item in enumerate(self.incoming_story["news_items"]):
+            item_id = item.get("id")
+            if index in positions or item_id in seen_ids:
+                continue
+            unique.append(item)
+            if item_id is not None:
+                seen_ids.add(item_id)
+        return unique
