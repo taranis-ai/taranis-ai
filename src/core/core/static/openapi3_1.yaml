@@ -2026,12 +2026,17 @@ paths:
           description: cant delete news item
         '401':
           $ref: '#/components/responses/401Unauthorized'
-        '500':
-          description: story in use
+        '409':
+          description: The News Item's Story is used in a Report
           content:
             application/json:
               schema:
                 type: object
+                properties:
+                  error:
+                    type: string
+                    examples:
+                    - Story is used in a report
         "404":
           $ref: "#/components/responses/404NotFound"
   /assess/news-items/{item_id}/cti:
@@ -2170,14 +2175,17 @@ paths:
           description: invalid story_id
         '401':
           $ref: '#/components/responses/401Unauthorized'
-        '500':
-          description: story in use
+        '409':
+          description: The Story is used in a Report
           content:
             application/json:
               schema:
-                type: string
-                examples:
-                - Story is in use
+                type: object
+                properties:
+                  error:
+                    type: string
+                    examples:
+                    - Story is used in a report
         '404':
           $ref: '#/components/responses/404NotFound'
     patch:
@@ -2334,6 +2342,8 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: a story to group has no news items
     post:
       security:
       - UserAuth: []
@@ -2368,6 +2378,8 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: a story to group has no news items
   /assess/stories/ungroup:
     put:
       security:
@@ -3125,6 +3137,8 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: a story to group has no news items
   /config/attributes:
     get:
       security:
@@ -6558,7 +6572,11 @@ paths:
         content:
           application/json:
             schema:
-              type: object
+              type: array
+              minItems: 1
+              items:
+                type: string
+                minLength: 1
       responses:
         '200':
           description: success
@@ -6567,7 +6585,7 @@ paths:
               schema:
                 type: object
         '400':
-          description: invalid request
+          description: The body is not a non-empty array of News Item ID strings.
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -6575,28 +6593,44 @@ paths:
         '404':
           $ref: '#/components/responses/404NotFound'
         '409':
-          description: The request needs confirmation to detach emptied Stories from Reports, or the selected News Items moved to other Stories and the selection must be reloaded.
+          description: >-
+            A response with `reports` needs confirmation: repeat the request with `confirm=true` to detach the emptied Stories
+            from these Reports. A response without `reports` means the selected News Items were deleted or moved to other
+            Stories; reload the selection instead of confirming.
           content:
             application/json:
               schema:
-                type: object
-                required:
-                - error
-                properties:
-                  error:
-                    type: string
-                  reports:
-                    type: array
-                    items:
-                      type: object
-                      required:
-                      - id
-                      - title
-                      properties:
-                        id:
-                          type: string
-                        title:
-                          type: string
+                oneOf:
+                - title: Confirmation required
+                  type: object
+                  required:
+                  - error
+                  - reports
+                  properties:
+                    error:
+                      type: string
+                    reports:
+                      type: array
+                      items:
+                        type: object
+                        required:
+                        - id
+                        - title
+                        properties:
+                          id:
+                            type: string
+                          title:
+                            type: string
+                - title: Reload required
+                  type: object
+                  required:
+                  - error
+                  not:
+                    required:
+                    - reports
+                  properties:
+                    error:
+                      type: string
   /assess/news-items/{news_item_id}/attributes:
     parameters:
     - name: news_item_id

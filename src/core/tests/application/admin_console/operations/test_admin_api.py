@@ -548,6 +548,22 @@ def test_export_stories_and_metadata(client, full_story, api_header, auth_header
     assert attrs.get("status") == "updated"
 
 
+@pytest.mark.parametrize("query", [{}, {"metadata": "true"}], ids=["minimal", "metadata"])
+def test_export_stories_includes_story_without_news_items(client, session, auth_header, query):
+    from core.model.story import Story
+
+    # A story kept in a report after its news items were deleted (#1258).
+    story = Story(title="Story without news items")
+    session.add(story)
+    session.commit()
+
+    r = client.get("/api/settings/export-stories", query_string=query, headers=auth_header)
+    assert r.status_code == 200
+    r.direct_passthrough = False
+    exported = {entry["id"]: entry for entry in json.loads(r.get_data(as_text=True))}
+    assert exported[story.id]["news_items"] == []
+
+
 def test_import_stories_ignores_export_only_fields(client, auth_header):
     story_id = str(uuid.uuid4())
     news_item_id = str(uuid.uuid4())
@@ -625,6 +641,15 @@ def test_import_rolls_back_invalid_batch(client, auth_header, invalid_item):
     story = {"id": story_id, "title": "Atomic import", "news_items": [{"title": f"Atomic {story_id}"}]}
     response = client.post("/api/assess/import", json={"items": [story, invalid_item]}, headers=auth_header)
     assert response.status_code == 400
+    assert client.get(f"/api/assess/stories/{story_id}", headers=auth_header).status_code == 404
+
+
+def test_import_rejects_story_without_news_items(client, auth_header):
+    story_id = str(uuid.uuid4())
+    story = {"id": story_id, "title": "Has items", "news_items": [{"title": f"Item {story_id}"}]}
+    response = client.post("/api/assess/import", json=[story, {"title": "Empty", "news_items": []}], headers=auth_header)
+    assert response.status_code == 400
+    assert response.get_json() == {"error": "Stories without news items cannot be imported. Remove them from the file and try again."}
     assert client.get(f"/api/assess/stories/{story_id}", headers=auth_header).status_code == 404
 
 

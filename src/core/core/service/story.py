@@ -16,10 +16,11 @@ from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.model.news_item import NewsItem
 from core.model.news_item_attribute import NewsItemAttribute
 from core.model.revision import StoryRevision
-from core.model.story import Story
+from core.model.story import ReportItemStory, Story
 from core.model.user import User
 from core.service.cache_invalidation import invalidate_frontend_cache_on_success
 from core.service.misp_auto_update import cancel_misp_auto_update_jobs, refresh_misp_auto_update_jobs
+from core.service.role_based_access import RoleBasedAccessService
 
 
 if TYPE_CHECKING:
@@ -105,6 +106,8 @@ class StoryService:
     @classmethod
     def delete_all(cls) -> tuple[dict, int]:
         story_ids = db.session.execute(db.select(Story.id)).scalars().all()
+        # Report links restrict deleting stories (#1258); deleting every story deliberately empties the reports.
+        db.session.execute(db.delete(ReportItemStory))
         result = Story.delete_all()
         if result[1] == 200:
             cancel_misp_auto_update_jobs(story_ids)
@@ -139,11 +142,11 @@ class StoryService:
         actor: str | None = None,
         confirm: bool = False,
     ) -> tuple[dict, int]:
-        story_ids = [item.story_id for item_id in news_item_ids if (item := NewsItem.get(item_id))]
-        result = Story.ungroup_news_items_from_story(news_item_ids, user=user, actor=actor, confirm=confirm)
-        if result[1] == 200 and result[0].get("new_stories_ids"):
-            refresh_misp_auto_update_jobs(story_ids)
-        return result
+        response, status, changed_story_ids = Story.ungroup_news_items_from_story(news_item_ids, user=user, actor=actor, confirm=confirm)
+        # Refresh the parents the locked operation actually changed.
+        if status == 200 and response.get("new_stories_ids"):
+            refresh_misp_auto_update_jobs(changed_story_ids)
+        return response, status
 
     @classmethod
     def extract_stories(cls, result: Sequence[Row]) -> list[dict]:
@@ -151,10 +154,10 @@ class StoryService:
 
         for row in result:
             data = row._mapping
+            story = stories.setdefault(data["id"], {"id": data["id"], "created": Story.serialize_datetime(data["created"]), "news_items": []})
+            # A story kept in a report without news items (#1258) is exported with an empty list.
             if data.get("news_item_id") is None:
                 continue
-            story = stories.setdefault(data["id"], {"id": data["id"], "created": Story.serialize_datetime(data["created"]), "news_items": []})
-
             story["news_items"].append(
                 {
                     "id": data["news_item_id"],
@@ -186,7 +189,7 @@ class StoryService:
 
     @classmethod
     def export_with_metadata(cls, time_from: datetime | None, time_to: datetime | None) -> bytes:
-        query = db.select(Story).join(NewsItem, NewsItem.story_id == Story.id)
+        query = db.select(Story)
 
         if time_from is not None:
             query = query.where(Story.created >= time_from)
@@ -211,7 +214,9 @@ class StoryService:
         story_ids = list(dict.fromkeys(story_ids))
         if not story_ids or not all(story_ids):
             return {"error": "Select at least one story to export"}, 400
-        stories = cls._load_export_stories(db.select(Story).where(Story.id.in_(story_ids)))
+        # The story ACL filter also denies an empty story kept in a report (#1258); the item checks below can't see it.
+        query = RoleBasedAccessService.filter_story_query_with_acl(db.select(Story).where(Story.id.in_(story_ids)), user)
+        stories = cls._load_export_stories(query)
         accessible_tlps = user.get_highest_tlp().get_accessible_levels()
         if len(stories) != len(story_ids) or any(
             story.tlp_level.value not in accessible_tlps
@@ -307,7 +312,12 @@ class StoryService:
 
     @staticmethod
     def delete_stories_with_no_items() -> int:
-        query = db.delete(Story).where(~db.exists().where(NewsItem.story_id == Story.id)).returning(Story.id)
+        # Empty stories in a report stay, so the cleanup never removes a story from a report (#1258).
+        query = (
+            db.delete(Story)
+            .where(~db.exists().where(NewsItem.story_id == Story.id), ~db.exists().where(ReportItemStory.story_id == Story.id))
+            .returning(Story.id)
+        )
 
         result = db.session.execute(query)
         deleted_ids = result.scalars().all()
@@ -351,6 +361,9 @@ class StoryService:
         """
         Import a list of stories from JSON data.
         """
+        # Exports include stories kept in a report without news items (#1258); an import would leave them empty.
+        if any(story_data.get("news_items") == [] for story_data in json_data):
+            abort(400, description="Stories without news items cannot be imported. Remove them from the file and try again.")
         imported_stories = []
         try:
             for story_data in json_data:

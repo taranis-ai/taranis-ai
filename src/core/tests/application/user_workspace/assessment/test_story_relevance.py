@@ -183,7 +183,7 @@ def test_partial_ungroup_keeps_original_feedback_and_new_story_starts_clean(
     news_item_to_split = story.news_items[1].id
     admin = User.find_by_name("admin")
     assert admin is not None
-    response, status = Story.ungroup_news_items_from_story([news_item_to_split], user=admin)
+    response, status, _ = Story.ungroup_news_items_from_story([news_item_to_split], user=admin)
     assert status == 200, response
 
     original_story = Story.get(story.id)
@@ -220,7 +220,7 @@ def test_partial_ungroup_replaces_story_title_when_primary_news_item_is_removed(
     assert admin is not None
 
     primary_news_item_id = story.news_items[0].id
-    response, status = Story.ungroup_news_items_from_story([primary_news_item_id], user=admin)
+    response, status, _ = Story.ungroup_news_items_from_story([primary_news_item_id], user=admin)
     assert status == 200, response
 
     updated_story = Story.get(story.id)

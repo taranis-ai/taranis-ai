@@ -1,11 +1,15 @@
 import pytest
 
 from core.managers.db_manager import db
+from core.model.news_item_attribute import NewsItemAttribute
+from core.model.osint_source import OSINTSource
 from core.model.report_item import ReportItem
 from core.model.revision import ReportRevision
 from core.model.story import Story
 from core.model.user import User
-from tests.application.support.builders import create_report, create_story
+from core.service.news_item import NewsItemService
+from core.service.story import StoryService
+from tests.application.support.builders import build_news_item_payload, create_osint_source, create_report, create_story
 
 
 # Issue #1177: clustering or moving news items must not silently drop a story from a report.
@@ -367,3 +371,292 @@ def test_grouping_points_story_attribute_selection_to_surviving_story(
         if Attribute.get(story_attr_def.id):
             db.session.delete(Attribute.get(story_attr_def.id))
         db.session.commit()
+
+
+@pytest.mark.usefixtures("app")
+def test_locked_report_lookup_matches_report_lookup(
+    session,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+    story_relevance_report_payload_factory,
+):
+    first, second, other = (
+        _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, title)
+        for title in ("First", "Second", "Other")
+    )
+    both = _report_with_stories(story_relevance_report_payload_factory, [first, second])
+    only_second = _report_with_stories(story_relevance_report_payload_factory, [second])
+    _report_with_stories(story_relevance_report_payload_factory, [other])
+    _report_with_stories(story_relevance_report_payload_factory, [])
+
+    expected = sorted([both.id, only_second.id])
+    assert [report.id for report in ReportItem.get_for_stories([first.id, second.id])] == expected
+    assert [report.id for report in ReportItem.lock_for_stories([first.id, second.id])] == expected
+    assert ReportItem.lock_for_stories([]) == []
+
+
+@pytest.mark.usefixtures("app")
+def test_add_stories_records_the_current_report_title(
+    session,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+    story_relevance_report_payload_factory,
+):
+    story = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Added story")
+    report = _report_with_stories(story_relevance_report_payload_factory, [])
+    # Another request renames the report after this session loaded it.
+    db.session.execute(
+        db.update(ReportItem).where(ReportItem.id == report.id).values(title="Revised").execution_options(synchronize_session=False)
+    )
+    assert report.title != "Revised"
+
+    response, status = ReportItem.add_stories(report.id, [story.id], _admin())
+
+    assert status == 200, response
+    report_tag = story.find_attribute_by_key(f"report_{report.id}")
+    assert report_tag is not None and report_tag.value == "Revised"
+    latest = db.select(ReportRevision.data).filter_by(report_item_id=report.id).order_by(ReportRevision.revision.desc()).limit(1)
+    assert db.session.execute(latest).scalar_one()["title"] == "Revised"
+
+
+# #1258: report_item_story restricts deleting a linked story, so no deletion drops a report link silently.
+@pytest.mark.usefixtures("app")
+def test_deleting_a_story_in_a_report_returns_409(
+    session,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+    story_relevance_report_payload_factory,
+):
+    story = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Report story")
+    report = _report_with_stories(story_relevance_report_payload_factory, [story])
+    in_report = ({"error": "Story is used in a report"}, 409)
+
+    assert Story.delete_by_id(story.id, _admin()) == in_report
+    assert NewsItemService.delete(story.news_items[0].id, _admin()) == in_report
+    assert _report_story_ids(report.id) == [story.id]
+
+
+@pytest.mark.usefixtures("app")
+def test_empty_story_cleanup_keeps_stories_in_reports(
+    session,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+    story_relevance_report_payload_factory,
+):
+    reported, unreported = (
+        _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, title)
+        for title in ("Reported", "Unreported")
+    )
+    report = _report_with_stories(story_relevance_report_payload_factory, [reported])
+    reported_id, unreported_id = reported.id, unreported.id
+    Story.delete_news_items([item.id for item in [*reported.news_items, *unreported.news_items]])
+    db.session.commit()
+
+    assert StoryService.delete_stories_with_no_items() == 1
+
+    assert Story.get(unreported_id) is None
+    assert _report_story_ids(report.id) == [reported_id]
+
+
+@pytest.mark.usefixtures("app")
+def test_forced_source_deletion_keeps_emptied_stories_in_reports(session, story_relevance_report_payload_factory):
+    source = create_osint_source(rank=0)
+    story = create_story(news_items=[build_news_item_payload(source.id)])
+    report = _report_with_stories(story_relevance_report_payload_factory, [story])
+    story_id = story.id
+
+    assert OSINTSource.delete(source.id, force=True)[1] == 200
+
+    assert _report_story_ids(report.id) == [story_id]
+
+
+@pytest.mark.usefixtures("app")
+def test_deleting_all_stories_removes_report_links(
+    session,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+    story_relevance_report_payload_factory,
+):
+    story = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Report story")
+    report = _report_with_stories(story_relevance_report_payload_factory, [story])
+
+    assert StoryService.delete_all()[1] == 200
+
+    assert db.session.execute(db.select(Story.id)).first() is None
+    assert _report_story_ids(report.id) == []
+
+
+def _empty_report_story(news_item_factory, story_factory, report_factory) -> tuple[Story, ReportItem]:
+    """A story in a report whose news items were deleted, as the conflict path or a forced source deletion leaves it."""
+    story = _story(news_item_factory, story_factory, "Emptied report story")
+    report = _report_with_stories(report_factory, [story])
+    item = story.news_items[0]
+    item.upsert_attribute(NewsItemAttribute("TLP", "red"))
+    story.refresh_tlp()
+    Story.delete_news_items([item.id])
+    db.session.commit()
+    db.session.expire_all()
+    assert not story.news_items and story.tlp_level.value == "red"
+    return story, report
+
+
+@pytest.mark.usefixtures("app")
+def test_renaming_the_report_keeps_the_tlp_of_an_empty_story(
+    session,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+    story_relevance_report_payload_factory,
+):
+    story, report = _empty_report_story(
+        story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, story_relevance_report_payload_factory
+    )
+
+    response, status = ReportItem.update_report_item(report.id, {"title": "Renamed report"}, _admin())
+
+    assert status == 200, response
+    db.session.expire_all()
+    assert story.find_attribute_by_key(f"report_{report.id}").value == "Renamed report"
+    assert story.tlp_level.value == "red"
+
+
+@pytest.mark.usefixtures("app")
+def test_worker_attribute_update_keeps_an_empty_report_story(
+    client,
+    api_header,
+    session,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+    story_relevance_report_payload_factory,
+):
+    story, report = _empty_report_story(
+        story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, story_relevance_report_payload_factory
+    )
+
+    response = client.patch(f"/api/bots/story/{story.id}/attributes", json=[{"key": "bot-note", "value": "kept"}], headers=api_header)
+
+    assert response.status_code == 200, response.json
+    db.session.expire_all()
+    assert story.find_attribute_by_key("bot-note").value == "kept"
+    assert _report_story_ids(report.id) == [story.id]
+
+
+@pytest.mark.usefixtures("app")
+def test_grouping_rejects_an_empty_source_story_before_moving_items(
+    session,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+    story_relevance_report_payload_factory,
+):
+    story, report = _empty_report_story(
+        story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, story_relevance_report_payload_factory
+    )
+    target = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Target story")
+    other = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Other story")
+    other_item_id = other.news_items[0].id
+
+    response, status = Story.group_stories([target.id, other.id, story.id], user=_admin())
+
+    assert status == 409, response
+    db.session.expire_all()
+    assert [item.id for item in other.news_items] == [other_item_id]
+    assert _report_story_ids(report.id) == [story.id]
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "header_fixture"),
+    [
+        ("put", "/api/assess/stories/group", "auth_header"),
+        ("post", "/api/assess/stories/group", "auth_header"),
+        ("put", "/api/bots/stories/group", "api_header"),
+        (None, "move_items_to_story", None),
+    ],
+    ids=["assess-put", "assess-post", "bot-group", "move-items"],
+)
+def test_an_empty_story_is_not_refilled(
+    request,
+    session,
+    client,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+    story_relevance_report_payload_factory,
+    method,
+    path,
+    header_fixture,
+):
+    story, _ = _empty_report_story(
+        story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, story_relevance_report_payload_factory
+    )
+    other = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Other story")
+    other_item_id = other.news_items[0].id
+
+    if method is None:
+        response, status = Story.move_items_to_story(story.id, [other_item_id], user=_admin())
+    else:
+        result = getattr(client, method)(path, json=[story.id, other.id], headers=request.getfixturevalue(header_fixture))
+        response, status = result.get_json(), result.status_code
+
+    assert (response, status) == ({"error": "Stories without news items cannot be grouped"}, 409)
+    db.session.expire_all()
+    assert not story.news_items and story.tlp_level.value == "red"
+    assert [item.id for item in other.news_items] == [other_item_id]
+
+
+@pytest.mark.usefixtures("app")
+def test_collection_does_not_refill_an_empty_matching_story(
+    session,
+    monkeypatch,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+    story_relevance_report_payload_factory,
+):
+    from core.model.news_item import NewsItem
+    from core.service.collection import CollectionService
+
+    story, _ = _empty_report_story(
+        story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, story_relevance_report_payload_factory
+    )
+    # The matched item may move away before the story is locked, leaving the match pointing at an empty story.
+    monkeypatch.setattr(NewsItem, "find_collection_match", classmethod(lambda cls, payload: ("moved-item", story.id, 100)))
+
+    response, status = CollectionService.ingest([build_news_item_payload(create_osint_source(rank=0).id)])
+
+    assert status == 200, response
+    assert response["counts"]["created"] == 1 and response["story_ids"] != [story.id]
+    db.session.expire_all()
+    assert not story.news_items and story.tlp_level.value == "red"
+
+
+@pytest.mark.parametrize("path", ["add_stories", "update_report_item"])
+@pytest.mark.usefixtures("app")
+def test_attaching_uses_only_stories_locked_before_the_report(
+    session,
+    monkeypatch,
+    path,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+    story_relevance_report_payload_factory,
+):
+    story = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Late story")
+    report = _report_with_stories(story_relevance_report_payload_factory, [])
+    story_id, report_id = story.id, report.id
+    lock_many = Story.lock_many
+    calls = []
+
+    def miss_story_on_first_lock(story_ids):
+        # The story appears only after the first lock, so locking it later would happen after the report lock.
+        calls.append(list(story_ids))
+        locked = lock_many(story_ids)
+        return {locked_id: locked_story for locked_id, locked_story in locked.items() if len(calls) > 1 or locked_id != story_id}
+
+    monkeypatch.setattr(Story, "lock_many", staticmethod(miss_story_on_first_lock))
+    if path == "add_stories":
+        result = ReportItem.add_stories(report_id, [story_id], _admin())
+    else:
+        result = ReportItem.update_report_item(report_id, {"story_ids": [story_id]}, _admin())
+    monkeypatch.undo()
+
+    assert result == ({"error": "One or more stories were not found", "story_ids": [story_id]}, 404)
+    assert len(calls) == 1
+    # update_report_item rolls back the rejection, which also rolls back this test's data.
+    if path == "add_stories":
+        assert _report_story_ids(report_id) == []

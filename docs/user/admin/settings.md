@@ -56,6 +56,8 @@ Open **Export Stories** to download an instance-wide JSON array, optionally limi
 - **All Stories**: Story IDs and creation dates, plus News Item IDs, titles, and content.
 - **All Stories With Metadata**: Also includes Story metadata and attributes, and detailed News Items with attributes and tags.
 
+Both include Stories that a report keeps after their News Items were deleted; their `news_items` list is empty. Import rejects such Stories, so remove them before importing the file.
+
 Enter **From** and **To** in your profile timezone, shown beside the form. Both bounds are inclusive. Blank bounds are optional; From alone ends at the current time. Future dates, reversed ranges, and ambiguous or nonexistent local times are rejected.
 
 ## Import Stories

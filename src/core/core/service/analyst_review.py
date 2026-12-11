@@ -16,13 +16,22 @@ class AnalystReviewService:
         report = None
         story_attached = False
         try:
+            # Lock the story so a concurrent deletion cannot drop the new report link (#1258),
+            # then check visibility in a separate statement that sees changes made during the lock wait.
+            # A story created after the lock was never locked and counts as missing.
+            if payload.story_id not in Story.lock_many([payload.story_id]):
+                db.session.rollback()
+                return {"error": "Story not found"}, 404
             story = db.session.scalar(Story.visible_query(user).where(Story.id == payload.story_id))
             if not story:
+                db.session.rollback()
                 return {"error": "Story not found"}, 404
             if not story.allowed_to_update(user):
+                db.session.rollback()
                 return {"error": "User is not allowed to update story"}, 403
             if payload.action == "add":
-                report, error, status = ReportItem.get_for_write(payload.report_id or "", user)
+                # The story is locked above; lock and reload the report so its title and membership are current.
+                report, error, status = ReportItem.get_for_write(payload.report_id or "", user, lock=True)
                 if error or not report:
                     db.session.rollback()
                     return error, status

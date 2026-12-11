@@ -99,7 +99,8 @@ class ReportStorySyncService:
 
         story_ids = [target_story.id, *(story.id for story in source_stories)]
         absorbed = set(absorbed_story_ids)
-        reports = ReportItem.get_for_stories(story_ids)
+        # The caller has locked the stories; lock the reports before their stories and STORY fields are read.
+        reports = ReportItem.lock_for_stories(story_ids)
         for report in reports:
             cls._replace_absorbed_story_attributes(report, absorbed, target_story.id)
             remaining = [story for story in report.stories if story.id not in absorbed]

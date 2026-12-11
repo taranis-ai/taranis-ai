@@ -13,6 +13,7 @@ from core.model.bot import Bot
 from core.model.ioc import IOC
 from core.model.news_item import NewsItem
 from core.model.news_item_attribute import NewsItemAttribute
+from core.model.report_item import ReportItem
 from core.model.story import Story
 from core.model.task import Task
 from core.service.misp_auto_update import refresh_misp_auto_update_jobs
@@ -58,9 +59,12 @@ class BotPipelineService:
             if existing and existing.status == "SUCCESS":
                 return TaskResponseModel.model_validate(existing.to_dict()).model_dump(mode="json", exclude_none=False), 200, False
 
-            stories = {story.id: story for story in Story.get_bulk(list(revisions))}
+            stories = {story.id: story for story in db.session.execute(Story.lock_select(revisions)).scalars()}
             if len(stories) != len(revisions) or any(stories[story_id].revision != revision for story_id, revision in revisions.items()):
                 raise StaleBotRun
+            # #1258: lock every report of the run before the first merge group. Each group would otherwise lock its own
+            # reports as it runs, and two runs whose groups touch the same reports in opposite order would deadlock.
+            ReportItem.lock_for_stories(list(stories))
             allowed_items = {item.id for story in stories.values() for item in story.news_items}
             affected_story_ids: set[str] = set()
             for stage in stages:

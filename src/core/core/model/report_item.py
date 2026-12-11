@@ -271,6 +271,19 @@ class ReportItem(BaseModel):
         query = db.select(cls).where(cls.id.in_(report_ids)).options(selectinload(cls.stories)).execution_options(populate_existing=True)
         return list(db.session.execute(query).scalars())
 
+    @classmethod
+    def lock_select(cls, report_ids: list[str] | Select) -> Select:
+        """Lock report rows in id order, after the story locks (#1258). PostgreSQL rejects FOR UPDATE with DISTINCT."""
+        return db.select(cls).where(cls.id.in_(report_ids)).order_by(cls.id).with_for_update().execution_options(populate_existing=True)
+
+    @classmethod
+    def lock_for_stories(cls, story_ids: list[str]) -> list[ReportItem]:
+        """Lock and return every report that contains any of the given stories."""
+        if not story_ids:
+            return []
+        report_ids = db.select(ReportItemStory.report_item_id).where(ReportItemStory.story_id.in_(story_ids))
+        return list(db.session.execute(cls.lock_select(report_ids)).scalars())
+
     def get_revision_count(self) -> int:
         """Get the number of revisions for this report"""
         return self.revision or 0
@@ -396,7 +409,7 @@ class ReportItem(BaseModel):
             report_item.user_id = user.id
 
         if story_ids:
-            initial_stories, missing_story_ids = Story.get_visible_bulk(story_ids, user)
+            initial_stories, missing_story_ids = Story.get_visible_bulk(story_ids, user, lock=True)
             if user and missing_story_ids:
                 return cls._stories_not_found_error(missing_story_ids)
             report_item.stories = initial_stories
@@ -533,8 +546,13 @@ class ReportItem(BaseModel):
         return cls.get_filtered(query)
 
     @classmethod
-    def get_for_write(cls, report_id: str, user: User) -> tuple[ReportItem | None, dict, int]:
-        if not (report_item := db.session.get(cls, report_id, populate_existing=True)):
+    def get_for_write(cls, report_id: str, user: User, *, lock: bool = False) -> tuple[ReportItem | None, dict, int]:
+        """With `lock`, lock and reload the report (after the caller's story locks, #1258) before checking write access."""
+        if lock:
+            report_item = db.session.execute(cls.lock_select([report_id])).scalar_one_or_none()
+        else:
+            report_item = db.session.get(cls, report_id, populate_existing=True)
+        if not report_item:
             return None, {"error": "Report Item not Found"}, 404
 
         if not report_item.access_allowed(user, True):
@@ -550,15 +568,16 @@ class ReportItem(BaseModel):
     @classmethod
     def add_stories(cls, report_id: str, story_ids: list[str], user: User) -> tuple[dict, int]:
         normalized_ids = cls._extract_story_ids(story_ids)
-        report_item, err, status = cls.get_for_write(report_id, user)
-        if err or not report_item:
-            return err, status
-
         if normalized_ids is None:
             return {"error": "stories must be a list of story ids"}, 400
+        # Stories before the report; read title and membership only from the locked report.
+        locked_stories = Story.lock_many(normalized_ids)
+        report_item, err, status = cls.get_for_write(report_id, user, lock=True)
+        if err or not report_item:
+            return err, status
         existing_ids = {story.id for story in report_item.stories}
         new_ids = [story_id for story_id in normalized_ids if story_id not in existing_ids]
-        stories, missing_story_ids = Story.get_visible_bulk(new_ids, user)
+        stories, missing_story_ids = Story.get_visible_bulk(new_ids, user, locked_ids=locked_stories.keys())
         if missing_story_ids:
             return cls._stories_not_found_error(missing_story_ids)
         number = advance_revision(report_item)
@@ -604,22 +623,46 @@ class ReportItem(BaseModel):
         report_item, err, status = cls.get_for_write(report_id, user)
         if err or not report_item:
             return err, status
+
+        raw_ids = data.get("story_ids", data.get("stories"))
+        requested_ids = None if raw_ids is None else cls._extract_story_ids(raw_ids)
+        if raw_ids is not None and requested_ids is None:
+            return {"error": "stories must be a list of story ids"}, 400
+
+        # Lock current and requested stories, then the report, so a concurrent merge or ungroup
+        # cannot rewrite the report's stories or STORY fields between reading and saving them.
+        # A story added before the report lock would be locked after the report; retry instead.
+        for _attempt in range(2):
+            locked_stories = Story.lock_many([*(story.id for story in report_item.stories), *(requested_ids or [])])
+            if db.session.execute(cls.lock_select([report_item.id])).scalar_one_or_none() is None:
+                db.session.rollback()
+                return {"error": "Report Item not Found"}, 404
+            if all(story.id in locked_stories for story in report_item.stories):
+                break
+            db.session.rollback()
+        else:
+            db.session.rollback()
+            return {"error": "Report stories changed. Reload the report and try again."}, 409
+        # Rejections below release the story and report locks before returning.
+        # The locked report is current; its TLP may have changed since the first check.
+        if not report_item.access_allowed(user, True):
+            db.session.rollback()
+            return {"error": "User is not allowed to update report"}, 403
         if conflict := check_edit_revision(report_item, data):
+            db.session.rollback()
             return conflict
 
         current = {story.id: story for story in report_item.stories}
-        raw_ids = data.get("story_ids", data.get("stories"))
-        story_ids = list(current) if raw_ids is None else cls._extract_story_ids(raw_ids)
-        if story_ids is None:
-            return {"error": "stories must be a list of story ids"}, 400
+        story_ids = list(current) if requested_ids is None else requested_ids
         new_ids = [story_id for story_id in story_ids if story_id not in current]
         selected_ids = set(story_ids)
         removed = [story for story_id, story in current.items() if story_id not in selected_ids]
         title = data.get("title") or report_item.title
         renamed = title != report_item.title
         affected = list(current.values()) if renamed else removed
-        added, missing = Story.get_visible_bulk(new_ids, user)
+        added, missing = Story.get_visible_bulk(new_ids, user, locked_ids=locked_stories.keys())
         if missing:
+            db.session.rollback()
             return cls._stories_not_found_error(missing)
 
         number = advance_revision(report_item)

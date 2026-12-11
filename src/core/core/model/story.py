@@ -1,6 +1,6 @@
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection, Iterable, Sequence
 from datetime import datetime
 from typing import Any, ClassVar
 
@@ -877,17 +877,44 @@ class Story(BaseModel):
         return db.session.execute(self.visible_query(user).where(Story.id == self.id)).scalar() is not None
 
     @classmethod
-    def get_visible_bulk(cls, story_ids: list[str], user: User | None) -> tuple[list["Story"], list[str]]:
+    def lock_select(cls, story_ids: Iterable[str]) -> Select:
+        """Lock story rows in id order. Lock stories before reports to avoid deadlocks (#1258)."""
+        return db.select(cls).where(cls.id.in_(list(story_ids))).order_by(cls.id).with_for_update().execution_options(populate_existing=True)
+
+    @classmethod
+    def lock_many(cls, story_ids: Iterable[str]) -> dict[str, "Story"]:
+        """Lock existing stories until commit; stories deleted meanwhile are missing from the result."""
+        unique_ids = list(dict.fromkeys(story_id for story_id in story_ids if story_id))
+        if not unique_ids:
+            return {}
+        return {story.id: story for story in db.session.execute(cls.lock_select(unique_ids)).scalars()}
+
+    @classmethod
+    def get_visible_bulk(
+        cls, story_ids: list[str], user: User | None, *, lock: bool = False, locked_ids: Collection[str] | None = None
+    ) -> tuple[list["Story"], list[str]]:
         """Resolve story ids, applying ACL and TLP filters when a user is given.
 
         Returns the resolved stories (deduplicated, in request order) and the ids that
         were not found or are not visible to the user. Both cases are reported the
         same way so callers cannot be used to probe for hidden stories.
+        With `lock`, the stories stay locked until commit, so a story deleted meanwhile is reported missing.
+        With `locked_ids`, the caller has locked the stories already; ids outside it are missing and nothing is locked again.
         """
         unique_ids = list(dict.fromkeys(story_ids))
         if not unique_ids:
             return [], []
-        query = db.select(cls).where(cls.id.in_(unique_ids))
+        candidate_ids = unique_ids
+        if lock and locked_ids is None:
+            locked_ids = cls.lock_many(unique_ids).keys()
+        if locked_ids is not None:
+            # Check visibility in a separate statement: after a lock wait, PostgreSQL rechecks only
+            # the locked row, while the TLP/ACL subqueries would still see the old snapshot.
+            # Only locked stories count; one created after the lock was never locked and is missing.
+            candidate_ids = [story_id for story_id in unique_ids if story_id in locked_ids]
+            if not candidate_ids:
+                return [], unique_ids
+        query = db.select(cls).where(cls.id.in_(candidate_ids))
         if user is not None:
             query = cls.visible_query(user, query)
         stories_by_id = {story.id: story for story in db.session.execute(query).scalars().all()}
@@ -907,6 +934,8 @@ class Story(BaseModel):
                 else item.allowed_with_acl(user, require_write_access=True)
                 for item in self.news_items
             )
+            # An empty story (kept in a report, #1258) has no items to check, so the story ACL filter decides.
+            and (bool(self.news_items) or self.allowed_to_read(user))
         )
 
     @classmethod
@@ -1164,13 +1193,14 @@ class Story(BaseModel):
     @classmethod
     def delete_by_id(cls, story_id, user):
         story = cls.get(story_id)
-        if not story:
+        # An empty story has no items for the ACL check below, so only delete it if the user can read it (#1258).
+        if not story or (not story.news_items and not story.allowed_to_read(user)):
             logger.debug(f"Story with id: {story_id} not found")
             return {"error": "Story not found"}, 404
 
         if cls.is_assigned_to_report([story_id]):
             logger.debug(f"Story with: {story_id} assigned to a report")
-            return {"error": "Story is assigned to a report"}, 500
+            return cls.in_report_response()
 
         for news_item in story.news_items[:]:
             if news_item.allowed_with_acl(user, True):
@@ -1182,7 +1212,8 @@ class Story(BaseModel):
 
         story.update_status()
 
-        db.session.commit()
+        if error := cls.commit_deletion(story_id):
+            return error
 
         return {"message": "Successfully deleted story"}, 200
 
@@ -1193,6 +1224,35 @@ class Story(BaseModel):
     def is_assigned_to_report(cls, story_ids: list) -> bool:
         return any(ReportItemStory.is_assigned(story_id) for story_id in story_ids)
 
+    @staticmethod
+    def in_report_response() -> tuple[dict[str, str], int]:
+        return {"error": "Story is used in a report"}, 409
+
+    @classmethod
+    def commit_deletion(cls, story_id: str) -> tuple[dict[str, str], int] | None:
+        """Commit a change that may delete the story; return 409 if a report link blocks the deletion.
+
+        The report link's foreign key restricts deleting a linked story (#1258), so a link committed
+        after the caller's report check makes the commit fail instead of being dropped.
+        """
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            if cls.is_assigned_to_report([story_id]):
+                return cls.in_report_response()
+            raise
+        return None
+
+    @staticmethod
+    def _reject_empty_story(story: "Story", user: User | None) -> tuple[dict[str, str], int] | None:
+        """Reject a locked story without news items as a grouping target or source (#1258)."""
+        if story.news_items:
+            return None
+        if user is not None and not story.allowed_to_read(user):
+            return {"error": "Story not found"}, 404
+        return {"error": "Stories without news items cannot be grouped"}, 409
+
     @classmethod
     def group_multiple_stories(
         cls,
@@ -1200,7 +1260,13 @@ class Story(BaseModel):
         user: User | None = None,
         actor: str | None = None,
     ):
-        results = [cls.group_stories(story_ids, user=user, actor=actor) for story_ids in story_mappings]
+        results = []
+        for story_ids in story_mappings:
+            result = cls.group_stories(story_ids, user=user, actor=actor)
+            if result[1] != 200:
+                # Release the rejected mapping's story locks before the next mapping locks its own.
+                db.session.rollback()
+            results.append(result)
         if any(result[1] == 500 for result in results):
             return {"error": "grouping failed"}, 500
         return {"message": "success"}, 200
@@ -1215,9 +1281,11 @@ class Story(BaseModel):
     ):
         actor = cls.resolve_actor(user=user, actor=actor)
         try:
-            story = cls.get(story_id)
+            story = cls.lock_many([story_id]).get(story_id)
             if not story:
                 return {"error": "not_found"}, 404
+            if response := cls._reject_empty_story(story, user):
+                return response
             source_stories_by_id: dict[str, Story] = {}
             items = {item.id: item for item in NewsItem.get_bulk(list(news_item_ids))}
             for item_id in news_item_ids:
@@ -1257,13 +1325,20 @@ class Story(BaseModel):
                 return {"error": "at least two valid Story ids needed"}, 404
 
             ordered_story_ids = list(story_ids)
-            stories = {story.id: story for story in cls.get_bulk(ordered_story_ids)}
-            first_story = stories.get(ordered_story_ids[0])
+            # Absorbed stories are deleted; the lock keeps their report lookup valid until commit.
+            # Use only locked stories: one created after the lock is treated as missing.
+            locked_stories = cls.lock_many(ordered_story_ids)
+            first_story = locked_stories.get(ordered_story_ids[0])
             if not first_story:
                 return {"error": "Story not found"}, 404
+            # Empty stories are kept only for reports (#1258). Refilling one as the target would drop its stored TLP and
+            # expose its history; an empty source would never be merged. Reject both before any item moves.
+            for story_id in ordered_story_ids:
+                if (story := locked_stories.get(story_id)) and (response := cls._reject_empty_story(story, user)):
+                    return response
             source_stories_by_id: dict[str, Story] = {}
             for source_story_id in ordered_story_ids[1:]:
-                source_story = stories.get(source_story_id)
+                source_story = locked_stories.get(source_story_id)
                 if not source_story:
                     continue
 
@@ -1291,7 +1366,8 @@ class Story(BaseModel):
 
     @classmethod
     def ungroup_multiple_stories(cls, story_ids: list[str], user: User | None = None):
-        results = [cls.ungroup_story(story_id, user) for story_id in story_ids]
+        # A rejected story stays locked until the next commit; ascending order keeps the locks deadlock-free.
+        results = [cls.ungroup_story(story_id, user) for story_id in sorted(story_ids, key=str)]
         if errors := [res[0].get("error") for res in results if res[1] != 200 and res[0].get("error") is not None]:
             error_message = "; ".join(filter(None, errors))
             logger.error(f"Errors ungrouping stories: {error_message}")
@@ -1302,13 +1378,15 @@ class Story(BaseModel):
     def ungroup_story(cls, story_id: str, user: User | None = None, actor: str | None = None):
         actor = cls.resolve_actor(user=user, actor=actor)
         try:
-            story = cls.get(story_id)
+            # Lock before the report check, so the emptied story cannot be assigned before it is deleted.
+            story = cls.lock_many([story_id]).get(story_id)
+            # An empty story has no items for the ACL check below, but ungrouping still deletes it (#1258).
+            if not story or (user is not None and not story.news_items and not story.allowed_to_read(user)):
+                db.session.rollback()
+                return {"error": "Story not found"}, 404
             if ReportItemStory.is_assigned(story_id):
                 db.session.rollback()
                 return {"error": "Story is assigned to a report"}, 400
-            if not story:
-                db.session.rollback()
-                return {"error": "Story not found"}, 404
             new_story_ids: list[str] = []
             for news_item in story.news_items[:]:
                 if (user is None or news_item.allowed_with_acl(user, True)) and (
@@ -1334,20 +1412,34 @@ class Story(BaseModel):
         user: User | None = None,
         actor: str | None = None,
         confirm: bool = False,
-    ):
+    ) -> tuple[dict[str, Any], int, list[str]]:
+        """Return the response, status and the ids of the stories that items were removed from."""
         # Local imports: core.model.report_item imports this module at module level.
         from core.model.report_item import ReportItem
         from core.service.report_story_sync import ReportStorySyncService
 
         actor = cls.resolve_actor(user=user, actor=actor)
         try:
+            # Lock the stories, then their reports, before memberships and report STORY fields are read.
+            observed_query = db.select(NewsItem.id, NewsItem.story_id).where(NewsItem.id.in_(newsitem_ids))
+            observed_parents = {item_id: story_id for item_id, story_id in db.session.execute(observed_query).tuples()}
+            locked_stories = Story.lock_many(observed_parents.values())
+            # Reload after the lock: callers may hold these items with a story_id read before it.
+            news_items = db.session.scalars(
+                db.select(NewsItem).where(NewsItem.id.in_(newsitem_ids)).execution_options(populate_existing=True)
+            ).all()
+            # An item deleted or moved before the lock must not be skipped silently; reject before any change.
+            if {item.id: item.story_id for item in news_items} != observed_parents:
+                return {"error": "News items changed. Reload the story and try again."}, 409, []
+            ReportItem.lock_for_stories(list(locked_stories))
             removable_items: dict[str, tuple[NewsItem, Story]] = {}
-            for news_item in NewsItem.get_bulk(newsitem_ids):
-                if not news_item.story or not user:
+            for news_item in news_items:
+                if not user or not news_item.allowed_with_acl(user, True):
                     continue
-                if not news_item.allowed_with_acl(user, True):
+                story = locked_stories.get(news_item.story_id)
+                if not story:
                     continue
-                removable_items[news_item.id] = (news_item, news_item.story)
+                removable_items[news_item.id] = (news_item, story)
 
             # Check every story before any change, so a rejected request never leaves other stories partially ungrouped.
             affected_stories = {story for _, story in removable_items.values()}
@@ -1360,14 +1452,18 @@ class Story(BaseModel):
                 or "ANALYZE_UPDATE" not in user.get_permissions()
                 or any(not report.access_allowed(user, True) for report in emptied_reports)
             ):
-                return {"error": "User is not allowed to update report"}, 403
+                return {"error": "User is not allowed to update report"}, 403, []
             if emptied_reports and not confirm:
-                return {
-                    "error": "Ungrouping removes the story from reports",
-                    "reports": [{"id": report.id, "title": report.title} for report in emptied_reports],
-                }, 409
+                return (
+                    {
+                        "error": "Ungrouping removes the story from reports",
+                        "reports": [{"id": report.id, "title": report.title} for report in emptied_reports],
+                    },
+                    409,
+                    [],
+                )
 
-            # An emptied story is deleted, and ON DELETE CASCADE would drop its report links silently,
+            # An emptied story is deleted, and its report links restrict that deletion (#1258),
             # so detach it from its reports explicitly first, clearing its ID from report STORY attributes.
             for report in emptied_reports:
                 stories_to_detach = [story for story in emptied_stories if story in report.stories]
@@ -1389,14 +1485,23 @@ class Story(BaseModel):
             for story in processed_stories:
                 story.record_revision(user, note="ungroup_news_items")
             ReportStorySyncService.record_report_revisions(reports_to_revise, user, "ungroup_news_items")
+            # Capture before commit: emptied stories are deleted. The service refreshes their MISP jobs.
+            changed_story_ids = [story.id for story in processed_stories]
             db.session.commit()
-            return {"message": f"Successfully ungrouped {len(newsitem_ids)} items from their story", "new_stories_ids": new_stories_ids}, 200
+            return (
+                {
+                    "message": f"Successfully ungrouped {len(newsitem_ids)} items from their story",
+                    "new_stories_ids": new_stories_ids,
+                },
+                200,
+                changed_story_ids,
+            )
         except TRANSACTION_ERRORS:
             raise
         except Exception:
             db.session.rollback()
             logger.exception("Ungrouping News Item stories Failed")
-            return {"error": "ungroup failed"}, 500
+            return {"error": "ungroup failed"}, 500, []
 
     @classmethod
     def update_stories(cls, stories: set["Story"], actor: str | None = None):
@@ -1493,7 +1598,8 @@ class Story(BaseModel):
         return leaders[0] if len(leaders) == 1 else "mixed"
 
     def remove_empty_story(self) -> bool:
-        if len(self.news_items) == 0:
+        # A story in a report stays even without news items; its report links restrict deleting it (#1258).
+        if len(self.news_items) == 0 and not ReportItemStory.is_assigned(self.id):
             StoryOperationsService.delete_votes_for_story_ids([self.id])
             NewsItemTag.remove_by_story(self)
             db.session.delete(self)
@@ -1543,6 +1649,9 @@ class Story(BaseModel):
 
     def refresh_tlp(self) -> None:
         levels = [item.tlp_level for item in self.news_items]
+        if not levels and (stored := self.find_attribute_by_key("TLP")):
+            # Without news items the revisions still hold their content, so never lower the stored TLP (#1258).
+            levels.append(stored.tlp_level)
         if (override := self.find_attribute_by_key("tlp_override")) and override.value:
             levels.append(override.tlp_level)
         self.upsert_attribute(NewsItemAttribute("TLP", TLPLevel.get_most_restrictive_tlp(levels).value))
@@ -1713,7 +1822,8 @@ class ReportItemStory(BaseModel):
     __tablename__ = "report_item_story"
 
     report_item_id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), db.ForeignKey("report_item.id", ondelete="CASCADE"), primary_key=True)
-    story_id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), db.ForeignKey("story.id", ondelete="CASCADE"), primary_key=True)
+    # RESTRICT (#1258): deleting a story never drops its report links silently; callers detach or reject first.
+    story_id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), db.ForeignKey("story.id", ondelete="RESTRICT"), primary_key=True)
 
     @classmethod
     def is_assigned(cls, story_id: str) -> bool:

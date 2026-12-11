@@ -1977,7 +1977,7 @@ def test_confirmed_ungroup_news_item_connection_error_returns_server_error(authe
     [
         ({"json": {"error": "NewsItem not found"}, "status": 404}, 404, "NewsItem not found"),
         ({"json": {"error": "User does not have write access to this news item"}, "status": 403}, 403, "write access"),
-        ({"json": {"error": "Story is assigned to a report"}, "status": 400}, 400, "Story is assigned to a report"),
+        ({"json": {"error": "Story is used in a report"}, "status": 409}, 409, "Story is used in a report"),
         ({"body": RequestException("private transport detail")}, 500, "Failed to delete news item"),
     ],
     ids=["missing", "forbidden", "in-report", "connection-error"],

@@ -1,10 +1,12 @@
 import pytest
 
 from core.managers.db_manager import db
+from core.model.news_item import NewsItem
 from core.model.report_item import AttributeType, ReportItem, ReportItemAttribute
 from core.model.revision import ReportRevision
 from core.model.story import Story
 from core.model.user import User
+from core.service.story import StoryService
 from tests.application.support.builders import create_report, create_story
 
 
@@ -98,7 +100,7 @@ def test_mixed_request_emptying_report_story_changes_nothing(
     report_item_ids = _news_item_ids(report_story.id)
 
     # The unrelated story comes first, so a check inside the mutation loop would already have changed it.
-    response, status = Story.ungroup_news_items_from_story([other_item_ids[0], *report_item_ids], user=_admin())
+    response, status, _ = Story.ungroup_news_items_from_story([other_item_ids[0], *report_item_ids], user=_admin())
 
     assert status == 409, response
     assert response["reports"] == [{"id": report.id, "title": report.title}]
@@ -128,7 +130,7 @@ def test_confirmed_ungroup_without_report_write_access_changes_nothing(
     tlp = next(attr for attr in report.attributes if attr.attribute_type == AttributeType.TLP)
     db.session.connection().execute(db.update(ReportItemAttribute).where(ReportItemAttribute.id == tlp.id).values(value="red"))
     assert report.access_allowed(user, True)
-    response, status = Story.ungroup_news_items_from_story(item_ids, user=user, confirm=True)
+    response, status, _ = Story.ungroup_news_items_from_story(item_ids, user=user, confirm=True)
 
     assert status == 403, response
     assert response == {"error": "User is not allowed to update report"}
@@ -161,7 +163,7 @@ def test_confirmed_ungroup_without_analyze_update_changes_nothing(
     item_ids = _news_item_ids(report_story.id)
     notes_before = _report_revision_notes(report.id)
 
-    response, status = Story.ungroup_news_items_from_story(item_ids, user=user, confirm=True)
+    response, status, _ = Story.ungroup_news_items_from_story(item_ids, user=user, confirm=True)
 
     assert status == 403, response
     assert response == {"error": "User is not allowed to update report"}
@@ -184,7 +186,7 @@ def test_partial_ungroup_keeps_report_stories_and_records_one_revision(
     items_b = _news_item_ids(story_b.id)
     notes_before = _report_revision_notes(report.id)
 
-    response, status = Story.ungroup_news_items_from_story([items_a[0], items_b[0]], user=_admin())
+    response, status, _ = Story.ungroup_news_items_from_story([items_a[0], items_b[0]], user=_admin())
 
     assert status == 200, response
     assert sorted(_report_story_ids(report.id)) == sorted([story_a.id, story_b.id])
@@ -192,6 +194,75 @@ def test_partial_ungroup_keeps_report_stories_and_records_one_revision(
     assert _news_item_ids(story_b.id) == [items_b[1]]
     assert not set(response["new_stories_ids"]) & set(_report_story_ids(report.id))
     assert _report_revision_notes(report.id) == [*notes_before, "ungroup_news_items"]
+
+
+@pytest.mark.usefixtures("app")
+def test_ungroup_uses_current_story_of_cached_news_item(
+    session,
+    monkeypatch,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+):
+    story_a = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Story A", item_count=2)
+    story_b = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Story B")
+    moved_item_id = _news_item_ids(story_a.id)[0]
+    items_b = _news_item_ids(story_b.id)
+    cached_item = NewsItem.get(moved_item_id)
+    assert cached_item is not None and cached_item.story_id == story_a.id
+    # Move the item in the database only, as a concurrent merge would; the session keeps the stale story_id.
+    db.session.execute(
+        db.update(NewsItem).where(NewsItem.id == moved_item_id).values(story_id=story_b.id).execution_options(synchronize_session=False)
+    )
+
+    refreshed: list[str] = []
+    monkeypatch.setattr("core.service.story.refresh_misp_auto_update_jobs", refreshed.extend)
+
+    response, status = StoryService.ungroup_news_items([moved_item_id], user=_admin())
+
+    assert status == 200, response
+    assert _news_item_ids(story_b.id) == items_b
+    assert moved_item_id not in _news_item_ids(story_a.id)
+    assert NewsItem.get(moved_item_id).story_id in response["new_stories_ids"]
+    # The MISP refresh follows the story the item was actually removed from.
+    assert refreshed == [story_b.id]
+
+
+@pytest.mark.parametrize("change", ["deleted", "moved"])
+@pytest.mark.usefixtures("app")
+def test_ungroup_rejects_items_changed_before_the_story_lock(
+    session,
+    monkeypatch,
+    change,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+):
+    story_a = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Story A", item_count=2)
+    story_b = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Story B", item_count=2)
+    item_a, item_b = _news_item_ids(story_a.id)[0], _news_item_ids(story_b.id)[0]
+    lock_many = Story.lock_many
+
+    def change_item_then_lock(story_ids):
+        # A concurrent request changes a selected item after ungroup read its parent, before the lock.
+        statement = (
+            db.delete(NewsItem).where(NewsItem.id == item_b)
+            if change == "deleted"
+            else db.update(NewsItem).where(NewsItem.id == item_a).values(story_id=story_b.id)
+        )
+        db.session.execute(statement.execution_options(synchronize_session=False))
+        return lock_many(story_ids)
+
+    monkeypatch.setattr(Story, "lock_many", staticmethod(change_item_then_lock))
+    items_before = {story.id: _news_item_ids(story.id) for story in (story_a, story_b)}
+    story_count = db.session.scalar(db.select(db.func.count()).select_from(Story))
+
+    response, status, _ = Story.ungroup_news_items_from_story([item_a, item_b], user=_admin())
+
+    assert status == 409, response
+    monkeypatch.undo()
+    assert db.session.scalar(db.select(db.func.count()).select_from(Story)) == story_count
+    changed_ids = {item_a, item_b}
+    for story_id, item_ids in items_before.items():
+        assert set(_news_item_ids(story_id)) - changed_ids == set(item_ids) - changed_ids
 
 
 @pytest.mark.usefixtures("app")
@@ -311,3 +382,11 @@ def test_confirmed_ungroup_clears_detached_story_from_report_story_attributes(
         if Attribute.get(story_attr_def.id):
             db.session.delete(Attribute.get(story_attr_def.id))
         db.session.commit()
+
+
+@pytest.mark.parametrize("body", ["item-id", [], [""], [1], {"ids": ["item-id"]}], ids=["string", "empty", "empty-id", "number", "object"])
+def test_ungroup_api_rejects_malformed_selection(client, auth_header, body):
+    response = client.put("/api/assess/news-items/ungroup", json=body, headers=auth_header)
+
+    assert response.status_code == 400
+    assert response.json == {"error": "News item ids must be a non-empty list of strings"}

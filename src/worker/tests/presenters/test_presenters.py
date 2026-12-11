@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from unittest.mock import Mock
 from urllib.request import OpenerDirector
 
@@ -34,6 +35,17 @@ def test_base_presenter_preserves_analyst_summary_html(base_presenter):
     template = "<div>{{ data.report_items[0].stories[0].summary }}</div>"
 
     assert base_presenter.generate(product, template) == "<div><strong>Confirmed</strong> by two sources</div>"
+
+
+def test_cert_daily_report_renders_a_story_without_news_items(base_presenter):
+    # #1258: a story stays in its report after its news items are deleted.
+    template_path = Path(__file__).resolve().parents[3] / "core/core/static/presenter_templates/cert_at_daily_report.html"
+    story = {"id": "story-1", "title": "Emptied story", "summary": "", "news_items": []}
+    product = {"report_items": [{"attributes": {"Data": {"news": "story-1", "vulnerabilities": ""}}, "stories": [story]}]}
+
+    rendered = base_presenter.generate(product, template_path.read_text(encoding="utf-8"))
+
+    assert "<h3>Emptied story</h3>" in rendered
 
 
 def test_pdf_presenter_successful_render(pdf_presenter, fixed_datetime, monkeypatch):
