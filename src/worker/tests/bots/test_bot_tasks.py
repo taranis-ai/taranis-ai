@@ -84,6 +84,30 @@ class TestBotTask:
     """Tests for bot_task function."""
 
     @pytest.mark.parametrize(
+        ("status_code", "body", "reason", "retryable"),
+        [(200, {"answers": {}}, "llm_invalid_output", False), (503, {"error": "private provider detail"}, "bot_service_unavailable", True)],
+    )
+    def test_decisions_response_failures(self, current_job, requests_mock, status_code, body, reason, retryable):
+        endpoint = {"name": "Test", "base_url": "https://llm.test/v1/systemone", "api_format": "systemone"}
+        requests_mock.get(
+            f"{Config.TARANIS_CORE_URL}/worker/bots/bot-456",
+            json={"type": "sentiment_analysis_bot", "parameters": {}, "llm_endpoint": endpoint},
+        )
+        requests_mock.get(
+            f"{Config.TARANIS_CORE_URL}/worker/stories",
+            json=[{"id": "story-1", "tags": {}, "news_items": [{"id": "item-1", "title": "Story", "content": "Content"}]}],
+        )
+        provider = requests_mock.post(endpoint["base_url"], status_code=status_code, json=body)
+        saved = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
+
+        with pytest.raises(RuntimeError):
+            bot_task("bot-456")
+
+        assert provider.call_count == 1
+        result = saved.last_request.json()["result"]
+        assert (result["reason"], result["retryable"]) == (reason, retryable)
+
+    @pytest.mark.parametrize(
         "failure", [RequestException("private provider detail"), UpstreamLLMError("private provider detail"), None, "unconfigured"]
     )
     @pytest.mark.parametrize("bot_type", ["story_bot", "summary_bot", "nlp_bot", "sentiment_analysis_bot", "cybersec_classifier_bot"])
