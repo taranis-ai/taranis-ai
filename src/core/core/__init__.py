@@ -1,6 +1,7 @@
 from importlib.metadata import version
 
 from flask import Flask
+from flask_openapi import OpenAPI
 
 from core.config import Config
 from core.managers import api_manager, auth_manager, db_manager, queue_manager, telemetry_manager
@@ -12,7 +13,12 @@ def granian_app() -> Flask:
 
 
 def create_app(initial_setup: bool = True, db_setup: bool = False) -> Flask:
-    app = Flask(__name__, static_url_path=f"{Config.APPLICATION_ROOT}static")
+    app = OpenAPI(
+        __name__,
+        static_url_path=f"{Config.APPLICATION_ROOT}static",
+        doc_ui=False,
+        validation_error_callback=api_manager.handle_request_validation_error,
+    )
     app.config.from_object("core.config.Config")
     init_security(app)
 

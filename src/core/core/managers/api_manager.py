@@ -1,8 +1,11 @@
 from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
 
-from flask import jsonify, request
+from flask import jsonify, make_response, request
 from flask_cors import CORS
+from models.base import TaranisBaseModel
+from models.task import TaskSubmission
 from psycopg.errors import DeadlockDetected, LockNotAvailable, SerializationFailure
+from pydantic import ValidationError
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -53,6 +56,14 @@ def handle_database_error(error: OperationalError | StaleDataError):
         return {"error": "Another edit is in progress. Retry the save."}, 409
     logger.exception("Database operation failed")
     return {"error": "Database operation failed."}, 500
+
+
+def handle_request_validation_error(error: ValidationError):
+    if request.endpoint == "tasks.tasks" and request.method == "POST":
+        return make_response({"error": TaskSubmission.format_validation_errors(error)}, 400)
+
+    prefix = "Invalid query parameters" if request.blueprint == "tasks" else "Validation failed"
+    return make_response(TaranisBaseModel.validation_error_response(error, prefix), 400)
 
 
 def handle_bad_request(e):

@@ -1,63 +1,58 @@
-from typing import Any
-
-from flask import Blueprint, Flask, g, request
+from flask import Blueprint, Flask, g
 from flask.views import MethodView
 from flask_jwt_extended import current_user
-from models.task import TaskRunFilter, TaskSubmission, UserTaskFilter
-from pydantic import ValidationError
+from flask_openapi import validate_request
+from models.task import TaskHistoryFilter, TaskRunFilter, TaskSubmission, UserTaskFilter
 
 from core.config import Config
 from core.log import logger
 from core.managers.auth_manager import api_key_or_auth_required, api_key_required, auth_required
-from core.managers.decorators import extract_args
+from core.managers.decorators import validate_json_object
 from core.service.task import TaskService
 
 
 class Task(MethodView):
     @api_key_or_auth_required("CONFIG_OSINT_SOURCE_ACCESS")
-    @extract_args("search", "page", "limit", "sort", "order", "fetch_all")
-    def get(self, task_id: str | None = None, filter_args: dict[str, Any] | None = None):
-        if task_id:
-            return TaskService.get_task(task_id)
-        return TaskService.get_tasks(filter_args=filter_args, user=getattr(g, "authenticated_user", None))
+    @validate_request()
+    def get(self, query: TaskHistoryFilter):
+        filter_args = query.model_dump(exclude={"fetch_all"})
+        if query.fetch_all:
+            filter_args["fetch_all"] = "true"
+        return TaskService.get_tasks(filter_args=filter_args, user=g.authenticated_user)
 
     @api_key_required
-    def post(self):
-        payload = request.get_json(silent=True)
-        if not isinstance(payload, dict):
-            return {"error": "No data provided"}, 400
-
-        try:
-            submission = TaskSubmission.model_validate(payload)
-        except ValidationError as exc:
-            return {"error": TaskSubmission.format_validation_errors(exc)}, 400
-
-        logger.debug(f"Received task result with id {submission.id} and status {submission.status}")
-        return TaskService.save_task_result(submission)
+    @validate_json_object
+    def post(self, body: TaskSubmission):
+        logger.debug(f"Received task result with id {body.id} and status {body.status}")
+        return TaskService.save_task_result(body)
 
     @api_key_or_auth_required("CONFIG_OSINT_SOURCE_UPDATE")
-    def delete(self, task_id: str | None = None):
-        if not task_id:
-            return {"error": "No task_id provided"}, 400
+    def delete(self):
+        return {"error": "No task_id provided"}, 400
+
+
+class TaskDetail(MethodView):
+    @api_key_or_auth_required("CONFIG_OSINT_SOURCE_ACCESS")
+    def get(self, task_id: str):
+        return TaskService.get_task(task_id)
+
+    @api_key_or_auth_required("CONFIG_OSINT_SOURCE_UPDATE")
+    def delete(self, task_id: str):
         return TaskService.delete_task(task_id)
 
 
 class UserTasks(MethodView):
     @auth_required()
-    @extract_args("search", "page", "limit", "order")
-    def get(self, filter_args: dict[str, Any] | None = None):
-        filters = UserTaskFilter.model_validate(filter_args or {})
-        return TaskService.get_user_tasks(current_user.id, filters)
+    @validate_request()
+    def get(self, query: UserTaskFilter):
+        return TaskService.get_user_tasks(current_user.id, query)
 
 
 class CompletedRuns(MethodView):
     @api_key_or_auth_required("CONFIG_OSINT_SOURCE_ACCESS")
-    @extract_args("search", "page", "limit", "order", "status")
-    def get(self, filter_args: dict[str, Any] | None = None):
-        filter_args = dict(filter_args or {})
-        if "job_ids" in request.args:
-            filter_args["job_ids"] = request.args.getlist("job_ids")
-        return TaskService.get_completed_runs(TaskRunFilter.model_validate(filter_args))
+    @validate_request()
+    def get(self, query: TaskRunFilter):
+        return TaskService.get_completed_runs(query)
 
 
 def initialize(app: Flask):
@@ -65,5 +60,5 @@ def initialize(app: Flask):
     task_bp.add_url_rule("", view_func=Task.as_view("tasks"))
     task_bp.add_url_rule("/runs", view_func=CompletedRuns.as_view("completed_runs"), methods=["GET"])
     task_bp.add_url_rule("/user", view_func=UserTasks.as_view("user_tasks"), methods=["GET"])
-    task_bp.add_url_rule("/<string:task_id>", view_func=Task.as_view("task"), methods=["GET", "DELETE"])
+    task_bp.add_url_rule("/<string:task_id>", view_func=TaskDetail.as_view("task"), methods=["GET", "DELETE"])
     app.register_blueprint(task_bp)

@@ -278,6 +278,12 @@ If Pango is not installed, run `brew install pango` first (the automated setup i
 
 ## Development Tools
 
+### OpenAPI contract check
+
+Core and frontend Swagger use the manually maintained `src/core/core/static/openapi3_1.yaml`. Update that file when the public API contract changes. CI validates the bundled spec and checks Task API compatibility. The pre-commit hook validates that file and checks Task API compatibility when you stage changes that can affect the spec. Install the hooks with `pre-commit install` and put `uvx` and [oasdiff v1.42.0](https://github.com/oasdiff/oasdiff/releases/tag/v1.42.0) on your PATH.
+
+The hook compares against your local `origin/master` and fails on breaking Task changes. Run `git fetch origin master` to refresh it. The oasdiff GitHub Action and the hook use the same rules in `.oasdiff.yaml`.
+
 ### Migration Test Harness
 
 Use the migration harness to reproduce production-like upgrades from the current master schema to the current branch:
