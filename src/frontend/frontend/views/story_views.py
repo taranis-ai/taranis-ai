@@ -689,7 +689,11 @@ class StoryView(BaseView):
                 return make_response(notification_html, 400)
             return cls.rerender_list(notification=notification_html)
         logger.debug(f"Clustering {story_ids[1:]} into {story_ids[0]}")
-        response = CoreApi().api_post("/assess/stories/group", json_data=story_ids)
+        try:
+            reviewed = [{"id": sid, "revision": int(request.form[f"revision-{sid}"])} for sid in story_ids]
+        except KeyError, ValueError:
+            return cls.render_response_notification({"error": "Reopen the grouping dialog to review the selected stories."}), 400
+        response = CoreApi().api_post("/assess/stories/group", json_data={"stories": reviewed})
         notification_html = cls.get_notification_from_response(response)
 
         if open_primary_story and getattr(response, "ok", False):
@@ -697,7 +701,7 @@ class StoryView(BaseView):
             cls.add_flash_notification(response)
             return cls.redirect_htmx(url_for("assess.story", story_id=primary_story_id))
 
-        if not response.ok and is_htmx_request():
+        if not response.ok:
             return make_response(notification_html, response.status_code or 500)
 
         return cls.rerender_list(notification=notification_html)
@@ -1090,6 +1094,7 @@ class StoryView(BaseView):
     @auth_required("ASSESS_UPDATE")
     def news_item_order(cls, story_id: str):
         message = None
+        saved_revision = None
         if request.method == "POST":
             try:
                 response = CoreApi().api_put(
@@ -1097,9 +1102,12 @@ class StoryView(BaseView):
                     json_data={
                         "news_item_ids": request.form.getlist("news_item_ids"),
                         "expected_news_item_ids": request.form.getlist("expected_news_item_ids"),
+                        "revision": request.form.get("revision", type=int),
                     },
                 )
                 status = response.status_code
+                if status == 200:
+                    saved_revision = response.json().get("revision")
             except RequestException:
                 logger.exception("Unable to save news item order")
                 status = 503
@@ -1124,7 +1132,13 @@ class StoryView(BaseView):
         context = cls.get_item_context(story_id)
         if not context.get("story"):
             abort(404)
-        return render_template("assess/news_item_order.html", **context, order_message=message)
+        return render_template(
+            "assess/news_item_order.html",
+            **context,
+            order_message=message,
+            saved_revision=saved_revision,
+            previous_revision=request.form.get("revision", type=int),
+        )
 
     @staticmethod
     def _format_sentiment_status(status: str | None) -> str:

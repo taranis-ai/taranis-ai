@@ -140,15 +140,17 @@ def docker_compose_file():
 
 
 @pytest.fixture(scope="session")
-def e2e_profiles(request) -> list[str]:
-    selected = [item for item in request.session.items if item.get_closest_marker("skip") is None]
-    profiles = {"e2e_full_stack": "rq", "e2e_postgres": "postgres"}
-    return [profile for marker, profile in profiles.items() if any(item.get_closest_marker(marker) for item in selected)]
+def e2e_stack(request) -> str:
+    selected_full_stack_test = any(
+        item.get_closest_marker("e2e_full_stack") is not None and item.get_closest_marker("skip") is None for item in request.session.items
+    )
+    return "full" if selected_full_stack_test else "core"
 
 
 @pytest.fixture(scope="session")
-def docker_compose_command(e2e_profiles) -> str:
-    return require_docker_compose_command() + "".join(f" --profile {profile}" for profile in e2e_profiles)
+def docker_compose_command(e2e_stack: str) -> str:
+    command = require_docker_compose_command()
+    return f"{command} --profile rq" if e2e_stack == "full" else command
 
 
 @pytest.fixture(scope="session")
@@ -160,13 +162,14 @@ def docker_compose_project_name() -> str:
 
 
 @pytest.fixture(scope="session")
-def docker_setup(docker_compose_command: str):
+def docker_setup(docker_compose_command: str, e2e_stack: str):
     if docker_compose_command.startswith("podman"):
         volume_create = ["podman", "volume", "create", "--ignore"]
     else:
         volume_create = ["docker", "volume", "create"]
     subprocess.run([*volume_create, "taranis-e2e-uv-cache"], check=True, stdout=subprocess.DEVNULL)
-    return docker_setup_commands(docker_compose_command)
+    services = () if e2e_stack == "full" else ("core",)
+    return docker_setup_commands(docker_compose_command, *services)
 
 
 @pytest.fixture(scope="session")
@@ -191,7 +194,7 @@ def run_core_external():
 
 
 @pytest.fixture(scope="session")
-def run_core_local(docker_services, e2e_profiles):
+def run_core_local(docker_services, e2e_stack: str):
     from frontend.config import Config
 
     taranis_core_start_timeout = int(os.getenv("TARANIS_CORE_START_TIMEOUT", "180"))
@@ -205,7 +208,7 @@ def run_core_local(docker_services, e2e_profiles):
         print("Starting Taranis Core Docker service for E2E tests (pytest-docker)")
         print(f"Waiting for Taranis Core to be alive at: {core_url}/isalive")
         wait_for_server_to_be_alive(f"{core_url}/isalive", taranis_core_start_timeout)
-        if "rq" in e2e_profiles:
+        if e2e_stack == "full":
             from tests.playwright.rq_e2e_fixtures import _wait_for_worker_registration
 
             # Configured bot services may be down while Core and RQ are ready.

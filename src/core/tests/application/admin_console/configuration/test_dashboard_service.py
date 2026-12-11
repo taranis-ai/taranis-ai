@@ -36,8 +36,8 @@ def test_get_dashboard_data_includes_weekly_activity_and_task_totals(session, mo
         SimpleNamespace(get_scheduled_job_count=lambda: schedule_count_calls.append(True) or 4),
         raising=False,
     )
-    monkeypatch.setattr(StoryConflict, "get_count", lambda: 2)
-    monkeypatch.setattr(NewsItemConflict, "item_count", lambda: 1)
+    monkeypatch.setattr(StoryConflict, "conflict_store", [object(), object()])
+    monkeypatch.setattr(NewsItemConflict, "conflict_store", [object()])
     monkeypatch.setattr("core.service.dashboard.get_health_response", lambda: ({"healthy": True}, 200))
     monkeypatch.setattr(
         Task,

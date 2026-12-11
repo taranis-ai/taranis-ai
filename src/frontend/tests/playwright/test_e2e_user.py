@@ -1064,6 +1064,8 @@ class TestEndToEndUser(BaseE2ETest):
             expect(order_panel.get_by_test_id("save-news-item-order")).to_be_disabled()
             expect(rows.first).to_have_attribute("data-order-item", original_order[1])
 
+            # Reload the content editor after the other writer advanced its revision.
+            page.reload()
             tlp_override = page.locator('[data-test-id="tlp-select"]')
             expect(tlp_override).to_have_value("")
             for value in ("clear", ""):

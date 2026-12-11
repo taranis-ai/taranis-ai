@@ -4,7 +4,6 @@ from flask.views import MethodView
 from core.config import Config
 from core.log import logger
 from core.managers.auth_manager import api_key_required
-from core.managers.db_manager import TRANSACTION_ERRORS
 from core.managers.decorators import extract_args
 from core.managers.realtime_publisher import realtime_publisher
 from core.model import bot, news_item, story
@@ -85,8 +84,6 @@ class NewsItem(MethodView):
                 invalidate_frontend_cache_on_success(status, scopes=(SCOPE_ASSESS_VIEWS,), object_ids={"news_item": news_item_id})
                 return response, status
             return {"error": "Not implemented"}, 501
-        except TRANSACTION_ERRORS:
-            raise
         except Exception:
             logger.exception("Failed to update bot news item %s", news_item_id)
             return {"error": "Failed to update news item"}, 400

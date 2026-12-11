@@ -115,7 +115,7 @@
             </div>
             <div class="rounded-box bg-base-200/50 border border-base-300 p-4">
               {{ form_input('News item conflicts', 'settings[default_news_item_conflict_retention]', current_settings.default_news_item_conflict_retention, type='number', preserve=False, data_testid='settings-default-news-item-conflict-retention', min_value=0) }}
-              <p class="text-xs text-base-content/60 -mt-2">Maximum number of article matches to retain. A positive limit always keeps the newest story’s matches together, even if they exceed the limit. Set it to zero to disable retention.</p>
+              <p class="text-xs text-base-content/60 -mt-2">Number of news item conflicts retained.</p>
             </div>
           </div>
         </section>

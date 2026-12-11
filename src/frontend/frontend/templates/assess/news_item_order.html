@@ -4,6 +4,12 @@
      class="card bg-base-100 shadow-lg border border-base-200"
      x-data="{
        dirty: false, saving: false, sortable: null,
+       {% if saved_revision is defined and saved_revision is not none and previous_revision is not none %}
+       init() {
+         const revision = document.querySelector('#story-edit-form input[name=revision]');
+         if (revision?.value === '{{ previous_revision }}') revision.value = '{{ saved_revision }}';
+       },
+       {% endif %}
        move(button, direction) {
          const row = button.closest('[data-order-item]');
          const sibling = direction === -1 ? row.previousElementSibling : row.nextElementSibling;
@@ -38,6 +44,7 @@
                 @htmx:after:request="saving = false"
                 @htmx:send:error="saving = false; $refs.status.textContent = 'Unable to save order. Please try again.'">
             <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
+            <input type="hidden" name="revision" value="{{ story.revision }}">
             {% for item in story.news_items %}<input type="hidden" name="expected_news_item_ids" value="{{ item.id }}">{% endfor %}
             <span id="news-item-order-help" class="tooltip-content w-52 text-left" role="tooltip">
               Drag items or use the arrow buttons, then save their order. The story title stays unchanged.

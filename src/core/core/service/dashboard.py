@@ -5,7 +5,6 @@ from core.managers.db_manager import db
 from core.model.base_model import BaseModel
 from core.model.news_item import NewsItem
 from core.model.news_item_conflict import NewsItemConflict
-from core.model.pending_conflict import ConflictAccess
 from core.model.product import Product
 from core.model.report_item import ReportItem
 from core.model.story import Story
@@ -31,14 +30,7 @@ class DashboardService:
         report_items_in_progress = ReportItem.count_all(False)
         latest_collected = NewsItem.latest_collected()
         schedule_length = queue_manager.queue_manager.get_scheduled_job_count()
-        story_conflicts = article_conflicts = 0
-        if user is None:
-            story_conflicts = StoryConflict.get_count()
-            article_conflicts = NewsItemConflict.item_count()
-        elif "ASSESS_ACCESS" in user.get_permissions():
-            access = ConflictAccess(user)
-            story_conflicts = sum(1 for _ in StoryConflict.visible(access))
-            article_conflicts = NewsItemConflict.item_count(access)
+        conflict_count = len(StoryConflict.conflict_store) + len(NewsItemConflict.conflict_store)
         health_status, _ = get_health_response()
         task_status_totals = Task.get_status_totals()
         top_sources = NewsItem.get_source_distribution(total=total_news_items, user=user)
@@ -49,8 +41,8 @@ class DashboardService:
                     "stories_this_week": stories_this_week,
                     "reports_this_week": reports_this_week,
                     "products_this_week": products_this_week,
-                    "story_conflict_count": story_conflicts,
-                    "news_item_conflict_count": article_conflicts,
+                    "story_conflict_count": len(StoryConflict.conflict_store),
+                    "news_item_conflict_count": len(NewsItemConflict.conflict_store),
                     "total_news_items": total_news_items,
                     "total_story_items": total_story_items,
                     "total_products": total_products,
@@ -58,7 +50,7 @@ class DashboardService:
                     "report_items_in_progress": report_items_in_progress,
                     "latest_collected": latest_collected,
                     "schedule_length": schedule_length,
-                    "conflict_count": story_conflicts + article_conflicts,
+                    "conflict_count": conflict_count,
                     "health_status": health_status,
                     "task_status_totals": task_status_totals,
                     "top_sources": top_sources,

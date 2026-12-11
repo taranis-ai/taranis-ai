@@ -1771,7 +1771,7 @@ def test_story_dialog_actions_return_core_failure_status(authenticated_client_ba
     cluster_response = authenticated_client_basic.post(
         url_for("assess.submit_cluster_story"),
         headers=htmx_header,
-        data=MultiDict([("story_ids", "story-1"), ("story_ids", "story-2")]),
+        data=MultiDict([("story_ids", "story-1"), ("story_ids", "story-2"), ("revision-story-1", "3"), ("revision-story-2", "7")]),
     )
 
     assert report_response.status_code == 422

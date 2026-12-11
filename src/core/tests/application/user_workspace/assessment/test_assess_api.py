@@ -79,14 +79,15 @@ class TestAssessApi(BaseTest):
         assert job.meta["user_id"] == User.find_by_name("admin").id
 
     @pytest.mark.filterwarnings("error:Object of type <NewsItem> not in session:sqlalchemy.exc.SAWarning")
-    def test_order_saves_without_changing_content_and_rejects_stale_or_invalid_requests(self, client, auth_header, session):
+    def test_order_saves_without_changing_content_and_rejects_stale_or_invalid_requests(self, client, auth_header, isolated_commits):
         from core.managers.db_manager import db
         from tests.application.support.builders import build_news_item_payload, create_story
 
         story = create_story(news_items=[build_news_item_payload() for _ in range(3)])
         original_ids = [item.id for item in story.ordered_news_items]
         desired_ids = list(reversed(original_ids))
-        before = (story.title, story.updated, story.revision, story.last_change)
+        revision = story.revision
+        before = (story.title, story.updated, story.last_change)
         endpoint = f"/api/assess/stories/{story.id}/news-item-order"
         payload = {"news_item_ids": desired_ids, "expected_news_item_ids": original_ids}
 
@@ -94,7 +95,12 @@ class TestAssessApi(BaseTest):
         assert response.status_code == 200
         db.session.expire_all()
         assert [item.id for item in story.ordered_news_items] == desired_ids
-        assert (story.title, story.updated, story.revision, story.last_change) == before
+        assert (story.title, story.updated, story.last_change) == before
+        assert response.json["revision"] == story.revision == revision + 1
+        snapshot = client.get(f"/api/assess/stories/{story.id}/revisions/{story.revision}", headers=auth_header).json["data"]
+        assert [item["id"] for item in snapshot["news_items"]] == desired_ids
+        stale = {"news_item_ids": original_ids, "expected_news_item_ids": desired_ids, "revision": revision}
+        assert client.put(endpoint, headers=auth_header, json=stale).status_code == 409
         detail = client.get(f"/api/assess/stories/{story.id}", headers=auth_header).get_json()
         assert [item["id"] for item in detail["news_items"]] == desired_ids
         assert "news_item_order" not in story.to_worker_dict()
@@ -842,7 +848,12 @@ class TestAssessStoriesGrouping(BaseTest):
         assert response_json["last_change"] == f"collector_rss_collector_{fake_source}"
 
         # Check main action
-        response = self.assert_put_ok(client, "/stories/group", [stories[0], stories[1]], auth_header)
+        reviewed = [{"id": sid, "revision": Story.get(sid).revision} for sid in stories[:2]]
+        reviewed[1]["revision"] += 1
+        assert client.put("/api/assess/stories/group", json={"stories": reviewed}, headers=auth_header).status_code == 409
+        assert len(Story.get(stories[0]).news_items) == len(Story.get(stories[1]).news_items) == 1
+        reviewed[1]["revision"] -= 1
+        response = self.assert_put_ok(client, "/stories/group", {"stories": reviewed}, auth_header)
         assert response.get_json()["message"] == "Clustering Stories successful"
         assert response.get_json()["id"] == stories[0]
 

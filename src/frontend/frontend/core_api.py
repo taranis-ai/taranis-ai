@@ -319,5 +319,9 @@ class CoreApi:
             return self.api_get(f"/connectors/conflicts/stories/{story_id}")
         return self.api_get("/connectors/conflicts/stories")
 
-    def resolve_story_conflict(self, story_id: str, resolution: dict, version: str):
-        return self.api_put(f"/connectors/conflicts/stories/{story_id}/resolve", json_data={"resolution": resolution, "version": version})
+    def resolve_story_conflict(self, story_id: str, resolution: dict, incoming_story_original: dict):
+        payload = {
+            "resolution": resolution,
+            "incoming_story_original": incoming_story_original,
+        }
+        return self.api_put(f"/connectors/conflicts/stories/{story_id}", json_data=payload)

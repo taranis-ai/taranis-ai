@@ -24,7 +24,6 @@ For a runtime profile, append `--durations=20`. Pytest reports setup, call, and 
 The E2E harness starts and stops a dedicated Docker/Podman Compose stack for each session. The container engine retains the `taranis-e2e-uv-cache` volume for reuse across local runs. Each run creates fresh virtual environments, SQLite data, and Redis state.
 Core is started from a plain Python container with `src/core` mounted, so Core code changes are picked up without image rebuilds.
 The harness starts Core, Redis, and a scripted demo chat provider unless a selected `e2e_full_stack` test also requires the worker, cron, and testdata services.
-The fast suite includes the PostgreSQL grouping checks. Selecting them starts a second Core with its own disposable PostgreSQL database.
 You need Docker Compose or Podman Compose available locally. For Podman, install `podman` and either `podman-compose` or a working `podman compose` provider.
 The same frontend-owned test root also contains the RQ/Redis integration E2E suite.
 The frontend test app runs in a spawned Werkzeug server process. This avoids Python 3.14's unsafe `fork()` behavior in

@@ -1,3 +1,23 @@
+"""Refresh affected parent stories once per article statement."""
+
+from pathlib import Path
+
+from yoyo import step
+
+
+__depends__ = {"20261201_01_b6T3k-report-revision-story-ids"}
+
+
+def migrate(connection):
+    definitions = Path(__file__).resolve().parents[1] / "core/sql/fulltext_search.sql"
+    with connection.cursor() as cursor:
+        cursor.execute(definitions.read_text(encoding="utf-8"))
+
+
+steps = [
+    step(
+        migrate,
+        """
 DROP TRIGGER IF EXISTS trg_newsitem_insert_parent_vector ON news_item;
 DROP TRIGGER IF EXISTS trg_newsitem_delete_parent_vector ON news_item;
 
@@ -40,3 +60,6 @@ AFTER INSERT OR UPDATE OF story_id, title, content OR DELETE
 ON news_item
 FOR EACH ROW
 EXECUTE FUNCTION fts_refresh_parent_story_vector();
+""",
+    )
+]

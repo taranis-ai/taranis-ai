@@ -14,6 +14,7 @@ from models.assess import (
     StoryBookmarkOrderPayload,
     StoryBookmarkStoryPayload,
     StoryBookmarkUpdatePayload,
+    StoryGroupPayload,
     StoryNewsItemOrderPayload,
     StoryUpdatePayload,
 )
@@ -344,7 +345,9 @@ class StoryNewsItemOrder(MethodView):
             payload = StoryNewsItemOrderPayload.model_validate(request.json)
         except ValidationError as exc:
             return _validation_error_response(exc)
-        response, code = StoryService.order_news_items(story_id, payload.news_item_ids, payload.expected_news_item_ids, current_user)
+        response, code = StoryService.order_news_items(
+            story_id, payload.news_item_ids, payload.expected_news_item_ids, current_user, payload.revision
+        )
         if code == 200:
             realtime_publisher.assess_changed()
         invalidate_frontend_cache_on_success(code, scopes=(SCOPE_STORY_REPORT_VIEWS,), object_ids={"story": story_id})
@@ -388,27 +391,27 @@ class UnGroupStories(MethodView):
 class GroupAction(MethodView):
     @auth_required("ASSESS_UPDATE")
     @validate_json
-    def put(self):
-        if not (story_ids := request.json):
+    def post(self):
+        expected_revisions = None
+        if isinstance(request.json, dict):
+            try:
+                reviewed = StoryGroupPayload.model_validate(request.json).stories
+            except ValidationError as exc:
+                return _validation_error_response(exc)
+            expected_revisions = {item.id: item.revision for item in reviewed}
+            story_ids = list(expected_revisions)
+        else:
+            story_ids = request.json
+        if not story_ids:
             return {"error": "No story ids provided"}, 400
         actor = story.Story.last_change_for_user(current_user)
-        response, code = StoryService.group_stories(story_ids, current_user, actor=actor)
+        response, code = StoryService.group_stories(story_ids, current_user, actor=actor, expected_revisions=expected_revisions)
         if 200 <= code < 300:
             realtime_publisher.assess_changed()
         invalidate_frontend_cache_on_success(code, scopes=(SCOPE_STORY_VIEWS, SCOPE_REPORT_VIEWS))
         return response, code
 
-    @auth_required("ASSESS_UPDATE")
-    @validate_json
-    def post(self):
-        if not (story_ids := request.json):
-            return {"error": "No story ids provided"}, 400
-        actor = story.Story.last_change_for_user(current_user)
-        response, code = StoryService.group_stories(story_ids, current_user, actor=actor)
-        if 200 <= code < 300:
-            realtime_publisher.assess_changed()
-        invalidate_frontend_cache_on_success(code, scopes=(SCOPE_STORY_VIEWS, SCOPE_REPORT_VIEWS))
-        return response, code
+    put = post
 
 
 class BotActions(MethodView):

@@ -16,13 +16,7 @@ Grouping and moving news items (`Story.group_stories`, `Story.move_items_to_stor
 
 In the same transaction, grouping and moving news items reassign comments from fully absorbed stories to the surviving story before deleting the empty stories. Comments on stories that retain news items stay on their original story.
 
-Analysts need write access to the destination and every source story when grouping stories or moving articles. Bot grouping uses API-key authentication and runs without an analyst’s permissions. Both paths append articles in caller order with one ownership update. Both ungroup operations lock the original parents before refreshing the selected membership. Bot language updates also lock the expected parent first and return 409 if the article moved.
-
-An explicit move skips requested article IDs missing from the initial lookup and can return 200 after moving the remaining articles. Core returns 409 and rolls back if an article loaded for transfer disappears or changes owners before the ownership update. This also applies when an article had no parent at lookup and another request adopts it. If another grouping has already absorbed a source by the time the stories are locked, analyst grouping returns 404. The direct bot grouping endpoints skip the missing source and can return 200 when the destination still exists. A staged bot run checks every submitted story revision before applying any stage. A missing story or changed revision rolls back the run and returns 409.
-
-Core reloads affected memberships before finalizing a merge and recording revisions. PostgreSQL refreshes each affected parent’s search vector once per article insert or delete statement. For updates, it refreshes the old and new parents only when an article’s story ID, title, or content changes. Worker imports of existing stories commit new items, grouping, and incoming story fields together.
-
-The bot multi-group endpoint applies all groups in a single transaction. A rejected group rolls back earlier merges in the same request. Assess notifications and MISP job refresh run after the batch commits.
+Analyst grouping locks all selected stories, checks the revisions shown in the dialog, and appends each source’s articles in saved order. A stale revision or changed article owner rolls back the request with HTTP 409. Bot batches commit together. PostgreSQL refreshes each affected story’s search vector once per article statement.
 
 ## Coverage
 

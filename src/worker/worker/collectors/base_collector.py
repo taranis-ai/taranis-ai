@@ -125,12 +125,8 @@ class BaseCollector:
 
         if story_attribute_key == "misp_event_uuid":
             logger.debug(f"Trying to publish {len(processed_stories)} stories from source {source.get('name'), source.get('id')}")
-            story_ids, completed = self.core_api.add_or_update_for_misp(processed_stories)
-            self.affected_story_ids.update(story_ids)
-            if not completed:
-                if self.affected_story_ids:
-                    self.core_api.run_post_collection_bots(source["id"], story_ids=sorted(self.affected_story_ids))
-                raise RuntimeError("Cannot import MISP stories")
+            if response := self.core_api.add_or_update_for_misp(processed_stories):
+                self.affected_story_ids.update(response.get("details", {}).get("story_ids", []))
         else:
             processed_stories = self.set_attr_key_to_existing_stories(processed_stories, story_attribute_key, source)
             for story in processed_stories:

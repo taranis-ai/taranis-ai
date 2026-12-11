@@ -4,7 +4,6 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal, Self, get_origin
 from urllib.parse import quote, unquote
-from uuid import UUID
 
 import language_tags
 from bs4 import BeautifulSoup
@@ -16,16 +15,8 @@ from models.classification import Classification
 from models.types import CONNECTOR_TYPES, TLPLevel
 
 
-def canonical_import_id(value: str) -> str:
-    """Compare UUID spellings consistently while preserving an opaque producer ID."""
-    try:
-        return str(UUID(value))
-    except ValueError:
-        return value
-
-
 def validate_attribute(value: Any) -> Any:
-    if isinstance(value, dict) and value.get("key") in ("TLP", "tlp_override"):
+    if isinstance(value, dict) and value.get("key") in {"TLP", "tlp_override"}:
         level = value.get("value", "")
         if level != "" and TLPLevel.get_tlp_level(level) is None:
             raise ValueError("Invalid TLP attribute value")
@@ -112,8 +103,6 @@ def _normalize_datetime(value: str | datetime | None) -> datetime | None:
             value = datetime.fromisoformat(value)
     if isinstance(value, str):
         return None
-    if not isinstance(value, datetime):
-        raise PydanticCustomError("datetime_type", "Expected a date and time")
     if value.tzinfo is None or value.utcoffset() is None:
         return value
     return value.astimezone(UTC).replace(tzinfo=None)
@@ -123,7 +112,7 @@ def validate_bcp47(value: str | None) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str):
-        raise PydanticCustomError("string_type", "BCP 47 language tag must be a string")
+        raise TypeError("BCP 47 language tag must be a string")
     normalized = value.strip().lower()
     if not normalized:
         return None
@@ -227,12 +216,9 @@ class NewsItem(TaranisBaseModel):
         normalized = dict(data)
         normalized.pop("updated", None)
         normalized.pop("hash", None)
+        if normalized.get("language") in ("", None):
+            normalized.pop("language", None)
         return normalized
-
-    @property
-    def import_id(self) -> str | None:
-        """Use the stored UUID spelling for lookups and preserve opaque producer IDs."""
-        return canonical_import_id(self.id) if self.id else None
 
     @classmethod
     def from_input(cls, data: Any) -> Self:
@@ -259,10 +245,8 @@ class NewsItem(TaranisBaseModel):
     @field_validator("title", "content", mode="before")
     @classmethod
     def sanitize_html(cls, value: str, info: ValidationInfo) -> str:
-        if value is None:
+        if not value:
             return ""
-        if not isinstance(value, str):
-            raise PydanticCustomError("string_type", "Expected text")
         html = re.sub(r"(?i)(&nbsp;|\xa0)", " ", value)
         text = BeautifulSoup(html, "lxml").text
         return text if text.strip() else ""
@@ -270,8 +254,6 @@ class NewsItem(TaranisBaseModel):
     @field_validator("link", mode="before")
     @classmethod
     def sanitize_url(cls, url: str, info: ValidationInfo) -> str:
-        if url is not None and not isinstance(url, str):
-            raise PydanticCustomError("string_type", "Expected a URL string")
         return quote(unquote(url or ""), safe="/:@?&=+$,;")
 
     @model_validator(mode="after")
@@ -301,13 +283,6 @@ class StoryTag(TaranisBaseModel):
 class MispAutoUpdatePayload(TaranisBaseModel):
     connector_id: str | None = None
     enabled: bool = False
-
-
-def normalize_story_attributes(attributes):
-    """Expand keyed attributes while preserving an explicitly supplied inner key."""
-    if isinstance(attributes, dict):
-        return [{"key": key, **value} if isinstance(value, dict) else {"key": key, "value": value} for key, value in attributes.items()]
-    return attributes
 
 
 class Story(TaranisBaseModel):
@@ -352,8 +327,10 @@ class Story(TaranisBaseModel):
             return value
 
         normalized = dict(value)
-        if "attributes" in normalized:
-            normalized["attributes"] = normalize_story_attributes(normalized["attributes"])
+        attributes = normalized.get("attributes") or []
+        if isinstance(attributes, dict):
+            attributes = list(attributes.values())
+            normalized["attributes"] = attributes
         tags = normalized.get("tags")
         if isinstance(tags, dict):
             normalized["tags"] = list(tags.values())
@@ -454,11 +431,28 @@ class StoryBookmark(StoryBookmarkBase):
     stories: list[Story] = Field(default_factory=list)
 
 
+class ReviewedStory(TaranisBaseModel):
+    id: str = Field(min_length=1)
+    revision: int = Field(ge=0, strict=True)
+
+
+class StoryGroupPayload(TaranisBaseModel):
+    stories: list[ReviewedStory] = Field(min_length=2)
+
+    @field_validator("stories")
+    @classmethod
+    def distinct_stories(cls, stories: list[ReviewedStory]) -> list[ReviewedStory]:
+        if len({story.id for story in stories}) != len(stories):
+            raise ValueError("Select each story once.")
+        return stories
+
+
 class StoryNewsItemOrderPayload(TaranisBaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     news_item_ids: list[str]
     expected_news_item_ids: list[str]
+    revision: int | None = Field(default=None, ge=0)
 
 
 class StoryUpdatePayload(TaranisBaseModel):

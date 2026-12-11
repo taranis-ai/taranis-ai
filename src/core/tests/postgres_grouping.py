@@ -1,31 +1,22 @@
-"""Exercise two overlapping transfers in the PostgreSQL E2E Core and read the search results over HTTP."""
+"""Exercise overlapping transfers and search refresh against disposable PostgreSQL."""
 
-import os
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from threading import Barrier
 from uuid import uuid4
 
-import requests
 from sqlalchemy import text
 
-from core import create_app
-from core.managers.db_manager import db
 from core.model.story import Story
 from tests.application.support.builders import build_news_item_payload, create_story
 
 
-def search_stories(term):
-    response = requests.get(
-        "http://127.0.0.1:8080/api/worker/stories",
-        headers={"Authorization": f"Bearer {os.environ['API_KEY']}"},
-        params={"search": term},
-        timeout=10,
-    )
-    response.raise_for_status()
-    return {story["id"] for story in response.json()}
+def test_partial_move(app, client, auth_header, db):
+    def search_stories(term):
+        response = client.get("/api/assess/stories", headers=auth_header, query_string={"search": term})
+        assert response.status_code == 200
+        return {story["id"] for story in response.json["items"]}
 
-
-def check_partial_move(app):
     triggers = db.session.execute(
         text("""
             SELECT event_manipulation, action_orientation FROM information_schema.triggers
@@ -70,7 +61,22 @@ def check_partial_move(app):
     assert [item.id for item in destination.ordered_news_items] == before
 
 
-if __name__ == "__main__":
-    app = create_app(initial_setup=False)
-    with app.app_context():
-        check_partial_move(app)
+def test_concurrent_batches_preserve_group_order(app, db, api_header):
+    stories = [create_story(news_items=[build_news_item_payload()]) for _ in range(4)]
+    groups = [[story.id for story in stories[:2]], [story.id for story in stories[2:]]]
+    expected = [[item.id for story in pair for item in story.ordered_news_items] for pair in (stories[:2], stories[2:])]
+    db.session.remove()
+    start = Barrier(2)
+
+    def group(mappings):
+        with app.test_client() as client:
+            start.wait(timeout=10)
+            response = client.put("/api/bots/stories/group-multiple", headers=api_header, json=mappings)
+            assert response.status_code == 200
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(group, [groups, groups[::-1]]))
+
+    for (target, source), articles in zip(groups, expected, strict=True):
+        assert [item.id for item in Story.get(target).ordered_news_items] == articles
+        assert Story.get(source) is None
