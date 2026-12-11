@@ -44,7 +44,13 @@ Use the bot run-order editor instead of entering `RUN_AFTER_BOTS` manually. Bot 
 
 ## LLM-backed bots
 
-Configure providers in **Admin Settings > LLM Endpoints**. For Image2Text with **llm-bot**, assign **Image descriptions** to a vision-capable model. For sentiment, assign **Sentiment analysis** to a provider with Decisions enabled. Check the bot’s **LLM endpoint** if it uses an override. See [LLM-backed bots](../getting-started/08_llm-bot.md) for provider setup and upgrade steps.
+Configure providers and feature assignments in **Admin Settings → LLM Endpoints**. A bot’s **LLM endpoint** overrides its feature assignment and the shared default. See [LLM-backed bots](../getting-started/08_llm-bot.md).
+
+## Image descriptions
+
+Create an **Image2Text** bot and choose its **Captioning API**. The default **llm-bot** sends saved images to the vision model assigned to **Image descriptions**. For **Media Miner API**, enter the service URL, username, and password. Use HTTPS across untrusted networks.
+
+**Maximum image TLP** limits which stories can send images to that provider. The default allows CLEAR and GREEN. Select **Run after collector** to fill missing descriptions after collection. Analysts can also [regenerate captions in Assess](../assess/_index.md#news-item-images).
 
 ## Sentiment output
 

@@ -14,13 +14,10 @@ Workers include the llm-bot library and call the inference provider selected in 
 
 ## Configure a provider
 
-1. In **Admin Settings > LLM Endpoints**, add a provider base URL reachable from the worker. Enable the API format you need, enter the model and optional API key, then enable and save the endpoint.
-2. Select the endpoint for the feature and save the assignments. A blank assignment inherits a compatible default endpoint. If the default supports only Decisions, explicitly assign a vision-capable endpoint for **Image descriptions**. A bot’s **LLM endpoint** selection takes precedence over both.
-3. **Image2Text** defaults to **llm-bot** and sends stored images to the assigned vision model. To use **Media Miner API**, select it under **Captioning API** and enter its base URL and account credentials.
-4. Check the endpoint health in Admin, then run the bot on a selected story. Verify the generated image description or sentiment attributes in Assess.
+1. Open **Admin Settings → LLM Endpoints**. Enter a provider URL reachable from the worker, enable the required API format, and set its model and optional API key.
+2. Enable and save the endpoint. Assign it to the feature or choose it as the shared default. A bot’s own **LLM endpoint** takes precedence.
+3. Check endpoint health, run the bot on a story, and verify its output in Assess.
 
-For sentiment, enable **Decisions** and select **System One (vLLM / llama.cpp)**, **OpenRouter**, or **OpenAI** and a supported Decisions model. An endpoint can also enable generative formats with separate models. Sentiment always runs in realtime.
+For OpenRouter batch image descriptions, choose a model that supports both images and batch requests. For sentiment and topic classification, enable **Decisions** and select a supported model. Both features run in realtime.
 
-When upgrading from generative sentiment, finish pending jobs and pipelines on the previous workers, including outstanding OpenRouter batches. Assign a compatible Decisions endpoint to sentiment and check any per-bot override before starting new runs. Restart interrupted work as a fresh run.
-
-See [Bots](../admin/bots.md) for scheduling and bot settings.
+See [Bots](../admin/bots.md) for scheduling and captioning settings.

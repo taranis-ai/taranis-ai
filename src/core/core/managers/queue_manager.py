@@ -1057,7 +1057,7 @@ class QueueManager:
                 result = job.return_value()
                 if isinstance(result, tuple):
                     # The worker skipped this import before collection began.
-                    return result[0], 409
+                    return {**result[0], "skipped": True}, result[1]
             except RedisError:
                 logger.exception("Could not read URL import %s", fetch_id)
                 return {"error": "Collector queue unavailable."}, 503

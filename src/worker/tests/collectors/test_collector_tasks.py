@@ -571,7 +571,13 @@ def test_image_collection_keeps_progress_when_publication_stops(current_job, req
         retry_publish = requests_mock.post(
             f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"story_ids": ["second-story"], "news_item_ids": ["second-item"]}
         )
-        assert "Collected 1 stories" in collector_tasks.collector_task("source-1")
+        bots = requests_mock.put(f"{Config.TARANIS_CORE_URL}/worker/post-collection-bots", exc=JobTimeoutException)
+        message = collector_tasks.collector_task("source-1")
+        assert "Collected 1 stories" in message and "Could not confirm post-collection bot scheduling" in message
+        assert bots.call_count == 1
+        task = tasks.last_request.json()
+        assert task["status"] == "WARNING"
+        assert task["result"]["data"]["story_ids"] == ["second-story"]
         assert retry_publish.call_count == 1
         (retried_article,) = retry_publish.last_request.json()
         assert retried_article["title"] == "Second"

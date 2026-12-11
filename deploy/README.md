@@ -48,11 +48,11 @@ Let pending classification jobs and pipelines finish before upgrading; old binar
 
 ## Sentiment Decisions upgrade
 
-Before deploying the worker with `taranis-llm-bot==0.2.0`, disable each sentiment bot in the bot configuration, hold manual sentiment runs, and let pending sentiment jobs and pipelines finish, including OpenRouter batches waiting for results. Their checkpoints contain the old provider configuration. If a run is interrupted, start a fresh run after configuring Decisions.
+1. Save the release tag and sentiment endpoint assignments. Disable automatic sentiment runs and let pending jobs and batches finish.
+2. Deploy matching Core, frontend, and worker images. Under **Admin Settings → LLM Endpoints**, enable **Decisions** with a supported model and assign it to **Sentiment analysis**. Check any per-bot override. Remove obsolete service URLs and keys from bot imports.
+3. Verify endpoint health and run **AI assisted actions → Run sentiment analysis** on a story before re-enabling schedules. Start interrupted jobs as fresh runs.
 
-Save the current sentiment assignments and release tag for rollback. Pull the matching Core, frontend, and worker images and restart them together. In **Admin Settings > LLM Endpoints**, enable **Decisions** on a compatible provider, select its Decisions model and assign **Sentiment analysis** to that endpoint. Check individual sentiment bots for endpoint overrides. Replace text-only assignments with a Decisions-capable endpoint before resuming sentiment runs. Remove obsolete service URLs and keys from bot configuration files before importing them.
-
-Saving an enabled endpoint or restarting Core registers schedules for enabled bots. Keep the existing sentiment bots disabled until endpoint health and assignments are verified. In a story’s **AI assisted actions**, select **Run sentiment analysis**. This manual action works while the bot’s automatic runs are disabled. Verify the result, then re-enable the previously enabled bots. Sentiment runs in realtime even when the provider uses batch for other formats. For rollback, drain or stop new-version runs, then restore the previous images and generative sentiment assignments.
+For rollback, drain current jobs and restore the previous images and sentiment assignments.
 
 ## Initial settings
 

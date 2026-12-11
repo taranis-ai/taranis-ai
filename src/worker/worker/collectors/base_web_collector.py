@@ -343,13 +343,13 @@ class BaseWebCollector(BaseCollector):
                 markup, displayed = self.playwright_manager.image_markup()
             return markup_images(markup, article_base, xpath, enclosures() if enclosures else None, displayed)
 
-        select_images = article_images if self.collect_images and web_content else None
+        select_images = article_images if self.collect_images and (web_content or enclosures) else None
         # Image-only pages need a candidate to qualify as articles in the first place.
         has_text = bool(content and content.strip())
         if not has_text and not (select_images and select_images()[0]):
             return {"author": "", "title": "", "content": "", "published_date": None, "language": "", "review": "", "select_images": None}
 
-        author, title = self.extract_meta(web_content, web_url)
+        author, title = self.extract_meta(web_content, web_url) if web_content else ("", "")
         return {
             "author": author,
             "title": title or (web_url if not has_text and select_images else ""),

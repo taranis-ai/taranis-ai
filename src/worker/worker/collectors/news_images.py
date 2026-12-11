@@ -1,4 +1,4 @@
-"""Fetch article-controlled image URLs without forwarding source credentials."""
+"""Select article images and fetch them with applicable source cookies, omitting custom article headers."""
 
 import re
 from collections.abc import Iterable
@@ -240,8 +240,10 @@ def markup_images(
         ):
             paired[sibling] = url
         fallback = next(img.iterancestors("noscript"), None)
-        if fallback is not None:
-            url = paired.get(fallback, url)
+        if fallback in paired and (primary := paired[fallback]) != url:
+            fallbacks.setdefault(primary, url)
+            preferred.setdefault(url, set()).add(primary)
+            url = primary
         for variant in variants:
             if variant != url:
                 preferred.setdefault(variant, set()).add(url)

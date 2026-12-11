@@ -1563,9 +1563,9 @@ class StoryView(BaseView):
             return render_template("assess/url_import_controls.html", fetch_id=fetch_id, status_unavailable=True), 503
         if response.status_code == 202:
             return "", 204
-        if response.status_code == 503:
-            return render_template("assess/url_import_controls.html", fetch_id=fetch_id, status_unavailable=True), 503
         payload = cls._response_payload(response) or {}
+        if response.status_code == 503 and not payload.get("skipped"):
+            return render_template("assess/url_import_controls.html", fetch_id=fetch_id, status_unavailable=True), 503
         if response.ok and (story_ids := payload.get("story_ids")):
             if warning := payload.get("warning"):
                 flash(warning, "warning")

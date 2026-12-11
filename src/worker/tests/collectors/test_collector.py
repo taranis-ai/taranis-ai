@@ -784,6 +784,10 @@ def test_article_capture_follows_selected_content(rss_collector, requests_mock):
         assert [(c["source_url"], c["alt_text"]) for c in captures] == [(cover_url, "Cover & key"), (chart_url, None)]
         assert all(base64.b64decode(c["data"]) == files[c["source_url"]] for c in captures)
 
+        duplicate = requests_mock.post(endpoint, json={"counts": {"unchanged": 1}, "images_on_duplicates": 2})
+        result = rss_collector.publish_articles([item], source)
+        assert duplicate.called and "Skipped 2 images from duplicate articles" in result["warning"]
+
         # An unchanged article completes in one POST, before even selecting an image.
         repeat = requests_mock.post(f"{endpoint}/prepare", json={"counts": {"unchanged": 1}})
         item.select_images = Mock(side_effect=AssertionError("Selected images for an unchanged article"))
@@ -791,6 +795,12 @@ def test_article_capture_follows_selected_content(rss_collector, requests_mock):
         assert repeat.call_count == 1
         assert published.call_count == 1
         assert "captured_images" not in repeat.last_request.json()[0]
+
+    source["parameters"]["USE_FEED_CONTENT"] = False
+    entry.update(link="https://feed.example/v2/empty", title="A diagram")
+    requests_mock.get(entry["link"], content=b"")
+    with rss_collector.open_source(source):
+        assert rss_collector.parse_feed_entry(entry, source).select_images()[0] == {cover_url: None}
 
 
 def test_article_selects_declared_renditions_before_downloading(simple_web_collector, requests_mock):
@@ -818,7 +828,9 @@ def test_article_selects_declared_renditions_before_downloading(simple_web_colle
     )
     simple_web_collector.collect_images = True
     item = simple_web_collector.news_item_from_article(page)
-    assert item.select_images()[0] == {
+    candidates, fallbacks = item.select_images()
+    assert fallbacks["https://news.example/cdn/w_960,q_80/chart.jpg"] == "https://news.example/fallback.jpg"
+    assert candidates == {
         "https://news.example/cdn/w_960,q_80/chart.jpg": "Figure 1",
         "https://news.example/only.jpg": None,
         "https://news.example/plot.webp": "Plot",

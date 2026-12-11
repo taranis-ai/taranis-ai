@@ -1583,6 +1583,7 @@ def test_create_news_item_from_url_posts_simple_web_collector_payload(authentica
     endpoint = f"{Config.TARANIS_CORE_URL}/assess/news-items/fetch"
     responses_mock.post(endpoint, status=202, json={"id": fetch_id})
     responses_mock.get(f"{endpoint}/{fetch_id}", status=503)
+    responses_mock.get(f"{endpoint}/{fetch_id}", status=503, json={"error": "Collection was skipped.", "skipped": True})
     responses_mock.get(f"{endpoint}/{fetch_id}", json={"story_ids": ["story-1"], "warning": "Some articles were skipped."})
 
     response = authenticated_client.post(
@@ -1605,6 +1606,9 @@ def test_create_news_item_from_url_posts_simple_web_collector_payload(authentica
     retry_button = html.fromstring(unavailable.text).xpath("//button[@hx-get]")[0]
     assert retry_button.text == "Check status"
     assert "load" not in retry_button.get("hx-trigger")
+    skipped = authenticated_client.get(status_url, headers={"HX-Request": "true"})
+    assert skipped.status_code == 503 and "Collection was skipped." in skipped.text
+    assert "Check status" not in skipped.text
     result = authenticated_client.get(status_url, headers={"HX-Request": "true"})
     assert result.headers["HX-Redirect"] == url_for("assess.story_edit", story_id="story-1")
     with authenticated_client.session_transaction() as browser_session:

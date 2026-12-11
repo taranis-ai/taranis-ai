@@ -39,7 +39,7 @@ For example, when an analyst selects **Collect All**, the frontend calls `core` 
 
 PostgreSQL serializes Core startup and records the initialized build. Each Core startup reconciles Redis schedules with PostgreSQL. Collectors and workers wait for Core readiness before consuming queued jobs. Readiness checks for the built-in manual source. When queues are enabled, it also checks broker connectivity. See [scaling Core](../../docker/README.md#scaling-core).
 
-Core commits the PostgreSQL build marker before restoring Redis. New databases and older databases missing the native-ID function install the current full-text search SQL during setup. Each search-definition change needs a new SQL snapshot and a PostgreSQL migration. Keep snapshots used by earlier migrations intact. The image-caption migration refreshes existing vectors only for stories with described images.
+Core commits the PostgreSQL build marker before restoring Redis. New databases and databases missing the native-ID function install the current search SQL. For search changes, add a versioned SQL snapshot and a PostgreSQL migration. Earlier migrations keep their original snapshots.
 
 `src/core/core/managers/queue_manager.py` owns Redis-backed RQ scheduling and cron expressions.
 

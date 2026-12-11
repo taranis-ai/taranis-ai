@@ -6626,7 +6626,14 @@ paths:
         '502':
           description: The worker returned an invalid import result
         '503':
-          description: Collector queue unavailable
+          description: Collector queue unavailable. A finished import skipped by the worker returns skipped=true.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: {type: string}
+                  skipped: {type: boolean}
   /assess/news-items/ungroup:
     put:
       security:

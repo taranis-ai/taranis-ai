@@ -18,7 +18,7 @@ weight: 2
 - Import/Export: Sources can be imported and exported as JSON
 - CRUD: Sources can be created, updated and deleted. For each source a collector, feed URL and the content location can be defined among other things.
 
-For RSS, Simple Web, and Mastodon sources, turn on **Collect images (experimental)** under **Optional settings** to save images with collected news items.
+For RSS, Simple Web, and Mastodon sources, turn on **Collect images (experimental)** under **Optional settings** to save images with new or updated news items. See [viewing and searching images in Assess](../assess/_index.md#news-item-images).
 
 > [!NOTE]
 > To get started there is list of RSS sources we worked with: [Initial setup](../getting-started/01_deployment.md#initial-setup)

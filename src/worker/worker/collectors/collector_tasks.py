@@ -175,6 +175,7 @@ def collector_task(osint_source_id: str, manual: bool = False):
         f"with job id {job.id if job else 'preview'}"
     )
 
+    dispatch_unconfirmed = False
     task_status = None
     reason = None
 
@@ -289,7 +290,7 @@ def collector_task(osint_source_id: str, manual: bool = False):
 
         else:
             if collector_impl.affected_story_ids:
-                core_api.run_post_collection_bots(osint_source_id, story_ids=sorted(collector_impl.affected_story_ids))
+                dispatch_unconfirmed = core_api.run_post_collection_bots(osint_source_id, sorted(collector_impl.affected_story_ids)) is None
 
     if isinstance(collector_impl, RSSCollector) and (rss_warning := collector_impl.collection_warning):
         reason, warning = rss_warning
@@ -299,6 +300,13 @@ def collector_task(osint_source_id: str, manual: bool = False):
             result_message = f"'{source.get('name')}': No usable RSS entries were found."
         result_message = f"{result_message} {warning}"
 
+    data = _collector_result_data(osint_source_id, manual, collector_impl)
+    if dispatch_unconfirmed:
+        task_status = task_status or "WARNING"
+        reason = reason or "bot_scheduling_unconfirmed"
+        result_message += " Could not confirm post-collection bot scheduling."
+        data["story_ids"] = sorted(collector_impl.affected_story_ids)
+
     return _persist_and_return_result(
         job,
         core_api,
@@ -307,7 +315,7 @@ def collector_task(osint_source_id: str, manual: bool = False):
         worker_type=worker_type,
         meta_status=task_status,
         reason=reason,
-        data=_collector_result_data(osint_source_id, manual, collector_impl),
+        data=data,
     )
 
 

@@ -167,11 +167,12 @@ class BaseCollector:
             message += f". Skipped {self.skipped_images} images"
         if images_at_capacity:
             message += f". Skipped {images_at_capacity} at the per-item image limit"
-        if images_on_duplicates:
-            message += f". Skipped {images_on_duplicates} images from duplicate articles"
         result = {"message": message, "story_ids": sorted(self.affected_story_ids), "news_item_ids": news_item_ids}
-        if skipped_items and news_item_ids:
+        if images_on_duplicates:
+            result["warning"] = f"Another import saved the article first. Skipped {images_on_duplicates} images from duplicate articles."
+        elif skipped_items and news_item_ids:
             result["warning"] = f"{skipped_items} items were skipped"
+        if "warning" in result:
             result["message"] += f". {result['warning']}"
         return result
 
