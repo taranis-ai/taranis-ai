@@ -17,7 +17,6 @@ def create_app(initial_setup: bool = True, db_setup: bool = False) -> Flask:
         __name__,
         static_url_path=f"{Config.APPLICATION_ROOT}static",
         doc_ui=False,
-        validation_error_status=400,
         validation_error_callback=api_manager.handle_request_validation_error,
     )
     app.config.from_object("core.config.Config")

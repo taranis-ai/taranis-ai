@@ -263,7 +263,7 @@ class TaskSubmission(TaranisBaseModel):
         schema["required"].remove("id")
         schema["oneOf"] = [{"required": ["id"]}, {"required": ["task_id"]}]
 
-    model_config = ConfigDict(extra="forbid", populate_by_name=True, coerce_numbers_to_str=False, json_schema_extra=_document_id_alias)
+    model_config = ConfigDict(extra="forbid", coerce_numbers_to_str=False, json_schema_extra=_document_id_alias)
 
     id: str = Field(min_length=1, validation_alias=AliasChoices("id", "task_id"), serialization_alias="id")
     name: str | None = None
