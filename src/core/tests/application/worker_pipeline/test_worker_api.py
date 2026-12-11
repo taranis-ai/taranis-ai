@@ -66,6 +66,8 @@ class TestWorkerApi:
 
         from core.config import Config
         from core.managers.queue_manager import CRON_DEFS_KEY, CRON_NEXT_KEY
+        from core.model.settings import Settings
+        from core.model.word_list import WordList
         from tests.application.support.builders import create_osint_source
 
         source = create_osint_source(rank=0, name="Redis recovery source")
@@ -87,13 +89,17 @@ class TestWorkerApi:
 
         # Recovery must preserve work accepted after Redis became available again.
         manager.error = ""
-        job = manager.enqueue_task("misc", "gather_word_list", "queued-before-recovery")
+        word_list = WordList.add({"name": "Recovery list", "link": "https://example.test/terms"})
+        job_id = f"gather_word_list_{word_list.id}"
+        assert manager.gather_word_list(word_list.id, user_id="request-owner")[1] == 200
         manager.error = "Could not reach Redis"
         response = client.post(f"{self.base_uri}/cron-jobs", headers=api_header)
 
         assert response.status_code == 200
         assert manager.error == ""
-        assert job.id in manager.get_queue("misc").job_ids
+        queue = manager.get_queue("misc")
+        assert queue.job_ids.count(job_id) == 1
+        assert queue.fetch_job(job_id).meta["user_id"] == "request-owner"
         restored_ids = {job_id.decode() for job_id in redis_client.hkeys(CRON_DEFS_KEY)}
         assert {f"osint_source_{source_id}", "cleanup_token_blacklist", "cleanup_task_history"} <= restored_ids
         assert redis_client.zscore(CRON_NEXT_KEY, spec.job_id) is not None
@@ -110,6 +116,74 @@ class TestWorkerApi:
         assert redis_client.zscore(CRON_NEXT_KEY, spec.job_id) == 1000
         assert redis_client.zscore(CRON_NEXT_KEY, "cleanup_token_blacklist") > 1000
         assert redis_client.zscore(CRON_NEXT_KEY, "cleanup_task_history") is not None
+
+        # A joining replica repairs a partial schedule write while cron and workers keep running.
+        manager.restore_for_build("test-build", force=True)
+        redis_client.hdel(CRON_DEFS_KEY, spec.job_id)
+        redis_client.zrem(CRON_NEXT_KEY, spec.job_id)
+        redis_client.hset(CRON_DEFS_KEY, "deleted_source", "{}")
+        stale_run = manager.enqueue_task("misc", "cleanup_task_history", job_id="cron_deleted_source_1")
+        due = redis_client.zscore(CRON_NEXT_KEY, "cleanup_token_blacklist")
+        # Same-build startup must restore a durable Stop even when Redis retained its old gate.
+        entry = Settings.get_settings_entry(for_update=True)
+        stopped_gate = gate.model_copy(update={"stopped": True})
+        entry.settings = {**entry.settings, "collector_state": stopped_gate.model_dump()}
+        session.commit()
+        manager.restore_for_build("test-build", force=False)
+        assert read_queue_state(redis_client, "collectors") == stopped_gate
+        assert redis_client.hexists(CRON_DEFS_KEY, spec.job_id)
+        assert redis_client.zscore(CRON_NEXT_KEY, spec.job_id) is not None
+        assert redis_client.zscore(CRON_NEXT_KEY, "cleanup_token_blacklist") == due
+        assert not redis_client.hexists(CRON_DEFS_KEY, "deleted_source")
+        assert stale_run.id in queue.job_ids
+        assert queue.job_ids.count(job_id) == 1
+        assert queue.fetch_job(job_id).meta["user_id"] == "request-owner"
+
+        queue.fetch_job(job_id).delete()
+        assert client.post(f"{self.base_uri}/cron-jobs", headers=api_header).status_code == 200
+        assert queue.job_ids.count(job_id) == 1
+        assert queue.fetch_job(job_id).meta["user_id"] is None
+        assert manager.gather_word_list(word_list.id, user_id="request-owner")[1] == 200
+        assert queue.job_ids.count(job_id) == 1
+        assert queue.fetch_job(job_id).meta["user_id"] == "request-owner"
+
+        queue.fetch_job(job_id).delete()
+        with monkeypatch.context() as failed_enqueue:
+            failed_enqueue.setattr(manager, "enqueue_task", lambda *args, **kwargs: False)
+            with pytest.raises(RuntimeError, match="Could not initialize queue runtime state"):
+                manager.restore_for_build("test-build", force=True)
+        assert redis_client.get("taranis:core:queue-bootstrap") == b""
+        manager.restore_for_build("test-build", force=False)
+        assert queue.job_ids.count(job_id) == 1
+
+        read_specs = manager._get_managed_cron_specs
+        with monkeypatch.context() as restart:
+            # Make Redis disappear after the first snapshot but before its writes.
+            def restart_once():
+                restart.setattr(manager, "_get_managed_cron_specs", read_specs)
+                redis_client.flushall()
+                return {}
+
+            restart.setattr(manager, "_get_managed_cron_specs", restart_once)
+            with pytest.raises(RuntimeError, match="Redis restarted"):
+                manager.restore_for_build("test-build", force=True)
+        assert redis_client.get("taranis:core:queue-bootstrap") is None
+        manager.restore_for_build("test-build", force=False)
+        assert redis_client.hexists(CRON_DEFS_KEY, spec.job_id)
+        assert read_queue_state(redis_client, "collectors") == stopped_gate
+
+        with monkeypatch.context() as bulk:
+            next_list = WordList.add({"name": "Next list", "link": "https://example.test/next"})
+            bulk.setattr(WordList, "get_all_for_gathering", lambda: [word_list, next_list])
+            redis_client.lrem(queue.key, 1, job_id)
+            result, status = manager.gather_all_word_lists()
+            assert status == 200 and result["accepted"] == result["skipped"] == 1
+            assert job_id not in queue.job_ids and f"gather_word_list_{next_list.id}" in queue.job_ids
+
+            bulk.setattr(WordList, "get_all_for_gathering", lambda: [word_list] * 4)
+            bulk.setattr(manager, "gather_word_list", Mock(side_effect=[({}, 409), ({}, 200), ({"error": "Could not reach Redis"}, 500)]))
+            result, status = manager.gather_all_word_lists()
+            assert status == 500 and result["accepted"] == 1 and result["skipped"] == 1 and result["not_attempted"] == 1
 
         monkeypatch.setattr(Config, "QUEUE_ENABLED", False)
         response = client.post(f"{self.base_uri}/cron-jobs", headers=api_header)
