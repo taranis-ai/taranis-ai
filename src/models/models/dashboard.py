@@ -151,6 +151,7 @@ class NewsItemConflict(TaranisBaseModel):
 
 
 TOKEN_USAGE_DEFAULT_DAYS = 30
+TOKEN_USAGE_MIN_DATE = date(2000, 1, 1)
 
 
 class TokenUsageFilter(BaseModel):
@@ -158,14 +159,14 @@ class TokenUsageFilter(BaseModel):
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
-    start: date | None = Field(default=None, alias="from", ge=date(2000, 1, 1), le=date(9999, 12, 1))
-    end: date | None = Field(default=None, alias="to", ge=date(2000, 1, 1), le=date(9999, 12, 1))
+    start: date | None = Field(default=None, alias="from", ge=TOKEN_USAGE_MIN_DATE, le=date(9999, 12, 1))
+    end: date | None = Field(default=None, alias="to", ge=TOKEN_USAGE_MIN_DATE, le=date(9999, 12, 1))
     group_by: Literal["feature", "endpoint", "model"] = "feature"
 
     @model_validator(mode="after")
     def default_range(self) -> Self:
         self.end = self.end or datetime.now(UTC).date()
-        self.start = self.start or self.end - timedelta(days=TOKEN_USAGE_DEFAULT_DAYS - 1)
+        self.start = self.start or max(self.end - timedelta(days=TOKEN_USAGE_DEFAULT_DAYS - 1), TOKEN_USAGE_MIN_DATE)
         if self.start > self.end:
             raise ValueError("from must not be after to")
         return self

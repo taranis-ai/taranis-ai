@@ -50,32 +50,44 @@ def normalize_usage(usage: Any, api_format: str) -> dict[str, Any]:
 def get_token_usage_summary(filters: TokenUsageFilter) -> dict[str, Any]:
     assert filters.start is not None and filters.end is not None
     day = func.date(TokenUsage.created)
-    group_columns = {
-        "feature": (TokenUsage.feature,),
-        "model": (TokenUsage.model,),
-        "endpoint": (TokenUsage.endpoint_name, TokenUsage.llm_endpoint_id),
-    }[filters.group_by]
+    if filters.group_by == "endpoint":
+        # Group by ID so a rename does not split a day; the key shows one of its names.
+        key, group_column = func.max(TokenUsage.endpoint_name), TokenUsage.llm_endpoint_id
+    else:
+        key = group_column = TokenUsage.feature if filters.group_by == "feature" else TokenUsage.model
     statement = (
         select(
             day.label("day"),
-            group_columns[0].label("key"),
-            *([group_columns[1].label("llm_endpoint_id")] if len(group_columns) > 1 else []),
+            key.label("key"),
+            *([TokenUsage.llm_endpoint_id.label("llm_endpoint_id")] if filters.group_by == "endpoint" else []),
             func.sum(TokenUsage.input_tokens).label("input_tokens"),
             func.sum(TokenUsage.cached_input_tokens).label("cached_input_tokens"),
             func.sum(TokenUsage.output_tokens).label("output_tokens"),
             func.sum(TokenUsage.reasoning_tokens).label("reasoning_tokens"),
             func.sum(TokenUsage.provider_cost).label("provider_cost"),
             func.count().label("calls"),
-            func.sum(case((and_(TokenUsage.input_tokens.is_(None), TokenUsage.output_tokens.is_(None)), 1), else_=0)).label(
-                "calls_without_usage"
-            ),
+            func.sum(
+                case(
+                    (
+                        and_(
+                            TokenUsage.input_tokens.is_(None),
+                            TokenUsage.cached_input_tokens.is_(None),
+                            TokenUsage.output_tokens.is_(None),
+                            TokenUsage.reasoning_tokens.is_(None),
+                            TokenUsage.provider_cost.is_(None),
+                        ),
+                        1,
+                    ),
+                    else_=0,
+                )
+            ).label("calls_without_usage"),
         )
         .where(
             TokenUsage.created >= datetime.combine(filters.start, time.min),
             TokenUsage.created < datetime.combine(filters.end + timedelta(days=1), time.min),
         )
-        .group_by(day, *group_columns)
-        .order_by(day, group_columns[0])
+        .group_by(day, group_column)
+        .order_by(day, key)
     )
     buckets = [dict(row) for row in db.session.execute(statement).mappings()]
     return TokenUsageSummary(start=filters.start, end=filters.end, group_by=filters.group_by, buckets=buckets).model_dump(mode="json")

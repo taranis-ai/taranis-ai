@@ -1998,6 +1998,13 @@ class TestTokenUsageConfigApi(BaseTest):
                     TokenUsage(created=datetime(2020, 1, 1, 12), feature="chat", **common),
                     TokenUsage(created=datetime(2020, 1, 2, 9), feature="clustering", input_tokens=7, output_tokens=1, **common),
                     TokenUsage(created=datetime(2020, 1, 3), feature="chat", input_tokens=1, output_tokens=1, **common),
+                    TokenUsage(
+                        created=datetime(2020, 1, 3, 12),
+                        feature="chat",
+                        input_tokens=1,
+                        output_tokens=1,
+                        **{**common, "endpoint_name": "Provider renamed"},
+                    ),
                 ]
             )
             db.session.commit()
@@ -2035,9 +2042,12 @@ class TestTokenUsageConfigApi(BaseTest):
             assert [(bucket["key"], bucket["llm_endpoint_id"], bucket["calls"]) for bucket in by_endpoint.json["buckets"]] == [
                 ("Provider", "endpoint-1", 3),
                 ("Provider", "endpoint-1", 1),
-                ("Provider", "endpoint-1", 1),
+                # A rename on the same day stays in one bucket.
+                ("Provider renamed", "endpoint-1", 2),
             ]
             assert client.get(self.concat_url("token-usage?group_by=user"), headers=auth_header).status_code == 400
+            earliest = self.assert_get_ok(client, uri="token-usage?to=2000-01-01", auth_header=auth_header)
+            assert (earliest.json["start"], earliest.json["buckets"]) == ("2000-01-01", [])
             for edge_day in ("9999-12-31", "0001-01-01"):
                 assert client.get(self.concat_url(f"token-usage?to={edge_day}"), headers=auth_header).status_code == 400
             assert client.get(self.concat_url("token-usage"), headers=auth_header_user_permissions).status_code == 403

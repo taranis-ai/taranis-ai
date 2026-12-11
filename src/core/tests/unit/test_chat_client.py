@@ -152,7 +152,9 @@ def test_story_search_supplies_context_and_saves_answer(configured_chat, db_pers
                     finish_reason="tool_calls",
                     usage_event={"choices": [], "usage": CHAT_USAGE},
                 )
-            return _stream_response({"type": "response.completed", "response": {"status": "completed", "output": [call]}})
+            return _stream_response(
+                {"type": "response.completed", "response": {"status": "completed", "output": [call], "usage": RESPONSES_USAGE}}
+            )
         if configured_chat == "chat_completions":
             messages = kwargs["json"]["messages"]
             assert messages[-2]["role"] == "assistant"
@@ -170,16 +172,23 @@ def test_story_search_supplies_context_and_saves_answer(configured_chat, db_pers
         return _response({"output": [{"type": "message", "content": [{"type": "output_text", "text": "Found your stories."}]}]})
 
     monkeypatch.setattr(requests, "post", post)
+    db.session.execute(db.delete(TokenUsage))
+    db.session.commit()
     conversation = ChatService.create_turn(admin_user, "Show recent stories", "turn-id")
     try:
         answer = ChatService.get_conversation(conversation["id"], admin_user)["messages"][-1]
         assert answer["content"] == "Found your stories."
         assert story_id in answer["search_result"]["story_ids"]
         assert len(requests_sent) == 2
+        # One row per provider call; the answer reported no usage, so its values stay NULL.
+        recorded = db.session.scalars(db.select(TokenUsage).order_by(TokenUsage.created, TokenUsage.id)).all()
+        assert [(row.input_tokens, row.output_tokens) for row in recorded] == [(120, 30), (None, None)]
     finally:
         ChatService.delete_conversation(conversation["id"], admin_user)
         db_persistent_session.delete(story)
         db_persistent_session.commit()
+        db.session.execute(db.delete(TokenUsage))
+        db.session.commit()
 
 
 def test_answer_works_when_provider_does_not_support_streaming(configured_chat, monkeypatch):
