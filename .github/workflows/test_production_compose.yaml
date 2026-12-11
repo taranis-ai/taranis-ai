@@ -5,7 +5,7 @@ defaults:
     shell: bash
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.review.state == 'approved' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 on:
@@ -29,11 +29,31 @@ jobs:
     env:
       APPLICATION_SERVICES: ingress core frontend collector workers cron
       SUPPORT_SERVICES: redis centrifugo database
+      PRE_SEED_PASSWORD_USER: test
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          persist-credentials: false
+
+      - name: Pull published images and read the Core revision
+        if: ${{ inputs.use_latest_published_images }}
+        id: published
+        working-directory: docker
+        run: |
+          read -r -a application_services <<< "$APPLICATION_SERVICES"
+          docker compose --env-file env.sample pull "${application_services[@]}"
+          image=$(docker compose --env-file env.sample config --format json | jq -er '.services.core.image')
+          revision=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image")
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout the deployment matching the published Core
+        if: ${{ inputs.use_latest_published_images }}
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.published.outputs.revision }}
           persist-credentials: false
 
       - name: Build Docker images from PR code
@@ -46,22 +66,76 @@ jobs:
         working-directory: docker
         run: cp env.sample .env
 
-      - name: Pull latest published application images
-        if: ${{ inputs.use_latest_published_images }}
+      - name: Pull support images
         working-directory: docker
         run: |
-          read -r -a application_services <<< "$APPLICATION_SERVICES"
-          docker compose pull "${application_services[@]}"
+          read -r -a support_services <<< "$SUPPORT_SERVICES"
+          docker compose pull "${support_services[@]}"
 
-      - name: Run docker compose for last commit
+      - name: Smoke test scaling the Core service
+        if: ${{ !inputs.use_latest_published_images }}
         working-directory: docker
         env:
-          PRE_SEED_PASSWORD_USER: test
+          COMPOSE_FILE: compose.yml:compose.scale.yaml
+        run: |
+          # Give each replica private files, as it would have on a separate host.
+          cat > compose.scale.yaml <<'YAML'
+          services:
+            core:
+              volumes:
+                - /app/data
+          YAML
+          docker compose up core --scale core=2 --pull=never --wait-timeout=180 --wait
+          docker compose exec -T core python - <<'PYTHON'
+          from sqlalchemy import text
+
+          from core import granian_app
+          from core.managers.db_manager import db
+
+          with granian_app().app_context():
+              builds = db.session.execute(text("SELECT build FROM core_bootstrap")).scalars().all()
+              if len(builds) != 1 or builds[0].startswith("initializing:"):
+                  raise SystemExit(f"Expected one completed database build, got {builds}")
+              for seed_query in (
+                  "SELECT count(*) FROM osint_source WHERE name = 'Manual'",
+                  "SELECT count(*) FROM role WHERE name = 'Admin'",
+                  "SELECT count(*) FROM settings",
+              ):
+                  if db.session.scalar(text(seed_query)) != 1:
+                      raise SystemExit(f"Expected one seed row for: {seed_query}")
+          PYTHON
+          docker compose up core --scale core=1 --pull=never --wait-timeout=180 --wait
+          docker compose exec -T core python - <<'PYTHON'
+          from core import granian_app
+          queue = granian_app().extensions["rq"].get_queue("bots")
+          queue.enqueue(len, [], job_id="scale-smoke")
+          PYTHON
+          docker compose up core --scale core=2 --pull=never --wait-timeout=180 --wait
+          for index in 1 2; do
+            docker compose exec -T --index "$index" core taranis-core-healthcheck
+          done
+          docker compose exec -T --index 2 core python - <<'PYTHON'
+          from core import granian_app
+          queue = granian_app().extensions["rq"].get_queue("bots")
+          job = queue.fetch_job("scale-smoke")
+          if job is None or job.id not in queue.job_ids:
+              raise SystemExit("Starting a Core replica removed a queued job")
+          job.delete()
+          PYTHON
+          if docker compose logs core | grep -F 'Migrating Database:'; then
+            echo "Adding a replica ran database migrations again" >&2
+            exit 1
+          fi
+
+      - name: Start the full stack
+        working-directory: docker
+        env:
+          CORE_REPLICAS: ${{ inputs.use_latest_published_images && 1 || 2 }}
         run: |
           read -r -a application_services <<< "$APPLICATION_SERVICES"
           read -r -a support_services <<< "$SUPPORT_SERVICES"
-          docker compose pull "${support_services[@]}"
-          docker compose up "${application_services[@]}" "${support_services[@]}" --pull=never --wait-timeout=180 --wait
+          # Published releases can wait five minutes between Core health checks.
+          docker compose up --detach "${application_services[@]}" "${support_services[@]}" --scale core="$CORE_REPLICAS" --pull=never --wait-timeout=480 --wait
 
       - name: Check container status
         # Show status/logs only when a previous step failed (e.g. compose --wait)
@@ -81,9 +155,8 @@ jobs:
         run: |
           # Check that services with healthchecks are healthy
           for service in core frontend collector workers cron database redis centrifugo; do
-            HEALTH=$(docker compose ps $service --format json | jq -r '.Health')
-            if [ -n "$HEALTH" ] && [ "$HEALTH" != "healthy" ]; then
-              echo "❌ Service $service health check failed (health: $HEALTH)"
+            if ! docker compose ps "$service" --format json | jq -se 'length > 0 and all(.[]; .Health == "healthy")' >/dev/null; then
+              echo "❌ Service $service health check failed"
               docker compose ps
               docker compose logs $service
               exit 1
@@ -106,3 +179,17 @@ jobs:
         if: always()
         working-directory: docker
         run: docker compose down
+
+  full_e2e:
+    name: Full frontend E2E
+    timeout-minutes: 35
+    if: github.event.review.state == 'approved' || (github.event_name == 'workflow_dispatch' && !inputs.use_latest_published_images)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/frontend-e2e
+        with:
+          pytest-option: --full-e2e

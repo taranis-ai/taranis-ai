@@ -26,7 +26,7 @@ Read matching memories before planning or editing application behavior. Code and
 - [Story Bookmarks](story-bookmarks.md): private collections, ordering, and Assess action context.
 - [Analyst Review](analyst-review.md): Shift/Unread triage and Report-to-Publish handoff.
 - [Analyze Reports](analyze-reports.md): report lists/editors, story-count sorting, lightweight publishing choices, and cache contracts.
-- [Dashboard Cards](dashboard-cards.md): workflow counts, UTC week boundaries, and admin collector status.
+- [Dashboard Cards](dashboard-cards.md): workflow counts, UTC week boundaries, and admin service health.
 - [PizzINT Dashboard](pizzint-dashboard.md): opt-in external signal, cache, and stale fallback.
 - [OSINT Source Management](osint-source-management.md): bulk creation/deletion, curated lists, and transactions.
 - [Collector HTTP State](collector-http-state.md): validators, request scoping, dates, and 304 handling.
@@ -50,7 +50,7 @@ Read matching memories before planning or editing application behavior. Code and
 - [Admin User Import/Export](admin-user-import-export.md): JSON format, duplicates, and passwordless users.
 - [Admin User CLI](admin-user-cli.md): existing-user password and role repair.
 - [Initial User Onboarding](initial-user-onboarding.md): global defaults and per-user overrides.
-- [Presenter Template API](template-api.md): template names, Pydantic responses, sorting, and admin routing.
+- [Presenter Template API](template-api.md): template names, Pydantic responses, sorting, admin routing, and Product Type compatibility warnings.
 
 ## Maintaining Memories
 

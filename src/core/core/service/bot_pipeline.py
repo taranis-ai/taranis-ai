@@ -8,7 +8,7 @@ from models.task import TaskSubmission
 from sqlalchemy.exc import IntegrityError
 
 from core.log import logger
-from core.managers.db_manager import db
+from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.model.bot import Bot
 from core.model.ioc import IOC
 from core.model.news_item import NewsItem
@@ -99,6 +99,8 @@ class BotPipelineService:
                 return TaskResponseModel.model_validate(existing.to_dict()).model_dump(mode="json", exclude_none=False), 200, False
             logger.exception("Failed to commit bot run %s", submission.id)
             return {"error": "Bot run could not be saved"}, 500, False
+        except TRANSACTION_ERRORS:
+            raise
         except Exception:
             db.session.rollback()
             logger.exception("Failed to apply bot run %s", submission.id)

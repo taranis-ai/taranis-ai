@@ -92,6 +92,7 @@ class TestUserWorkflow(BaseE2ETest):
         expect(page.get_by_role("searchbox", name="Select sources")).to_be_visible()
 
     @pytest.mark.e2e_ci
+    @pytest.mark.e2e_fast
     def test_analyst_review_guides_triage_into_report_and_publish(
         self,
         non_admin_logged_in_page: Page,
@@ -184,7 +185,7 @@ class TestUserWorkflow(BaseE2ETest):
             assert (third_story["read"], third_story["important"]) == (False, True)
 
             report = core_request_client.json_request("GET", f"/analyze/report-items/{report_id}")
-            assert [story["id"] for story in report["stories"]] == [first_story_id]
+            assert report["stories"] == [first_story_id]
         finally:
             if report_id:
                 core_request_client.delete(f"/analyze/report-items/{report_id}", raise_for_status=False)
@@ -386,6 +387,7 @@ class TestUserWorkflow(BaseE2ETest):
         self.wait_for_htmx_settled(page)
 
     @pytest.mark.e2e_ci
+    @pytest.mark.e2e_fast
     def test_chat(
         self,
         demo_chat_provider: list[str],

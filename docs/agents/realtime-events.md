@@ -4,7 +4,7 @@ Load for: Centrifugo/SSE, `/sse`, connect proxy, `REALTIME_ENABLED`, reconnects,
 
 ## Transport and Security
 
-- Centrifugo uses rolling `v6.9` images across Compose/Kubernetes/Helm and existing Redis with prefix `taranis:realtime`. `REALTIME_ENABLED=false` disables publication/EventSource without affecting REST. Generic Docker samples default off until credentials are supplied; core has no usable default secrets.
+- Centrifugo uses rolling `v6.10` images across Compose/Kubernetes/Helm and existing Redis with prefix `taranis:realtime`. `REALTIME_ENABLED=false` disables publication/EventSource without affecting REST. Generic Docker samples default off until credentials are supplied; core has no usable default secrets.
 - Public same-origin `${TARANIS_BASE_PATH}sse` proxies only to `/connection/uni_sse`, forwarding cookie/origin with buffering/cache disabled. Client transport stays deployment-internal; API/health/metrics use a separate internal port. Never proxy admin/debug/Swagger/WebSocket or management endpoints publicly.
 - Exact space-separated origin allowlists are enforced by Centrifugo before the core connect proxy. `POST ${TARANIS_BASE_PATH}api/realtime/connect` requires its dedicated secret plus a valid access cookie (type, expiry, revocation, current user) and returns global/organization/user channels. Authentication failure is terminal.
 - EventSource cannot add custom headers. Keep proxy authentication separate from browser CSRF and use distinct API, JWT, Centrifugo API, and proxy secrets. Never put credentials in SSE URLs.

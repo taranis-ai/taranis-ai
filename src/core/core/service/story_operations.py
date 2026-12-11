@@ -163,6 +163,7 @@ class StoryOperationsService:
         user: User | None = None,
         revision_note: str,
     ) -> set[Story]:
+        """Keep revision_note required while preserving the existing positional slot for the optional actor."""
         # Local import: report_story_sync imports core.model.story, which imports this module.
         from core.service.report_story_sync import ReportStorySyncService
 
@@ -178,10 +179,7 @@ class StoryOperationsService:
         target_story.relevance_override = max(absorbed_overrides)
         if absorbed_story_ids:
             from core.model.comment import Comment
-            from core.model.story import Story
 
-            # Block new comments on absorbed stories until this transaction deletes them.
-            db.session.execute(db.select(Story.id).where(Story.id.in_(absorbed_story_ids)).order_by(Story.id).with_for_update()).all()
             db.session.execute(db.update(Comment).where(Comment.story_id.in_(absorbed_story_ids)).values(story_id=target_story.id))
         cls.merge_votes_into_story(target_story, absorbed_story_ids)
         # Absorbed stories are deleted below, and their report links restrict that deletion; move the links to the target first.

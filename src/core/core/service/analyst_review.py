@@ -3,7 +3,7 @@ from typing import Any
 from models.assess import AnalystReviewActionPayload
 
 from core.log import logger
-from core.managers.db_manager import db
+from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.model.report_item import ReportItem
 from core.model.story import Story
 from core.model.user import User
@@ -13,31 +13,31 @@ from core.service.report_story_sync import ReportStorySyncService
 class AnalystReviewService:
     @classmethod
     def triage(cls, payload: AnalystReviewActionPayload, user: User) -> tuple[dict[str, Any], int]:
-        # Lock the story so a concurrent deletion cannot drop the new report link (#1258),
-        # then check visibility in a separate statement that sees changes made during the lock wait.
-        # A story created after the lock was never locked and counts as missing.
-        if payload.story_id not in Story.lock_many([payload.story_id]):
-            return {"error": "Story not found"}, 404
-        story_query = Story.visible_query(user).where(Story.id == payload.story_id)
-        story = db.session.execute(story_query).scalar()
-        if not story:
-            return {"error": "Story not found"}, 404
-
-        if not story.allowed_to_update(user):
-            return {"error": "User is not allowed to update story"}, 403
-
         report = None
         story_attached = False
-        if payload.action == "add":
-            # The story is locked above; lock and reload the report so its title and membership are current.
-            report, error, status = ReportItem.get_report_item_and_check_permission(payload.report_id or "", user, lock=True)
-            if error or not report:
-                return error, status
-
         try:
+            # Lock the story so a concurrent deletion cannot drop the new report link (#1258),
+            # then check visibility in a separate statement that sees changes made during the lock wait.
+            # A story created after the lock was never locked and counts as missing.
+            if payload.story_id not in Story.lock_many([payload.story_id]):
+                db.session.rollback()
+                return {"error": "Story not found"}, 404
+            story = db.session.scalar(Story.visible_query(user).where(Story.id == payload.story_id))
+            if not story:
+                db.session.rollback()
+                return {"error": "Story not found"}, 404
+            if not story.allowed_to_update(user):
+                db.session.rollback()
+                return {"error": "User is not allowed to update story"}, 403
+            if payload.action == "add":
+                # The story is locked above; lock and reload the report so its title and membership are current.
+                report, error, status = ReportItem.get_for_write(payload.report_id or "", user, lock=True)
+                if error or not report:
+                    db.session.rollback()
+                    return error, status
             if report and story not in report.stories:
                 report.stories.append(story)
-                ReportStorySyncService.sync_report_membership(report, [story], "attach")
+                ReportStorySyncService.sync_report_membership(report, [story], "attach", record_revision=False)
                 story_attached = True
 
             story.read = True
@@ -47,8 +47,11 @@ class AnalystReviewService:
             story.recompute_relevance()
             story.record_revision(user, note=f"analyst_review_{payload.action}")
             if report and story_attached:
+                ReportStorySyncService.clear_product_renders([report])
                 report.record_revision(user, note="analyst_review_add")
             db.session.commit()
+        except TRANSACTION_ERRORS:
+            raise
         except Exception:
             db.session.rollback()
             logger.exception("Failed to apply analyst review action for story %s", payload.story_id)

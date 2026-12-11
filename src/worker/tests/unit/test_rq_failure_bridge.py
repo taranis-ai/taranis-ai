@@ -1,5 +1,6 @@
 # pyright: reportMissingParameterType=false
 
+from datetime import UTC, datetime, timedelta
 from typing import cast
 
 import pytest
@@ -11,10 +12,11 @@ from worker import rq_failure_bridge
 
 
 class DummyJob:
-    def __init__(self, job_id="job-1", *, meta=None, func_name="worker.collectors.collector_tasks.collector_task"):
+    def __init__(self, job_id="job-1", meta=None, func_name="worker.collectors.collector_tasks.collector_task"):
         self.id = job_id
         self.meta = {} if meta is None else meta
         self.func_name = func_name
+        self.started_at = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def test_timeout_exception_persists_synthetic_failure(monkeypatch):
@@ -102,7 +104,7 @@ def test_killed_work_horse_persists_synthetic_failure(monkeypatch):
 
     class FakeCoreApi:
         def api_get(self, url):
-            return None
+            return {"status": "PREVIEW", "last_run": "2025-12-31T23:59:59"}
 
         def save_task_result(self, *args, **kwargs):
             captured["args"] = args
@@ -111,11 +113,11 @@ def test_killed_work_horse_persists_synthetic_failure(monkeypatch):
 
     monkeypatch.setattr(rq_failure_bridge, "CoreApi", FakeCoreApi)
 
-    job = cast(Job, DummyJob(meta={"task": "connector_task", "worker_id": "connector-1", "worker_type": "misp_connector"}))
+    job = cast(Job, DummyJob(meta={"task": "collector_preview", "worker_id": "source-1", "worker_type": "rss_collector"}))
 
     rq_failure_bridge.rq_work_horse_killed_handler(job, 111, 9, None)
 
-    assert captured["args"] == ("job-1", "connector_task", "FAILURE")
+    assert captured["args"] == ("job-1", "collector_preview", "FAILURE")
     assert isinstance(captured["kwargs"]["result"], TaskResult)
     assert captured["kwargs"]["result"].model_dump(mode="json", exclude_none=False) == {
         "message": "Worker process ended before the job completed",
@@ -127,18 +129,18 @@ def test_killed_work_horse_persists_synthetic_failure(monkeypatch):
 
 @pytest.mark.parametrize("status", ["FAILURE", "WARNING"])
 def test_bridge_skips_when_terminal_task_result_exists(monkeypatch, status):
+    job = DummyJob(meta={"task": "collector_task"})
+
     class FakeCoreApi:
         def api_get(self, url):
-            return {"status": status}
+            return {"status": status, "last_run": (job.started_at + timedelta(seconds=1)).replace(tzinfo=None).isoformat()}
 
         def save_task_result(self, *args, **kwargs):
             raise AssertionError("save_task_result should not be called")
 
     monkeypatch.setattr(rq_failure_bridge, "CoreApi", FakeCoreApi)
 
-    job = cast(Job, DummyJob(meta={"task": "collector_task"}))
-
-    assert rq_failure_bridge.rq_failure_exception_handler(job, RuntimeError, RuntimeError("boom"), None) is True
+    assert rq_failure_bridge.rq_failure_exception_handler(cast(Job, job), RuntimeError, RuntimeError("boom"), None) is True
 
 
 def test_bridge_persists_failure_when_terminal_probe_raises(monkeypatch):

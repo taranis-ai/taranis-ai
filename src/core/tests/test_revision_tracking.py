@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime
 
 import pytest
+from sqlalchemy.orm.exc import StaleDataError
 
 from core.managers.db_manager import db
 from core.model.news_item import NewsItem
@@ -13,7 +14,6 @@ from core.model.revision import ReportRevision, StoryRevision
 from core.model.story import Story
 from core.service.news_item import NewsItemService
 from core.service.news_item_tag import NewsItemTagService
-from core.service.story import StoryService
 
 
 def _news_item_payload(source: str = "unit-test") -> dict:
@@ -83,6 +83,13 @@ def test_story_revisions_are_created_on_updates(admin_user):
     assert revisions[-1].data["description"] == "Changed description"
     assert revisions[-1].note == "update"
     assert revisions[-1].created_by_id == admin_user.id
+
+    db.session.connection().execute(db.update(Story).where(Story.id == story.id).values(revision=4))
+    with pytest.raises(StaleDataError), db.session.begin_nested():
+        Story.update(story.id, {"revision": 3, "vote": "like", "title": "Stale title"}, admin_user)
+    assert story.title == "Updated Title"
+    assert story.likes == 0
+    assert len(_fetch_story_revisions(story.id)) == 3
 
 
 @pytest.mark.usefixtures("session")
@@ -316,6 +323,33 @@ def test_primary_news_item_removal_uses_saved_order_and_preserves_custom_title(a
 
 
 @pytest.mark.usefixtures("session")
+def test_ungrouping_news_items_from_a_report_story_clears_product_renders(sample_report_type, admin_user):
+    from core.model.product import Product
+    from core.model.product_type import ProductType
+
+    report_item, _ = ReportItem.add(
+        {"title": "Ungroup report", "completed": False, "report_item_type_id": sample_report_type.id, "stories": []}, admin_user
+    )
+    assert isinstance(report_item, ReportItem)
+    story = _create_story(news_item_count=2)
+    ReportItem.add_stories(report_item.id, [story.id], admin_user)
+    product_type = ProductType.filter_by_title("Default TEXT Presenter")
+    assert product_type is not None
+    product = Product("Ungroup product", product_type.id, report_items=[report_item.id])
+    db.session.add(product)
+    db.session.commit()
+    assert product.update_render("cmVuZGVy")
+
+    # The story stays in the report, but the ungrouped News Item leaves it while the render still contains it.
+    _, status, _ = Story.ungroup_news_items_from_story([story.news_items[0].id], admin_user)
+
+    assert status == 200
+    db.session.refresh(product)
+    assert product.render_result is None
+    assert product.last_rendered is None
+
+
+@pytest.mark.usefixtures("session")
 def test_story_creation_creates_created_revision():
     story = _create_story()
 
@@ -397,97 +431,29 @@ def test_report_add_stories_creates_created_and_update_revisions(sample_report_t
 
 
 @pytest.mark.usefixtures("session")
-def test_story_revision_uses_database_parent_value_when_instance_is_stale(admin_user):
-    story = _create_story()
-
-    db.session.execute(db.text("UPDATE story SET revision = 5 WHERE id = :story_id"), {"story_id": story.id})
-    story.record_revision(admin_user, note="stale-sync")
-    db.session.flush()
-
-    db.session.refresh(story)
-    revisions = _fetch_story_revisions(story.id)
-    assert story.revision == 6
-    assert revisions[-1].revision == 6
-    assert revisions[-1].note == "stale-sync"
-
-
-@pytest.mark.usefixtures("session")
-def test_report_revision_uses_database_parent_value_when_instance_is_stale(sample_report_type, admin_user):
-    payload = {
-        "title": "Initial Report",
-        "completed": False,
-        "report_item_type_id": sample_report_type.id,
-        "stories": [],
-    }
-    report_item, status = ReportItem.add(payload, admin_user)
+def test_report_revisions_keep_story_ids_and_show_deleted_stories_by_id(sample_report_type, admin_user):
+    report_item, _ = ReportItem.add(
+        {"title": "History report", "completed": False, "report_item_type_id": sample_report_type.id, "stories": []}, admin_user
+    )
     assert isinstance(report_item, ReportItem)
-    assert status == 200
+    kept_story, deleted_story = _create_story(), _create_story()
+    deleted_story_id, deleted_story_title = deleted_story.id, deleted_story.title
+    ReportItem.add_stories(report_item.id, [kept_story.id, deleted_story_id], admin_user)
+    saved_revision = _fetch_report_revisions(report_item.id)[-1]
+    snapshot = saved_revision.data
 
-    db.session.execute(db.text("UPDATE report_item SET revision = 5 WHERE id = :report_id"), {"report_id": report_item.id})
-    report_item.record_revision(admin_user, note="stale-sync")
-    db.session.flush()
+    assert snapshot["stories"] == [kept_story.id, deleted_story_id]
+    assert "story_context" not in snapshot
+    assert deleted_story_title not in str(snapshot)
 
-    db.session.refresh(report_item)
-    revisions = _fetch_report_revisions(report_item.id)
-    assert report_item.revision == 6
-    assert revisions[-1].revision == 6
-    assert revisions[-1].note == "stale-sync"
-
-
-@pytest.mark.usefixtures("session")
-def test_story_update_votes_before_single_commit(monkeypatch, admin_user):
-    story = _create_story()
-    story.revision = 1
-    db.session.flush()
-    events: list[str] = []
-
-    original_record_revision = Story.record_revision
-
-    def record_revision_spy(self, *args, **kwargs):
-        events.append("record_revision")
-        return original_record_revision(self, *args, **kwargs)
-
-    def commit_spy():
-        events.append("commit")
-        raise RuntimeError("stop-after-commit")
-
-    monkeypatch.setattr(Story, "record_revision", record_revision_spy)
-    monkeypatch.setattr(db.session, "commit", commit_spy)
-
-    with pytest.raises(RuntimeError, match="stop-after-commit"):
-        Story.update(story.id, {"vote": "like", "title": "Updated Title"}, admin_user)
-
-    assert events == ["record_revision", "commit"]
+    assert ReportItem.remove_stories(report_item.id, [deleted_story_id], admin_user)[1] == 200
+    assert Story.delete_by_id(deleted_story_id, admin_user)[1] == 200
+    db.session.refresh(saved_revision)
+    assert saved_revision.data["stories"] == [kept_story.id, deleted_story_id]
 
 
 @pytest.mark.usefixtures("session")
-def test_story_update_attributes_before_single_commit(monkeypatch, admin_user):
-    story = _create_story()
-    story.revision = 1
-    db.session.flush()
-    events: list[str] = []
-
-    original_record_revision = Story.record_revision
-
-    def record_revision_spy(self, *args, **kwargs):
-        events.append("record_revision")
-        return original_record_revision(self, *args, **kwargs)
-
-    def commit_spy():
-        events.append("commit")
-        raise RuntimeError("stop-after-commit")
-
-    monkeypatch.setattr(Story, "record_revision", record_revision_spy)
-    monkeypatch.setattr(db.session, "commit", commit_spy)
-
-    with pytest.raises(RuntimeError, match="stop-after-commit"):
-        Story.update(story.id, {"attributes": [{"key": "threat_actor", "value": "APT29"}]}, admin_user)
-
-    assert events == ["record_revision", "commit"]
-
-
-@pytest.mark.usefixtures("session")
-def test_report_title_retag_happens_before_revision_and_commit(sample_report_type, monkeypatch, admin_user):
+def test_report_rename_updates_existing_story_attribute(sample_report_type, admin_user):
     story = _create_story()
     payload = {
         "title": "Initial Report",
@@ -498,30 +464,17 @@ def test_report_title_retag_happens_before_revision_and_commit(sample_report_typ
     report_item, status = ReportItem.add(payload, admin_user)
     assert isinstance(report_item, ReportItem)
     assert status == 200
-    events: list[str] = []
+    key = f"report_{report_item.id}"
+    attribute = story.find_attribute_by_key(key)
+    assert attribute is not None
+    attribute_id = attribute.id
+    opened_revision = story.revision
 
-    original_record_revision = ReportItem.record_revision
-
-    def remove_attribute_spy(*args, **kwargs):
-        events.append("remove_report_attribute")
-
-    def add_attribute_spy(*args, **kwargs):
-        events.append("add_report_attribute")
-
-    def record_revision_spy(self, *args, **kwargs):
-        events.append("record_revision")
-        return original_record_revision(self, *args, **kwargs)
-
-    def commit_spy():
-        events.append("commit")
-        raise RuntimeError("stop-after-commit")
-
-    monkeypatch.setattr(StoryService, "remove_report_attribute", remove_attribute_spy)
-    monkeypatch.setattr(StoryService, "add_report_attribute", add_attribute_spy)
-    monkeypatch.setattr(ReportItem, "record_revision", record_revision_spy)
-    monkeypatch.setattr(db.session, "commit", commit_spy)
-
-    with pytest.raises(RuntimeError, match="stop-after-commit"):
-        ReportItem.update_report_item(report_item.id, {"title": "Renamed Report"}, admin_user)
-
-    assert events == ["remove_report_attribute", "add_report_attribute", "record_revision", "commit"]
+    assert ReportItem.update_report_item(report_item.id, {"title": "Renamed Report"}, admin_user)[1] == 200
+    db.session.expire_all()
+    attribute = story.find_attribute_by_key(key)
+    assert attribute is not None
+    assert (attribute.id, attribute.value) == (attribute_id, "Renamed Report")
+    assert story.revision == opened_revision + 1
+    assert Story.update(story.id, {"attributes": [], "revision": opened_revision}, admin_user)[1] == 409
+    assert _fetch_report_revisions(report_item.id)[-1].data["title"] == "Renamed Report"
