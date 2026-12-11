@@ -158,8 +158,8 @@ class TokenUsageFilter(BaseModel):
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
-    start: date | None = Field(default=None, alias="from")
-    end: date | None = Field(default=None, alias="to")
+    start: date | None = Field(default=None, alias="from", ge=date(2000, 1, 1), le=date(9999, 12, 1))
+    end: date | None = Field(default=None, alias="to", ge=date(2000, 1, 1), le=date(9999, 12, 1))
     group_by: Literal["feature", "endpoint", "model"] = "feature"
 
     @model_validator(mode="after")

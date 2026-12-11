@@ -42,10 +42,11 @@ CHAT_USAGE = {"prompt_tokens": 120, "completion_tokens": 30, "completion_tokens_
 RESPONSES_USAGE = {"input_tokens": 120, "output_tokens": 30, "output_tokens_details": {"reasoning_tokens": 12}, "cost": 0.0000058}
 
 
-def _chat_stream(*deltas: dict, finish_reason: str = "stop", usage_event: dict | None = None) -> requests.Response:
+def _chat_stream(*deltas: dict, finish_reason: str = "stop", usage_event: dict | None = None, model: str | None = None) -> requests.Response:
+    reported = {"model": model} if model else {}
     response = _stream_response(
-        *({"choices": [{"index": 0, "delta": delta, "finish_reason": None}]} for delta in deltas),
-        {"choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]},
+        *({"choices": [{"index": 0, "delta": delta, "finish_reason": None}], **reported} for delta in deltas),
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}], **reported},
         *([usage_event] if usage_event else []),
     )
     response.raw = io.BytesIO(response.raw.read() + b"data: [DONE]\n\n")
@@ -65,6 +66,8 @@ def configured_chat(monkeypatch, request):
 
 
 def test_general_answer_streams_and_is_saved(configured_chat, admin_user, monkeypatch):
+    # Without a configured model, the model the provider reports is recorded.
+    Settings.get_settings()["llm_endpoints"]["existing-chat"]["api_formats"][configured_chat]["model"] = ""
     sent = []
 
     def post(*args, **kwargs):
@@ -76,11 +79,12 @@ def test_general_answer_streams_and_is_saved(configured_chat, admin_user, monkey
                 {"content": "there!"},
                 # Some providers repeat the choice with an empty delta in the trailing usage chunk.
                 usage_event={"choices": [{"index": 0, "delta": {"content": ""}, "finish_reason": None}], "usage": CHAT_USAGE},
+                model="provider-model",
             )
         return _stream_response(
             {"type": "response.output_text.delta", "delta": "Hello "},
             {"type": "response.output_text.delta", "delta": "there!"},
-            {"type": "response.completed", "response": {"status": "completed", "usage": RESPONSES_USAGE}},
+            {"type": "response.completed", "response": {"status": "completed", "model": "provider-model", "usage": RESPONSES_USAGE}},
         )
 
     monkeypatch.setattr(requests, "post", post)
@@ -94,7 +98,7 @@ def test_general_answer_streams_and_is_saved(configured_chat, admin_user, monkey
         assert saved["messages"][-1]["search_result"] is None
         assert ("stream_options" in sent[0]) == (configured_chat == "chat_completions")
         usage = db.session.scalars(db.select(TokenUsage)).one()
-        assert (usage.feature, usage.llm_endpoint_id, usage.model) == ("chat", "existing-chat", "test-model")
+        assert (usage.feature, usage.llm_endpoint_id, usage.model) == ("chat", "existing-chat", "provider-model")
         assert (usage.input_tokens, usage.cached_input_tokens, usage.output_tokens, usage.reasoning_tokens) == (120, None, 30, 12)
         assert float(usage.provider_cost) == 0.0000058
         # A disconnected follow-up must not save the partial answer or retry it.

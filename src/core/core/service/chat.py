@@ -293,7 +293,9 @@ class ChatClient:
             event = json.loads(data)
             if isinstance(event, dict) and event.get("usage"):
                 # include_usage sends the totals in a final chunk without choices, after the finish reason.
-                usage, model = event["usage"], event.get("model")
+                usage = event["usage"]
+            if isinstance(event, dict) and event.get("model"):
+                model = event["model"]
             if not isinstance(event, dict) or "error" in event or not isinstance(event.get("choices"), list):
                 raise ChatProviderError("Chat provider returned an invalid response")
             for choice in event["choices"]:

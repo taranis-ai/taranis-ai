@@ -2038,6 +2038,8 @@ class TestTokenUsageConfigApi(BaseTest):
                 ("Provider", "endpoint-1", 1),
             ]
             assert client.get(self.concat_url("token-usage?group_by=user"), headers=auth_header).status_code == 400
+            for edge_day in ("9999-12-31", "0001-01-01"):
+                assert client.get(self.concat_url(f"token-usage?to={edge_day}"), headers=auth_header).status_code == 400
             assert client.get(self.concat_url("token-usage"), headers=auth_header_user_permissions).status_code == 403
         finally:
             with app.app_context():
