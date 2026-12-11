@@ -24,6 +24,8 @@ if TYPE_CHECKING:
 STARTUP_RECHECKS = "taranis:endpoint-health:startup-rechecks"
 RETRY_INTERVALS = [10, 30, 120, 300]
 MESSAGES = {
+    "embedding_dimensions_mismatch": "Embedding output does not match the configured dimensions. Clear the dimension override for Automatic, or choose a supported size.",
+    "embedding_dimensions_unsupported": "Embedding output exceeds the supported size of 16000 dimensions. Select a smaller output size.",
     "pending": "Endpoint check pending.",
     "up": "Endpoint check succeeded.",
     "down": "Endpoint check failed. Check the URL, credentials, model, and service availability. Save to test again.",
@@ -38,6 +40,20 @@ def endpoint_config(kind: str, endpoint_id: str) -> dict | None:
     if kind == "llm":
         return Settings.get_settings()["llm_endpoints"].get(endpoint_id)
     return None
+
+
+def extraction_probe(endpoint_id: str) -> dict | None:
+    from core.model.settings import Settings
+
+    if not Config.HRAG_ENABLED:
+        return None
+    settings = Settings.get_settings()
+    selected = settings.get("llm_extraction_endpoint") or settings.get("llm_default_endpoint")
+    endpoint = Settings.get_llm_endpoint("extraction", settings)
+    if selected != endpoint_id or not endpoint or endpoint["processing_mode"] != "realtime":
+        return None
+    effort = settings["hrag_extraction_reasoning_effort"]
+    return {"api_format": endpoint["api_format"], "reasoning_effort": None if effort == "default" else effort}
 
 
 def fingerprint(config: dict) -> str:
@@ -63,13 +79,19 @@ def get_status(kind: str, endpoint_id: str, config: dict) -> dict:
     if not config.get("enabled", True):
         return {"status": "disabled", "message": MESSAGES["disabled"], "checked_at": None}
     state = read_state(kind, endpoint_id)
-    status = state.get("status", "pending") if state.get("fingerprint") == fingerprint(config) else "pending"
+    current = state.get("fingerprint") == fingerprint(config)
+    status = state.get("status", "pending") if current else "pending"
     if not Config.QUEUE_ENABLED:
         status = "n/a"
-    message = (
-        "Endpoint check could not be queued. Save to test again." if status == "down" and state.get("enqueue_failed") else MESSAGES[status]
-    )
-    return {"status": status, "message": message, "checked_at": state.get("checked_at")}
+    message = MESSAGES.get(state.get("failure_reason") or "", MESSAGES[status]) if current and status == "down" else MESSAGES[status]
+    if status == "down" and state.get("enqueue_failed"):
+        message = "Endpoint check could not be queued. Save to test again."
+    return {
+        "status": status,
+        "message": message,
+        "checked_at": state.get("checked_at") if current else None,
+        "embedding_dimensions": state.get("embedding_dimensions") if current else None,
+    }
 
 
 def bot_status(bot: "Bot") -> dict | None:
@@ -177,7 +199,9 @@ def schedule_all(only_missing_or_failed: bool = False) -> None:
         schedule_check("llm", endpoint_id, preserve_active=True, preserve_success=only_missing_or_failed)
 
 
-def record_result(kind: str, endpoint_id: str, check_id: str, healthy: bool) -> bool:
+def record_result(
+    kind: str, endpoint_id: str, check_id: str, healthy: bool, embedding_dimensions: int | None = None, failure_reason: str | None = None
+) -> bool:
     qm = getattr(queue_manager, "queue_manager", None)
     if not Config.QUEUE_ENABLED or not qm or not qm.redis:
         return False
@@ -192,7 +216,12 @@ def record_result(kind: str, endpoint_id: str, check_id: str, healthy: bool) -> 
             state = json.loads(pipe.get(key) or "{}")
             if state.get("check_id") != check_id or state.get("fingerprint") != fingerprint(config):
                 return False
-            state.update(status="up" if healthy else "down", checked_at=datetime.now(UTC).isoformat())
+            state.update(
+                status="up" if healthy else "down",
+                checked_at=datetime.now(UTC).isoformat(),
+                embedding_dimensions=embedding_dimensions,
+                failure_reason=failure_reason,
+            )
             pipe.multi()
             pipe.set(key, json.dumps(state))
             pipe.srem(STARTUP_RECHECKS, endpoint_id)

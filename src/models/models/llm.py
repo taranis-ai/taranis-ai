@@ -1,16 +1,34 @@
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
+type LLMAPIFormat = Literal["responses", "chat_completions", "systemone", "openai_decisions", "embeddings"]
 type LLMProcessingMode = Literal["realtime", "openrouter_batch"]
 
 OPENROUTER_DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
 
+type EmbeddingDimensions = Annotated[int, Field(ge=1, le=16000)]
+
+
+class EmbeddingDimensionMismatch(ValueError):
+    public_message = "Embedding output dimensions do not match the index or configured override. Check the model and rebuild the index."
+
+
+class EndpointCheckResult(BaseModel):
+    check_id: str
+    healthy: bool = Field(strict=True)
+    embedding_dimensions: EmbeddingDimensions | None = None
+    failure_reason: Literal["embedding_dimensions_mismatch", "embedding_dimensions_unsupported"] | None = None
+
 
 LLM_FEATURES = {
     "chat": "Chat",
+    "embedding": "HRAG embeddings",
+    "graph_planning": "HRAG graph planning",
+    "extraction": "HRAG entity and relationship extraction",
+    "extraction_verification": "HRAG relationship verification",
     "clustering": "Story clustering",
     "summarization": "Summarization and titles",
     "ner": "Named-entity recognition",
@@ -35,7 +53,8 @@ class LLMEndpoint(BaseModel):
     base_url: str = Field(min_length=1)
     enabled: bool = True
     model: str = ""
-    api_format: Literal["responses", "chat_completions", "systemone", "openai_decisions"] = "responses"
+    dimensions: EmbeddingDimensions | None = Field(default=None, exclude_if=lambda value: value is None)
+    api_format: LLMAPIFormat = "responses"
     processing_mode: LLMProcessingMode = "realtime"
     api_key: str = Field(default="", repr=False)
     timeout: int = Field(default=120, gt=0)
@@ -46,7 +65,9 @@ class LLMEndpoint(BaseModel):
 
     @model_validator(mode="after")
     def validate_transport(self):
-        if self.is_decisions and self.processing_mode != "realtime":
+        if self.dimensions is not None and self.api_format != "embeddings":
+            raise ValueError("Dimensions apply only to embeddings")
+        if (self.is_decisions or self.api_format == "embeddings") and self.processing_mode != "realtime":
             raise ValueError("Decisions endpoints require realtime processing")
         if not self.is_decisions and urlparse(self.base_url).path.endswith(("/decisions", "/systemone")):
             raise ValueError("Select a Decisions API format for this endpoint")
@@ -62,15 +83,14 @@ class LLMEndpoint(BaseModel):
             parsed.port == 0
             or parsed.query
             or parsed.fragment
-            or parsed.path.rstrip("/").endswith(("/responses", "/chat/completions", "/batches"))
+            or parsed.path.rstrip("/").endswith(("/responses", "/chat/completions", "/batches", "/embeddings"))
         ):
             raise ValueError("Enter the provider base URL without an API endpoint, query, or fragment")
         return value.rstrip("/")
 
 
-type LLMAPIFormat = Literal["responses", "chat_completions", "systemone", "openai_decisions"]
-
 LLM_API_FORMATS: dict[LLMAPIFormat, str] = {
+    "embeddings": "Embeddings",
     "responses": "Responses",
     "chat_completions": "Chat Completions",
     "systemone": "Decisions (System One / OpenRouter)",
@@ -92,6 +112,12 @@ class LLMAPIConfig(BaseModel):
 
     model: str = ""
     base_url: str = ""
+    dimensions: EmbeddingDimensions | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @field_validator("dimensions", mode="before")
+    @classmethod
+    def normalize_dimensions(cls, value):
+        return None if value == "" else value
 
     @field_validator("base_url")
     @classmethod
@@ -133,12 +159,20 @@ class LLMProvider(BaseModel):
             raise ValueError("Decisions endpoints require realtime processing")
         return self
 
+    @staticmethod
+    def feature_formats(feature: str) -> tuple[str, ...]:
+        if feature == "embedding":
+            return ("embeddings",)
+        if feature in {"classification", "sentiment", "extraction_verification"}:
+            return ("systemone", "openai_decisions")
+        return ("responses", "chat_completions")
+
     def supports(self, feature: str) -> bool:
-        return any((api_format in DECISIONS_FORMATS) == (feature == "classification") for api_format in self.api_formats)
+        return bool(set(self.api_formats) & set(self.feature_formats(feature)))
 
     def for_feature(self, feature: str) -> dict | None:
         for api_format in LLM_API_FORMATS:
-            if api_format in self.api_formats and (api_format in DECISIONS_FORMATS) == (feature == "classification"):
+            if api_format in self.api_formats and api_format in self.feature_formats(feature):
                 return self.for_format(api_format)
         return None
 
@@ -150,7 +184,8 @@ class LLMProvider(BaseModel):
             enabled=self.enabled,
             api_format=api_format,
             model=config.model,
-            processing_mode="realtime" if api_format in DECISIONS_FORMATS else self.processing_mode,
+            dimensions=config.dimensions,
+            processing_mode="realtime" if api_format in DECISIONS_FORMATS or api_format == "embeddings" else self.processing_mode,
             api_key=self.api_key,
             timeout=self.timeout,
         ).model_dump()

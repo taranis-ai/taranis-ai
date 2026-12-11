@@ -11,6 +11,7 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm.exc import StaleDataError
 
+from core.config import Config
 from core.log import logger
 from core.managers.db_migration_manager import perform_migration
 from core.managers.db_seed_manager import pre_seed, pre_seed_update, refresh_internal_llm_endpoint, sync_enums, sync_presenter_templates
@@ -22,12 +23,17 @@ TRANSACTION_ERRORS = (OperationalError, StaleDataError)
 
 
 def initial_database_setup(engine: Engine, fresh: bool | None = None):
+    from core.model.hrag import chunk_embeddings
+
     import_module("core.model.chat")
     import_module("core.model.ioc")
 
     if fresh is None:
         fresh = not inspect(engine).get_table_names()
-    db.metadata.create_all(bind=engine)
+    tables = None
+    if not Config.HRAG_ENABLED or engine.dialect.name != "postgresql":
+        tables = [table for table in db.metadata.tables.values() if table is not chunk_embeddings]
+    db.metadata.create_all(bind=engine, tables=tables)
     if engine.dialect.name == "postgresql":
         setup_fts(engine, fresh)
     if fresh:
@@ -83,6 +89,11 @@ def setup_postgresql_build(coordinator: Connection, build: str, skip_current_bui
 
     previous = coordinator.execute(core_bootstrap.select()).scalar_one_or_none()
     if skip_current_build and previous == build:
+        if Config.HRAG_ENABLED:
+            from core.model.hrag import chunk_embeddings
+
+            # The overlay can be enabled without changing the Core image.
+            chunk_embeddings.create(db.engine, checkfirst=True)
         sync_presenter_templates()
         refresh_internal_llm_endpoint()
         return False

@@ -1,4 +1,5 @@
 import json
+import os
 import uuid
 from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlparse
@@ -1625,6 +1626,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             for cleanup_id in set(cleanup_ids):
                 core_request_client.delete(f"/assess/stories/{cleanup_id}", raise_for_status=False)
 
+    @pytest.mark.e2e_full_stack
     def test_admin_settings(self, logged_in_page, tmp_path, pre_seed_stories):
         page = logged_in_page
         settings_update_url = url_for("admin_settings.settings_action", action="settings", _external=True)
@@ -1992,7 +1994,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             page.goto(url_for("admin.bots", _external=True))
             page.get_by_test_id("new-bot-button").click()
             selector = page.get_by_role("combobox", name="LLM endpoint", exact=True)
-            for bot_type in ("story_bot", "nlp_bot", "sentiment_analysis_bot", "summary_bot"):
+            for bot_type in ("story_bot", "nlp_bot", "summary_bot"):
                 self.select_dynamic_type_and_wait(page, bot_type, selector)
                 expect(selector.locator("option:checked")).to_contain_text("E2E shared model")
                 expect(page.locator('input[name="parameters[BOT_API_KEY]"]')).to_have_count(0)
@@ -2002,7 +2004,7 @@ class TestEndToEndAdmin(BaseE2ETest):
                     )
                 ).to_have_count(0)
 
-            # All four types use the same endpoint form. Exercise its save, reload and clear flow once.
+            # These bots use the same endpoint form. Exercise its save, reload and clear flow once.
             selector.select_option(label="E2E shared model")
             bot_name = "E2E endpoint summary bot"
             page.get_by_role("textbox", name="Name", exact=True).fill(bot_name)
@@ -2030,6 +2032,9 @@ class TestEndToEndAdmin(BaseE2ETest):
             endpoint.locator("summary").click()
             endpoint.get_by_label("Endpoint state").select_option("false")
             endpoint.get_by_label("Responses model", exact=True).fill("response-model")
+            endpoint.get_by_label("Enable Embeddings", exact=True).check()
+            endpoint.get_by_label("Embeddings model", exact=True).fill("embedding-model")
+            endpoint.get_by_label("Embedding dimensions", exact=True).fill("1024")
             endpoint.get_by_label("Enable Decisions", exact=True).check()
             endpoint.get_by_label("Decisions model", exact=True).fill("topic-model")
             decisions_format = endpoint.get_by_label("Decisions API format")
@@ -2040,6 +2045,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             with_htmx_wait(page, lambda: endpoint.get_by_role("button", name="Save Endpoint", exact=True).click())
             assignments.get_by_label("Default endpoint").select_option(label="E2E shared model")
             assignments.get_by_label("Topic classification").select_option(label="E2E shared model")
+            assignments.get_by_label("Sentiment analysis").select_option(label="E2E shared model")
             with_htmx_wait(page, lambda: assignments.get_by_role("button", name="Save Assignments").click())
             page.reload()
             expect(assignments.get_by_label("Topic classification").locator("option:checked")).to_have_text("E2E shared model")
@@ -2047,6 +2053,9 @@ class TestEndToEndAdmin(BaseE2ETest):
             expect(endpoint.get_by_label("Enable Responses", exact=True)).to_be_checked()
             expect(endpoint.get_by_label("Enable Decisions", exact=True)).to_be_checked()
             expect(endpoint.get_by_label("Responses model", exact=True)).to_have_value("response-model")
+            expect(endpoint.get_by_label("Embeddings model", exact=True)).to_have_value("embedding-model")
+            expect(endpoint.get_by_label("Embedding dimensions", exact=True)).to_have_value("1024")
+            endpoint.get_by_label("Embedding dimensions", exact=True).fill("")
             expect(endpoint.get_by_label("Decisions model", exact=True)).to_have_value("topic-model")
             expect(decisions_format).to_have_value("openrouter")
             expect(decisions_url).to_be_hidden()
@@ -2058,6 +2067,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             page.reload()
             endpoint.locator("summary").click()
             expect(decisions_format).to_have_value("openai_decisions")
+            expect(endpoint.get_by_label("Embedding dimensions", exact=True)).to_have_value("")
             expect(endpoint.get_by_label("Decisions model", exact=True)).to_have_value("topic-model")
             expect(decisions_url).to_have_value("https://provider.example/alpha/decisions")
             endpoint.get_by_label("Enable Decisions", exact=True).uncheck()
@@ -2074,14 +2084,70 @@ class TestEndToEndAdmin(BaseE2ETest):
             endpoint.get_by_label("Enable Decisions", exact=True).check()
             assignments.get_by_label("Default endpoint").select_option("")
             assignments.get_by_label("Topic classification").select_option("")
+            assignments.get_by_label("Sentiment analysis").select_option("")
             with_htmx_wait(page, lambda: assignments.get_by_role("button", name="Save Assignments").click())
             endpoint.locator("summary").click()
             with_htmx_wait(page, lambda: endpoint.get_by_role("button", name="Delete Endpoint").click())
             expect(endpoint).to_have_count(0)
 
+        def check_hrag_indexing():
+            page.goto(url_for("admin_settings.settings", _external=True))
+            page.get_by_test_id("settings-chat-section").locator("summary").click()
+            effort = page.get_by_role("combobox", name="HRAG extraction reasoning", exact=True)
+            expect(effort).to_have_value("low")
+            effort.select_option("default")
+            verification = page.get_by_test_id("settings-chat-form").get_by_role(
+                "combobox", name="HRAG relationship verification", exact=True
+            )
+            expect(verification).to_have_value("false")
+            interval = page.get_by_test_id("settings-hrag-index-interval")
+            expect(interval).to_have_value("60")
+            interval.fill("90")
+            page.get_by_test_id("settings-hrag-chunk-size").fill("500")
+            page.get_by_test_id("settings-hrag-chunk-overlap").fill("50")
+            with_htmx_wait(page, lambda: page.get_by_test_id("settings-chat-submit").click())
+            page.reload()
+            page.get_by_test_id("settings-chat-section").locator("summary").click()
+            expect(effort).to_have_value("default")
+            expect(verification).to_have_value("false")
+            expect(interval).to_have_value("90")
+            interval.fill("0")
+            expect(page.get_by_test_id("settings-hrag-chunk-size")).to_have_value("500")
+            expect(page.get_by_test_id("settings-hrag-chunk-overlap")).to_have_value("50")
+            page.get_by_test_id("settings-hrag-chunk-size").fill("3000")
+            page.get_by_test_id("settings-hrag-chunk-overlap").fill("100")
+            effort.select_option("low")
+            with_htmx_wait(page, lambda: page.get_by_test_id("settings-chat-submit").click())
+            page.get_by_test_id("settings-chat-section").locator("summary").click()
+            expect(interval).to_have_value("0")
+            expect(verification).to_have_value("false")
+            interval.fill("60")
+            expect(page.get_by_test_id("settings-hrag-chunk-size")).to_have_value("3000")
+            page.get_by_test_id("settings-hrag-chunk-size").fill("2000")
+            page.get_by_test_id("settings-hrag-chunk-overlap").fill("200")
+            with_htmx_wait(page, lambda: page.get_by_test_id("settings-chat-submit").click())
+            page.get_by_test_id("settings-chat-section").locator("summary").click()
+            panel = page.locator("#settings-hrag-index")
+            expect(panel.get_by_role("heading", name="HRAG indexing")).to_be_visible()
+            with page.expect_response(
+                lambda response: response.request.method == "POST" and response.url.endswith("/settings/hrag")
+            ) as started:
+                panel.get_by_role("button", name="Start indexing", exact=True).click()
+            assert started.value.status == 202
+            expect(panel.get_by_role("status").filter(has_text="HRAG indexing queued")).to_be_visible()
+            with page.expect_response(
+                lambda response: response.request.method == "GET" and response.url.endswith("/settings/hrag")
+            ) as refreshed:
+                panel.get_by_role("link", name="Refresh status", exact=True).click()
+            assert refreshed.value.ok
+            expect(panel.get_by_role("button", name="Start indexing", exact=True)).to_be_visible()
+            expect(page.locator("#settings-hrag-index")).to_have_count(1)
+
         go_to_admin_settings()
         check_default_values()
         check_llm_endpoints()
+        if os.environ.get("TARANIS_E2E_HRAG_ENABLED") == "true":
+            check_hrag_indexing()
         change_default_values()
         check_new_values()
         exported_stories_file = test_export_all_stories(pre_seed_stories)

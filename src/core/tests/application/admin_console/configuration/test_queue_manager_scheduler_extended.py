@@ -729,6 +729,10 @@ def test_get_scheduled_jobs_uses_safe_paging_defaults(app, monkeypatch):
 
 
 def test_reschedule_all_prunes_stale_managed_cron_jobs(db, monkeypatch):
+    from core.config import Config
+
+    # The managed set asserted below excludes the optional HRAG schedule, whatever the local environment enables.
+    monkeypatch.setattr(Config, "HRAG_ENABLED", False)
     publication = Mock(return_value=True)
     monkeypatch.setattr(realtime_publisher, "publish", publication)
 

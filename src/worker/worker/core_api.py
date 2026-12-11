@@ -139,6 +139,20 @@ class CoreApi:
         response = http_request("PUT", url=url, headers=self.get_request_headers(), verify=self.verify, json=json_data, timeout=self.timeout)
         return self.check_response(response, url)
 
+    def api_put_status(self, url: str, json_data=None) -> int | None:
+        """PUT and return the HTTP status, or None when Core is unreachable."""
+        url = f"{self.api_url}{url}"
+        try:
+            response = http_request(
+                "PUT", url=url, headers=self.get_request_headers(), verify=self.verify, json=json_data or {}, timeout=self.timeout
+            )
+        except requests.exceptions.RequestException:
+            logger.exception(f"Call to {url} failed")
+            return None
+        if not response.ok:
+            logger.error(f"Call to {url} failed {response.status_code}")
+        return response.status_code
+
     def api_patch(self, url, json_data=None):
         url = f"{self.api_url}{url}"
         if not json_data:

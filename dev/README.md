@@ -19,6 +19,26 @@ cd taranis-ai
 
 `start_dev.sh` creates missing component `.env` files from `dev/env.dev` but never overwrites existing ones. If you have `.env` files from an older setup, remove any `?protocol=2` query parameter from `REDIS_URL`; it is no longer needed.
 
+### HRAG development services
+
+The optional `dev/compose.hrag.yml` overlay adds FalkorDB and selects the PostgreSQL 18 pgvector image. Set `HRAG_FALKORDB_PASSWORD` (generate with `openssl rand -hex 32`) and `POSTGRES_PASSWORD` in a mode-0600 Compose environment file. Set Core's `DB_PASSWORD` to match PostgreSQL. For an existing Alpine PostgreSQL instance, take a logical dump and restore into a fresh volume before switching Core. The two images use different libc implementations. A separate Compose project and a free loopback port allow a side-by-side cutover.
+
+```bash
+# Example using a fresh project. Set DB_URL=127.0.0.1:55432 in Core for this port.
+HRAG_ENV_FILE="$HOME/.config/taranis/hrag.env"  # Path to the private Compose environment file created above.
+TARANIS_DATABASE_PORT=127.0.0.1:55432 podman-compose --env-file "$HRAG_ENV_FILE" \
+  -p taranis-hrag -f dev/compose.yml -f dev/compose.hrag.yml up -d --no-deps database falkordb
+```
+
+Stop this project with the same environment and Compose files:
+
+```bash
+TARANIS_DATABASE_PORT=127.0.0.1:55432 podman-compose --env-file "$HRAG_ENV_FILE" \
+  -p taranis-hrag -f dev/compose.yml -f dev/compose.hrag.yml stop database falkordb
+```
+
+Set `HRAG_ENABLED=true` in Core and frontend and `HRAG_FALKORDB_URL=redis://127.0.0.1:6380` with the matching password in Core's private environment. Restart those processes in their tmux panes. Core installs `vector` on startup. See the [provider and indexing setup](../docker/README.md#hybrid-retrieval-hrag).
+
 ### Create sample data
 
 Sign in as an administrator (the default User role cannot manage OSINT sources) and go to **Settings** → **OSINT Sources** → **Curated sources**. Select your preferred lists and click **Add selected lists**, then go back to **OSINT Sources** and hit the button **Collect all**.
