@@ -177,6 +177,7 @@ class EndpointHealth(MethodView):
         if (
             not config
             or not config.get("enabled", True)
+            or not state.get("check_id")
             or state.get("check_id") != request.args.get("check_id")
             or state.get("fingerprint") != fingerprint(config)
         ):
