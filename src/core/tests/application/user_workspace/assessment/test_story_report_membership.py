@@ -1,6 +1,7 @@
 import pytest
 
 from core.managers.db_manager import db
+from core.model.news_item import NewsItem
 from core.model.news_item_attribute import NewsItemAttribute
 from core.model.osint_source import OSINTSource
 from core.model.product import Product
@@ -556,3 +557,73 @@ def test_attaching_uses_only_stories_locked_before_the_report(
     # update_report_item rolls back the rejection, which also rolls back this test's data.
     if path == "add_stories":
         assert _report_story_ids(report_id) == []
+
+
+def _worker_replacement(story: Story, new_item: dict, **fields) -> dict:
+    """A worker update that replaces all news items of the story, as add_or_update_for_misp prepares it."""
+    return {"id": story.id, "news_items": [new_item], "news_items_to_delete": [item.id for item in story.news_items], **fields}
+
+
+@pytest.mark.usefixtures("app")
+def test_worker_replacement_keeps_the_story_and_its_report_link(
+    session,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+    story_relevance_report_payload_factory,
+):
+    story = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Replaced story")
+    report = _report_with_stories(story_relevance_report_payload_factory, [story])
+    new_item = story_relevance_news_item_payload_factory("manual")
+
+    response, status = Story.add_or_update(_worker_replacement(story, new_item))
+
+    assert status == 200, response
+    db.session.expire_all()
+    assert [item.id for item in story.news_items] == [new_item["id"]]
+    assert _report_story_ids(report.id) == [story.id]
+
+
+@pytest.fixture
+def committed_report_story(
+    app, story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, story_relevance_report_payload_factory
+):
+    """A committed story with one news item in a report, for paths that roll back the transaction; deleted afterwards."""
+    story = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Kept story")
+    report = _report_with_stories(story_relevance_report_payload_factory, [story])
+    story_id, report_id = story.id, report.id
+    yield story_id, report_id, [item.id for item in story.news_items]
+    db.session.rollback()
+    ReportItem.delete(report_id)
+    Story.delete_by_id(story_id, _admin())
+
+
+def _story_count() -> int:
+    return db.session.scalar(db.select(db.func.count()).select_from(Story))
+
+
+def test_rejected_worker_replacement_changes_nothing(committed_report_story, story_relevance_news_item_payload_factory):
+    story_id, report_id, old_item_ids = committed_report_story
+    story = Story.get(story_id)
+    story_count = _story_count()
+    new_item = story_relevance_news_item_payload_factory("manual")
+
+    # A stale revision makes the final story update fail after the replacement items were added.
+    response, status = Story.add_or_update(_worker_replacement(story, new_item, revision=story.revision - 1))
+
+    assert status == 409, response
+    db.session.expire_all()
+    assert [item.id for item in Story.get(story_id).news_items] == old_item_ids
+    assert _report_story_ids(report_id) == [story_id]
+    assert db.session.get(NewsItem, new_item["id"]) is None
+    assert _story_count() == story_count
+
+
+def test_worker_update_cannot_delete_the_last_news_item(committed_report_story):
+    story_id, report_id, old_item_ids = committed_report_story
+
+    response, status = Story.add_or_update({"id": story_id, "news_items": [], "news_items_to_delete": old_item_ids})
+
+    assert status == 409, response
+    db.session.expire_all()
+    assert [item.id for item in Story.get(story_id).news_items] == old_item_ids
+    assert _report_story_ids(report_id) == [story_id]

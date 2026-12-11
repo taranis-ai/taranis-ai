@@ -682,48 +682,81 @@ class Story(BaseModel):
 
     @classmethod
     def _handle_existing_story_update(cls, data) -> "tuple[dict, int]":
-        story_ids = [data["id"]]
+        """Replace the story's news items in one transaction (#1258).
+
+        The added items are grouped into the story, so its ID and report links point to the new content. Any rejection
+        rolls everything back: the removed items stay and no story for the added items is committed.
+        """
+        story_id = data["id"]
         news_item_to_delete = data.pop("news_items_to_delete", None)
 
-        skipped_story_ids, added_story_ids = cls._process_news_items(data)
-        story_ids += added_story_ids
-
-        if cls._has_cross_story_conflict(data["id"], skipped_story_ids):
-            cls._remove_conflicting_stories(data["id"], story_ids[1:])
+        skipped_story_ids, added_story_ids, error = cls._process_news_items(data)
+        if error:
+            db.session.rollback()
+            return error
+        if cls._has_cross_story_conflict(story_id, skipped_story_ids):
+            db.session.rollback()
             return cls.handle_conflicting_news_items(data)
 
-        if news_item_to_delete:
-            cls.delete_news_items(news_item_to_delete)
-
-        cls.group_stories(story_ids)
-        return cls.update(data["id"], data, external=True)
+        response, status = cls._replace_news_items(story_id, added_story_ids, news_item_to_delete or [])
+        if status != 200:
+            db.session.rollback()
+            return response, status
+        response, status = cls.update(story_id, data, external=True)
+        if status != 200:
+            db.session.rollback()
+        return response, status
 
     @classmethod
-    def _process_news_items(cls, data: dict[str, Any]) -> "tuple[list[str], list[str]]":
+    def _replace_news_items(cls, story_id: str, added_story_ids: list[str], news_item_ids: list[str]) -> "tuple[dict, int]":
+        """Delete the story's listed news items and group the added stories into it, without committing."""
+        # Local imports: core.model.report_item imports this module at module level.
+        from core.model.report_item import ReportItem
+        from core.service.report_story_sync import ReportStorySyncService
+
+        story = cls.lock_many([story_id, *added_story_ids]).get(story_id)
+        if not story:
+            return {"error": "Story not found"}, 404
+        # The items were listed from this story; delete only those still in it.
+        removed = [item for item in story.news_items if item.id in set(news_item_ids)]
+        for item in removed:
+            story.news_items.remove(item)
+            item.delete_item()
+        if added_story_ids:
+            response, status = cls.group_stories([story_id, *added_story_ids], commit=False)
+            if status != 200:
+                return response, status
+        elif removed:
+            # Grouping records the report revisions; without it, the reports still lost the removed items.
+            ReportStorySyncService.record_report_revisions(ReportItem.lock_for_stories([story_id]), None, "update")
+        if not story.news_items:
+            return {"error": "A story needs at least one news item"}, 409
+        return {"message": "News items replaced"}, 200
+
+    @classmethod
+    def _process_news_items(cls, data: dict[str, Any]) -> "tuple[list[str], list[str], tuple[dict, int] | None]":
+        """Add the news items as new stories without committing; stop at the first item that cannot be added."""
         skipped = []
         added = []
         for news_item in data.get("news_items", []):
-            result, _code = cls.add_single_news_item(news_item)
+            result, code = cls.add_single_news_item(news_item, commit=False)
+            logger.debug(f"News item {news_item.get('id')} added with result: {result}")
             if skipped_id := result.get("skipped_news_item_story_id"):
                 skipped.append(skipped_id)
+            elif code != 200:
+                # A failed add may have rolled back the transaction, so the replacement cannot continue.
+                return skipped, added, (result, code)
             if story_id := result.get("story_id"):
                 added.append(story_id)
-            logger.debug(f"News item {news_item.get('id')} added with result: {result}")
-        return skipped, added
+        return skipped, added, None
 
     @classmethod
     def _has_cross_story_conflict(cls, target_id: str, skipped_story_ids: list[str]) -> bool:
         return any(sid != target_id for sid in skipped_story_ids)
 
     @classmethod
-    def _remove_conflicting_stories(cls, target_id: str, story_ids: list[str]) -> None:
-        for story_id in story_ids:
-            if story := cls.get(story_id):
-                logger.debug(f"Deleting story {story_id} due to incoming conflict with target story {target_id}.")
-                story.delete(story_id)
-
-    @classmethod
-    def add(cls, data, user: User | None = None, actor: str | None = None) -> "tuple[dict[str, Any], int]":
+    def add(cls, data, user: User | None = None, actor: str | None = None, commit: bool = True) -> "tuple[dict[str, Any], int]":
+        """Add a story. Without `commit`, add it to the caller's transaction; a failure rolls the whole transaction back."""
         try:
             if attributes := data.get("attributes"):
                 data["attributes"] = NewsItemAttribute.unify_attributes_to_old_format(attributes)
@@ -746,7 +779,8 @@ class Story(BaseModel):
             cls.refresh_tag_summaries_for_news_items(story.news_items)
             story.update_status(change=resolved_actor, refresh_timestamps=False)
             story.record_revision(note="created")
-            db.session.commit()
+            if commit:
+                db.session.commit()
 
             logger.info(f"Story added successfully: {story.id}")
             return {
@@ -765,7 +799,7 @@ class Story(BaseModel):
             return {"error": "Failed to add story"}, 400
 
     @classmethod
-    def add_from_news_item(cls, news_item: AssessNewsItem, user: User | None = None) -> "tuple[dict, int]":
+    def add_from_news_item(cls, news_item: AssessNewsItem, user: User | None = None, commit: bool = True) -> "tuple[dict, int]":
         if news_item_obj := NewsItem.get_by_payload_identity(news_item):
             logger.warning("Identical news item found. Skipping...")
             return {
@@ -779,7 +813,7 @@ class Story(BaseModel):
             "news_items": [news_item.to_core_dict()],
         }
 
-        return cls.add(data, user=user)
+        return cls.add(data, user=user, commit=commit)
 
     @classmethod
     def add_or_update_for_misp(cls, data: list[dict[str, Any]], force: bool = False) -> "tuple[dict[str, Any], int]":
@@ -809,7 +843,7 @@ class Story(BaseModel):
             return None, AssessNewsItem.validation_error_response(exc, prefix="Invalid news item data")
 
     @classmethod
-    def add_single_news_item(cls, news_item: dict, user: User | None = None) -> tuple[dict, int]:
+    def add_single_news_item(cls, news_item: dict, user: User | None = None, commit: bool = True) -> tuple[dict, int]:
         normalized_news_item, err = cls.check_news_item_data(news_item)
         if err:
             logger.error(err)
@@ -817,7 +851,7 @@ class Story(BaseModel):
         if normalized_news_item is None:
             return {"error": "Invalid news item data"}, 400
         try:
-            return cls.add_from_news_item(normalized_news_item, user=user)
+            return cls.add_from_news_item(normalized_news_item, user=user, commit=commit)
         except Exception:
             logger.exception("Failed to add news items")
             return {"error": "Failed to add news items"}, 400
