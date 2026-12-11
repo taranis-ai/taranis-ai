@@ -4,7 +4,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from hashlib import sha256
 from itertools import batched, chain, islice
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from models.assess import NewsItem as IncomingNewsItem
 from sqlalchemy import func, select
@@ -148,6 +148,9 @@ class NewsItemConflict(PendingConflict):
     def local_story_ids(self, matches: LiveArticleMatches) -> set[str]:
         return {self.id, *(match["existing_story_id"] for match in matches.owned)}
 
+    def destination_deleted(self, stories: dict[str, "Story"]) -> bool:
+        return self.destination_revision is not None and self.id not in stories
+
     def form_version(self, stories: dict[str, "Story"], matches: LiveArticleMatches, unowned_state: dict[str, tuple]) -> str:
         revisions = sorted((sid, story.revision) for sid, story in stories.items())
         ownership = [(m["incoming_index"], m["news_item_id"], m["existing_story_id"]) for m in matches.owned]
@@ -180,9 +183,6 @@ class NewsItemConflict(PendingConflict):
             if all(access.permits_unowned(item) for _, item in matches.unowned):
                 yield row, matches, {sid: visible[sid] for sid in sorted(row.local_story_ids(matches)) if sid in visible}
 
-    def form_for(self, access: ConflictAccess) -> dict[str, Any] | None:
-        return next(self.visible_forms(access, [self]), None)
-
     @classmethod
     def visible_forms(cls, access: ConflictAccess, conflicts: Sequence["NewsItemConflict"] | None = None) -> Iterator[dict]:
         reviews = list(cls.visible_reviews(access, cls.pending() if conflicts is None else conflicts))
@@ -194,6 +194,7 @@ class NewsItemConflict(PendingConflict):
                 "incoming_story": row.incoming_story,
                 "matches": matches.owned,
                 "local_story_ids": list(stories),
+                "destination_deleted": row.destination_deleted(stories),
                 "unique_news_item_indices": matches.unique_indices(),
             }
 

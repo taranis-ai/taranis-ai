@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 class ConflictAccess:
     """Permissions for the sources and clearance markings in incoming, unsaved stories."""
 
-    def __init__(self, user: User, *, write: bool = False):
+    def __init__(self, user: User, write: bool = False):
         self.user = user
         self.write = write
         self.levels = set(user.get_highest_tlp().get_accessible_levels())

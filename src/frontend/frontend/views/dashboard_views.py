@@ -165,7 +165,10 @@ class DashboardView(BaseView):
             notification = None
             if handoff_story_id and all(conflict.incoming_story_id != handoff_story_id for conflict in conflicts):
                 notification = {
-                    "message": "The draft is pending review. An analyst with access to the matched Story must review it.",
+                    "message": (
+                        "This review is unavailable or has already been resolved. "
+                        "If it is still pending, ask an analyst with access to the matched Story to review it."
+                    ),
                     "persistent": True,
                 }
             partial = is_htmx_request()

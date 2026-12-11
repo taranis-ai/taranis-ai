@@ -164,6 +164,7 @@ class NewsItemConflict(TaranisBaseModel):
     matches: list[NewsItemConflictMatch]
     local_story_ids: list[str]
     unique_news_item_indices: list[int]
+    destination_deleted: bool = False
 
     @property
     def existing_story_ids(self) -> list[str]:

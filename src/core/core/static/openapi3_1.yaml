@@ -8912,6 +8912,10 @@ paths:
                           type: string
                         incoming_story:
                           type: object
+                        destination_deleted:
+                          type: boolean
+                          default: false
+                          description: The destination existed when this import was staged and has since been deleted.
                         local_story_ids:
                           type: array
                           items:
@@ -8950,7 +8954,10 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: Keep local stories and import selected unique articles. Creating articles requires Assess Create in addition to Assess Update.
+      description: >-
+        Keep local stories and import selected unique articles. Creating articles requires Assess Create in addition to Assess Update.
+        When destination_deleted is true and no local stories remain, an empty news_items list discards the import.
+        Discarding it requires Assess Update and write access to the incoming sources.
       operationId: connectors.resolve_news_item_conflict.post
       requestBody:
         required: true
@@ -8970,7 +8977,7 @@ paths:
                     type: object
       responses:
         '200':
-          description: Local stories kept and selected articles added.
+          description: Selected articles added or the incoming conflict discarded.
           content:
             application/json:
               schema:

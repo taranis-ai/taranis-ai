@@ -668,7 +668,7 @@ class Story(BaseModel):
         return True
 
     @classmethod
-    def add_or_update(cls, data, *, misp: bool = False) -> tuple[dict, int]:
+    def add_or_update(cls, data, misp: bool = False) -> tuple[dict, int]:
         if misp:
             # MISP supplies the complete membership only when news_items is present.
             data = {key: value for key, value in data.items() if key != "news_items_to_delete"}
@@ -705,7 +705,11 @@ class Story(BaseModel):
         user: User | None = None,
         replaced_positions: frozenset[int] = frozenset(),
     ) -> tuple[dict, int]:
-        """Stage an import in the caller's transaction. Replacement positions identify live matches removed by the reviewed decision."""
+        """Stage an import in the caller's transaction.
+
+        Keyword-only flags prevent callers from swapping membership replacement and article editing.
+        Replacement positions identify live matches removed by the reviewed decision.
+        """
         story_id = data.get("id")
         if story_id is not None and not isinstance(story_id, str):
             return {"error": "Story ID must be a string"}, 400
@@ -951,7 +955,7 @@ class Story(BaseModel):
             return {"error": "Failed to add story"}, 400
 
     @classmethod
-    def add_from_news_item(cls, news_item: AssessNewsItem, user: User | None = None, *, commit: bool = True) -> "tuple[dict, int]":
+    def add_from_news_item(cls, news_item: AssessNewsItem, user: User | None = None, commit: bool = True) -> "tuple[dict, int]":
         if commit:
             reserve_article_identities([news_item])
         if news_item_obj := NewsItem.get_by_payload_identity(news_item):
@@ -1002,7 +1006,7 @@ class Story(BaseModel):
             return None, AssessNewsItem.validation_error_response(exc, prefix="Invalid news item data")
 
     @classmethod
-    def add_single_news_item(cls, news_item: dict, user: User | None = None, *, commit: bool = True) -> tuple[dict, int]:
+    def add_single_news_item(cls, news_item: dict, user: User | None = None, commit: bool = True) -> tuple[dict, int]:
         normalized_news_item, err = cls.check_news_item_data(news_item)
         if err:
             logger.error(err)
@@ -1491,7 +1495,7 @@ class Story(BaseModel):
         return {"message": "Ungrouping Stories successful"}, 200
 
     @classmethod
-    def ungroup_story(cls, story_id: str, user: User | None = None, actor: str | None = None, *, commit: bool = True):
+    def ungroup_story(cls, story_id: str, user: User | None = None, actor: str | None = None, commit: bool = True):
         actor = cls.resolve_actor(user=user, actor=actor)
         try:
             story = cls.lock_for_update([story_id]).get(story_id)

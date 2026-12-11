@@ -30,9 +30,13 @@
             {% set has_internal = conflict_group.local_story_ids | length > 0 %}
             {% set unique_news_items = conflict_group.unique_news_items %}
             {% set can_create = current_user and "ASSESS_CREATE" in current_user.permissions %}
-            {% set keep_items = unique_news_items if can_create else [] %}
+            {% set can_discard_deleted = conflict_group.destination_deleted and not has_internal and current_user and "ASSESS_UPDATE" in current_user.permissions %}
+            {% set keep_items = unique_news_items if can_create and not can_discard_deleted else [] %}
 
             <div class="space-y-4">
+              {% if conflict_group.destination_deleted %}
+                <p class="text-sm text-warning">The destination Story has been deleted. Taking the incoming Story will recreate it.</p>
+              {% endif %}
               {% if has_internal %}
                 {% for story_id in conflict_group.local_story_ids %}
                   {% set summary = story_summaries.get(story_id) %}
@@ -60,7 +64,7 @@
                     {% endif %}
                   </div>
                 {% endfor %}
-              {% else %}
+              {% elif not conflict_group.destination_deleted %}
                 <p class="text-sm text-warning">No internal stories found for this conflict.</p>
               {% endif %}
             </div>
@@ -77,12 +81,18 @@
               <input type="hidden" name="news_items" value='{{ keep_items | tojson | forceescape }}'>
 
               <div class="flex flex-wrap gap-4">
-                <button type="submit" class="btn btn-primary" {% if not has_internal %}disabled aria-disabled="true"{% endif %}>
-                  Keep Local Stories{% if keep_items %} + Add Unique Items ({{ keep_items | length }}){% elif unique_news_items %} and Discard Incoming Items{% endif %}
+                <button type="submit"
+                        class="btn btn-primary"
+                        {% if not has_internal and not can_discard_deleted %}disabled aria-disabled="true"{% endif %}>
+                  {% if can_discard_deleted %}
+                    Discard Incoming Story
+                  {% else %}
+                    Keep Local Stories{% if keep_items %} + Add Unique Items ({{ keep_items | length }}){% elif unique_news_items %} and Discard Incoming Items{% endif %}
+                  {% endif %}
                 </button>
               </div>
 
-              {% if not unique_news_items %}<p class="text-sm text-warning">No unique news items available for this conflict.</p>{% endif %}
+              {% if not unique_news_items and not can_discard_deleted %}<p class="text-sm text-warning">No unique news items available for this conflict.</p>{% endif %}
             </form>
 
             <form class="flex flex-wrap gap-4"

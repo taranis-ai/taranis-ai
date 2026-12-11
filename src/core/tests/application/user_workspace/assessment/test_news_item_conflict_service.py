@@ -234,6 +234,79 @@ def test_analyst_handoff_waits_for_an_explicit_article_decision(client, isolated
     assert NewsItem.get(external["id"]).story_id == target.id
 
 
+def test_deleted_worker_destination_waits_for_an_explicit_decision(client, isolated_commits, api_header, auth_header, conflict_store):
+    from core.service.news_item_conflict import NewsItemConflictService
+
+    item = build_news_item_payload()
+    owner_id = create_story(news_items=[item]).id
+    target_id = create_story(news_items=[build_news_item_payload()]).id
+    incoming = {"id": target_id, "title": "Upstream edit", "news_items": [item]}
+    assert client.post("/api/worker/stories", headers=api_header, json=incoming).status_code == 409
+    endpoint = "/api/connectors/conflicts/news-items"
+    (before,) = client.get(endpoint, headers=auth_header).json["items"]
+
+    assert client.delete(f"/api/assess/stories/{target_id}", headers=auth_header).status_code == 200
+    NewsItemConflictService.reevaluate_conflicts([target_id])
+    (deleted,) = client.get(endpoint, headers=auth_header).json["items"]
+    assert deleted["destination_deleted"] and deleted["version"] != before["version"]
+    assert deleted["incoming_story"] == incoming
+    assert Story.get(target_id) is None
+
+    assert client.delete(f"/api/assess/stories/{owner_id}", headers=auth_header).status_code == 200
+    reused = create_story(id=target_id, title="Local replacement", news_items=[build_news_item_payload()])
+    NewsItemConflictService.reevaluate_conflicts([target_id])
+    assert reused.title == "Local replacement" and NewsItem.get(item["id"]) is None
+    (current,) = client.get(endpoint, headers=auth_header).json["items"]
+    assert not current["destination_deleted"]
+    response = client.put(f"{endpoint}/resolve", headers=auth_header, json={"incoming_story": incoming, "version": current["version"]})
+    assert response.status_code == 200
+    assert reused.title == incoming["title"] and NewsItem.get(item["id"]).story_id == target_id
+
+
+def test_discard_deleted_destination_checks_incoming_and_unowned_sources(
+    client, isolated_commits, api_header, auth_header, auth_header_user_permissions, conflict_store
+):
+    from core.model.osint_source import OSINTSource
+    from core.model.role import Role
+    from core.model.role_based_access import ItemType
+    from tests.application.support.builders import create_osint_source
+    from tests.application.support.rbac import grant_acl
+
+    item = build_news_item_payload()
+    owner_id = create_story(news_items=[item]).id
+    target_id = create_story(news_items=[build_news_item_payload()]).id
+    unowned_source = create_osint_source(1)
+    incoming_item = build_news_item_payload()
+    unowned = NewsItem.from_dict({**incoming_item, "osint_source_id": unowned_source.id})
+    unowned.story_id = None
+    isolated_commits.add(unowned)
+    isolated_commits.commit()
+    incoming = {"id": target_id, "news_items": [item, incoming_item]}
+    assert client.post("/api/worker/stories", headers=api_header, json=incoming).status_code == 409
+    for story_id in (target_id, owner_id):
+        assert client.delete(f"/api/assess/stories/{story_id}", headers=auth_header).status_code == 200
+
+    role = Role.filter_by_name("User")
+    role.permissions = [permission for permission in role.permissions if permission.code != "ASSESS_CREATE"]
+    incoming_acl = grant_acl(role, ItemType.OSINT_SOURCE, OSINTSource.get_by_key("manual").id)
+    unowned_acl = grant_acl(role, ItemType.OSINT_SOURCE, unowned_source.id, read_only=False)
+    endpoint = "/api/connectors/conflicts/news-items"
+    (form,) = client.get(endpoint, headers=auth_header_user_permissions).json["items"]
+    assert form["destination_deleted"] and form["local_story_ids"] == []
+    discard = {"incoming_story_id": target_id, "version": form["version"], "news_items": []}
+    assert client.post(f"{endpoint}/resolve", headers=auth_header_user_permissions, json=discard).status_code == 403
+    incoming_acl.read_only, unowned_acl.read_only = False, True
+    isolated_commits.commit()
+    assert client.post(f"{endpoint}/resolve", headers=auth_header_user_permissions, json=discard).status_code == 403
+
+    unowned_acl.read_only = False
+    isolated_commits.commit()
+    response = client.post(f"{endpoint}/resolve", headers=auth_header_user_permissions, json=discard)
+    assert response.status_code == 200 and response.json == {"message": "Incoming story discarded", "added_ids": []}
+    assert Story.get(target_id) is None and NewsItemConflict.get(target_id) is None
+    assert NewsItem.get(unowned.id).story_id is None
+
+
 def test_story_draft_survives_disabled_article_retention(client, isolated_commits, api_header, auth_header):
     from core.model.settings import Settings
 

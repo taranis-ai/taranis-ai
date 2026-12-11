@@ -109,16 +109,6 @@ def session(db):
         db.session = original_session
 
 
-@pytest.fixture
-def isolated_commits(session):
-    """Let request rollbacks preserve setup and earlier commits inside the test transaction."""
-    connection = session.get_bind()
-    if connection.dialect.name == "sqlite" and not connection.connection.driver_connection.in_transaction:
-        connection.exec_driver_sql("BEGIN")
-    session().join_transaction_mode = "create_savepoint"
-    return session
-
-
 @pytest.fixture(scope="session")
 def access_token(app):
     from flask_jwt_extended import create_access_token

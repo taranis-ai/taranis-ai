@@ -1,6 +1,5 @@
 from collections.abc import Iterable
 
-from models.dashboard import NewsItemConflict as ConflictForm
 from models.dashboard import NewsItemConflictResolution
 from pydantic import ValidationError
 from sqlalchemy import select, tuple_
@@ -49,13 +48,15 @@ class NewsItemConflictService:
         if conflict is None or conflict.requires_analyst_decision:
             db.session.rollback()
             return
-        if conflict.destination_revision != (destination.revision if destination else None):
-            # A retry cannot accept an edit or recreate a deleted destination on the analyst's behalf.
-            if destination:
-                result, _ = Story.update_with_conflicts(destination, conflict.incoming_story, conflict.replace_membership)
-                if "conflict" not in result:
-                    db.session.rollback()
-                    return
+        if destination is None and conflict.destination_revision is not None:
+            # Keep the draft under review even if a different story later uses the same ID.
+            conflict.requires_analyst_decision = True
+            conflict.version = conflict.uuid7_str()
+        elif destination is not None and conflict.destination_revision != destination.revision:
+            result, _ = Story.update_with_conflicts(destination, conflict.incoming_story, conflict.replace_membership)
+            if "conflict" not in result:
+                db.session.rollback()
+                return
             db.session.delete(conflict)
         else:
             result, status = Story.import_story(
@@ -179,18 +180,22 @@ class NewsItemConflictService:
         conflict = NewsItemConflict.lock_version(story_id, data_json["version"].partition(":")[0])
         if conflict is None:
             return {"error": "The conflict changed. Reload before resolving it."}, 409
-        form = conflict.form_for(ConflictAccess(user))
-        if form is None:
+        review = next(NewsItemConflict.visible_reviews(ConflictAccess(user), [conflict]), None)
+        if review is None:
             return {"error": "User is not allowed to resolve this conflict"}, 403
-        if form["version"] != data_json["version"] or set(form["local_story_ids"]) != set(locked):
-            return {"error": "The conflict changed. Reload before resolving it."}, 409
+        _, matches, visible = review
         submitted = data_json.get("news_items")
+        discard_deleted = submitted == [] and not locked and conflict.destination_deleted(visible)
+        unowned_state = matches.unowned_review_state(matches.unowned, for_update=discard_deleted)
+        if conflict.form_version(visible, matches, unowned_state) != data_json["version"] or visible.keys() != locked.keys():
+            return {"error": "The conflict changed. Reload before resolving it."}, 409
         if not isinstance(submitted, list):
             return {"error": "Invalid selection of incoming articles"}, 400
         remaining = submitted.copy()
         selected = []
         # The form evaluates URL-only matches in snapshot order. Insert the chosen articles in that same order.
-        for item in ConflictForm.model_validate(form).unique_news_items:
+        for index in matches.unique_indices():
+            item = conflict.incoming_story["news_items"][index]
             if item in remaining:
                 remaining.remove(item)
                 selected.append(item)
@@ -198,9 +203,14 @@ class NewsItemConflictService:
             return {"error": "Invalid selection of incoming articles"}, 400
         if selected and "ASSESS_CREATE" not in user.get_permissions():
             return {"error": "User is not allowed to create articles"}, 403
-        if not selected and not locked:
+        if not selected and not locked and not discard_deleted:
             return {"error": "No local story to keep"}, 409
-        if not ConflictAccess(user, write=True).permits({"news_items": selected}):
+        access = ConflictAccess(user, write=True)
+        if discard_deleted:
+            may_write = access.permits(conflict.incoming_story) and all(access.permits_unowned(item) for _, item in matches.unowned)
+        else:
+            may_write = access.permits({"news_items": selected})
+        if not may_write:
             return {"error": "User is not allowed to import these articles"}, 403
         if any(not story.allowed_to_update(user) for sid, story in locked.items() if not selected or sid == story_id):
             return {"error": "User is not allowed to resolve this conflict"}, 403
@@ -214,4 +224,5 @@ class NewsItemConflictService:
         db.session.delete(conflict)
         db.session.commit()
         cls.reevaluate_conflicts(story_to_skip=story_id)
-        return {"message": "News items added successfully", "added_ids": added_ids}, 200
+        message = "Incoming story discarded" if discard_deleted else "News items added successfully"
+        return {"message": message, "added_ids": added_ids}, 200
