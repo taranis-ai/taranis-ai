@@ -1193,7 +1193,8 @@ class Story(BaseModel):
     @classmethod
     def delete_by_id(cls, story_id, user):
         story = cls.get(story_id)
-        if not story:
+        # An empty story has no items for the ACL check below, so only delete it if the user can read it (#1258).
+        if not story or (not story.news_items and not story.allowed_to_read(user)):
             logger.debug(f"Story with id: {story_id} not found")
             return {"error": "Story not found"}, 404
 
@@ -1364,7 +1365,8 @@ class Story(BaseModel):
         try:
             # Lock before the report check, so the emptied story cannot be assigned before it is deleted.
             story = cls.lock_many([story_id]).get(story_id)
-            if not story:
+            # An empty story has no items for the ACL check below, but ungrouping still deletes it (#1258).
+            if not story or (user is not None and not story.news_items and not story.allowed_to_read(user)):
                 db.session.rollback()
                 return {"error": "Story not found"}, 404
             if ReportItemStory.is_assigned(story_id):

@@ -615,6 +615,26 @@ class TestRBACAclBehavior:
         assert own_item.story_id == own_story.id
         assert client.get(f"/api/assess/stories/{story.id}", headers=auth_header_user_permissions).status_code == 404
 
+    def test_detached_empty_story_is_not_deleted_without_acl_bypass(self, client, session, auth_header_user_permissions):
+        from core.model.report_item import ReportItem
+        from core.model.story import Story
+        from core.model.user import User
+
+        story = _emptied_report_story("empty-report-delete", read_only=False)
+        admin = User.find_by_name("admin")
+        assert admin is not None
+        (report,) = ReportItem.get_for_stories([story.id])
+        assert ReportItem.remove_stories(report.id, [story.id], admin)[1] == 200
+
+        story_id = story.id
+        response = client.delete(f"/api/assess/stories/{story_id}", headers=auth_header_user_permissions)
+        assert response.status_code == 404
+        assert db.session.get(Story, story_id) is not None
+        # Ungroup would delete the empty story and answer 200; its rejection rolls back the test transaction, so check last.
+        response = client.put("/api/assess/stories/ungroup", headers=auth_header_user_permissions, json=[story_id])
+        assert response.status_code == 400
+        assert response.json == {"error": "Story not found"}
+
     def test_direct_source_acl_filters_assess_stories_and_news_items(self, session):
         from core.model.news_item import NewsItem
         from core.model.role import Role
