@@ -340,7 +340,33 @@ function restoreSearchAfterSwap(ctx) {
   owner.addEventListener("htmx:after:swap", restore);
   owner.addEventListener("htmx:finally:request", finish);
 }
+function showChoicesValidation(select) {
+  const container = select.closest(".choices");
+  if (!container) {
+    return;
+  }
+  let message = null;
 
+  select.addEventListener("invalid", () => {
+    if (!message) {
+      message = document.createElement("p");
+      message.setAttribute("role", "alert");
+      message.style.color = "#dc2626";
+      container.after(message);
+    }
+    message.textContent = select.validationMessage;
+    container.style.outline = "2px solid #dc2626";
+    container.scrollIntoView({ block: "nearest" });
+  });
+
+  select.addEventListener("change", () => {
+    if (select.validity.valid) {
+      message?.remove();
+      message = null;
+      container.style.outline = "";
+    }
+  });
+}
 function initChoices(elementID, config = {}) {
   const select = document.getElementById(elementID);
   if (!select || select.classList.contains("choices__input")) {
@@ -374,7 +400,9 @@ function initChoices(elementID, config = {}) {
   };
 
   const finalConfig = Object.assign({}, defaultConfig, config);
-  return new Choices(select, finalConfig);
+  const choices = new Choices(select, finalConfig);
+  showChoicesValidation(select);
+  return choices;
 }
 
 self.initChoices = initChoices;
