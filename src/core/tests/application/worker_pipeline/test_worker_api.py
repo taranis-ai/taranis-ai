@@ -994,7 +994,7 @@ class TestWorkerApi:
 class TestWorkerTaskResults:
     base_uri = "/api/tasks"
 
-    def test_task_submission_acknowledges_superseded_preview(self, client, api_header, fake_source, session, validate_task_response):
+    def test_task_submission_acknowledges_superseded_preview(self, client, api_header, fake_source, session):
         task_id = f"preview-{fake_source}-{uuid.uuid7()}"
         payload = {
             "id": task_id,
@@ -1008,7 +1008,6 @@ class TestWorkerTaskResults:
 
         assert response.status_code == 200
         assert response.get_json() == {"message": "Preview superseded."}
-        validate_task_response(response)
         assert client.get(f"{self.base_uri}/{task_id}", headers=api_header).status_code == 404
 
     @pytest.mark.parametrize(
@@ -1016,6 +1015,7 @@ class TestWorkerTaskResults:
         [
             ('{"id":"double-encoded-task","status":"SUCCESS","result":{"message":"ok"}}', "No data provided"),
             ({"status": "SUCCESS", "result": {"message": "ok", "retryable": False}}, "id"),
+            ({"id": "task-1", "task_id": "task-1", "status": "SUCCESS", "result": {"message": "ok"}}, "task_id"),
             ({"id": "task-1", "result": {"message": "ok", "retryable": False}}, "status"),
             ({"id": 123, "status": "SUCCESS", "result": {"message": "ok", "retryable": False}}, "id"),
             ({"id": "task-1", "status": 123, "result": {"message": "ok", "retryable": False}}, "status"),
@@ -1024,19 +1024,20 @@ class TestWorkerTaskResults:
             ({"id": "task-1", "status": "SUCCESS", "result": {"retryable": False}}, "message"),
         ],
     )
-    def test_worker_task_results_rejects_missing_or_invalid_required_fields(
-        self, client, api_header, payload, expected_error, validate_task_response
-    ):
+    def test_worker_task_results_rejects_missing_or_invalid_required_fields(self, client, api_header, payload, expected_error):
         response = client.post(self.base_uri, json=payload, headers=api_header)
 
         assert response.status_code == 400
-        validate_task_response(response)
         assert expected_error in response.get_json()["error"]
 
-    def test_task_submission_requires_api_key_before_validation(self, client, auth_header, validate_task_response):
+    def test_task_submission_rejects_malformed_json(self, client, api_header):
+        response = client.post(self.base_uri, data="{", content_type="application/json", headers=api_header)
+        assert response.status_code == 400
+        assert response.get_json() == {"error": "No data provided"}
+
+    def test_task_submission_requires_api_key_before_validation(self, client, auth_header):
         response = client.post(self.base_uri, json={}, headers=auth_header)
         assert response.status_code == 401
-        validate_task_response(response)
 
     def test_worker_task_results_rejects_invalid_task_field(self, client, api_header):
         response = client.post(
@@ -1271,7 +1272,7 @@ class TestWorkerTaskResults:
                 if Task.get(task_id):
                     Task.delete(task_id)
 
-    def test_tasks_get_returns_strict_canonical_rows_only(self, client, api_header, app, validate_task_response):
+    def test_tasks_get_returns_strict_canonical_rows_only(self, client, api_header, app):
         from core.model.task import Task
 
         task_id = f"strict-task-{uuid.uuid4().hex}"
@@ -1292,24 +1293,43 @@ class TestWorkerTaskResults:
         try:
             create_response = client.post(self.base_uri, json=payload, headers=api_header)
             assert create_response.status_code == 200
-            validate_task_response(create_response)
+            row_id = create_response.get_json()["id"]
 
-            history_response = client.get(self.base_uri, headers=api_header)
+            paged = client.get(self.base_uri, query_string={"search": row_id, "page": " +2 ", "limit": 1}, headers=api_header)
+            assert paged.status_code == 200
+            assert paged.get_json()["total_count"] == 1
+            assert paged.get_json()["items"] == []
+
+            history_response = client.get(
+                self.base_uri,
+                query_string={"search": row_id, "fetch_all": "true", "page": "bad", "limit": "bad", "offset": "ignored"},
+                headers=api_header,
+            )
             assert history_response.status_code == 200
-            validate_task_response(history_response)
-
-            history = history_response.get_json()
-            task_row = next(item for item in history["items"] if item["job_id"] == task_id)
+            (task_row,) = history_response.get_json()["items"]
+            assert task_row["job_id"] == task_id
             assert task_row["result"] == payload["result"]
 
             detail_response = client.get(f"{self.base_uri}/{task_id}", headers=api_header)
             assert detail_response.status_code == 200
-            validate_task_response(detail_response, "/tasks/{task_id}", task_id=task_id)
             assert detail_response.get_json()["result"] == payload["result"]
         finally:
             with app.app_context():
                 if Task.get(task_id):
                     Task.delete(task_id)
+
+    def test_task_history_rejects_malformed_paging_before_service_work(self, client, api_header, monkeypatch):
+        from core.service.task import TaskService
+
+        def unexpected_lookup(**kwargs):
+            pytest.fail("Invalid paging reached TaskService.get_tasks")
+
+        monkeypatch.setattr(TaskService, "get_tasks", unexpected_lookup)
+        response = client.get(self.base_uri, query_string={"page": "1.0", "limit": "invalid", "fetch_all": "True"}, headers=api_header)
+        assert response.status_code == 400
+        assert response.get_json() == {
+            "error": "Invalid query parameters: page: Value error, Expected an integer; limit: Value error, Expected an integer"
+        }
 
     @pytest.mark.parametrize(
         ("status", "result_message"),
@@ -1628,9 +1648,7 @@ class TestWorkerTaskResults:
         response = client.get(self.base_uri, headers=api_header)
         assert response.status_code == 200
 
-    def test_tasks_delete_allows_jwt_auth_and_invalidates_worker_status_caches(
-        self, client, auth_header, app, monkeypatch, validate_task_response
-    ):
+    def test_tasks_delete_allows_jwt_auth_and_invalidates_worker_status_caches(self, client, auth_header, app, monkeypatch):
         import fakeredis
 
         from core.model.task import Task
@@ -1670,20 +1688,13 @@ class TestWorkerTaskResults:
             response = client.delete(f"{self.base_uri}/{task_id}", headers=auth_header)
 
             assert response.status_code == 200
-            validate_task_response(response, "/tasks/{task_id}", task_id=task_id)
-
             missing = client.get(f"{self.base_uri}/{task_id}", headers=auth_header)
             assert missing.status_code == 404
             assert missing.get_json() == {"status": "PENDING"}
-            validate_task_response(missing, "/tasks/{task_id}", task_id=task_id)
-
-            already_deleted = client.delete(f"{self.base_uri}/{task_id}", headers=auth_header)
-            assert already_deleted.status_code == 404
-            validate_task_response(already_deleted, "/tasks/{task_id}", task_id=task_id)
-
+            assert client.delete(f"{self.base_uri}/{task_id}", headers=auth_header).status_code == 404
             missing_id = client.delete(self.base_uri, headers=auth_header)
             assert missing_id.status_code == 400
-            validate_task_response(missing_id)
+            assert missing_id.get_json() == {"error": "No task_id provided"}
 
             with app.app_context():
                 assert Task.get(task_id) is None

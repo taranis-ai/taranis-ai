@@ -100,7 +100,6 @@ def test_openapi_operation_ids_match_view_funcs(app, published_openapi):
     spec_operations, operation_ids, missing_operation_ids = _load_openapi_operations(published_openapi)
     route_endpoints = _load_route_endpoints(app)
 
-    # Task operation IDs are checked against the generated spec below.
     mismatches = sorted(
         (
             path,
@@ -109,9 +108,7 @@ def test_openapi_operation_ids_match_view_funcs(app, published_openapi):
             spec_operations.get((path, method)),
         )
         for (path, method), expected in route_endpoints.items()
-        if not expected.startswith("tasks.")
-        and (path, method) in spec_operations
-        and spec_operations[(path, method)] != f"{expected}.{method.lower()}"
+        if (path, method) in spec_operations and spec_operations[(path, method)] != f"{expected}.{method.lower()}"
     )
     duplicates = sorted(op_id for op_id, count in Counter(operation_ids).items() if count > 1)
 
@@ -120,25 +117,6 @@ def test_openapi_operation_ids_match_view_funcs(app, published_openapi):
         duplicates,
         missing_operation_ids,
     )
-
-
-def test_generated_task_openapi_matches_published_ids_and_security_schemes(app, published_openapi):
-    generated_paths = app.api_doc["paths"]
-    submission = generated_paths["/api/tasks"]["post"]
-    assert submission["requestBody"]["content"]["application/json"]["schema"]["$ref"] == "#/components/schemas/TaskSubmission"
-    detail = generated_paths["/api/tasks/{task_id}"]["get"]
-    assert detail["responses"]["200"]["content"]["application/json"]["schema"]["$ref"] == "#/components/schemas/TaskResponse"
-    for path, operations in published_openapi["paths"].items():
-        if path != "/tasks" and not path.startswith("/tasks/"):
-            continue
-        expected = {method: operation["operationId"] for method, operation in operations.items() if method != "parameters"}
-        actual = {method: operation["operationId"] for method, operation in generated_paths[f"/api{path}"].items() if method != "parameters"}
-        assert actual == expected
-
-    generated_schemes = app.api_doc["components"]["securitySchemes"]
-    published_schemes = published_openapi["components"]["securitySchemes"]
-    for name in ("APIKey", "UserAuth"):
-        assert generated_schemes[name] == published_schemes[name]
 
 
 def _format_failure(

@@ -4,11 +4,11 @@ Load for: Worker-backed actions, queue warnings/priority, task results, `/health
 
 ## Queue and Result Contracts
 
-`/api/tasks` uses a flask-openapi `APIBlueprint` with shared request and response contracts. Endpoint tests validate full HTTP responses against the generated Task spec. Core and frontend Swagger publish the maintained OpenAPI YAML until the full API migrates to Pydantic. CI and pre-commit check compatibility against that YAML. See the [development tools](../../dev/README.md#openapi-contract-check). Persisted task timestamps keep their ISO 8601 strings without an offset. Live jobs can include an offset. Missing tasks return HTTP 404 with `{"status": "PENDING"}`.
+Task request models are annotated on the Flask handlers and validated after authentication. Swagger and oasdiff use the manually maintained OpenAPI spec. History uses integer paging with the existing bounds and skips paging validation only for `fetch_all=true`. See the [OpenAPI compatibility checks](../../dev/README.md#openapi-contract-check).
 
 Task entry points and RQ failure hooks own their HTTP session scope, including result persistence on error. See [HTTP Client Lifetimes](http-clients.md) for cleanup and no-retry service behavior.
 
-The Task blueprint generates published operation IDs from the route and method. Keep existing IDs stable for generated clients. The generated spec defines the same bearer API-key and JWT schemes as the maintained YAML. Task submission returns HTTP 200 with a full task result or `{"message": "Preview superseded."}`. Keep authorization decorators above `@validate_request()`. The submission route checks for a JSON object after API-key authentication. This preserves the existing 400 error and prevents flask-openapi 5.0.0 from decoding a JSON string as a second request body.
+Task submission returns HTTP 200 with a full task result or `{"message": "Preview superseded."}`. It checks for a JSON object after API-key authentication and before Pydantic validation, preserving the existing 400 error for non-object bodies.
 
 - With `QUEUE_ENABLED=false`, core skips queue connections and scheduling; broker/worker health is `n/a` and queue actions are unavailable (503). Source collection/preview and bot execution/chains reject disabled queues before source/bot validation or graph construction. Enabled queues require Redis at startup.
 - Accepted jobs report queue success. Only cached core health `services.workers == "down"` changes this to a queued-but-no-worker warning; failed/missing health checks retain the original notice. Do not change queue endpoint status codes or poll for final failures through this notification.

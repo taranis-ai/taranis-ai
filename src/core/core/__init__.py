@@ -1,6 +1,5 @@
 from flask import Flask
 from flask_openapi import OpenAPI
-from models.task import TaskErrorResponse
 
 from core.api.task import task_validation_error
 from core.config import Config
@@ -12,17 +11,12 @@ def granian_app() -> Flask:
     return create_app(False, False)
 
 
-def create_app(initial_setup: bool = True, db_setup: bool = False) -> OpenAPI:
+def create_app(initial_setup: bool = True, db_setup: bool = False) -> Flask:
     app = OpenAPI(
         __name__,
         static_url_path=f"{Config.APPLICATION_ROOT}static",
         doc_ui=False,
-        security_schemes={
-            "APIKey": {"type": "http", "scheme": "bearer", "bearerFormat": "APIKEY"},
-            "UserAuth": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"},
-        },
         validation_error_status=400,
-        validation_error_model=TaskErrorResponse,
         validation_error_callback=task_validation_error,
     )
     app.config.from_object("core.config.Config")

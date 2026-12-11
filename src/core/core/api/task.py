@@ -1,22 +1,11 @@
 from functools import wraps
 
-from flask import g, make_response, request
+from flask import Blueprint, Flask, g, make_response, request
+from flask.views import MethodView
 from flask_jwt_extended import current_user
-from flask_openapi import APIBlueprint, OpenAPI, validate_request
-from models.task import (
-    MissingTaskResponse,
-    TaskDeleteResponse,
-    TaskErrorResponse,
-    TaskHistoryFilter,
-    TaskHistoryResponse,
-    TaskPath,
-    TaskResponse,
-    TaskRunFilter,
-    TaskSubmission,
-    TaskSubmissionResponse,
-    UserTaskFilter,
-    UserTaskList,
-)
+from flask_openapi import validate_request
+from models.base import TaranisBaseModel
+from models.task import TaskHistoryFilter, TaskRunFilter, TaskSubmission, UserTaskFilter
 from pydantic import ValidationError
 
 from core.config import Config
@@ -26,15 +15,15 @@ from core.service.task import TaskService
 
 
 def task_validation_error(error: ValidationError):
-    model = TaskSubmission if request.method == "POST" else TaskHistoryFilter
-    return make_response({"error": model.format_validation_errors(error)}, 400)
+    if request.method == "POST":
+        return make_response({"error": TaskSubmission.format_validation_errors(error)}, 400)
+    return make_response(TaranisBaseModel.validation_error_response(error, "Invalid query parameters"), 400)
 
 
 def _require_json_object(view):
     @wraps(view)
     def wrapper(*args, **kwargs):
-        # shortcut: flask-openapi decodes JSON strings twice (https://github.com/luolingchun/flask-openapi/issues/293),
-        # remove this guard once fixed and the error body is preserved.
+        # shortcut: flask-openapi also parses JSON strings, remove this guard when it requires an object.
         if not isinstance(request.get_json(silent=True), dict):
             return {"error": "No data provided"}, 400
         return view(*args, **kwargs)
@@ -42,112 +31,55 @@ def _require_json_object(view):
     return wrapper
 
 
-def _task_operation_id(*, bp_name: str, name: str, path: str, method: str) -> str:
-    # Keep the published operation IDs stable for generated clients.
-    resource = {
-        "": "tasks",
-        "/runs": "completed_runs",
-        "/user": "user_tasks",
-        "/<string:task_id>": "task",
-    }[path]
-    return f"{bp_name}.{resource}.{method.lower()}"
-
-
-def initialize(app: OpenAPI):
-    worker_or_user = [{"APIKey": []}, {"UserAuth": []}]
-    task_bp = APIBlueprint(
-        "tasks",
-        __name__,
-        url_prefix=f"{Config.APPLICATION_ROOT}api/tasks",
-        abp_responses={400: TaskErrorResponse, 401: TaskErrorResponse},
-        operation_id_callback=_task_operation_id,
-    )
-
-    @task_bp.get(
-        "",
-        summary="List task history and statistics",
-        tags=[{"name": "config"}],
-        security=worker_or_user,
-        responses={200: TaskHistoryResponse, 403: TaskErrorResponse},
-    )
+class Task(MethodView):
     @api_key_or_auth_required("CONFIG_OSINT_SOURCE_ACCESS")
     @validate_request()
-    def get_tasks(query: TaskHistoryFilter):
-        return TaskService.get_tasks(filter_args=query.model_dump(exclude_none=True), user=g.authenticated_user)
+    def get(self, query: TaskHistoryFilter):
+        filter_args = query.model_dump(exclude={"fetch_all"})
+        if query.fetch_all:
+            filter_args["fetch_all"] = "true"
+        return TaskService.get_tasks(filter_args=filter_args, user=g.authenticated_user)
 
-    @task_bp.post(
-        "",
-        summary="Submit a worker task result",
-        tags=[{"name": "config"}],
-        security=[{"APIKey": []}],
-        responses={200: TaskSubmissionResponse, 409: TaskErrorResponse},
-    )
     @api_key_required
     @_require_json_object
     @validate_request()
-    def submit_task(body: TaskSubmission):
+    def post(self, body: TaskSubmission):
         logger.debug(f"Received task result with id {body.id} and status {body.status}")
         return TaskService.save_task_result(body)
 
-    @task_bp.delete(
-        "",
-        summary="Reject task deletion without a task ID",
-        tags=[{"name": "config"}],
-        security=worker_or_user,
-        responses={403: TaskErrorResponse},
-    )
     @api_key_or_auth_required("CONFIG_OSINT_SOURCE_UPDATE")
-    def delete_without_id():
+    def delete(self):
         return {"error": "No task_id provided"}, 400
 
-    @task_bp.get(
-        "/runs",
-        summary="List completed runs",
-        description="List completed jobs and committed pipeline steps. Private result data is omitted and failure messages are curated.",
-        tags=[{"name": "tasks"}],
-        security=worker_or_user,
-        responses={200: UserTaskList, 403: TaskErrorResponse},
-    )
-    @api_key_or_auth_required("CONFIG_OSINT_SOURCE_ACCESS")
-    @validate_request()
-    def get_completed_runs(query: TaskRunFilter):
-        return TaskService.get_completed_runs(query)
 
-    @task_bp.get(
-        "/user",
-        summary="List the authenticated user's tasks",
-        description="List queued, running, and completed tasks triggered by the authenticated user.",
-        tags=[{"name": "tasks"}],
-        security=[{"UserAuth": []}],
-        responses={200: UserTaskList},
-    )
+class TaskDetail(MethodView):
+    @api_key_or_auth_required("CONFIG_OSINT_SOURCE_ACCESS")
+    def get(self, task_id: str):
+        return TaskService.get_task(task_id)
+
+    @api_key_or_auth_required("CONFIG_OSINT_SOURCE_UPDATE")
+    def delete(self, task_id: str):
+        return TaskService.delete_task(task_id)
+
+
+class UserTasks(MethodView):
     @auth_required()
     @validate_request()
-    def get_user_tasks(query: UserTaskFilter):
+    def get(self, query: UserTaskFilter):
         return TaskService.get_user_tasks(current_user.id, query)
 
-    @task_bp.get(
-        "/<string:task_id>",
-        summary="Get a task result",
-        tags=[{"name": "config"}],
-        security=worker_or_user,
-        responses={200: TaskResponse, 403: TaskErrorResponse, 404: MissingTaskResponse},
-    )
+
+class CompletedRuns(MethodView):
     @api_key_or_auth_required("CONFIG_OSINT_SOURCE_ACCESS")
     @validate_request()
-    def get_task(path: TaskPath):
-        return TaskService.get_task(path.task_id)
+    def get(self, query: TaskRunFilter):
+        return TaskService.get_completed_runs(query)
 
-    @task_bp.delete(
-        "/<string:task_id>",
-        summary="Delete a task result",
-        tags=[{"name": "config"}],
-        security=worker_or_user,
-        responses={200: TaskDeleteResponse, 403: TaskErrorResponse, 404: TaskErrorResponse},
-    )
-    @api_key_or_auth_required("CONFIG_OSINT_SOURCE_UPDATE")
-    @validate_request()
-    def delete_task(path: TaskPath):
-        return TaskService.delete_task(path.task_id)
 
-    app.register_api(task_bp)
+def initialize(app: Flask):
+    task_bp = Blueprint("tasks", __name__, url_prefix=f"{Config.APPLICATION_ROOT}api/tasks")
+    task_bp.add_url_rule("", view_func=Task.as_view("tasks"))
+    task_bp.add_url_rule("/runs", view_func=CompletedRuns.as_view("completed_runs"), methods=["GET"])
+    task_bp.add_url_rule("/user", view_func=UserTasks.as_view("user_tasks"), methods=["GET"])
+    task_bp.add_url_rule("/<string:task_id>", view_func=TaskDetail.as_view("task"), methods=["GET", "DELETE"])
+    app.register_blueprint(task_bp)

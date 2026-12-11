@@ -2,7 +2,7 @@ import json
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import AliasChoices, ConfigDict, Field, RootModel, ValidationInfo, WithJsonSchema, field_validator, model_validator
+from pydantic import AliasChoices, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 from pydantic import BaseModel as PydanticBaseModel
 
 from models.base import TaranisBaseModel
@@ -102,11 +102,6 @@ class UserTaskResult(TaranisBaseModel):
     retryable: bool = False
 
 
-TaskTimestamp = Annotated[
-    datetime, WithJsonSchema({"type": "string", "description": "ISO 8601 timestamp with optional UTC offset."}, mode="serialization")
-]
-
-
 class Task(TaranisBaseModel):
     """Task execution result model"""
 
@@ -124,48 +119,8 @@ class Task(TaranisBaseModel):
     worker_type: str | None = None
     result: TaskResult | None = None
     status: str | None = None
-    last_run: TaskTimestamp | None = None
-    last_success: TaskTimestamp | None = None
-
-
-class TaskResponse(TaranisBaseModel):
-    """Complete payload returned by task submission and single-task retrieval."""
-
-    id: str
-    job_id: str
-    name: str | None
-    task: str | None
-    user_id: str | None
-    worker_id: str | None
-    worker_type: str | None
-    result: TaskResult
-    status: str | None
-    last_run: TaskTimestamp | None
-    last_success: TaskTimestamp | None
-
-
-class SupersededPreviewResponse(TaranisBaseModel):
-    message: Literal["Preview superseded."]
-
-
-class TaskSubmissionResponse(RootModel[TaskResponse | SupersededPreviewResponse]):
-    """Successful response to a worker task submission."""
-
-
-class MissingTaskResponse(TaranisBaseModel):
-    status: Literal["PENDING"]
-
-
-class TaskPath(TaranisBaseModel):
-    task_id: str
-
-
-class TaskDeleteResponse(TaranisBaseModel):
-    message: str
-
-
-class TaskErrorResponse(TaranisBaseModel):
-    error: str
+    last_run: datetime | None = None
+    last_success: datetime | None = None
 
 
 class TaskHistoryFilter(TaranisBaseModel):
@@ -176,14 +131,25 @@ class TaskHistoryFilter(TaranisBaseModel):
     limit: int | None = None
     sort: str | None = None
     order: str | None = None
-    fetch_all: str | None = Field(default=None, description="Skip pagination when the value is true.")
+    fetch_all: bool = False
 
     @model_validator(mode="before")
     @classmethod
-    def ignore_paging_when_fetching_all(cls, value: Any) -> Any:
-        if isinstance(value, dict) and value.get("fetch_all") == "true":
-            return {key: item for key, item in value.items() if key not in ("page", "limit")}
-        return value
+    def normalize_paging(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        fetch_all = value.get("fetch_all") == "true"
+        if fetch_all:
+            value = {key: item for key, item in value.items() if key not in ("page", "limit")}
+        return {**value, "fetch_all": fetch_all}
+
+    @field_validator("page", "limit", mode="before")
+    @classmethod
+    def parse_paging_integer(cls, value: Any) -> int:
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            raise ValueError("Expected an integer") from None
 
 
 class UserTask(TaranisBaseModel):
@@ -202,7 +168,7 @@ class UserTask(TaranisBaseModel):
     worker_type: str | None = None
     result: UserTaskResult
     status: str
-    last_run: TaskTimestamp
+    last_run: datetime
 
 
 class UserTaskList(TaranisBaseModel):
@@ -290,13 +256,7 @@ class TaskSubmission(TaranisBaseModel):
     _model_name = "task_submission"
     _pretty_name = "Task Submission"
 
-    @staticmethod
-    def _document_id_alias(schema: dict[str, Any]) -> None:
-        schema["properties"]["task_id"] = schema["properties"]["id"].copy()
-        schema["required"].remove("id")
-        schema["oneOf"] = [{"required": ["id"]}, {"required": ["task_id"]}]
-
-    model_config = ConfigDict(extra="forbid", populate_by_name=True, coerce_numbers_to_str=False, json_schema_extra=_document_id_alias)
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, coerce_numbers_to_str=False)
 
     id: str = Field(min_length=1, validation_alias=AliasChoices("id", "task_id"), serialization_alias="id")
     name: str | None = None
