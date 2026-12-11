@@ -382,3 +382,11 @@ def test_confirmed_ungroup_clears_detached_story_from_report_story_attributes(
         if Attribute.get(story_attr_def.id):
             db.session.delete(Attribute.get(story_attr_def.id))
         db.session.commit()
+
+
+@pytest.mark.parametrize("body", ["item-id", [], [""], [1], {"ids": ["item-id"]}], ids=["string", "empty", "empty-id", "number", "object"])
+def test_ungroup_api_rejects_malformed_selection(client, auth_header, body):
+    response = client.put("/api/assess/news-items/ungroup", json=body, headers=auth_header)
+
+    assert response.status_code == 400
+    assert response.json == {"error": "News item ids must be a non-empty list of strings"}

@@ -361,8 +361,13 @@ class UnGroupNewsItem(MethodView):
     @auth_required("ASSESS_UPDATE")
     @validate_json
     def put(self):
-        if not (newsitem_ids := request.json):
-            return {"error": "No news item ids provided"}, 400
+        newsitem_ids = request.json
+        if (
+            not isinstance(newsitem_ids, list)
+            or not newsitem_ids
+            or not all(isinstance(item_id, str) and item_id for item_id in newsitem_ids)
+        ):
+            return {"error": "News item ids must be a non-empty list of strings"}, 400
         actor = story.Story.last_change_for_user(current_user)
         confirm = request.args.get("confirm", "").lower() == "true"
         response, code = StoryService.ungroup_news_items(newsitem_ids, current_user, actor=actor, confirm=confirm)
