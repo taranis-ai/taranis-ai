@@ -297,9 +297,14 @@ class ChatClient:
             if not isinstance(event, dict) or "error" in event or not isinstance(event.get("choices"), list):
                 raise ChatProviderError("Chat provider returned an invalid response")
             for choice in event["choices"]:
-                if not isinstance(choice, dict) or choice.get("index") != 0 or finish_reason is not None:
+                if not isinstance(choice, dict) or choice.get("index") != 0:
                     raise ChatProviderError("Chat provider returned an invalid response")
                 delta = choice.get("delta")
+                if finish_reason is not None:
+                    # Some providers repeat the choice with an empty delta in the trailing usage chunk.
+                    if isinstance(delta, dict) and not any(delta.get(key) for key in ("content", "reasoning_content", "tool_calls")):
+                        continue
+                    raise ChatProviderError("Chat provider returned an invalid response")
                 if not isinstance(delta, dict):
                     raise ChatProviderError("Chat provider returned an invalid response")
                 content = delta.get("content")

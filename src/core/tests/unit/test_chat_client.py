@@ -42,11 +42,11 @@ CHAT_USAGE = {"prompt_tokens": 120, "completion_tokens": 30, "completion_tokens_
 RESPONSES_USAGE = {"input_tokens": 120, "output_tokens": 30, "output_tokens_details": {"reasoning_tokens": 12}, "cost": 0.0000058}
 
 
-def _chat_stream(*deltas: dict, finish_reason: str = "stop", usage: dict | None = None) -> requests.Response:
+def _chat_stream(*deltas: dict, finish_reason: str = "stop", usage_event: dict | None = None) -> requests.Response:
     response = _stream_response(
         *({"choices": [{"index": 0, "delta": delta, "finish_reason": None}]} for delta in deltas),
         {"choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]},
-        *([{"choices": [], "usage": usage}] if usage else []),
+        *([usage_event] if usage_event else []),
     )
     response.raw = io.BytesIO(response.raw.read() + b"data: [DONE]\n\n")
     return response
@@ -74,7 +74,8 @@ def test_general_answer_streams_and_is_saved(configured_chat, admin_user, monkey
                 {"content": [{"type": "thinking", "thinking": [{"type": "text", "text": "Private reasoning"}]}]},
                 {"content": "Hello "},
                 {"content": "there!"},
-                usage=CHAT_USAGE,
+                # Some providers repeat the choice with an empty delta in the trailing usage chunk.
+                usage_event={"choices": [{"index": 0, "delta": {"content": ""}, "finish_reason": None}], "usage": CHAT_USAGE},
             )
         return _stream_response(
             {"type": "response.output_text.delta", "delta": "Hello "},
@@ -145,6 +146,7 @@ def test_story_search_supplies_context_and_saves_answer(configured_chat, db_pers
                     },
                     {"tool_calls": [{"index": 0, "function": {"arguments": "}"}}]},
                     finish_reason="tool_calls",
+                    usage_event={"choices": [], "usage": CHAT_USAGE},
                 )
             return _stream_response({"type": "response.completed", "response": {"status": "completed", "output": [call]}})
         if configured_chat == "chat_completions":
