@@ -3,7 +3,8 @@ from typing import Any
 
 from models.cti import CTIEnrichment, normalize_ioc_type, normalize_ioc_value
 from sqlalchemy import UniqueConstraint
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Mapped
 
 from core.managers.db_manager import db
@@ -62,32 +63,30 @@ class IOC(BaseModel):
         if not normalized:
             return
 
-        keys = {(ioc_type, value) for value, (ioc_type, _) in normalized.items()}
-        for attempt in range(2):
-            existing = cls.get_for_iocs(keys)
-            for value, (ioc_type, payload) in normalized.items():
-                row = existing.get(value)
-                if row is None:
-                    row = cls()
-                    row.value = value
-                    db.session.add(row)
-                row.ioc_type = ioc_type
-                row.status = str(payload.get("status") or row.status or "")
-                row.analyzers = cls._dict_list(payload.get("analyzers")) or []
-                row.errors = cls._dict_list(payload.get("errors")) or []
-                row.submitted_at = cls._parse_datetime(payload.get("submitted_at")) or row.submitted_at
-                row.completed_at = cls._parse_datetime(payload.get("completed_at")) or row.completed_at
-                row.updated_at = BaseModel.utcnow()
-            try:
-                if commit:
-                    db.session.commit()
-                else:
-                    db.session.flush()
-                return
-            except IntegrityError:
-                db.session.rollback()
-                if attempt or not commit:
-                    raise
+        for value, (ioc_type, payload) in sorted(normalized.items()):
+            fields = {
+                "ioc_type": ioc_type,
+                "status": str(payload.get("status") or ""),
+                "analyzers": cls._dict_list(payload.get("analyzers")) or [],
+                "errors": cls._dict_list(payload.get("errors")) or [],
+                "submitted_at": cls._parse_datetime(payload.get("submitted_at")),
+                "completed_at": cls._parse_datetime(payload.get("completed_at")),
+                "updated_at": cls.utcnow(),
+            }
+            stmt = cls.insert_statement().values(value=value, **fields)
+            updates = {
+                **fields,
+                "status": fields["status"] or cls.status,
+                "submitted_at": fields["submitted_at"] or cls.submitted_at,
+                "completed_at": fields["completed_at"] or cls.completed_at,
+            }
+            db.session.execute(stmt.on_conflict_do_update(index_elements=[cls.value], set_=updates))
+        if commit:
+            db.session.commit()
+
+    @classmethod
+    def insert_statement(cls):
+        return pg_insert(cls) if db.engine.dialect.name == "postgresql" else sqlite_insert(cls)
 
     def to_cti_model(self) -> CTIEnrichment:
         if not (ioc_type := normalize_ioc_type(self.ioc_type)):

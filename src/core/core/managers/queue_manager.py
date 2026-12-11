@@ -64,6 +64,7 @@ from sqlalchemy import select
 from core.config import Config
 from core.log import logger
 from core.model.settings import Settings
+from core.model.taranis_connector import PULL_FUNC, PULL_TASK, TaranisConnector
 from core.service.simple_web_collector import get_simple_web_collector_url
 from core.service.task_events import batch_task_changes, notify_task_change
 
@@ -92,6 +93,7 @@ TASK_MAP = {
     "bot_pipeline_task": "worker.bots.bot_tasks.bot_pipeline_task",
     "presenter_task": "worker.presenters.presenter_tasks.presenter_task",
     "publisher_task": "worker.publishers.publisher_tasks.publisher_task",
+    PULL_TASK: PULL_FUNC,
     "connector_task": "worker.connectors.connector_tasks.connector_task",
     "gather_word_list": "worker.misc.misc_tasks.gather_word_list",
     "cleanup_token_blacklist": "worker.misc.misc_tasks.cleanup_token_blacklist",
@@ -315,6 +317,10 @@ class QueueManager:
             spec = bot.get_cron_spec()
             specs[spec.job_id] = spec
 
+        state = TaranisConnector.current()
+        if state and state.mode == "subscriber":
+            spec = state.get_cron_spec()
+            specs[spec.job_id] = spec
         specs |= self._get_housekeeping_cron_specs()
         return specs
 
@@ -1331,7 +1337,10 @@ class QueueManager:
 
     def post_collection_bots(self, source_id: str, story_ids: list[str], user_id: str | None = None):
         """Run post-collection bots"""
+        from core.managers.db_manager import db
         from core.model.bot import Bot
+        from core.model.news_item import NewsItem
+        from core.model.taranis_connector import PendingEnrichment
 
         if error := self.queue_action_error():
             return error
@@ -1340,12 +1349,21 @@ class QueueManager:
             return {"message": "No changed stories found"}, 200
 
         post_collection_bots, _ = Bot.get_collector_run_graph()
+        pending_items = PendingEnrichment.id.in_(db.select(NewsItem.id).where(NewsItem.story_id.in_(story_ids)))
         if not post_collection_bots:
+            db.session.execute(db.delete(PendingEnrichment).where(pending_items))
+            db.session.commit()
             return {"message": "No post collection bots found"}, 200
 
+        generations = list(db.session.scalars(db.select(PendingEnrichment.generation).where(pending_items)))
         if not self._enqueue_bot_graph(
             post_collection_bots,
-            filter={"SOURCE": source_id, "STORY_IDS": story_ids, "skip_processed": True},
+            filter={
+                "SOURCE": source_id,
+                "STORY_IDS": story_ids,
+                "skip_processed": True,
+                **({"feed_generations": generations} if generations else {}),
+            },
             job_suffix=source_id,
             user_id=user_id,
         ):
@@ -1574,6 +1592,22 @@ class QueueManager:
 
             all_jobs.extend(OSINTSource.get_enabled_schedule_entries())
             all_jobs.extend(Bot.get_enabled_schedule_entries())
+            state = TaranisConnector.current()
+            if state and state.mode == "subscriber":
+                spec = state.get_cron_spec()
+                next_run = self._redis.zscore(CRON_NEXT_KEY, spec.job_id)
+                all_jobs.append(
+                    {
+                        "id": spec.job_id,
+                        "name": spec.meta["name"],
+                        "queue": spec.queue_name,
+                        "type": "cron",
+                        "schedule": f"Every {state.interval_minutes} minutes",
+                        "last_run": state.last_run or state.last_success,
+                        "last_success": state.last_success,
+                        "next_run_time": datetime.fromtimestamp(next_run, UTC) if next_run is not None else None,
+                    }
+                )
 
             all_jobs.append(
                 self._build_housekeeping_schedule_entry(
@@ -1698,7 +1732,7 @@ class QueueManager:
             return {"error": "Failed to get scheduled jobs"}, 500
 
     @staticmethod
-    def _write_cron_job(pipe, spec: CronSpec, saved_definition: bytes | None = None):
+    def _write_cron_job(pipe, spec: CronSpec, saved_definition: bytes | None = None, preserve_next: bool = False):
         payload = json.dumps(spec.model_dump(mode="json")).encode()
         next_ts: float | None = None
         try:
@@ -1709,7 +1743,7 @@ class QueueManager:
         pipe.hset(CRON_DEFS_KEY, spec.job_id, payload)
         if next_ts is not None:
             # During recovery an unchanged job may already be due or advancing in cron.
-            pipe.zadd(CRON_NEXT_KEY, {spec.job_id: next_ts}, nx=saved_definition == payload)
+            pipe.zadd(CRON_NEXT_KEY, {spec.job_id: next_ts}, nx=preserve_next or saved_definition == payload)
         pipe.xadd(CRON_EVENTS_KEY, {"op": "upsert", "job_id": spec.job_id})
 
     @staticmethod
@@ -1718,13 +1752,13 @@ class QueueManager:
         pipe.zrem(CRON_NEXT_KEY, job_id)
         pipe.xadd(CRON_EVENTS_KEY, {"op": "delete", "job_id": job_id})
 
-    def register_cron_job(self, spec: CronSpec) -> bool:
+    def register_cron_job(self, spec: CronSpec, preserve_next: bool = False) -> bool:
         if self.error or not self._redis:
             logger.error("QueueManager not initialized, cannot register cron job")
             return False
         try:
             with self._redis.pipeline() as pipe:
-                self._write_cron_job(pipe, spec)
+                self._write_cron_job(pipe, spec, preserve_next=preserve_next)
                 pipe.execute()
             notify_task_change()
             return True
@@ -1805,6 +1839,19 @@ class QueueManager:
                     "name": "Cleanup Task History",
                 }
             )
+            state = TaranisConnector.current()
+            if state and state.mode == "subscriber":
+                spec = state.get_cron_spec()
+                cron_jobs.append(
+                    {
+                        "task": spec.func_path,
+                        "queue": spec.queue_name,
+                        "args": [],
+                        "interval": spec.interval,
+                        "task_id": spec.job_id,
+                        "name": spec.meta["name"],
+                    }
+                )
             return {"cron_jobs": cron_jobs}, 200
         except Exception:
             logger.exception("Failed to get cron job configurations")

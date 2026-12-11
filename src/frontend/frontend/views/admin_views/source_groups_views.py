@@ -1,5 +1,6 @@
 from typing import Any
 
+from flask import flash
 from models.admin import OSINTSourceGroup, OSINTSourceGroupOptions
 from werkzeug.exceptions import HTTPException
 
@@ -27,6 +28,12 @@ class SourceGroupView(AdminBaseView):
         base_context["osint_sources"] = options.osint_sources
         base_context["word_lists"] = options.word_lists
         return base_context
+
+    @classmethod
+    def handle_submit_success(cls, object_id: str, core_response: dict):
+        if warning := core_response.get("warning"):
+            flash(warning, "warning")
+        return super().handle_submit_success(object_id, core_response)
 
     @classmethod
     def get_columns(cls) -> list[dict[str, Any]]:

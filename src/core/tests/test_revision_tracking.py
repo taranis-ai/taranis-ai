@@ -9,6 +9,7 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from core.managers.db_manager import db
 from core.model.news_item import NewsItem
+from core.model.osint_source import OSINTSource
 from core.model.report_item import ReportItem
 from core.model.revision import ReportRevision, StoryRevision
 from core.model.story import Story
@@ -169,45 +170,39 @@ def test_news_item_service_update_creates_story_revisions(admin_user):
 
 
 @pytest.mark.usefixtures("session")
-@pytest.mark.parametrize("content_only", [False, True])
-def test_story_add_single_news_item_detects_duplicates_by_identity(content_only):
-    shared_title = "" if content_only else f"Duplicate {uuid.uuid4()}"
-    shared_link = "" if content_only else "https://example.invalid/duplicate"
-    first_payload = _news_item_payload(source="manual")
-    first_payload["title"] = shared_title
-    first_payload["link"] = shared_link
-    first_payload["content"] = "first-content"
+def test_story_add_single_news_item_detects_duplicates_by_identity():
+    first = _news_item_payload(source="manual")
+    second = {**first, "id": str(uuid.uuid4()), "content": "second-content"}
 
-    second_payload = _news_item_payload(source="manual")
-    second_payload["title"] = shared_title
-    second_payload["link"] = shared_link
-    second_payload["content"] = "second-content"
-
-    first_response, first_status = Story.add_single_news_item(first_payload)
+    first_response, first_status = Story.add_single_news_item(first)
     assert first_status == 200
-
-    second_response, second_status = Story.add_single_news_item(second_payload)
-
-    if content_only:
-        assert second_status == 200
-        first_item = Story.get(first_response["story_id"]).news_items[0]
-        second_item = Story.get(second_response["story_id"]).news_items[0]
-        assert first_item.hash != second_item.hash
-        assert second_item.hash == NewsItem.get_hash(content=second_payload["content"])
-        first_response = second_response
-        second_response, second_status = Story.add_single_news_item(second_payload)
-
+    second_response, second_status = Story.add_single_news_item(second)
     assert second_status == 409
     assert second_response["error"] == "Identical news item found. Skipping..."
     assert second_response["skipped_news_item_story_id"] == first_response["story_id"]
 
 
 @pytest.mark.usefixtures("session")
+def test_manual_news_item_requires_title_on_create_and_edit(admin_user):
+    payload = _news_item_payload() | {"title": "", "osint_source_id": OSINTSource.get_manual().id}
+    response, status = Story.add_single_news_item(payload)
+    assert status == 400 and "title" in response["error"]
+
+    item = _create_story().news_items[0]
+    response, status = NewsItemService.update(item.id, {"title": "<p>&nbsp;</p>", "content": "Body"}, admin_user)
+    assert status == 400 and "title" in response["error"]
+
+
+@pytest.mark.usefixtures("session")
 @pytest.mark.parametrize("content_first, link", [(False, ""), (True, "https://example.invalid/story")])
 def test_story_add_single_news_item_distinguishes_content_from_title_and_link(content_first, link):
     title = f"Incident {uuid.uuid4()}"
-    titled_payload = _news_item_payload(source="manual") | {"title": title, "link": link}
-    content_payload = _news_item_payload(source="manual") | {"title": "", "link": "", "content": title + link}
+    source = OSINTSource("Collected articles", "", "RSS_COLLECTOR", enabled=False)
+    db.session.add(source)
+    db.session.flush()
+    base_payload = _news_item_payload() | {"osint_source_id": source.id}
+    titled_payload = {**base_payload, "title": title, "link": link}
+    content_payload = {**base_payload, "id": str(uuid.uuid4()), "title": "", "link": "", "content": title + link}
     payloads = [content_payload, titled_payload] if content_first else [titled_payload, content_payload]
 
     items = []
@@ -241,8 +236,7 @@ def test_story_from_dict_accepts_news_item_tag_mapping():
 
 
 @pytest.mark.usefixtures("session")
-@pytest.mark.parametrize("content_only", [False, True])
-def test_news_item_service_update_rejects_duplicate_identity(admin_user, content_only):
+def test_news_item_service_update_rejects_duplicate_identity(admin_user):
     first_story = _create_story()
     second_story = _create_story()
     first_news_item = first_story.news_items[0]
@@ -250,16 +244,10 @@ def test_news_item_service_update_rejects_duplicate_identity(admin_user, content
     first_news_item_id = first_news_item.id
     first_story_id = first_story.id
 
-    if content_only:
-        for item in (first_news_item, second_news_item):
-            assert NewsItemService.update(item.id, {"title": "", "link": ""}, admin_user)[1] == 200
-        assert NewsItemService.update(second_news_item.id, {"content": f"updated-{uuid.uuid4()}"}, admin_user)[1] == 200
-        assert second_news_item.hash == NewsItem.get_hash(content=second_news_item.content)
-
     update_payload = {
         "title": first_news_item.title,
         "link": first_news_item.link,
-        "content": first_news_item.content if content_only else f"new-content-{uuid.uuid4()}",
+        "content": f"new-content-{uuid.uuid4()}",
     }
     response, status = NewsItemService.update(second_news_item.id, update_payload, admin_user)
 

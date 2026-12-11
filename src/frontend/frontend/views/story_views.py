@@ -20,6 +20,7 @@ from models.assess import (
     BulkAction,
     Connector,
     FilterLists,
+    ManualNewsItem,
     NewsItem,
     Story,
     StoryBookmark,
@@ -1352,9 +1353,9 @@ class StoryView(BaseView):
         item_data = parse_formdata(request.form)
         item_data["collected"] = datetime.datetime.now(datetime.UTC).isoformat()
         try:
-            news_item = NewsItem(**item_data)
+            news_item = ManualNewsItem(**item_data)
         except ValidationError as e:
-            return cls._validation_error_notification(e, NewsItem)
+            return cls._validation_error_notification(e, ManualNewsItem)
         core_response = CoreApi().api_post("/assess/news-items", json_data=news_item.to_core_dict())
         return cls.news_item_edit_view(core_response)
 
@@ -1363,9 +1364,9 @@ class StoryView(BaseView):
     def update_news_item(cls, news_item_id: str):
         form_data = parse_formdata(request.form)
         try:
-            news_item = NewsItem(**form_data)
+            news_item = ManualNewsItem(**form_data)
         except ValidationError as e:
-            return cls._validation_error_notification(e, NewsItem)
+            return cls._validation_error_notification(e, ManualNewsItem)
 
         core_response = CoreApi().api_put(f"/assess/news-items/{news_item_id}", json_data=news_item.to_core_dict())
 

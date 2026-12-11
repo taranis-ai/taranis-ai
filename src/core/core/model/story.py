@@ -4,9 +4,9 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, ClassVar
 
+from models.assess import MANUAL_NEWS_ITEM_TITLE_REQUIRED, ManualNewsItem, assess_range_bounds
 from models.assess import NewsItem as AssessNewsItem
 from models.assess import Story as StoryPayload
-from models.assess import assess_range_bounds
 from models.classification import story_classification
 from models.types import BOT_TYPES
 from pydantic import ValidationError
@@ -30,6 +30,7 @@ from core.model.revision import StoryRevision, advance_revision, check_edit_revi
 from core.model.role import TLPLevel
 from core.model.role_based_access import ItemType
 from core.model.story_conflict import StoryConflict
+from core.model.taranis_connector import PendingEnrichment
 from core.model.user import User
 from core.service.role_based_access import RBACQuery, RoleBasedAccessService
 from core.service.story_operations import StoryOperationsService
@@ -659,21 +660,21 @@ class Story(BaseModel):
                 news_item.delete_item()
 
     @classmethod
-    def add_or_update(cls, data) -> "tuple[dict, int]":
+    def add_or_update(cls, data, pending_enrichment: bool = False) -> "tuple[dict, int]":
         if "id" not in data:
-            return cls.add(data)
+            return cls.add(data, pending_enrichment=pending_enrichment)
 
         story_id = data.get("id")
         if Story.get(story_id) is None:
-            return cls._handle_new_story_add(data)
+            return cls._handle_new_story_add(data, pending_enrichment)
 
         if data.pop("conflict", None):
             return cls.update_with_conflicts(story_id, data)
-        return cls._handle_existing_story_update(data)
+        return cls._handle_existing_story_update(data, pending_enrichment)
 
     @classmethod
-    def _handle_new_story_add(cls, data) -> "tuple[dict, int]":
-        message, code = cls.add(data)
+    def _handle_new_story_add(cls, data, pending_enrichment: bool) -> "tuple[dict, int]":
+        message, code = cls.add(data, pending_enrichment=pending_enrichment)
         if code != 200 and message.get("error") == "Story already exists":
             logger.warning(f"Story being added {data['id']} contains existing content. A news item conflict is raised.")
             cls.handle_conflicting_news_items(data)
@@ -681,11 +682,11 @@ class Story(BaseModel):
         return message, code
 
     @classmethod
-    def _handle_existing_story_update(cls, data) -> "tuple[dict, int]":
+    def _handle_existing_story_update(cls, data, pending_enrichment: bool) -> "tuple[dict, int]":
         story_ids = [data["id"]]
         news_item_to_delete = data.pop("news_items_to_delete", None)
 
-        skipped_story_ids, added_story_ids = cls._process_news_items(data)
+        skipped_story_ids, added_story_ids = cls._process_news_items(data, pending_enrichment)
         story_ids += added_story_ids
 
         if cls._has_cross_story_conflict(data["id"], skipped_story_ids):
@@ -696,14 +697,17 @@ class Story(BaseModel):
             cls.delete_news_items(news_item_to_delete)
 
         cls.group_stories(story_ids)
+        # Bot completion also takes the story lock before touching its markers.
+        if pending_enrichment and (story := db.session.get(cls, data["id"], with_for_update=True, populate_existing=True)):
+            PendingEnrichment.mark([item.id for item in story.news_items])
         return cls.update(data["id"], data, external=True)
 
     @classmethod
-    def _process_news_items(cls, data: dict[str, Any]) -> "tuple[list[str], list[str]]":
+    def _process_news_items(cls, data: dict[str, Any], pending_enrichment: bool) -> "tuple[list[str], list[str]]":
         skipped = []
         added = []
         for news_item in data.get("news_items", []):
-            result, _code = cls.add_single_news_item(news_item)
+            result, _code = cls.add_single_news_item(news_item, pending_enrichment=pending_enrichment)
             if skipped_id := result.get("skipped_news_item_story_id"):
                 skipped.append(skipped_id)
             if story_id := result.get("story_id"):
@@ -723,7 +727,7 @@ class Story(BaseModel):
                 story.delete(story_id)
 
     @classmethod
-    def add(cls, data, user: User | None = None, actor: str | None = None) -> "tuple[dict[str, Any], int]":
+    def add(cls, data, user: User | None = None, actor: str | None = None, pending_enrichment: bool = False) -> "tuple[dict[str, Any], int]":
         try:
             if attributes := data.get("attributes"):
                 data["attributes"] = NewsItemAttribute.unify_attributes_to_old_format(attributes)
@@ -746,6 +750,8 @@ class Story(BaseModel):
             cls.refresh_tag_summaries_for_news_items(story.news_items)
             story.update_status(change=resolved_actor, refresh_timestamps=False)
             story.record_revision(note="created")
+            if pending_enrichment:
+                PendingEnrichment.mark([item.id for item in story.news_items])
             db.session.commit()
 
             logger.info(f"Story added successfully: {story.id}")
@@ -765,13 +771,23 @@ class Story(BaseModel):
             return {"error": "Failed to add story"}, 400
 
     @classmethod
-    def add_from_news_item(cls, news_item: AssessNewsItem, user: User | None = None) -> "tuple[dict, int]":
+    def add_from_news_item(
+        cls, news_item: AssessNewsItem, user: User | None = None, pending_enrichment: bool = False, fetched: bool = False
+    ) -> "tuple[dict, int]":
+        if not fetched and not news_item.title:
+            source = OSINTSource.get(news_item.osint_source_id)
+            if source is None or source.key == "manual":
+                return {"error": MANUAL_NEWS_ITEM_TITLE_REQUIRED}, 400
         if news_item_obj := NewsItem.get_by_payload_identity(news_item):
             logger.warning("Identical news item found. Skipping...")
             return {
                 "error": "Identical news item found. Skipping...",
-                "skipped_news_item_story_id": news_item_obj.story_id if news_item_obj else None,
+                "skipped_news_item_story_id": news_item_obj.story_id,
             }, 409
+        if fetched and not news_item.title:
+            from core.service.collection import CollectionService
+
+            news_item.title = CollectionService.fallback_title(news_item.content or "")
 
         data = {
             "title": news_item.title,
@@ -779,10 +795,12 @@ class Story(BaseModel):
             "news_items": [news_item.to_core_dict()],
         }
 
-        return cls.add(data, user=user)
+        return cls.add(data, user=user, pending_enrichment=pending_enrichment)
 
     @classmethod
-    def add_or_update_for_misp(cls, data: list[dict[str, Any]], force: bool = False) -> "tuple[dict[str, Any], int]":
+    def add_or_update_for_misp(
+        cls, data: list[dict[str, Any]], force: bool = False, pending_enrichment: bool = False
+    ) -> "tuple[dict[str, Any], int]":
         if not data:
             return {"error": "No data provided"}, 400
         prepared_stories = cls.prepare_misp_stories(data, force=force)
@@ -790,7 +808,7 @@ class Story(BaseModel):
         story_ids = []
         status = 200
         for story in prepared_stories:
-            result, status = cls.add_or_update(story)
+            result, status = cls.add_or_update(story, pending_enrichment=pending_enrichment)
             if status != 200:
                 results.append(result)
             elif status == 200:
@@ -802,14 +820,19 @@ class Story(BaseModel):
         return {"message": "Stories added or updated successfully", "details": {"story_ids": story_ids}}, 200
 
     @classmethod
-    def check_news_item_data(cls, news_item: dict[str, Any]) -> tuple[AssessNewsItem | None, dict[str, str] | None]:
+    def check_news_item_data(cls, news_item: dict[str, Any], fetched: bool = False) -> tuple[AssessNewsItem | None, dict[str, str] | None]:
         try:
-            return AssessNewsItem.from_input(news_item), None
+            model = (
+                ManualNewsItem
+                if not fetched and isinstance(news_item, dict) and news_item.get("osint_source_id") == "manual"
+                else AssessNewsItem
+            )
+            return model.from_input(news_item), None
         except ValidationError as exc:
             return None, AssessNewsItem.validation_error_response(exc, prefix="Invalid news item data")
 
     @classmethod
-    def add_single_news_item(cls, news_item: dict, user: User | None = None) -> tuple[dict, int]:
+    def add_single_news_item(cls, news_item: dict, user: User | None = None, pending_enrichment: bool = False) -> tuple[dict, int]:
         normalized_news_item, err = cls.check_news_item_data(news_item)
         if err:
             logger.error(err)
@@ -817,13 +840,13 @@ class Story(BaseModel):
         if normalized_news_item is None:
             return {"error": "Invalid news item data"}, 400
         try:
-            return cls.add_from_news_item(normalized_news_item, user=user)
+            return cls.add_from_news_item(normalized_news_item, user=user, pending_enrichment=pending_enrichment)
         except Exception:
             logger.exception("Failed to add news items")
             return {"error": "Failed to add news items"}, 400
 
     @classmethod
-    def add_news_items(cls, news_items_list: list[dict], user: User | None = None, collection: bool = False):
+    def add_news_items(cls, news_items_list: list[dict], user: User | None = None, collection: bool = False, fetched: bool = False):
         if collection:
             from core.service.collection import CollectionService
 
@@ -834,7 +857,7 @@ class Story(BaseModel):
         skipped_count = 0
         try:
             for news_item in news_items_list:
-                normalized_news_item, err = cls.check_news_item_data(news_item)
+                normalized_news_item, err = cls.check_news_item_data(news_item, fetched=fetched)
                 if err:
                     logger.warning(err)
                     skipped_count += 1
@@ -842,7 +865,7 @@ class Story(BaseModel):
                 if normalized_news_item is None:
                     skipped_count += 1
                     continue
-                message, status = cls.add_from_news_item(normalized_news_item, user=user)
+                message, status = cls.add_from_news_item(normalized_news_item, user=user, fetched=fetched)
                 # Release a skipped item's source lock before processing another source.
                 db.session.commit()
                 if status > 299:

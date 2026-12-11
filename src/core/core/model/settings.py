@@ -235,7 +235,7 @@ class Settings(BaseModel):
         if delete:
             from core.model.bot import Bot
 
-            if endpoint_id not in endpoints:
+            if endpoint_id is None or endpoint_id not in endpoints:
                 return {"error": "LLM endpoint not found"}, 404
             if endpoint_id in [values.get("llm_default_endpoint"), *(values.get(f"llm_{feature}_endpoint") for feature in LLM_FEATURES)]:
                 return {"error": "Reassign this endpoint before deleting it"}, 409

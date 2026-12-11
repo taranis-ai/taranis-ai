@@ -55,3 +55,28 @@ Explanation of individual permissions:
   ![assess_share_to_connector](../images/assess_share_to_connector.png)
 
   When a Story is collected, that is not owned by your configured organisation, it is possible to update it in Taranis AI and by using the same "Share to Connector" button in the Story options a proposal to the event is created. Then the owning organisation should review this proposal, and approve or reject the changes.
+
+## Taranis AI Connector
+
+An administrator with **Admin Operations** opens **Admin → Processing and integrations → Taranis AI Connector**. Select one mode per instance. The provider serves read requests. Only subscribers open connections.
+
+Before enabling Provider on an existing installation, upgrade every collecting Core instance and let all pre-upgrade collection and bot jobs finish. Otherwise the first pull can permanently publish a snapshot before enrichment finishes.
+
+1. On the gathering instance, add the sources you want to share to an OSINT source group. Select **Provider**, choose that group and save. The automatically populated default group cannot be selected. Issue a named credential for each subscriber and deliver it privately. Each credential grants access to everything published from that group, including restricted TLP content. Revoke a credential here to stop future downloads.
+2. On each receiving instance, select **Subscriber**. Enter the provider’s HTTPS base URL, including any deployment base path, and its credential. If the URL uses a hostname, enter its approved IPv4 or IPv6 address. If it uses an IP address, leave the address field blank. Setting or changing the destination requires **Config connector update** in addition to **Admin Operations**. Core sends the saved destination to workers on each pull. Workers connect directly to that address and verify the certificate against the URL. If the provider moves, update the address here and use **Sync now**.
+3. Choose **Initial history in days**. Leave it blank for all eligible history, use 0 for articles collected during setup and new publications after setup, or enter a lookback. If any article was collected within the window, the subscriber receives its complete story. Every selection includes the publishing group and its member sources.
+4. Choose **Sync interval in minutes** and save. The first pull starts immediately. Enable the connectors worker queue and the deployment’s RQ cron process for recurring pulls. **Sync now** also runs on demand. Check the last successful sync or the error displayed on this page.
+
+Every article in a story must have a known source in the selected group. Grouping a published article with a private article withholds its snapshot. If it becomes shareable again, subscribers can receive the original snapshot within their chosen history window. Removing a source immediately withholds its stories from future downloads. Deleting the selected group stops downloads until an administrator selects another. Changes leave copies already downloaded on subscribers intact.
+
+Selecting or updating a publishing group containing MISP or Request Tracker (RT) sources shows a warning. Their events and tickets can contain private information or conflict with data on a subscriber. Collector feed URLs and integration control attributes are omitted from snapshots.
+
+The provider publishes each eligible article once. When post-collection bots are configured, an article waits for successful enrichment or until its marker is 24 hours old. Moving the article to another story preserves that wait. Once the wait expires, the next pull can publish the available content. Articles first published together arrive as one story with their original order, timestamps, tags and enrichment. A new article that later joins an already published cluster arrives in a separate story.
+
+Imported stories belong to the subscriber. Analysts can edit, group, bookmark, discuss or delete them locally. Later edits, merges and deletions on the provider leave these local decisions intact.
+
+Pulls resume from a durable cursor, including after a temporary disable. After a subscription starts, its provider URL is fixed. If a transfer exceeds the request size limit, the worker retries the same position with 10 records, then one. A single oversized record pauses progress and appears in connector status. After increasing the limiting proxy or Core request size, use **Sync now**.
+
+A collision with an existing local ID, source/group name or article hash stops the page. Resolve the local conflict and use **Sync now**. The built-in Manual source maps to its local equivalent. If a provider recreates a previously imported catalog name under a new ID, the new local name includes that ID.
+
+The provider stores first-publication snapshots and subscriber credential digests. The receiving instance stores its progress and the credential it uses to pull. Restrict access to the database and backups. Turning the connector off keeps downloaded content.

@@ -330,7 +330,9 @@ class TestWorkerApi:
         assert item.title == story.title == "Opening, lines. Now"
 
         manual_endpoint = "/api/assess/news-items"
-        response = client.post(manual_endpoint, json={"content": original["content"], "link": original["link"]}, headers=auth_header)
+        response = client.post(
+            manual_endpoint, json={"title": item.title, "content": original["content"], "link": original["link"]}, headers=auth_header
+        )
         assert response.status_code == 409
         assert response.json["skipped_news_item_story_id"] == story.id
 
@@ -352,7 +354,7 @@ class TestWorkerApi:
         assert story.title == "Opening, lines. Now"
 
         unlinked_item = NewsItem.get(without_url["id"])
-        response = client.post(manual_endpoint, json={"content": without_url["content"]}, headers=auth_header)
+        response = client.post(manual_endpoint, json={"title": unlinked_item.title, "content": without_url["content"]}, headers=auth_header)
         assert response.status_code == 409
         assert response.json["skipped_news_item_story_id"] == unlinked_item.story_id
 
@@ -908,8 +910,10 @@ class TestWorkerApi:
             assert _tag_names(news_item.get("tags", [])) == _tag_names(expected_item.get("tags", []))
         assert len(story.get("attributes", {})) == len(full_story[0].get("attributes", [])) + 1  # TLP is automatically added
 
-    def test_worker_post_to_misp_endpoint(self, client, full_story: list[dict], api_header):
-        """Test if MISP endpoint handles updates without conflicts correctly"""
+    def test_worker_post_to_misp_endpoint(self, client, full_story: list[dict], api_header, monkeypatch):
+        from core.model.taranis_connector import PendingEnrichment
+
+        monkeypatch.setattr("core.api.worker.Bot.get_collector_run_graph", lambda: (["enrichment-bot"], {}))
         story_id = full_story[0].get("id")
 
         response = client.post(
@@ -922,6 +926,7 @@ class TestWorkerApi:
         result = response.get_json()
         assert result.get("message") == "Stories added or updated successfully"
         assert result.get("details").get("story_ids")[0] == story_id
+        assert all(PendingEnrichment.get(item["id"]) for item in full_story[0]["news_items"])
 
         response = client.get(
             f"{self.base_uri}/stories",

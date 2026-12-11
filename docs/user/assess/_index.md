@@ -74,3 +74,5 @@ The Assess page shows up to six bookmark collections in a compact bar. Use **All
 ### Story editor
 
 Open **Edit Story** to edit the title and summary, run AI assisted actions, or view classification and sentiment under **Story status**.
+
+Stories received through the [Taranis AI Connector](../admin/connectors.md#taranis-ai-connector) use the same editing actions and permissions as locally collected stories. Each article is imported once. Local edits, grouping, votes, and read and important flags stay on your instance.

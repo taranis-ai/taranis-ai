@@ -339,7 +339,7 @@ class StoryService:
         if isinstance(result, tuple):
             return result
         if isinstance(result, list):
-            return Story.add_news_items(result)
+            return Story.add_news_items(result, fetched=True)
         if isinstance(result, dict):
             return result, 400 if "error" in result else 200
         if isinstance(result, str):

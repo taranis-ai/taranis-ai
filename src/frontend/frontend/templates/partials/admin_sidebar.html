@@ -61,6 +61,9 @@
         </summary>
         <ul>
           {% for view_name in view_names %}{{ menu_item(view_name, admin_views[view_name], badges.values[view_name]) }}{% endfor %}
+          {% if "Connector" in view_names and current_user and "ADMIN_OPERATIONS" in current_user.permissions %}
+            <li><a href="{{ url_for('admin.taranis_connector') }}">{{ heroicon_outline("arrow-path") }} Taranis AI Connector</a></li>
+          {% endif %}
         </ul>
       </details>
     </li>

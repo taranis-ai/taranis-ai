@@ -10,9 +10,11 @@ from pydantic import ValidationError
 
 from core.log import logger
 from core.managers.db_manager import db
+from core.model.bot import Bot
 from core.model.news_item import NewsItem
 from core.model.osint_source import OSINTSource
 from core.model.story import Story
+from core.model.taranis_connector import PendingEnrichment
 from core.service.misp_auto_update import refresh_misp_auto_update_jobs
 
 
@@ -30,15 +32,16 @@ class CollectionService:
         item_ids: list[str] = []
         error = {}
         status = 200
+        has_post_collection_bots = bool(payloads and Bot.get_collector_run_graph()[0])
         try:
             for payload in payloads:
-                result, status = CollectionService.ingest_item(payload)
+                result, status = CollectionService.ingest_item(payload, has_post_collection_bots)
                 if status >= 300:
                     db.session.rollback()
                     error = result
                     break
-                db.session.commit()
                 action = result["action"]
+                db.session.commit()
                 counts[action] += 1
                 if action in ("created", "updated", "grouped"):
                     story_ids.append(result["story_id"])
@@ -64,7 +67,7 @@ class CollectionService:
         }, status
 
     @classmethod
-    def ingest_item(cls, payload: AssessNewsItem) -> tuple[dict, int]:
+    def ingest_item(cls, payload: AssessNewsItem, pending_enrichment: bool = False) -> tuple[dict, int]:
         """Resolve collection identity while holding the source lock until the caller commits."""
         source = db.session.execute(
             db.select(OSINTSource).where(OSINTSource.id == payload.osint_source_id).with_for_update()
@@ -72,7 +75,7 @@ class CollectionService:
         if source is None:
             return {"error": "OSINT source not found"}, 400
         if source.key == "manual":
-            result, status = Story.add_from_news_item(payload)
+            result, status = Story.add_from_news_item(payload, pending_enrichment=pending_enrichment)
             if status == 409:
                 return {"action": "unchanged"}, 200
             return {**result, "action": "created"}, status
@@ -83,8 +86,12 @@ class CollectionService:
         identity = [source.id, payload.link] if payload.link else [source.id, payload.title, payload.content]
         collection_hash = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
         if item := cls._find_existing_item(payload, collection_hash):
-            return cls._update_item(item, payload, now)
-        return cls._create_item(payload, collection_hash)
+            result, status = cls._update_item(item, payload, now)
+        else:
+            result, status = cls._create_item(payload, collection_hash)
+        if pending_enrichment and result.get("action") in ("created", "updated", "grouped"):
+            PendingEnrichment.mark(result["news_item_ids"])
+        return result, status
 
     @staticmethod
     def _find_existing_item(payload: AssessNewsItem, collection_hash: str) -> NewsItem | None:
@@ -105,7 +112,7 @@ class CollectionService:
             return {"action": "stale"}, 200
         incoming = {
             "content": payload.content or item.content,
-            "title": payload.title or (item.title if item.title.strip() else cls._fallback_title(payload.content or "")),
+            "title": payload.title or (item.title if item.title.strip() else cls.fallback_title(payload.content or "")),
             "author": payload.author or item.author,
             "language": payload.language or item.language,
         }
@@ -142,7 +149,7 @@ class CollectionService:
         item = NewsItem.from_payload(payload)
         item.hash = collection_hash
         if not item.title:
-            item.title = cls._fallback_title(item.content)
+            item.title = cls.fallback_title(item.content)
         if story:
             story.news_items.append(item)
             db.session.flush()
@@ -156,7 +163,7 @@ class CollectionService:
         return cls._record_change(item, story, action)
 
     @staticmethod
-    def _fallback_title(content: str) -> str:
+    def fallback_title(content: str) -> str:
         return " ".join(content.split())[:20].rstrip()
 
     @staticmethod

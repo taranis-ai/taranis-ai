@@ -286,15 +286,18 @@ class TestAssessNewsItems(BaseTest):
         story_response = self.assert_get_ok(client, f"story/{story_id}", auth_header)
         assert story_response.get_json()["relevance"] == 0
 
-    def test_post_news_item_fetch_uses_simple_web_collector_payload(self, client, auth_header, admin_user, monkeypatch):
+    def test_post_news_item_fetch_uses_simple_web_collector_payload(self, client, session, auth_header, admin_user, monkeypatch):
+        from core.model.news_item import NewsItem
+
         captured = {}
+        content = "An untitled article with useful text"
 
         def fake_fetch_and_create_story(parameters, user_id=None):
             captured["parameters"] = parameters
             captured["user_id"] = user_id
-            return {"story_ids": ["story-1"], "news_item_ids": ["news-1"], "message": "1 News items added successfully"}, 200
+            return [{"osint_source_id": "manual", "content": content, "link": "https://example.com/story"}]
 
-        monkeypatch.setattr("core.api.assess.StoryService.fetch_and_create_story", fake_fetch_and_create_story)
+        monkeypatch.setattr("core.service.story.queue_manager.queue_manager.fetch_single_news_item", fake_fetch_and_create_story)
 
         payload = {
             "id": "manual",
@@ -305,7 +308,10 @@ class TestAssessNewsItems(BaseTest):
         response = client.post(self.concat_url("news-items/fetch"), json=payload, headers=auth_header)
 
         assert response.status_code == 200
-        assert response.get_json()["story_ids"] == ["story-1"]
+        assert NewsItem.get(response.json["news_item_ids"][0]).title == "An untitled article"
+        content = "A different opening on the same page"
+        repeated = client.post(self.concat_url("news-items/fetch"), json=payload, headers=auth_header)
+        assert repeated.status_code == 200 and repeated.json["news_item_ids"] == []
         assert captured["parameters"] == payload
         assert captured["user_id"] == admin_user.id
 

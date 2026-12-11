@@ -252,6 +252,10 @@ class NewsItemTagCluster(BaseModel):
         if not keys:
             return
         session = session or db.session
+        if session.get_bind().dialect.name == "postgresql":
+            # A new key has no summary row to lock. Serialize recounts in key order.
+            for name, tag_type in sorted(keys):
+                session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(f"tag:{len(name)}:{name}:{tag_type}", 0))))
         cls._delete_keys(keys, session=session)
         cls._insert_current_keys(keys, session=session)
 
