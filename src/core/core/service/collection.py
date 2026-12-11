@@ -1,15 +1,15 @@
 """Source-scoped URL identity and non-destructive collection updates."""
 
-import hashlib
-import json
 from datetime import datetime
 from typing import Literal
 
 from models.assess import NewsItem as AssessNewsItem
 from pydantic import ValidationError
+from sqlalchemy import ColumnElement
 
 from core.log import logger
 from core.managers.db_manager import db
+from core.model.import_locks import reserve_article_identities
 from core.model.news_item import NewsItem
 from core.model.osint_source import OSINTSource
 from core.model.story import Story
@@ -66,8 +66,9 @@ class CollectionService:
     @classmethod
     def ingest_item(cls, payload: AssessNewsItem) -> tuple[dict, int]:
         """Resolve collection identity while holding the source lock until the caller commits."""
+        # FOR NO KEY UPDATE serializes collectors while allowing imports to reference the source.
         source = db.session.execute(
-            db.select(OSINTSource).where(OSINTSource.id == payload.osint_source_id).with_for_update()
+            db.select(OSINTSource).where(OSINTSource.id == payload.osint_source_id).with_for_update(key_share=True)
         ).scalar_one_or_none()
         if source is None:
             return {"error": "OSINT source not found"}, 400
@@ -77,29 +78,52 @@ class CollectionService:
                 return {"action": "unchanged"}, 200
             return {**result, "action": "created"}, status
 
+        fallback_hash = None
+        if not payload.link and not payload.title:
+            display_title = cls._fallback_title(payload.content or "")
+            fallback_hash = NewsItem.get_hash(title=display_title, content=payload.content or "")
+        reserve_article_identities([payload], additional_hash=fallback_hash)
         now = NewsItem.utcnow()
         payload.published = payload.published or now
         # Keep the legacy title/URL hash contract outside this ingestion boundary.
-        identity = [source.id, payload.link] if payload.link else [source.id, payload.title, payload.content]
-        collection_hash = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
-        if item := cls._find_existing_item(payload, collection_hash):
-            return cls._update_item(item, payload, now)
+        collection_hash = NewsItem.collection_hash(source.id, payload.title, payload.link, payload.content)
+        imported_identity = cls._matches_imported_article(payload, fallback_hash)
+        if item := cls._find_existing_item(source.id, collection_hash, imported_identity):
+            identity = (NewsItem.hash == collection_hash) | imported_identity
+            return cls._update_item(item, payload, identity, now)
         return cls._create_item(payload, collection_hash)
 
     @staticmethod
-    def _find_existing_item(payload: AssessNewsItem, collection_hash: str) -> NewsItem | None:
-        item = NewsItem.get_by_hash(collection_hash)
-        if item is not None or not payload.link:
+    def _matches_imported_article(payload: AssessNewsItem, fallback_hash: str | None) -> ColumnElement[bool]:
+        if payload.link:
+            return NewsItem.link == payload.link
+        # A recreated article can carry the hash of its generated display title. The complete linkless body still identifies it.
+        hashes = [payload.hash, fallback_hash] if fallback_hash else [payload.hash]
+        return NewsItem.hash.in_(hashes) & (NewsItem.link == "") & (NewsItem.content == (payload.content or ""))
+
+    @staticmethod
+    def _find_existing_item(source_id: str, collection_hash: str, imported_identity: ColumnElement[bool]) -> NewsItem | None:
+        if item := NewsItem.get_by_hash(collection_hash):
             return item
         return db.session.execute(
             db.select(NewsItem)
-            .where(NewsItem.osint_source_id == payload.osint_source_id, NewsItem.link == payload.link)
+            .where(NewsItem.osint_source_id == source_id, imported_identity)
             .order_by(NewsItem.collected.desc(), NewsItem.id.desc())
             .limit(1)
         ).scalar_one_or_none()
 
     @classmethod
-    def _update_item(cls, item: NewsItem, payload: AssessNewsItem, now: datetime) -> tuple[dict, int]:
+    def _update_item(cls, item: NewsItem, payload: AssessNewsItem, identity: ColumnElement[bool], now: datetime) -> tuple[dict, int]:
+        # A move or conflict decision may have changed the article while we waited for its original parent.
+        owner_id = item.story_id
+        story = Story.lock_for_update([owner_id]).get(owner_id) if owner_id else None
+        query = db.select(NewsItem).where(
+            NewsItem.id == item.id, NewsItem.story_id == owner_id, NewsItem.osint_source_id == payload.osint_source_id, identity
+        )
+        current = db.session.scalar(query.with_for_update().execution_options(populate_existing=True))
+        if current is None or (owner_id and story is None):
+            return {"error": "Collected article changed. Retry collection."}, 409
+        item = current
         published = payload.published or now
         if item.published and published < item.published:
             return {"action": "stale"}, 200
@@ -117,7 +141,6 @@ class CollectionService:
                 db.session.execute(db.update(NewsItem).where(NewsItem.id == item.id).values(published=published, updated=item.updated))
             return {"action": "unchanged"}, 200
 
-        story = db.session.execute(db.select(Story).where(Story.id == item.story_id).with_for_update()).scalar_one_or_none()
         if story is None or any(attribute.key == "rt_id" for attribute in story.attributes):
             return {"error": "Collected article belongs to a story that cannot be updated"}, 409
         # Preserve the actual pre-change state, including items moved into this story.

@@ -356,14 +356,24 @@ class TestWorkerApi:
         assert response.status_code == 409
         assert response.json["skipped_news_item_story_id"] == unlinked_item.story_id
 
-    def test_collection_invalid_batch_is_not_unchanged(self, client, api_header, session, monkeypatch):
+        incoming = {"id": unlinked_item.story_id, "conflict": True, "news_items": [unlinked_item.to_dict()]}
+        assert client.post(f"{self.base_uri}/stories", json=incoming, headers=api_header).status_code == 409
+        conflict_url = f"/api/connectors/conflicts/stories/{unlinked_item.story_id}"
+        version = client.get(conflict_url, headers=auth_header).json["version"]
+        edited_article = unlinked_item.to_dict() | {"title": "Analyst headline"}
+        resolution = {"version": version, "resolution": {"news_items": [edited_article]}}
+        assert client.put(f"{conflict_url}/resolve", json=resolution, headers=auth_header).status_code == 200
+
+        assert unlinked_item.title == "Analyst headline"
+        recollected = {**without_url, "id": str(uuid.uuid4())}
+        response = client.post(endpoint, json=[recollected], headers=api_header)
+        assert response.status_code == 200
+        assert response.json["counts"]["unchanged"] == 1
+
+    def test_collection_invalid_batch_is_not_unchanged(self, client, api_header, isolated_commits, monkeypatch):
         from core.model.news_item import NewsItem
         from tests.application.support.builders import build_news_item_payload, create_osint_source
 
-        # Keep per-item commits and rollbacks independent inside the fixture's transaction.
-        if session.get_bind().dialect.name == "sqlite":
-            session.get_bind().exec_driver_sql("BEGIN")
-        session().join_transaction_mode = "create_savepoint"
         response = client.post(f"{self.base_uri}/news-items", json=[{"osint_source_id": "missing"}], headers=api_header)
         assert response.status_code == 400
         assert "error" in response.json
@@ -762,7 +772,8 @@ class TestWorkerApi:
         assert len(original_story.get("attributes", {})) == 3, "Number of expected attributes is 3"
 
         update_data = cleanup_story_update_data.copy()
-        update_data["id"] = story_1_id  # reuse the story id from the previous test
+        update_data["id"] = story_1_id
+        update_data["revision"] = original_story["revision"]
         expected_tags = [{"name": "tag1", "tag_type": "misc"}, {"name": "tag2", "tag_type": "misc"}]
         update_data["news_items"] = [{**cleanup_news_item, "tags": expected_tags}]
         update_data["attributes"].append({"key": "status", "value": "updated"})
@@ -907,6 +918,155 @@ class TestWorkerApi:
             expected_item = next(item for item in full_story[0].get("news_items", []) if item["id"] == news_item["id"])
             assert _tag_names(news_item.get("tags", [])) == _tag_names(expected_item.get("tags", []))
         assert len(story.get("attributes", {})) == len(full_story[0].get("attributes", [])) + 1  # TLP is automatically added
+
+    def test_misp_update_keeps_local_article_matched_under_a_new_id(self, session, client, api_header):
+        from core.model.story import Story
+        from tests.application.support.builders import build_news_item_payload, create_story
+
+        retained, removed = build_news_item_payload(), build_news_item_payload()
+        removed["attributes"] = [{"key": "sentiment_category", "value": "positive"}]
+        story = create_story(news_items=[retained, removed])
+        assert story.find_attribute_by_key("sentiment").value == "positive"
+        story.last_change = "connector_misp"
+        session.commit()
+        story_id = story.id
+
+        response = client.post(
+            f"{self.base_uri}/misp/stories",
+            headers=api_header,
+            json=[{"id": story_id, "news_items": [{**retained, "id": str(uuid.uuid4())}]}],
+        )
+
+        assert response.status_code == 200
+        session.expire_all()
+        updated = Story.get(story_id)
+        assert [item.id for item in updated.news_items] == [retained["id"]]
+        assert updated.find_attribute_by_key("sentiment").value == "none"
+
+    def test_misp_metadata_update_preserves_membership_until_explicitly_cleared(self, session, client, api_header):
+        from tests.application.support.builders import build_news_item_payload, create_story
+
+        article = build_news_item_payload()
+        destination = create_story(news_items=[article])
+        destination.last_change = "connector_misp"
+        session.commit()
+        update = {"id": destination.id.upper(), "title": "Updated incident", "news_items_to_delete": [article["id"]]}
+        endpoint = f"{self.base_uri}/misp/stories"
+
+        unknown = {**update, "id": str(uuid.uuid4())}
+        response = client.post(endpoint, headers=api_header, json=[unknown, update])
+        assert response.status_code == 400
+        assert response.json["details"]["story_ids"] == [destination.id]
+        assert destination.title == update["title"]
+        assert client.post(endpoint, headers=api_header, json=[{**update, "news_items": None}]).status_code == 400
+        assert [item.id for item in destination.news_items] == [article["id"]]
+        assert client.post(endpoint, headers=api_header, json=[{**update, "news_items": []}]).status_code == 200
+        assert destination.news_items == []
+
+    @pytest.mark.parametrize("existing", [False, True])
+    def test_worker_import_orders_fresh_and_adopted_articles(self, session, client, api_header, existing):
+        from core.model.news_item import NewsItem
+        from core.model.revision import StoryRevision
+        from core.model.story import Story
+        from tests.application.support.builders import build_news_item_payload, create_story
+
+        article = build_news_item_payload()
+        unowned = NewsItem.from_dict(article)
+        unowned.story_id = None
+        session.add(unowned)
+        session.commit()
+        story_id = str(uuid.uuid4())
+        prior_order = []
+        prior_revision = 0
+        if existing:
+            target = create_story(news_items=[build_news_item_payload(), build_news_item_payload()])
+            prior_order = sorted((item.id for item in target.news_items), reverse=True)
+            target.news_item_order = prior_order
+            session.commit()
+            story_id, prior_revision = target.id, target.revision
+
+        first = build_news_item_payload() | {"id": "ffffffff-ffff-4fff-8fff-ffffffffffff"}
+        last = build_news_item_payload()
+        del last["id"]
+        response = client.post(
+            f"{self.base_uri}/stories",
+            headers=api_header,
+            json={
+                "id": story_id,
+                "title": "Imported incident",
+                "news_items": [first, {**article, "id": str(uuid.uuid4())}, last],
+                "news_item_order": [article["id"], first["id"]],
+            },
+        )
+
+        assert response.status_code == 200
+        session.expire_all()
+        saved = Story.get(story_id)
+        generated_id = next(item.id for item in saved.news_items if item.title == last["title"])
+        expected = [*prior_order, first["id"], article["id"], generated_id]
+        assert saved.news_item_order == expected
+        if not existing:
+            assert response.json["news_item_ids"] == expected
+        query = select(StoryRevision).where(StoryRevision.story_id == story_id, StoryRevision.revision > prior_revision)
+        revisions = session.scalars(query).all()
+        assert revisions
+        assert all([item["id"] for item in revision.data["news_items"]] == expected for revision in revisions)
+
+    def test_worker_replays_deletions_and_rejects_moved_articles(self, session, client, api_header):
+        from core.model.story import Story
+        from tests.application.support.builders import build_news_item_payload, create_story
+
+        removed, retained, moved = [build_news_item_payload() for _ in range(3)]
+        target = create_story(news_items=[removed, retained, moved])
+        destination = create_story(news_items=[build_news_item_payload()])
+        endpoint = f"{self.base_uri}/stories"
+        deletion = {"id": target.id, "news_items_to_delete": [removed["id"]]}
+
+        assert client.post(endpoint, headers=api_header, json=deletion).status_code == 200
+        assert client.post(endpoint, headers=api_header, json=deletion).status_code == 200
+        assert {item.id for item in target.news_items} == {retained["id"], moved["id"]}
+
+        assert Story.move_items_to_story(destination.id, [moved["id"]])[1] == 200
+        stale = {**deletion, "news_items_to_delete": [retained["id"], moved["id"]]}
+        assert client.post(endpoint, headers=api_header, json=stale).status_code == 409
+        assert [item.id for item in target.news_items] == [retained["id"]]
+        assert moved["id"] in {item.id for item in destination.news_items}
+
+    def test_misp_batch_reports_and_announces_only_committed_stories(self, session, client, api_header, monkeypatch):
+        from tests.application.support.builders import build_news_item_payload, build_story_payload, create_story
+
+        first, second = build_news_item_payload(), build_news_item_payload()
+        owner = create_story(news_items=[first])
+        other = create_story(news_items=[second])
+        owner.last_change = "connector_misp"
+        session.commit()
+        ambiguous = {"id": owner.id, "news_items": [{**second, "id": first["id"]}]}
+        fresh = build_story_payload(news_items=[build_news_item_payload()])
+        stored_id = uuid.uuid4()
+        fresh["id"] = stored_id.hex.upper()
+        notify = Mock()
+        monkeypatch.setattr("core.api.worker.realtime_publisher.assess_changed", notify)
+        response = client.post(f"{self.base_uri}/misp/stories", headers=api_header, json=[ambiguous, fresh, None])
+        assert response.status_code == 409
+        assert response.json["details"]["story_ids"] == [str(stored_id)]
+        assert len(response.json["details"]["errors"]) == 2
+        assert set(response.json["details"]["errors"][0]["matching_story_ids"]) == {owner.id, other.id}
+        assert owner.news_items[0].id == first["id"] and other.news_items[0].id == second["id"]
+        notify.assert_called_once_with()
+
+    def test_rejected_import_keeps_original_story_and_revision(self, session, client, api_header):
+        from core.model.news_item import NewsItem
+        from tests.application.support.builders import build_news_item_payload, create_story
+
+        original, fresh = build_news_item_payload(), build_news_item_payload()
+        destination = create_story(news_items=[original])
+        revision = destination.revision
+        payload = {"id": destination.id, "news_items": [fresh], "misp_auto_update": True}
+        response = client.post(f"{self.base_uri}/stories", headers=api_header, json=payload)
+        assert response.status_code == 403
+        session.expire_all()
+        assert destination.revision == revision and [item.id for item in destination.news_items] == [original["id"]]
+        assert NewsItem.get(fresh["id"]) is None
 
     def test_worker_post_to_misp_endpoint(self, client, full_story: list[dict], api_header):
         """Test if MISP endpoint handles updates without conflicts correctly"""
