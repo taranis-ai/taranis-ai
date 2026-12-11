@@ -213,7 +213,7 @@ class RSSCollector(BaseWebCollector):
             if not markup:
                 markup, base = self.extract_content_from_feed(feed_entry, source)
             try:
-                base = urljoin(image_base, base)
+                base = urljoin(self.final_feed_url, base) if base else image_base
             except ValueError:
                 base = image_base
             return markup_images(markup, base, self.xpath, enclosures())

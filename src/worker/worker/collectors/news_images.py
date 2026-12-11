@@ -19,8 +19,18 @@ IMAGE_TIMEOUT_SECONDS = 15
 ARTICLE_IMAGE_WIDTH = 960
 _CHROME_MARKER = re.compile(r"(?:^|[^a-z0-9])(?:authors?|authorline|avatar|byline|comments?|toolbar)(?:$|[^a-z0-9])", re.IGNORECASE)
 _SRCSET_URL = re.compile(r"[^,\s]\S*")
-_DESCRIPTOR = re.compile(r"(?:([0-9]+)w|([0-9]+(?:\.[0-9]+)?|\.[0-9]+)x)")
-_CFS_RENDITION = re.compile(r"/images/(?:cfs_(?:landscape_)?([0-9]{1,5})w(?:_[0-9]+h)?|cfs_square_([0-9]{1,5})|facebook)/([0-9]+/[^/]+)")
+_DESCRIPTOR = re.compile(r"[0-9]+w|(?:[0-9]*\.)?[0-9]+x")
+_CFS_RENDITION = re.compile(
+    r"""/images/
+    (?:
+        cfs_(?:landscape_)?(?P<width>[0-9]{1,5})w(?:_[0-9]+h)?
+      | cfs_square_(?P<square>[0-9]{1,5})
+      | facebook
+    )
+    /(?P<asset>[0-9]+/[^/]+)
+    """,
+    re.VERBOSE,
+)
 
 
 def _image_url(base: str, value: str | None) -> str | None:
@@ -49,9 +59,11 @@ def _srcset(base: str, srcset: str) -> dict[str, float]:
             pos = end + 1 if end >= 0 else len(srcset)
         distance = 0.0
         if descriptor:
-            if not (size := _DESCRIPTOR.fullmatch(descriptor)):
+            if not _DESCRIPTOR.fullmatch(descriptor):
                 continue
-            scale = float(size[1]) / ARTICLE_IMAGE_WIDTH if size[1] else float(size[2])
+            scale = float(descriptor[:-1])
+            if descriptor.endswith("w"):
+                scale /= ARTICLE_IMAGE_WIDTH
             if scale <= 0:
                 continue
             distance = abs(scale - 1)
@@ -249,8 +261,8 @@ def _resize_source(url: str) -> tuple[str, float]:
     parts = urlsplit(url)
     # The crop path changes, but the origin, asset ID, filename and version stay the same.
     if rendition := _CFS_RENDITION.fullmatch(parts.path):
-        source = parts._replace(path=f"/images/facebook/{rendition[3]}").geturl()
-        width = rendition[1] or rendition[2]
+        source = parts._replace(path=f"/images/facebook/{rendition['asset']}").geturl()
+        width = rendition["width"] or rendition["square"]
         return source, abs(int(width) - ARTICLE_IMAGE_WIDTH) if width else float("inf")
     if parts.path.endswith("/_next/image"):
         query = parse_qs(parts.query, keep_blank_values=True)

@@ -19,6 +19,7 @@ from frontend.views.admin_views.admin_base_view import AdminBaseView
 
 OPTIONAL_BOT_PARAMETERS = {"REFRESH_INTERVAL"}
 RUN_ORDER_PARAMETERS = {"RUN_AFTER_COLLECTOR", "RUN_AFTER_BOTS"}
+PREVIEW_PARAMETERS = RUN_ORDER_PARAMETERS | {"CAPTIONING_API", "LLM_ENDPOINT"}
 
 
 def render_bot_run_order(item: Bot, bot_names: dict[str, str]) -> Markup:
@@ -127,7 +128,7 @@ class BotView(AdminBaseView):
                     "type": bot_type,
                     "index": bot.index,
                     "enabled": bot.enabled,
-                    "parameters": {key: parameter_values[key] for key in RUN_ORDER_PARAMETERS if key in parameter_values},
+                    "parameters": {key: parameter_values[key] for key in PREVIEW_PARAMETERS if key in parameter_values},
                 }
             )
 
@@ -206,7 +207,7 @@ class BotView(AdminBaseView):
         form_data = cls._get_normalized_form_data()
         parameters = form_data.get("parameters") or {}
         payload = {key: form_data[key] for key in ("id", "type", "index", "enabled") if key in form_data}
-        payload["parameters"] = {key: parameters[key] for key in RUN_ORDER_PARAMETERS if key in parameters}
+        payload["parameters"] = {key: parameters[key] for key in PREVIEW_PARAMETERS if key in parameters}
         return (
             render_template(
                 "bot/bot_dag_preview.html",

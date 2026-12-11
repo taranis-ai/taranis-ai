@@ -6,6 +6,7 @@ from typing import Any
 from models.admin import CronSpec
 from models.scheduler import StoredTaskResult
 from models.types import BOT_TYPES
+from models.worker_parameters import normalize_parameter_values
 from sqlalchemy import func, literal
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Mapped
@@ -324,7 +325,7 @@ class Bot(BaseModel):
         parameters = candidate.get("parameters", {})
         if not isinstance(parameters, dict):
             raise TypeError("Bot DAG preview parameters must be an object")
-        if unexpected_parameters := set(parameters) - {RUN_AFTER_COLLECTOR, RUN_AFTER_BOTS}:
+        if unexpected_parameters := set(parameters) - {RUN_AFTER_COLLECTOR, RUN_AFTER_BOTS, "CAPTIONING_API", "LLM_ENDPOINT"}:
             raise ValueError(f"Unexpected bot DAG preview parameters: {', '.join(sorted(unexpected_parameters))}")
 
         bot_type = cls.normalize_bot_type(candidate.get("type", ""))
@@ -337,12 +338,14 @@ class Bot(BaseModel):
             type=bot_type,
             index=int(index) if index not in ("", None) else stored_bot.index if stored_bot else None,
             enabled=False,
-            parameters=parameters,
         )
+        preview_parameters = {}
         if stored_bot and stored_bot.type == bot_type:
-            for field in ("CAPTIONING_API", "LLM_ENDPOINT"):
-                if field in stored_bot.parameters:
-                    candidate_bot.parameters[field] = stored_bot.parameters[field]
+            preview_parameters = {
+                key: stored_bot.parameters[key] for key in ("CAPTIONING_API", "LLM_ENDPOINT") if key in stored_bot.parameters
+            }
+        # Preview eligibility with the form values without locking settings for a saved assignment.
+        candidate_bot.parameters = normalize_parameter_values(bot_type, preview_parameters | parameters, complete=False)
         candidate_bot.enabled = str(candidate.get("enabled", stored_bot.enabled if stored_bot else True)).lower() == "true"
         bots = [bot for bot in bots if bot.id != candidate_bot.id]
         bots.append(candidate_bot)

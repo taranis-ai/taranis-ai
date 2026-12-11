@@ -125,9 +125,13 @@ def test_dag_preview_uses_candidate_state(app, session, bot_type, parameters, ex
         from core.model.bot import Bot
         from core.model.settings import Settings
 
+        preview_parameters = {"RUN_AFTER_COLLECTOR": "true", "RUN_AFTER_BOTS": ""}
         if bot_type == "cybersec_classifier_bot":
-            default_id = Settings.get_settings()["llm_default_endpoint"]
-            assert Settings.save_llm_endpoint({"api_formats": {"responses": {}, "systemone": {}}}, default_id)[1] == 200
+            endpoint, status = Settings.save_llm_endpoint(
+                {"name": "Decisions", "base_url": "https://decisions.example", "api_formats": {"systemone": {}}, "enabled": True}
+            )
+            assert status == 200
+            preview_parameters["LLM_ENDPOINT"] = endpoint["id"]
         bot = Bot.add({"name": "Preview bot", "type": bot_type, "parameters": parameters, "enabled": False})
         preview = Bot.get_dag_preview(
             {
@@ -135,7 +139,7 @@ def test_dag_preview_uses_candidate_state(app, session, bot_type, parameters, ex
                 "type": bot.type,
                 "index": bot.index,
                 "enabled": True,
-                "parameters": {"RUN_AFTER_COLLECTOR": "true", "RUN_AFTER_BOTS": ""},
+                "parameters": preview_parameters,
             }
         )
 

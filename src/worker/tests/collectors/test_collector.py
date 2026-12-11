@@ -853,13 +853,16 @@ def test_rss_thumbnail_and_article_photo_share_a_versioned_asset(rss_collector, 
     thumbnail = f"{cdn}/cfs_square_160/{photo}"
     full = f"{cdn}/cfs_landscape_932w_524h/{photo}"
     changed = full.replace("=first", "=second")
-    source = {"id": "source", "parameters": {"FEED_URL": "https://example.org/feed", "COLLECT_IMAGES": True, "USE_FEED_CONTENT": True}}
+    source = {
+        "id": "source",
+        "parameters": {"FEED_URL": "https://cdn.example.org/feeds/news.xml", "COLLECT_IMAGES": True, "USE_FEED_CONTENT": True},
+    }
     requests_mock.get(
         source["parameters"]["FEED_URL"],
         text=f"""
-        <rss version="2.0"><channel><title>Feed</title><item><title>Charts</title>
+        <rss version="2.0"><channel><title>Feed</title><item><title>Charts</title><link>https://news.example/story</link>
         <enclosure url="{thumbnail}" type="image/jpeg" length="100"/>
-        <description xml:base="{cdn}/"><![CDATA[<p>Report</p><script>hidden</script><img src="/placeholder" data-src="{full.removeprefix(cdn + "/")}" alt="Chart">
+        <description xml:base="../images/"><![CDATA[<p>Report</p><script>hidden</script><img src="/placeholder" data-src="{full.removeprefix(cdn + "/")}" alt="Chart">
         <img src="/placeholder" data-srcset="{changed} 932w" alt="Chart">]]></description>
         </item></channel></rss>""",
     )

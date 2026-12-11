@@ -4605,6 +4605,12 @@ paths:
                     RUN_AFTER_BOTS:
                       type: string
                       description: comma-separated bot instance IDs
+                    LLM_ENDPOINT:
+                      type: string
+                      description: selected endpoint ID or an empty string to inherit
+                    CAPTIONING_API:
+                      type: string
+                      enum: [llm_bot, media_miner]
       security:
       - UserAuth: []
       responses:
