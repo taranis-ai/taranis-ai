@@ -14,6 +14,8 @@ Source distribution respects per-user `show_charts` and `source_distribution_lim
 
 The source query caps its SQL limit at the total news-item count, so even configured integers beyond the database's binding range show all available sources without overflowing. No fixed product maximum applies.
 
+`token_usage` stores one row per LLM provider call (feature from `LLM_FEATURES`, endpoint ID/name and model as copies, no foreign keys). Cached input is part of input and reasoning part of output; unreported values stay NULL, never 0. `GET /api/config/token-usage` (`ADMIN_OPERATIONS`) returns daily UTC buckets by feature, endpoint, or model; `calls_without_usage` counts calls without a usage report. Normalizer and aggregation: `src/core/core/service/token_usage.py`.
+
 ## Code and Tests
 
 `src/core/core/service/dashboard.py`, `src/models/models/dashboard.py`, `src/frontend/frontend/templates/dashboard/user_item_cards.html`.
