@@ -27,7 +27,8 @@
   {% endif %}
 {% endblock head %}
 {% block content %}
-  <section id="asset-terrain" class="p-4 space-y-4">
+  <section id="asset-terrain" class="space-y-4">
+    {% include "assets/tactical_navigation.html" %}
     <nav aria-label="Breadcrumb" class="flex gap-2 text-sm">
       <a class="link" href="{{ url_for('assets.assets') }}">Assets</a> /
       <a class="link" href="{{ url_for('assets.tactical') }}">Tactical</a> / {{ title }}
@@ -36,7 +37,6 @@
       <h1 class="flex items-center gap-3 text-3xl font-bold tracking-tight">
         <span class="terrain-heading-icon">{{ heroicon_outline("map" if geographic else "share", class="h-6 w-6") }}</span>{{ title }}
       </h1>
-      {% include "assets/tactical_navigation.html" %}
     </header>
     {% if error %}<p role="alert" class="alert alert-error">{{ error }}</p>{% endif %}
     {% if data %}

@@ -1,3 +1,11 @@
+{% set severity_colors = {
+  "critical": "bg-red-600 text-white",
+  "high": "bg-orange-400 text-black",
+  "medium": "bg-amber-300 text-black",
+  "low": "bg-emerald-300 text-black",
+  "none": "bg-sky-200 text-black",
+  "unknown": "bg-slate-500 text-white"
+} %}
 {% macro reported_severity(score) -%}
   {% if score is none %}
     <span class="badge badge-ghost badge-sm">Unscored</span>

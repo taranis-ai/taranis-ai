@@ -378,7 +378,7 @@ def article_intelligence(
     }
 
 
-def matching_stories(import_ids: list[str], user: User, filters: AssessSearchFilters, story_query: Select):
+def matching_stories(import_ids: list[str], user: User, filters: AssessSearchFilters, story_query: Select, component_id: str | None = None):
     """Read bounded story batches and yield only current, accessible evidence."""
     visible = Story.visible_query(user, story_query).with_only_columns(Story.id).order_by(None)
     query = (
@@ -394,6 +394,9 @@ def matching_stories(import_ids: list[str], user: User, filters: AssessSearchFil
         .order_by(NewsItem.story_id.desc(), NewsItem.id, AssetArticleMatch.trigger_id)
     )
     associations = cve_tag_query(import_ids).where(NewsItem.story_id.in_(visible))
+    if component_id:
+        query = query.where(AssetTrigger.component_id == component_id)
+        associations = associations.where(AssetSbomFinding.components.any(id=component_id))
     selected_cves = filters.asset_cve_ids
     if selected_cves:
         associations = associations.where(AssetSbomFinding.cve_id.in_(selected_cves))
@@ -421,8 +424,23 @@ def matching_stories(import_ids: list[str], user: User, filters: AssessSearchFil
                 stories.setdefault(item.story_id, []).append((match, evidence))
         tagged_stories = {}
         for item, finding in cve_tag_matches(associations.where(NewsItem.story_id.in_(ids)).order_by(NewsItem.id, AssetSbomFinding.cve_id)):
-            if article_visible(item, user):
+            if article_visible(item, user) and (component_id is None or any(c.id == component_id for c in finding.components)):
                 tagged_stories.setdefault(item.story_id, []).append((item, finding))
         for story_id in ids:
             if story_id in stories or story_id in tagged_stories:
                 yield stories.get(story_id, []), tagged_stories.get(story_id, [])
+
+
+def component_articles(component, user):
+    def article(articles, item):
+        return articles.setdefault(item.id, {"id": item.id, "story_id": item.story_id, "title": item.title, "software": False, "cves": []})
+
+    stories = select(Story).order_by(Story.id.desc())
+    for matches, tagged in matching_stories([component.import_id], user, AssessSearchFilters(), stories, component.id):
+        articles = {}
+
+        for match, _ in matches:
+            article(articles, match.news_item)["software"] = True
+        for item, finding in tagged:
+            article(articles, item)["cves"].append(finding.cve_id)
+        yield from articles.values()

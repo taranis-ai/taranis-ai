@@ -1,0 +1,13 @@
+{% from "assets/severity.html" import severity_colors %}
+{% macro component_evidence(asset_id, component, summary, open_cves) %}
+  <ul>
+    {% for cve in open_cves %}
+      <li><a class="link"
+             href="{{ url_for('assets.asset_cti', asset_id=asset_id, search=cve.cve_id) }}">{{ cve.cve_id }}</a> <span class="badge {{ severity_colors[cve.severity] }}">{{ cve.severity | title }}</span></li>
+    {% else %}
+      <li>{{ 'No open CVEs reported' if summary.vulnerabilities_supplied and not summary.unresolved_reference_count else 'Assessment unavailable or incomplete' }}</li>
+    {% endfor %}
+  </ul>
+  {% if "ASSESS_ACCESS" in current_user.permissions %}<a class="link"
+                                                         href="{{ url_for('assets.component_news', asset_id=asset_id, component_id=component.id) }}">Matching news items</a>{% endif %}
+{% endmacro %}

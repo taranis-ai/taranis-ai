@@ -11,9 +11,10 @@ from sqlalchemy import and_, func, select, tuple_
 
 from core.managers.db_manager import db
 from core.model.asset import Asset, AssetLocation
-from core.model.asset_sbom import AssetSbomImport, DiscoveryAsset, DiscoveryNetworkFacts
+from core.model.asset_sbom import AssetSbomComponent, AssetSbomImport, DiscoveryAsset, DiscoveryNetworkFacts
 from core.model.user import User
-from core.service.asset_cves import asset_cve_counts
+from core.service.asset_cves import asset_cve_counts, component_cves
+from core.service.asset_sbom import current_import
 from core.service.asset_services import add_observed_services
 from core.service.asset_terrain_paths import dependency_path, terrain_dependencies
 
@@ -232,3 +233,34 @@ def terrain_overview(user: User, filters: TerrainFilters, geography: bool) -> Te
         subnets=subnets,
         **Asset.inventory_filter_choices(user.organization),
     )
+
+
+def investigation_summary(user, asset):
+    asset_id = asset["id"]
+    visible = Asset.accessible_query(user.organization).where(Asset.id == asset_id)
+    captures, networks, _ = visible_networks(user, visible, TerrainFilters(bridges=True))
+    platforms = {capture.platform for capture in captures[asset_id] if capture.platform}
+    snapshot = current_import(asset_id)
+    components = []
+    if snapshot:
+        installed = select(AssetSbomComponent).filter_by(import_id=snapshot.id)
+        for row in db.session.scalars(installed.where(AssetSbomComponent.inventory["type"].as_string() == "operating-system")):
+            platforms.add(" ".join(filter(None, (row.inventory["name"], row.inventory.get("version")))))
+        sample = list(db.session.scalars(installed.order_by(AssetSbomComponent.position).limit(5)))
+        findings = component_cves(sample)
+        components = [
+            {
+                "id": c.id,
+                "name": c.inventory["name"],
+                "version": c.inventory.get("version"),
+                "open_cves": [v.model_dump() for v in findings[c.id]],
+            }
+            for c in sample
+        ]
+    return {
+        "asset": asset,
+        "platforms": sorted(platforms),
+        "networks": networks,
+        "components": components,
+        "inventory": snapshot.summary if snapshot else None,
+    }

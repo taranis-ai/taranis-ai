@@ -257,13 +257,13 @@ class TestAssetSbomWorkflow(BaseE2ETest):
         for tag, names in (("production", ("portal-prod", "monitoring-prod")), ("staging", ("portal-staging",))):
             page.get_by_label("Tag", exact=True).select_option(tag)
             with_htmx_wait(page, lambda: page.get_by_role("button", name="Filter assets", exact=True).click())
-            rows = page.locator('[data-testid="asset-table_name"]')
+            rows = page.locator('[data-test-id="asset-cve-summary"]')
             expect(rows).to_have_count(len(names))
             for name in names:
                 expect(rows.filter(has_text=name)).to_have_count(1)
             page.goto(url_for("assets.assets", _external=True))
         page.goto(url_for("assets.asset", asset_id=prod_id, _external=True))
-        expect(page.get_by_label("Tags", exact=True)).to_have_value("production")
+        expect(page.get_by_label("Tags", exact=True)).to_have_text("production")
 
         page.goto(url_for("assess.assess", asset_id=prod_id, _external=True))
         page.get_by_role("link", name="Matching rules and scans", exact=True).click()
@@ -293,8 +293,16 @@ class TestAssetSbomWorkflow(BaseE2ETest):
         control_id = created_sbom_assets["monitoring-prod"]
 
         page.goto(url_for("assets.assets", _external=True))
-        page.get_by_role("link", name="CVE overview", exact=True).click()
         prod_row = page.locator(f'[data-test-id="asset-cve-summary"][data-asset-id="{prod_id}"]')
+        prod_row.get_by_role("link", name="portal-prod", exact=True).click()
+        expect(page.get_by_role("heading", name="Operating system")).to_be_visible()
+        page.get_by_role("link", name="Software inventory", exact=True).click()
+        library = page.get_by_role("row").filter(has_text="php@8.4.26")
+        expect(library).to_contain_text("CVE-2026-109618")
+        library.get_by_role("link", name="Matching news items").click()
+        article = page.get_by_role("link", name=sbom_news_items[1]["title"], exact=True)
+        expect(article).to_have_attribute("href", re.compile("#news-item-card-"))
+        page.goto(url_for("assets.assets", _external=True))
         prod_row.get_by_role("link", name="portal-prod: 2 critical CVEs", exact=True).click()
         expect(page.locator('[data-test-id="asset-cve-row"]')).to_have_count(2)
         expect(page.get_by_label("Severity", exact=True)).to_have_value("critical")
@@ -365,7 +373,7 @@ class TestAssetSbomWorkflow(BaseE2ETest):
         expect(page.locator('[data-testid="cti-ioc-row"]')).to_have_count(2)
         expect(page.get_by_role("button", name="Enable CVE matching")).to_be_visible()
         page.goto(url_for("assets.asset", asset_id=prod_id, _external=True))
-        expect(page.get_by_label("Tags", exact=True)).to_have_value("production")
+        expect(page.get_by_label("Tags", exact=True)).to_have_text("production")
         page.get_by_role("link", name="Software inventory", exact=True).click()
         expect(page.locator('[data-test-id="sbom-inventory"]')).not_to_contain_text("8.3.35")
         if sbom_recording:

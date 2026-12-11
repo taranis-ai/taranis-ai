@@ -20,6 +20,7 @@ from core.model.asset_sbom import (
     DiscoveryObservation,
 )
 from core.model.user import User
+from core.service.asset_cves import asset_cve_counts
 from core.service.asset_discovery import contradicts_image
 from core.service.asset_findings import finding_revisions, record_is_active
 from core.service.asset_sbom import SbomImportError, current_import
@@ -135,6 +136,9 @@ def tactical_overview(user: User, paging: AssetPagination) -> TacticalOverview:
         TacticalAsset(id=asset_id, name=name, scope=scope, host=host, source=source, has_sbom=inventory_id is not None)
         for asset_id, name, source, scope, host, inventory_id in rows
     ]
+    counts = asset_cve_counts(item.id for item in items)
+    for item in items:
+        item.cve_counts = dict(counts[item.id])
     add_observed_services(user, {item.id: item for item in items if item.source is not None})
     return TacticalOverview(items=items, total_count=total, page=page, limit=paging.limit)
 

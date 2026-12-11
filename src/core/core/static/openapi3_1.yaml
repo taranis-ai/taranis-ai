@@ -7341,6 +7341,32 @@ paths:
                 expected_sha256: {type: string}
       responses:
         '200': {description: Updated import receipt}
+  /assets/{asset_id}/summary:
+    get:
+      security: [{UserAuth: []}]
+      tags: [assets]
+      operationId: asset_summary.get
+      description: Read a scoped asset summary with reported platforms, network memberships and the first five installed components with active CVEs.
+      parameters:
+      - {name: asset_id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200': {description: Asset details, networks, platforms and inventory summary.}
+        '404': {description: Asset unavailable.}
+  /assets/{asset_id}/components/{component_id}/news:
+    get:
+      security: [{UserAuth: []}]
+      tags: [assets]
+      operationId: component_news.get
+      description: Page accessible news items matching this installed component through software phrases or current CVEs. Requires ASSETS_ACCESS and ASSESS_ACCESS.
+      parameters:
+      - {name: asset_id, in: path, required: true, schema: {type: string}}
+      - {name: component_id, in: path, required: true, schema: {type: string}}
+      - {name: page, in: query, schema: {type: integer, minimum: 1}}
+      - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+      responses:
+        '200': {description: Component name, matching articles with their match reasons, page and more flag.}
+        '400': {description: Invalid pagination.}
+        '404': {description: Component unavailable.}
   /assets/tactical:
     get:
       security: [{UserAuth: []}]
@@ -7375,6 +7401,7 @@ paths:
                         source: {type: [string, 'null']}
                         has_sbom: {type: boolean}
                         services: {type: array, items: {type: string}, maxItems: 5}
+                        cve_counts: {type: object, additionalProperties: {type: integer}}
                         service_count: {type: integer}
         '400': {description: Invalid pagination.}
         '401': {$ref: '#/components/responses/401Unauthorized'}
@@ -12585,6 +12612,18 @@ components:
           type: string
         summary:
           $ref: '#/components/schemas/SbomSummary'
+        component_cves:
+          type: object
+          description: Active CVEs for installed component IDs on this page.
+          additionalProperties:
+            type: array
+            items:
+              type: object
+              properties:
+                cve_id: {type: string}
+                severity: {type: string}
+                score: {type: [number, 'null']}
+                sources: {type: array, items: {type: string}}
         components:
           items:
             $ref: '#/components/schemas/SbomComponent'

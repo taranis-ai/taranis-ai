@@ -1,13 +1,6 @@
 {% extends "base.html" %}
 {% from "macros/table.html" import table_controls %}
-{% set severity_colors = {
-  "critical": "bg-red-600 text-white",
-  "high": "bg-orange-400 text-black",
-  "medium": "bg-amber-300 text-black",
-  "low": "bg-emerald-300 text-black",
-  "none": "bg-sky-200 text-black",
-  "unknown": "bg-slate-500 text-white"
-} %}
+{% from "assets/severity.html" import severity_colors %}
 {% block content %}
   <section id="asset-cves" class="p-4 space-y-5">
     <nav aria-label="Breadcrumb" class="flex flex-wrap gap-2 text-sm">
@@ -23,7 +16,17 @@
     </nav>
     <div class="flex flex-wrap items-center justify-between gap-3">
       <h1 class="text-3xl font-bold">{{ data.asset_name ~ ' · CVEs' if asset_id and data else 'Asset CVE overview' }}</h1>
-      {% if asset_id %}
+      {% if not asset_id %}
+        <div class="flex flex-wrap gap-3">
+          {% if "ASSETS_CREATE" in current_user.permissions %}
+            <a class="btn btn-sm" href="{{ url_for('assets.sbom_upload') }}">Import SBOM</a>
+            <a class="btn btn-sm" href="{{ url_for('assets.asset', asset_id='0') }}">New asset</a>
+          {% endif %}
+          {% if "ASSESS_ACCESS" in current_user.permissions %}<a class="btn btn-sm"
+                                                                 href="{{ url_for('assess.assess', asset_match='true') }}">Matching stories in Assess</a>{% endif %}
+          <a class="btn btn-sm" href="{{ url_for('assets.assets_cti') }}">Findings &amp; indicators</a>
+        </div>
+      {% else %}
         <div class="flex flex-wrap gap-2">
           <a class="btn btn-sm btn-outline" href="{{ url_for('assets.asset', asset_id=asset_id) }}">Asset details</a>
           <a class="btn btn-sm btn-outline" href="{{ url_for('assets.asset_sbom', asset_id=asset_id) }}">Software inventory</a>

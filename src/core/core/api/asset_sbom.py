@@ -1,6 +1,8 @@
 """User-scoped SBOM previews, replacement, and imported CVE matching decisions."""
 
 import re
+import sys
+from itertools import islice
 from math import ceil
 
 from flask import Response, request
@@ -28,10 +30,12 @@ from core.model.asset import Asset, AssetGroup
 from core.model.asset_intelligence import AssetTrigger
 from core.model.asset_sbom import AssetSbomComponent, AssetSbomFinding, AssetSbomImport, DiscoveryImport
 from core.model.user import User
+from core.service.asset_cves import component_cves
 from core.service.asset_discovery import apply_discovery, prepare_discovery_import, stage_discovery
-from core.service.asset_intelligence import asset_triggers, start_match_run, trigger_suggestions
+from core.service.asset_intelligence import asset_triggers, component_articles, start_match_run, trigger_suggestions
 from core.service.asset_sbom import SbomImportError, apply_import, compare_import, current_import, owned_import
 from core.service.asset_services import asset_services, tactical_overview
+from core.service.asset_terrain import investigation_summary
 from core.service.cache_invalidation import invalidate_frontend_cache_on_success
 from core.service.sbom_upload import (
     accessible_upload,
@@ -62,6 +66,7 @@ def inventory_response(record: AssetSbomImport) -> dict:
         target = Asset.get(target_id)
         assert target is not None
         comparison = compare_import(record, target)
+    findings = component_cves(components) if record.asset_id else {}
     return SbomInventory(
         id=record.id,
         asset_id=record.asset_id,
@@ -72,6 +77,7 @@ def inventory_response(record: AssetSbomImport) -> dict:
         components=[{**c.inventory, "id": c.id, "suggestions": trigger_suggestions(c.inventory)} for c in components],
         page=page,
         pages=pages,
+        component_cves=findings,
         comparison=comparison,
     ).model_dump(mode="json")
 
@@ -213,6 +219,47 @@ class SbomPreview(MethodView):
             return {"error": "Provide an asset name (up to 255 characters) and a destination group."}, 400
         except SbomImportError as exc:
             return {"error": exc.public_message}, exc.status
+
+
+class AssetSummary(MethodView):
+    @auth_required("ASSETS_ACCESS")
+    def get(self, asset_id: str):
+        asset, status = Asset.get_for_api(asset_id, current_user.organization)
+        if status != 200:
+            return asset, status
+        return investigation_summary(current_user, asset), 200
+
+
+class ComponentNews(MethodView):
+    @auth_required("ASSETS_ACCESS")
+    @auth_required("ASSESS_ACCESS")
+    def get(self, asset_id: str, component_id: str):
+        try:
+            paging = AssetPagination.model_validate(request.args.to_dict())
+        except ValidationError:
+            return {"error": "Invalid pagination."}, 400
+        component = db.session.scalar(
+            Asset.accessible_query(current_user.organization)
+            .where(Asset.id == asset_id)
+            .join(AssetSbomImport)
+            .join(AssetSbomComponent)
+            .where(AssetSbomComponent.id == component_id)
+            .with_only_columns(AssetSbomComponent)
+        )
+        if not component:
+            return {"error": "Component unavailable."}, 404
+        offset = (paging.page - 1) * paging.limit
+        articles = (
+            []
+            if offset + paging.limit >= sys.maxsize
+            else list(islice(component_articles(component, current_user), offset, offset + paging.limit + 1))
+        )
+        return {
+            "component": component.inventory["name"],
+            "articles": articles[: paging.limit],
+            "page": paging.page,
+            "more": len(articles) > paging.limit,
+        }, 200
 
 
 class AssetSbomInventory(MethodView):
@@ -385,6 +432,10 @@ def initialize(app, base_route: str):
     app.add_url_rule(f"{base_route}/worker/sbom-uploads/<string:upload_id>/<string:action>", view_func=worker_view, methods=["POST"])
     app.add_url_rule(f"{base_route}/assets/sbom-imports", view_func=SbomUpload.as_view("sbom_upload"))
     app.add_url_rule(f"{base_route}/assets/sbom-imports/<string:import_id>", view_func=SbomPreview.as_view("sbom_preview"))
+    app.add_url_rule(f"{base_route}/assets/<string:asset_id>/summary", view_func=AssetSummary.as_view("asset_summary"))
+    app.add_url_rule(
+        f"{base_route}/assets/<string:asset_id>/components/<string:component_id>/news", view_func=ComponentNews.as_view("component_news")
+    )
     app.add_url_rule(f"{base_route}/assets/<string:asset_id>/sbom", view_func=AssetSbomInventory.as_view("asset_sbom"))
     app.add_url_rule(
         f"{base_route}/assets/<string:asset_id>/sbom/cves/<string:cve_id>", view_func=AssetSbomCveMatching.as_view("asset_sbom_cve")

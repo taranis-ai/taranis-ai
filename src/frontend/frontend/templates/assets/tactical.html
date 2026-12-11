@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "macros/table.html" import table_controls %}
+{% from "assets/severity.html" import severity_colors %}
 {% block content %}
   <section id="asset-tactical" class="p-4 space-y-4">
     <nav aria-label="Breadcrumb" class="flex gap-2 text-sm">
@@ -8,7 +9,7 @@
       <span>Tactical overview</span>
     </nav>
     <h1 class="text-3xl font-bold">Tactical overview</h1>
-    {% include "assets/tactical_navigation.html" %}
+
     {% if assets is none %}
       <div role="alert" class="alert alert-error">Unable to load the tactical overview.</div>
     {% elif assets %}
@@ -19,6 +20,7 @@
           <thead>
             <tr>
               <th scope="col">Asset</th>
+              <th scope="col">Open CVEs</th>
               <th scope="col">Host</th>
               <th scope="col">Reported services</th>
               <th scope="col">Software inventory</th>
@@ -36,6 +38,22 @@
                     </div>
                   {% endif %}
                 </th>
+                <td>
+                  {% set total = asset.cve_counts.values() | sum %}
+                  {% if total %}
+                    <div class="flex h-2 overflow-hidden rounded" aria-hidden="true">
+                      {% for severity, color in severity_colors.items() if asset.cve_counts.get(severity) %}
+                        <span class="{{ color }}" style="flex: {{ asset.cve_counts[severity] }}"></span>
+                      {% endfor %}
+                    </div>
+                    {% for severity, color in severity_colors.items() if asset.cve_counts.get(severity) %}
+                      <a class="badge {{ color }}"
+                         href="{{ url_for('assets.asset_cves', asset_id=asset.id, severity=severity) }}">{{ asset.cve_counts[severity] }} {{ severity | title }}</a>
+                    {% endfor %}
+                  {% else %}
+                    <a class="link" href="{{ url_for('assets.asset_cves', asset_id=asset.id) }}">0 recorded CVEs</a>
+                  {% endif %}
+                </td>
                 <td>{{ asset.host or 'Unreported' }}</td>
                 <td>
                   {% if asset.services %}

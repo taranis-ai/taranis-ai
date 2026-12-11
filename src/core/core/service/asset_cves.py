@@ -2,6 +2,7 @@
 
 import re
 from collections import Counter, defaultdict
+from collections.abc import Sequence
 from functools import lru_cache
 from itertools import batched, groupby
 from operator import itemgetter
@@ -13,7 +14,7 @@ from sqlalchemy.orm import joinedload, selectinload
 
 from core.managers.db_manager import db
 from core.model.asset import Asset, AssetObservable
-from core.model.asset_sbom import AssetSbomFinding, AssetSbomImport
+from core.model.asset_sbom import AssetSbomComponent, AssetSbomFinding, AssetSbomFindingComponent, AssetSbomImport
 from core.model.user import User
 from core.service.asset_findings import active_records, valid_cvss_rating
 
@@ -44,19 +45,43 @@ def imported_cves(findings):
     """Yield distinct active CVEs from findings ordered by CVE ID."""
     records = ((finding.cve_id, record) for finding in findings if finding.cve_id for record in active_records(finding.details["records"]))
     for cve_id, group in groupby(records, key=itemgetter(0)):
-        score, reported, sources = None, set(), set()
-        for _, record in group:
-            if name := (record.get("source") or {}).get("name"):
+        yield summarize_cve(cve_id, (record for _, record in group))
+
+
+def summarize_cve(cve_id, records):
+    score, reported, sources = None, set(), set()
+    for record in records:
+        if name := (record.get("source") or {}).get("name"):
+            sources.add(name)
+        for rating in record.get("ratings", []):
+            if name := (rating.get("source") or {}).get("name"):
                 sources.add(name)
-            for rating in record.get("ratings", []):
-                if name := (rating.get("source") or {}).get("name"):
-                    sources.add(name)
-                reported.add(str(rating.get("severity", "")).lower())
-                if validated := valid_cvss_rating(rating):
-                    score = max(score if score is not None else 0, validated["score"])
-        if "info" in reported:
-            reported.add("none")
-        yield AssetCve(cve_id=cve_id, score=score, severity=cve_severity(score, reported), imported=True, sources=sorted(sources))
+            reported.add(str(rating.get("severity", "")).lower())
+            if validated := valid_cvss_rating(rating):
+                score = max(score if score is not None else 0, validated["score"])
+    if "info" in reported:
+        reported.add("none")
+    return AssetCve(cve_id=cve_id, score=score, severity=cve_severity(score, reported), imported=True, sources=sorted(sources))
+
+
+def component_cves(components: Sequence[AssetSbomComponent]):
+    """Only active records naming an exact occurrence count for that installation."""
+    references = {c.id: {o["reference"] for o in c.inventory["occurrences"]} for c in components}
+    records = defaultdict(list)
+    for component_id, finding in db.session.execute(
+        select(AssetSbomFindingComponent.component_id, AssetSbomFinding)
+        .join(AssetSbomFinding, AssetSbomFinding.id == AssetSbomFindingComponent.finding_id)
+        .where(AssetSbomFindingComponent.component_id.in_(references), AssetSbomFinding.cve_id != "")
+        .order_by(AssetSbomFinding.cve_id)
+    ):
+        resolved = references[component_id].difference(finding.details.get("unresolved_references", []))
+        for record in active_records(finding.details["records"]):
+            if any(affect["ref"] in resolved for affect in record.get("affects", [])):
+                records[component_id, finding.cve_id].append(record)
+    result = defaultdict(list)
+    for (component_id, cve_id), assessments in records.items():
+        result[component_id].append(summarize_cve(cve_id, assessments))
+    return result
 
 
 def snapshot_cve_counts(findings):

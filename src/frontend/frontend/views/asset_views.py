@@ -11,6 +11,7 @@ from frontend.auth import auth_required
 from frontend.core_api import CoreApi
 from frontend.log import logger
 from frontend.utils.router_helpers import get_assess_return_url
+from frontend.views.asset_cve_views import asset_cves
 from frontend.views.base_view import BaseView
 
 
@@ -40,6 +41,19 @@ class AssetView(BaseView):
     _read_only = True
     _show_sidebar = False
     observable_types = ("cve", "email", "ip", "domain", "url", "hash")
+
+    def get(self, **kwargs):
+        asset_id = kwargs.get("asset_id")
+        if not asset_id:
+            return asset_cves()
+        if self.is_create_object_id(asset_id) or request.args.get("edit") == "1":
+            return self.edit_form(asset_id)
+        return asset_summary(asset_id)
+
+    @staticmethod
+    @auth_required("ASSETS_CREATE")
+    def edit_form(asset_id):
+        return AssetView.edit_view(asset_id)
 
     @classmethod
     def get_edit_route(cls, **kwargs) -> str:
@@ -131,3 +145,27 @@ def _render_asset_cti(asset_id: str | None, *, error=None, status=200) -> tuple[
         error, status = "Unable to load asset findings and indicators.", 502
     cti_url = url_for("assets.asset_cti", asset_id=asset_id) if asset_id else url_for("assets.assets_cti")
     return render_template("shared/cti_dialog.html", cti=cti, cti_url=cti_url, error=error, asset_name=asset_display_name(asset_id)), status
+
+
+@auth_required("ASSETS_ACCESS")
+def asset_summary(asset_id):
+    return _investigation_page(f"/assets/{asset_id}/summary", "assets/summary.html", asset_id)
+
+
+@auth_required("ASSETS_ACCESS")
+@auth_required("ASSESS_ACCESS")
+def component_news(asset_id, component_id):
+    return _investigation_page(f"/assets/{asset_id}/components/{component_id}/news", "assets/component_news.html", asset_id)
+
+
+def _investigation_page(endpoint, template, asset_id):
+    data = None
+    try:
+        response = CoreApi().api_get_response(endpoint, {"page": request.args.get("page", 1)})
+        status = response.status_code
+        if response.ok:
+            data = response.json()
+    except RequestException, ValueError:
+        logger.exception("Asset investigation unavailable")
+        status = 502
+    return render_template(template, data=data, asset_id=asset_id), status

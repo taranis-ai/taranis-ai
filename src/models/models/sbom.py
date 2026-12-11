@@ -5,6 +5,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from models.asset_cve import AssetCve
 from models.asset_intelligence import TriggerInput
 
 
@@ -119,6 +120,7 @@ class SbomInventory(BaseModel):
     imported_at: str
     summary: SbomSummary
     components: list[SbomComponent]
+    component_cves: dict[str, list[AssetCve]] = Field(default_factory=dict)
     page: int
     pages: int
     comparison: SbomComparison | None = None

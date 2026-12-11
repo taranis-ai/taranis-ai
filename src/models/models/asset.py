@@ -72,6 +72,7 @@ class TacticalAsset(ServiceSummary):
     host: str | None
     scope: str | None
     source: str | None
+    cve_counts: dict[str, int] = Field(default_factory=dict)
     has_sbom: bool
 
 

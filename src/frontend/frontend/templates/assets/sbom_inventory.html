@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "assets/navigation.html" import asset_navigation with context %}
+{% from "assets/component_evidence.html" import component_evidence with context %}
 {% block content %}
   <div class="p-4 space-y-4" data-test-id="sbom-inventory">
     {% set target_id = inventory.comparison.asset_id if inventory.comparison else none %}
@@ -76,6 +77,7 @@
           <tr>
             <th>Component</th>
             <th>Version</th>
+            {% if not preview %}<th>Component evidence</th>{% endif %}
             <th>CPE coverage</th>
             <th>Occurrences</th>
             <th>{{ 'Suggested matching defaults' if preview else 'Matching rules' }}</th>
@@ -92,6 +94,7 @@
                 {% if component.suppliers %}<div>{{ component.suppliers | join(", ") }}</div>{% endif %}
               </td>
               <td>{{ component.version or 'Not supplied' }}</td>
+              {% if not preview %}<td>{{ component_evidence(inventory.asset_id, component, inventory.summary, inventory.component_cves.get(component.id, [])) }}</td>{% endif %}
               <td>
                 {% if component.cpes %}
                   <details>

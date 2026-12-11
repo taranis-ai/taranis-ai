@@ -712,6 +712,14 @@ def test_current_triage_scopes_exposure_and_tag_matches_to_active_components(cli
     curl_id = iocs[mixed]["findings"][0]["component_references"]["curl"]
     assert (match["cve_id"], match["component_ids"], host["max_cvss"]) == (mixed, [curl_id], 5.3)
     assert [r["score"] for r in match["ratings"]] == [5.3]
+    inventory = client.get(base + "/sbom", headers=auth_header).json
+    assert [(key, v["cve_id"], v["severity"]) for key, cves in inventory["component_cves"].items() for v in cves] == [
+        (curl_id, mixed, "medium")
+    ]
+    news = client.get(f"{base}/components/{curl_id}/news", headers=auth_header).json["articles"]
+    assert [(item["id"], item["cves"]) for item in news] == [(article.id, [mixed])]
+    other_id = next(c["id"] for c in inventory["components"] if c["id"] != curl_id)
+    assert not client.get(f"{base}/components/{other_id}/news", headers=auth_header).json["articles"]
     assert not matched_stories(client, auth_header, base, asset_cvss_min=9)
 
 
@@ -760,6 +768,8 @@ def test_cve_overview_combines_inventory_and_manual_entries_without_assess(
     assert client.get(base + "/cves", headers=auth_header_user_permissions).status_code == 403
     role.permissions.extend(Permission.get_bulk(["ASSETS_ACCESS"]))
     db.session.commit()
+    component_id = client.get(base + "/sbom", headers=auth_header_user_permissions).json["components"][0]["id"]
+    assert client.get(f"{base}/components/{component_id}/news", headers=auth_header_user_permissions).status_code == 403
     query = {"search": "CVE overview", "limit": 1}
     response = client.get(endpoint, headers=auth_header_user_permissions, query_string=query)
     assert response.status_code == 200, response.json
@@ -1441,6 +1451,7 @@ def test_discovery_links_exact_scopes_and_only_verified_findings(client, auth_he
         {
             "id": asset_id,
             "name": "web",
+            "cve_counts": {"unknown": 2},
             "host": "web",
             "scope": "web",
             "source": "testbed",
@@ -1852,6 +1863,8 @@ def test_ansible_facts_update_host_membership_independently_of_services(client, 
 
     def facts(when, address, alias="router", source="facts-site", gateway=None):
         data = {
+            "ansible_distribution": "Debian",
+            "ansible_distribution_version": "12",
             "ansible_interfaces": ["eth0", "br-test"],
             "ansible_date_time": {"iso8601": when},
             "ansible_eth0": {
@@ -1871,6 +1884,9 @@ def test_ansible_facts_update_host_membership_independently_of_services(client, 
 
     current = facts("2026-11-12T10:00:00Z", "192.0.2.4")
     assert current.status_code == 200 and current.json["assets"] == [{"id": host_id, "name": "router"}]
+    summary = client.get(f"/api/assets/{host_id}/summary", headers=auth_header).json
+    assert summary["platforms"] == ["Debian 12"] and summary["inventory"] is None
+    assert "facts-site//192.0.2.0/24" in summary["networks"]
     assert db.session.get(AssetSbomUpload, current.json["id"]).source is None
     assert "omitted-from-inventory" not in json.dumps(db.session.get(DiscoveryImport, current.json["id"]).prepared)
     assert facts("2026-11-11T10:00:00Z", "198.51.100.4").json["state"] == "applied"
