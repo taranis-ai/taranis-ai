@@ -15,7 +15,7 @@
       {% endif %}
     </nav>
     <div class="flex flex-wrap items-center justify-between gap-3">
-      <h1 class="text-3xl font-bold">{{ data.asset_name ~ ' · CVEs' if asset_id and data else 'Asset CVE overview' }}</h1>
+      <h1 class="text-3xl font-bold">{{ (data.component_name or data.asset_name) ~ ' · CVEs' if asset_id and data else 'Asset CVE overview' }}</h1>
       {% if not asset_id %}
         <div class="flex flex-wrap gap-3">
           {% if "ASSETS_CREATE" in current_user.permissions %}
@@ -75,9 +75,13 @@
           </select>
         </div>
       {% endif %}
+      {% if asset_id and request.args.get("component_id") %}
+        <input type="hidden" name="component_id" value="{{ request.args.component_id }}">
+      {% endif %}
       <input type="hidden" name="limit" value="{{ data.limit if data else 20 }}">
       <button class="btn btn-primary" type="submit">{{ 'Filter CVEs' if asset_id else 'Filter assets' }}</button>
-      <a class="btn btn-ghost" href="{{ base_url }}">Clear filters</a>
+      <a class="btn btn-ghost"
+         href="{{ url_for('assets.asset_cves', asset_id=asset_id, component_id=request.args.component_id) if asset_id and request.args.get('component_id') else base_url }}">Clear filters</a>
     </form>
     {% if data %}
       <p class="text-sm" data-test-id="asset-cve-count">{{ data.total_count }} {{ 'CVEs' if asset_id else 'assets' }}{% if data.items %} · Showing {{ pagination.current_range }}{% endif %}</p>
@@ -97,7 +101,8 @@
             <tbody>
               {% for cve in data.items %}
                 <tr data-test-id="asset-cve-row">
-                  <th scope="row" class="font-mono">{{ cve.cve_id }}</th>
+                  <th scope="row" class="font-mono"><a class="link"
+                                                       href="{{ url_for('assets.asset_cti', asset_id=asset_id, search=cve.cve_id) }}">{{ cve.cve_id }}</a></th>
                   <td><span class="badge {{ severity_colors[cve.severity] }}">{{ cve.severity | title }}</span></td>
                   <td class="tabular-nums">{{ cve.score if cve.score is not none else '—' }}</td>
                   <td>{{ 'SBOM + manual' if cve.imported and cve.manual else 'SBOM' if cve.imported else 'Manual' }}</td>

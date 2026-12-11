@@ -66,7 +66,7 @@ def inventory_response(record: AssetSbomImport) -> dict:
         target = Asset.get(target_id)
         assert target is not None
         comparison = compare_import(record, target)
-    findings = component_cves(components) if record.asset_id else {}
+    findings = component_cves(components, preview=request.args.get("cve_preview") == "true") if record.asset_id else {}
     return SbomInventory(
         id=record.id,
         asset_id=record.asset_id,

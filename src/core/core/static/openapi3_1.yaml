@@ -7705,6 +7705,7 @@ paths:
         required: true
         schema:
           type: string
+      - {name: cve_preview, in: query, schema: {type: boolean, default: false}, description: Return up to four active CVEs per component for a three-item preview and overflow link.}
       - *id004
     put:
       security:
@@ -8285,6 +8286,7 @@ paths:
         asset. Requires ASSETS_ACCESS. Uses only asset inventory and observables;
         matching participation has no effect. Manual-only CVEs have unknown severity.
       parameters:
+      - {name: component_id, in: query, schema: {type: string}, description: Limit findings to active records referencing this installed component.}
       - name: search
         in: query
         description: Case-insensitive CVE ID substring.

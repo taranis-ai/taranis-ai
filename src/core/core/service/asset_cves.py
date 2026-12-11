@@ -4,10 +4,10 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from functools import lru_cache
-from itertools import batched, groupby
+from itertools import batched, groupby, islice
 from operator import itemgetter
 
-from models.asset_cve import CVE_SEVERITIES, AssetCve, AssetCveFilters, AssetCveSummary, CveSeverity
+from models.asset_cve import COMPONENT_CVE_PREVIEW_SIZE, CVE_SEVERITIES, AssetCve, AssetCveFilters, AssetCveSummary, CveSeverity
 from models.cti import normalize_ioc_value
 from sqlalchemy import func, select, tuple_
 from sqlalchemy.orm import joinedload, selectinload
@@ -64,23 +64,50 @@ def summarize_cve(cve_id, records):
     return AssetCve(cve_id=cve_id, score=score, severity=cve_severity(score, reported), imported=True, sources=sorted(sources))
 
 
-def component_cves(components: Sequence[AssetSbomComponent]):
-    """Only active records naming an exact occurrence count for that installation."""
+def component_cves(components: Sequence[AssetSbomComponent], *, preview=False):
+    """Summarize active records naming an exact occurrence in this installation."""
     references = {c.id: {o["reference"] for o in c.inventory["occurrences"]} for c in components}
-    records = defaultdict(list)
-    for component_id, finding in db.session.execute(
-        select(AssetSbomFindingComponent.component_id, AssetSbomFinding)
-        .join(AssetSbomFinding, AssetSbomFinding.id == AssetSbomFindingComponent.finding_id)
-        .where(AssetSbomFindingComponent.component_id.in_(references), AssetSbomFinding.cve_id != "")
-        .order_by(AssetSbomFinding.cve_id)
-    ):
-        resolved = references[component_id].difference(finding.details.get("unresolved_references", []))
-        for record in active_records(finding.details["records"]):
-            if any(affect["ref"] in resolved for affect in record.get("affects", [])):
-                records[component_id, finding.cve_id].append(record)
+    links = AssetSbomFindingComponent
+    query = (
+        select(links.component_id, AssetSbomFinding.cve_id, AssetSbomFinding.id)
+        .join(AssetSbomFinding, AssetSbomFinding.id == links.finding_id)
+        .where(links.component_id.in_(references), AssetSbomFinding.cve_id != "")
+        .order_by(links.component_id, AssetSbomFinding.cve_id)
+    )
+    candidates = defaultdict(list)
+    for (component_id, cve), rows in groupby(db.session.execute(query), key=itemgetter(0, 1)):
+        candidates[component_id].append((cve, [row.id for row in rows]))
+
+    # Fetch assessment JSON only for CVEs still needed on this page. Inactive
+    # or unresolved records may require looking beyond the first candidate batch.
     result = defaultdict(list)
-    for (component_id, cve_id), assessments in records.items():
-        result[component_id].append(summarize_cve(cve_id, assessments))
+    remaining = {key: iter(values) for key, values in candidates.items()}
+    while remaining:
+        batches = {key: list(islice(values, 8 if preview else 256)) for key, values in remaining.items()}
+        ids = {fid for batch in batches.values() for _, findings in batch for fid in findings}
+        details = {}
+        for chunk in batched(ids, 400):
+            details.update(
+                db.session.execute(select(AssetSbomFinding.id, AssetSbomFinding.details).where(AssetSbomFinding.id.in_(chunk))).all()
+            )
+        for component_id, batch in batches.items():
+            for cve, findings in batch:
+                records = []
+                for fid in findings:
+                    if (finding := details.get(fid)) is None:
+                        continue
+                    resolved = references[component_id].difference(finding.get("unresolved_references", []))
+                    records.extend(
+                        record
+                        for record in active_records(finding["records"])
+                        if any(a["ref"] in resolved for a in record.get("affects", []))
+                    )
+                if records:
+                    result[component_id].append(summarize_cve(cve, records))
+                    if preview and len(result[component_id]) > COMPONENT_CVE_PREVIEW_SIZE:
+                        break
+            if not batch or (preview and len(result[component_id]) > COMPONENT_CVE_PREVIEW_SIZE):
+                del remaining[component_id]
     return result
 
 
@@ -180,10 +207,22 @@ def cve_list(user: User, asset_id: str, filters: AssetCveFilters) -> tuple[dict,
     asset = db.session.scalar(Asset.accessible_query(user.organization).where(Asset.id == asset_id))
     if not asset:
         return {"error": "Asset not found."}, 404
+    component = None
+    if filters.component_id:
+        component = db.session.scalar(
+            select(AssetSbomComponent)
+            .join(AssetSbomImport)
+            .where(AssetSbomImport.asset_id == asset.id, AssetSbomComponent.id == filters.component_id)
+        )
+        if component is None:
+            return {"error": "Component unavailable."}, 404
+        candidates = component_cves([component])[component.id]
+    else:
+        candidates = asset_cves(asset.id)
     entries = sorted(
         (
             entry
-            for entry in asset_cves(asset.id)
+            for entry in candidates
             if (not filters.severity or entry.severity == filters.severity) and filters.search.casefold() in entry.cve_id.casefold()
         ),
         key=lambda entry: (CVE_SEVERITIES.index(entry.severity), -(entry.score or 0), entry.cve_id),
@@ -193,6 +232,7 @@ def cve_list(user: User, asset_id: str, filters: AssetCveFilters) -> tuple[dict,
     return {
         "asset_id": asset.id,
         "asset_name": asset.name,
+        "component_name": component.inventory["name"] if component else None,
         "items": [entry.model_dump() for entry in entries[(page - 1) * filters.limit : page * filters.limit]],
         "total_count": total,
         "page": page,

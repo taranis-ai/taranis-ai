@@ -17,23 +17,17 @@ from core.model.news_item_tag import NewsItemTag
 
 def cve_tag_query(import_ids: list[str]):
     """Select candidate article/finding pairs. cve_tag_matches checks component triage before returning a match."""
-    pairs = (
-        select(NewsItemTag.news_item_id, AssetSbomFinding.id.label("finding_id"))
+    return (
+        select(NewsItem.id, AssetSbomFinding.id)
+        .select_from(NewsItemTag)
+        .join(NewsItem, NewsItem.id == NewsItemTag.news_item_id)
         .join(AssetSbomFinding, AssetSbomFinding.cve_id == func.upper(func.trim(func.trim(NewsItemTag.name), IOC_VALUE_PUNCTUATION)))
         .where(
             AssetSbomFinding.import_id.in_(import_ids),
             AssetSbomFinding.cve_id != "",
             AssetSbomFinding.matching_enabled.is_(True),
             func.lower(func.trim(NewsItemTag.tag_type)).in_([alias for alias, kind in IOC_TYPE_ALIASES.items() if kind == "cve"]),
-            AssetSbomFinding.components.any(),
         )
-    )
-    associations = pairs.distinct().subquery()
-    return (
-        select(NewsItem, AssetSbomFinding)
-        .join(associations, associations.c.news_item_id == NewsItem.id)
-        .join(AssetSbomFinding, AssetSbomFinding.id == associations.c.finding_id)
-        .options(selectinload(AssetSbomFinding.components), selectinload(NewsItem.story))
     )
 
 
@@ -150,10 +144,26 @@ def cve_tag_match(finding: AssetSbomFinding) -> CveTagMatch | None:
     return CveTagMatch(finding.id, finding.cve_id, finding.import_id, [c for c in finding.components if c.id in active_ids], ratings)
 
 
-def cve_tag_matches(query: Select[NewsItem, AssetSbomFinding]):
-    matches = {}
-    for article, finding in db.session.execute(query):
-        if finding.id not in matches:
-            matches[finding.id] = cve_tag_match(finding)
-        if match := matches[finding.id]:
-            yield article, match
+def cve_tag_matches(query: Select, user, matches=None):
+    from core.service.asset_intelligence import article_visible
+
+    # Tags and source records can repeat. Transfer each article and finding once
+    # per batch, and check article access before expanding its finding links.
+    if matches is None:
+        matches = {}
+    for pairs in db.session.execute(query.distinct().order_by(NewsItem.id, AssetSbomFinding.id)).partitions(800):
+        items = db.session.scalars(
+            select(NewsItem).where(NewsItem.id.in_({item for item, _ in pairs})).options(selectinload(NewsItem.attributes))
+        )
+        visible = {item.id: item for item in items if article_visible(item, user)}
+        # A popular advisory can recur across story pages within this read.
+        if len(matches) > 800:
+            matches.clear()
+        finding_ids = {fid for item, fid in pairs if item in visible and fid not in matches}
+        findings = db.session.scalars(
+            select(AssetSbomFinding).where(AssetSbomFinding.id.in_(finding_ids)).options(selectinload(AssetSbomFinding.components))
+        )
+        matches.update((finding.id, cve_tag_match(finding)) for finding in findings)
+        for item, fid in pairs:
+            if item in visible and (match := matches.get(fid)):
+                yield visible[item], match

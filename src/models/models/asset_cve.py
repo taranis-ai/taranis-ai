@@ -9,10 +9,12 @@ from models.base import TaranisBaseModel
 
 
 CveSeverity = Literal["critical", "high", "medium", "low", "none", "unknown"]
+COMPONENT_CVE_PREVIEW_SIZE = 3
 CVE_SEVERITIES = get_args(CveSeverity)
 
 
 class AssetCveFilters(AssetFilters):
+    component_id: str = Field(default="", max_length=36)
     severity: Literal["", "critical", "high", "medium", "low", "none", "unknown"] = ""
 
 
@@ -44,6 +46,7 @@ class AssetCveOverview(BaseModel):
 
 
 class AssetCveList(BaseModel):
+    component_name: str | None = None
     asset_id: str
     asset_name: str
     items: list[AssetCve]

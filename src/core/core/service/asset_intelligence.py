@@ -29,7 +29,7 @@ from core.service.asset_findings import CveTagMatch, cve_tag_matches, cve_tag_qu
 
 
 ARTICLES_PER_BATCH = 200
-STORY_BATCH_SIZE = 20
+STORY_BATCH_SIZE = 50
 # These package names also occur frequently as ordinary words or license labels.
 AMBIGUOUS_PRODUCT_NAMES = {"common", "core", "data", "file", "files", "main", "mit", "test", "tests", "unknown", "update"}
 
@@ -410,6 +410,7 @@ def matching_stories(import_ids: list[str], user: User, filters: AssessSearchFil
         candidate_ids = candidate_ids.union(query.with_only_columns(NewsItem.story_id).order_by(None))
     ordered_candidates = story_query.with_only_columns(Story.id).where(Story.id.in_(candidate_ids))
     # Stream IDs in the caller's order; permission and evidence checks precede pagination.
+    finding_matches = {}
     for ids in db.session.scalars(ordered_candidates.execution_options(yield_per=STORY_BATCH_SIZE)).partitions(STORY_BATCH_SIZE):
         stories = {}
         article_fields = {}
@@ -423,8 +424,8 @@ def matching_stories(import_ids: list[str], user: User, filters: AssessSearchFil
             if evidence := match_evidence(trigger, fields):
                 stories.setdefault(item.story_id, []).append((match, evidence))
         tagged_stories = {}
-        for item, finding in cve_tag_matches(associations.where(NewsItem.story_id.in_(ids)).order_by(NewsItem.id, AssetSbomFinding.cve_id)):
-            if article_visible(item, user) and (component_id is None or any(c.id == component_id for c in finding.components)):
+        for item, finding in cve_tag_matches(associations.where(NewsItem.story_id.in_(ids)), user, finding_matches):
+            if component_id is None or any(c.id == component_id for c in finding.components):
                 tagged_stories.setdefault(item.story_id, []).append((item, finding))
         for story_id in ids:
             if story_id in stories or story_id in tagged_stories:

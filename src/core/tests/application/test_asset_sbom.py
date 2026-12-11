@@ -716,6 +716,9 @@ def test_current_triage_scopes_exposure_and_tag_matches_to_active_components(cli
     assert [(key, v["cve_id"], v["severity"]) for key, cves in inventory["component_cves"].items() for v in cves] == [
         (curl_id, mixed, "medium")
     ]
+    scoped = client.get(base + "/cves", headers=auth_header, query_string={"component_id": curl_id}).json
+    assert [(v["cve_id"], v["severity"]) for v in scoped["items"]] == [(mixed, "medium")]
+    assert client.get(base + "/cves?component_id=missing", headers=auth_header).status_code == 404
     news = client.get(f"{base}/components/{curl_id}/news", headers=auth_header).json["articles"]
     assert [(item["id"], item["cves"]) for item in news] == [(article.id, [mixed])]
     other_id = next(c["id"] for c in inventory["components"] if c["id"] != curl_id)

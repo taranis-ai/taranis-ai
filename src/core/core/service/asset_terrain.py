@@ -247,7 +247,7 @@ def investigation_summary(user, asset):
         for row in db.session.scalars(installed.where(AssetSbomComponent.inventory["type"].as_string() == "operating-system")):
             platforms.add(" ".join(filter(None, (row.inventory["name"], row.inventory.get("version")))))
         sample = list(db.session.scalars(installed.order_by(AssetSbomComponent.position).limit(5)))
-        findings = component_cves(sample)
+        findings = component_cves(sample, preview=True)
         components = [
             {
                 "id": c.id,

@@ -5,7 +5,7 @@ from math import ceil
 from typing import Any, Literal
 
 from models.cti import CanonicalIOCType, CTIItem, CTIResponse, normalize_ioc_type, normalize_ioc_value
-from sqlalchemy import or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import selectinload
 
 from core.managers.db_manager import db
@@ -114,9 +114,9 @@ class CTIService:
         if search:
             articles_by_ioc = {key: ids for key, ids in articles_by_ioc.items() if search.casefold() in key[1].casefold()}
         records = {r.id: r for r in db.session.scalars(db.select(AssetSbomImport).where(AssetSbomImport.asset_id.in_(assets_by_id)))}
-        catalog = select(AssetSbomFinding.id, AssetSbomFinding.identifier, AssetSbomFinding.cve_id).where(
-            AssetSbomFinding.import_id.in_(records)
-        )
+        kind = case((AssetSbomFinding.cve_id != "", "cve"), else_="vulnerability")
+        identifier = func.coalesce(func.nullif(AssetSbomFinding.cve_id, ""), AssetSbomFinding.identifier)
+        catalog = select(kind, identifier).where(AssetSbomFinding.import_id.in_(records))
         if search:
             pattern = f"%{search}%"
             catalog = catalog.where(
@@ -130,15 +130,17 @@ class CTIService:
                     ),
                 )
             )
-        finding_ids: dict[tuple[CanonicalIOCType | Literal["vulnerability"], str], list[str]] = defaultdict(list)
-        for finding_id, identifier, cve_id in db.session.execute(catalog):
-            key = ("cve" if cve_id else "vulnerability", cve_id or identifier)
-            finding_ids[key].append(finding_id)
-        keys = sorted(articles_by_ioc.keys() | finding_ids.keys())
+        keys = sorted(articles_by_ioc.keys() | {tuple(row) for row in db.session.execute(catalog.distinct())})
         pages = max(1, ceil(len(keys) / ASSET_CTI_PAGE_SIZE))
         page = min(pages, max(1, page))
         selected = keys[(page - 1) * ASSET_CTI_PAGE_SIZE : page * ASSET_CTI_PAGE_SIZE]
-        selected_ids = [finding_id for key in selected for finding_id in finding_ids[key]]
+        selected_ids = catalog.with_only_columns(AssetSbomFinding.id).where(
+            or_(
+                AssetSbomFinding.cve_id.in_([value for key, value in selected if key == "cve"]),
+                (AssetSbomFinding.cve_id == "")
+                & AssetSbomFinding.identifier.in_([value for key, value in selected if key == "vulnerability"]),
+            )
+        )
         findings = db.session.scalars(
             db.select(AssetSbomFinding).where(AssetSbomFinding.id.in_(selected_ids)).options(selectinload(AssetSbomFinding.components))
         )
@@ -152,9 +154,8 @@ class CTIService:
             associations = cve_tag_query(list(records)).where(
                 AssetSbomFinding.cve_id.in_([value for kind, value in selected if kind == "cve"]), NewsItem.story_id.in_(visible)
             )
-            for article, finding in cve_tag_matches(associations):
-                if article_visible(article, user):
-                    articles_by_ioc.setdefault(("cve", finding.cve_id), set()).add(article.id)
+            for article, finding in cve_tag_matches(associations, user):
+                articles_by_ioc.setdefault(("cve", finding.cve_id), set()).add(article.id)
         enrichments = IOC.get_for_iocs(set(selected))
         return CTIResponse(
             item_type="asset",

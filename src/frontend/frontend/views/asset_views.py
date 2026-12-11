@@ -4,6 +4,7 @@ from urllib.parse import urlencode
 from flask import redirect, render_template, request, url_for
 from flask_jwt_extended import current_user
 from models.asset import Asset
+from models.asset_cve import COMPONENT_CVE_PREVIEW_SIZE
 from models.cti import CTIResponse
 from requests import RequestException
 
@@ -168,4 +169,4 @@ def _investigation_page(endpoint, template, asset_id):
     except RequestException, ValueError:
         logger.exception("Asset investigation unavailable")
         status = 502
-    return render_template(template, data=data, asset_id=asset_id), status
+    return render_template(template, data=data, asset_id=asset_id, cve_preview_size=COMPONENT_CVE_PREVIEW_SIZE), status

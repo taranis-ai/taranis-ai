@@ -3,6 +3,7 @@
 from flask import redirect, render_template, request, url_for
 from flask_jwt_extended import current_user
 from models.asset import AssetGroup
+from models.asset_cve import COMPONENT_CVE_PREVIEW_SIZE
 from models.sbom import SbomInventory, SbomUploadStatus
 from requests import RequestException
 
@@ -35,6 +36,7 @@ def _render_inventory(payload, *, preview=False, error=None, status=200):
     return render_template(
         "assets/sbom_inventory.html",
         inventory=inventory,
+        cve_preview_size=COMPONENT_CVE_PREVIEW_SIZE,
         preview=preview,
         groups=groups,
         error=error,
@@ -155,7 +157,7 @@ def preview_sbom(import_id: str):
 @auth_required("ASSETS_ACCESS")
 def asset_inventory(asset_id: str):
     try:
-        response = CoreApi().api_get_response(f"/assets/{asset_id}/sbom", {"page": request.args.get("page", 1)})
+        response = CoreApi().api_get_response(f"/assets/{asset_id}/sbom", {"page": request.args.get("page", 1), "cve_preview": "true"})
         payload = response.json()
         if not response.ok:
             return _render_upload(
