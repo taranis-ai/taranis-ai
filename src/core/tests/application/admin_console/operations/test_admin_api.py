@@ -407,12 +407,17 @@ class TestAdminApi(BaseTest):
             assert response.status_code == 400
         assert client.delete(f"/api/config/bots/{other.json['id']}", headers=auth_header).status_code == 200
         assert client.delete(f"/api/config/bots/{bot.json['id']}", headers=auth_header).status_code == 200
-        self.assert_patch_ok(client, "settings", {"settings": {"llm_classification_endpoint": ""}}, auth_header)
+        classification_id = self.assert_post_ok(
+            client, "llm-endpoints", {**endpoint, "name": "Classification only", "api_key": ""}, auth_header
+        ).json["id"]
+        self.assert_patch_ok(client, "settings", {"settings": {"llm_classification_endpoint": classification_id}}, auth_header)
         # Sentiment inherits the default, so removing its Decisions format is rejected.
         response = client.post(endpoint_url, json={"api_formats": {"responses": formats["responses"]}}, headers=auth_header)
         assert response.status_code == 400
+        assert response.json["error"] == "Reassign sentiment analysis before changing this endpoint's API format."
         self.assert_post_ok(client, f"llm-endpoints/{endpoint_id}", {"timeout": 30}, auth_header)
-        self.assert_patch_ok(client, "settings", {"settings": {"llm_default_endpoint": ""}}, auth_header)
+        self.assert_patch_ok(client, "settings", {"settings": {"llm_default_endpoint": "", "llm_classification_endpoint": ""}}, auth_header)
+        self.assert_post_ok(client, f"llm-endpoints/{classification_id}/delete", {}, auth_header)
         self.assert_post_ok(client, f"llm-endpoints/{endpoint_id}/delete", {}, auth_header)
         self.assert_post_ok(client, f"llm-endpoints/{incompatible_id}/delete", {}, auth_header)
 
