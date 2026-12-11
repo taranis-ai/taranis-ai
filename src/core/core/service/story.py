@@ -154,10 +154,10 @@ class StoryService:
 
         for row in result:
             data = row._mapping
+            story = stories.setdefault(data["id"], {"id": data["id"], "created": Story.serialize_datetime(data["created"]), "news_items": []})
+            # A story kept in a report without news items (#1258) is exported with an empty list.
             if data.get("news_item_id") is None:
                 continue
-            story = stories.setdefault(data["id"], {"id": data["id"], "created": Story.serialize_datetime(data["created"]), "news_items": []})
-
             story["news_items"].append(
                 {
                     "id": data["news_item_id"],
@@ -189,7 +189,7 @@ class StoryService:
 
     @classmethod
     def export_with_metadata(cls, time_from: datetime | None, time_to: datetime | None) -> bytes:
-        query = db.select(Story).join(NewsItem, NewsItem.story_id == Story.id)
+        query = db.select(Story)
 
         if time_from is not None:
             query = query.where(Story.created >= time_from)

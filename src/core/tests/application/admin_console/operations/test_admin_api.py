@@ -548,6 +548,22 @@ def test_export_stories_and_metadata(client, full_story, api_header, auth_header
     assert attrs.get("status") == "updated"
 
 
+@pytest.mark.parametrize("query", [{}, {"metadata": "true"}], ids=["minimal", "metadata"])
+def test_export_stories_includes_story_without_news_items(client, session, auth_header, query):
+    from core.model.story import Story
+
+    # A story kept in a report after its news items were deleted (#1258).
+    story = Story(title="Story without news items")
+    session.add(story)
+    session.commit()
+
+    r = client.get("/api/settings/export-stories", query_string=query, headers=auth_header)
+    assert r.status_code == 200
+    r.direct_passthrough = False
+    exported = {entry["id"]: entry for entry in json.loads(r.get_data(as_text=True))}
+    assert exported[story.id]["news_items"] == []
+
+
 def test_import_stories_ignores_export_only_fields(client, auth_header):
     story_id = str(uuid.uuid4())
     news_item_id = str(uuid.uuid4())
