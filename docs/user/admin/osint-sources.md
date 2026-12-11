@@ -27,7 +27,9 @@ Use **Source Rank** to prioritize or classify sources for analyst workflows. Upl
 
 ## Stop or resume collection
 
-On the **Admin Dashboard** or **OSINT Sources**, an administrator with the `ADMIN_OPERATIONS` permission can select **Stop collectors**. The stop applies to the whole instance and persists across restarts until an administrator selects **Resume collectors**. Both pages show interruption progress.
+On **Scheduler** or **OSINT Sources**, an administrator with the `ADMIN_OPERATIONS` permission can select **Stop collectors**. The stop applies to the whole instance and persists across restarts until an administrator selects **Resume collectors**. Both pages show interruption progress.
+
+Administrators without access to worker statistics can open **Scheduler** to use the collector controls.
 
 The stop blocks scheduled collection, **Collect**, **Collect All**, live source previews, and **From URL** in the news item editor. Saved news and completed previews remain readable. Manual news entry and JSON file import remain available.
 

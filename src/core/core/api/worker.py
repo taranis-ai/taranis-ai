@@ -155,6 +155,7 @@ class EndpointHealth(MethodView):
         if (
             not config
             or not config.get("enabled", True)
+            or not state.get("check_id")
             or state.get("check_id") != request.args.get("check_id")
             or state.get("fingerprint") != fingerprint(config)
         ):
@@ -180,12 +181,7 @@ class EndpointHealth(MethodView):
         except ValidationError:
             return {"error": "Invalid endpoint check result"}, 400
         accepted = record_result(
-            kind,
-            endpoint_id,
-            data.check_id,
-            data.healthy,
-            embedding_dimensions=data.embedding_dimensions,
-            formats={key: value.model_dump(exclude_none=True) for key, value in data.formats.items()},
+            kind, endpoint_id, data.check_id, data.healthy, embedding_dimensions=data.embedding_dimensions, failure_reason=data.failure_reason
         )
         return {"accepted": accepted}, 200
 

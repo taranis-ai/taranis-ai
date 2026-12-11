@@ -236,7 +236,6 @@ class ChatClient(ProviderTransport):
         self,
         input_items: list[dict[str, Any]],
         on_delta: Callable[[str], None],
-        *,
         search: bool = False,
         require_search: bool = False,
         prompt: str = CHAT_PROMPT,

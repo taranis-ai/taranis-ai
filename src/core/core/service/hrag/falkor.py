@@ -2,10 +2,12 @@
 
 import json
 import os
+import time
 from collections import defaultdict
+from collections.abc import Callable
 from functools import lru_cache
 
-from models.hrag import RELATION_ENDPOINTS
+from models.hrag import RELATION_ENDPOINTS, ExtractionResult, GraphPlan, entity_identity
 from redis import Redis
 from redis.backoff import NoBackoff
 from redis.exceptions import ResponseError
@@ -66,7 +68,9 @@ def _indexes(connection: Redis, graph: str):
                 raise
 
 
-def project(key, index_id, mentions, relations):
+def project_graph(index_id: str, revision: str, news_item_id: str, generation: str, result: ExtractionResult):
+    key = f"{index_id}:{revision}"
+    identities = {e.id: entity_identity(e, news_item_id, generation + revision) for e in result.entities}
     _indexes(client(), Config.HRAG_FALKORDB_GRAPH)
     # A revision identifies immutable accepted evidence. MERGE makes replay idempotent.
     # A single graph write publishes the document and all assertions atomically.
@@ -75,10 +79,12 @@ def project(key, index_id, mentions, relations):
         FOREACH (e IN $mentions |
             MERGE (n:Entity {id:e[0]}) SET n.name=e[1],n.entity_type=e[2],n.taranis_hrag=true
             MERGE (d)-[:MENTIONS]->(n))"""
-    params = {"key": key, "id": index_id, "mentions": [[e["id"], e["name"], e["type"]] for e in mentions]}
+    params = {"key": key, "id": index_id, "mentions": [[identities[e.id], e.name.casefold(), e.type] for e in result.entities]}
     grouped = defaultdict(list)
-    for r in relations:
-        grouped[r["type"]].append([r["source"], r["target"], r["index"], r["assertion"], r["date"]])
+    for index, relation in enumerate(result.relations):
+        grouped[relation.type].append(
+            [identities[relation.source_id], identities[relation.target_id], index, relation.assertion, relation.date]
+        )
     for kind, rows in grouped.items():
         if kind not in RELATION_ENDPOINTS:
             raise ValueError("Invalid relationship type")
@@ -90,7 +96,7 @@ def project(key, index_id, mentions, relations):
     query(statement, params)
 
 
-def snapshot() -> tuple[set[str], int]:
+def graph_snapshot() -> tuple[set[str], int]:
     # The graph volume may have been replaced while Core was running. Recreate indexes on a full reconciliation.
     _indexes.cache_clear()
     _indexes(client(), Config.HRAG_FALKORDB_GRAPH)
@@ -107,7 +113,9 @@ def snapshot() -> tuple[set[str], int]:
     return {key for _, key in members if key is not None}, int(cutoff)
 
 
-def prune(keys: list[str], cutoff: int):
+def prune_graph(keys: list[str], cutoff: int):
+    if not keys:
+        return
     for start in range(0, len(keys), 500):
         query(
             """UNWIND $keys AS key MATCH (d:Document {key:key})
@@ -132,3 +140,75 @@ def visibility_buckets(keys: list[str]) -> dict[str, list[str]] | None:
             return None
         groups["b" + prefix].append(key)
     return groups
+
+
+def _path_query(plan: GraphPlan, depth: int, bucketed: bool, filter_keys: bool) -> str:
+    # Only application-owned identifiers enter the statement. Names, types and full keys are parameters.
+    kinds = "|".join(kind for kind in RELATION_ENDPOINTS if not plan.relationships or kind in plan.relationships)
+    predicates = []
+    if plan.names:
+        predicates.append("any(name IN $names WHERE n.name CONTAINS name)")
+    if plan.entity_types:
+        predicates.append("n.entity_type IN $types")
+    pattern = "(n:Entity)"
+    if depth == 0:
+        pattern += "<-[:MENTIONS]-(d:Document)"
+    evidence_vars = [f"r{i}" for i in range(depth)] or ["d"]
+    columns = []
+    order = []
+    for i, var in enumerate(evidence_vars):
+        allowed = f"$buckets['b'+substring({var}.key,37,2)]" if bucketed else "$allowed"
+        predicates.append(f"{var}.key IN {allowed}" if filter_keys else f"{var}.key IS NOT NULL")
+        columns.append(f"{var}.key AS k{i}")
+        order.append(f"k{i}")
+        if depth:
+            pattern += f"-[{var}:{kinds}]-(:Entity)"
+            columns.append(f"{var}.idx AS i{i}")
+            order.append(f"i{i}")
+            if depth > 1:
+                predicates.extend([f"{var}.assertion='affirmed'", f"type({var}) <> 'ALIAS_OF'"])
+                predicates.extend(f"{var} <> r{j}" for j in range(i))
+    return f"MATCH {pattern} WHERE {' AND '.join(predicates)} RETURN DISTINCT {','.join(columns)} ORDER BY {','.join(order)} SKIP $offset LIMIT $limit"
+
+
+def graph_search(
+    plan: GraphPlan, allowed_keys: list[str] | Callable[[set[str]], set[str]], limit: int, timeout: float = 30
+) -> list[list[dict]]:
+    if not allowed_keys or limit <= 0:
+        return []
+    deadline = time.monotonic() + timeout
+    buckets = visibility_buckets(allowed_keys) if isinstance(allowed_keys, list) else None
+    params: dict = {"allowed": allowed_keys} if isinstance(allowed_keys, list) and not buckets else {}
+    if plan.names:
+        params["names"] = plan.names
+    if plan.entity_types:
+        params["types"] = plan.entity_types
+    paths = []
+    # Shorter paths rank first. For broad scopes, check every edge in each page before admitting the path.
+    for depth in range(1, plan.hops + 1) if plan.hops else (0,):
+        statement = _path_query(plan, depth, bool(buckets), isinstance(allowed_keys, list))
+        page_size = 128 if callable(allowed_keys) else limit - len(paths)
+        offset = 0
+        while len(paths) < limit:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Graph search deadline elapsed")
+            arguments = {**params, "offset": offset, "limit": page_size}
+            rows = query(statement, arguments, remaining, read=True, buckets=buckets)
+            allowed = allowed_keys({key for row in rows for key in row[::2]}) if callable(allowed_keys) and rows else None
+            for row in rows:
+                if allowed is not None and not all(key in allowed for key in row[::2]):
+                    continue
+                paths.append(
+                    [
+                        {"key": key, "index_id": key.rsplit(":", 1)[0], "idx": int(row[i + 1]) if depth else None}
+                        for i, key in enumerate(row)
+                        if i % 2 == 0
+                    ]
+                )
+                if len(paths) == limit:
+                    return paths
+            if len(rows) < page_size or not callable(allowed_keys):
+                break
+            offset += len(rows)
+    return paths

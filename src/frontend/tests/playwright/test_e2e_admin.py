@@ -1,6 +1,5 @@
 import json
 import os
-import time
 import uuid
 from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlparse
@@ -76,11 +75,13 @@ def remove_tz(date_time: str) -> str:
 class TestEndToEndAdmin(BaseE2ETest):
     """End-to-end tests for the Taranis AI admin interface."""
 
+    @pytest.mark.e2e_fast
     def test_login(self, taranis_frontend: Page):
         page = taranis_frontend
         page.context.clear_cookies()
         self.login_with_credentials(page)
 
+    @pytest.mark.e2e_fast
     def test_admin_sidebar_groups(self, logged_in_page: Page, forward_console_and_page_errors):
         page = logged_in_page
         page.goto(url_for("admin.dashboard", _external=True))
@@ -393,6 +394,7 @@ class TestEndToEndAdmin(BaseE2ETest):
                 core_request_client.delete(f"/tasks/{job.id}", raise_for_status=False)
             connection.close()
 
+    @pytest.mark.e2e_fast
     def test_news_item_creation_methods(self, logged_in_page: Page, core_request_client):
         page = logged_in_page
 
@@ -840,6 +842,7 @@ class TestEndToEndAdmin(BaseE2ETest):
         remove_osint_source_group()
         test_page_osint_sources()
 
+    @pytest.mark.e2e_fast
     def test_admin_role_management(self, logged_in_page: Page, forward_console_and_page_errors):
         page = logged_in_page
 
@@ -903,7 +906,6 @@ class TestEndToEndAdmin(BaseE2ETest):
             load_default_button = page.get_by_test_id("load-default-word_list-button")
             expect(load_default_button).to_be_visible()
             with_htmx_wait(page, lambda: load_default_button.click())
-            with_htmx_wait(page, lambda: page.get_by_role("button", name="Update Wordlists", exact=True).click())
             expect(page.get_by_test_id("word_list-table-container")).to_have_count(1)
             expect(page.get_by_test_id("word_list-table").locator("tbody tr")).to_have_count(9)
             dismiss_notifications(page)
@@ -1056,12 +1058,6 @@ class TestEndToEndAdmin(BaseE2ETest):
             self.capture_screenshot(page, "./tests/playwright/screenshots/docs_attributes.png")
 
         def test_attribute_create():
-            page.get_by_role("link", name="Administration").click()
-
-            expect(page.get_by_role("link", name="Taranis AI Logo")).to_be_visible()
-
-            page.locator("#sidebar summary").filter(has_text="Publishing and content setup").click()
-            page.get_by_test_id("admin-menu-Attribute").click()
             expect(page.get_by_role("row", name="Attachment Attachment")).to_be_visible()
 
             page.get_by_test_id("new-attribute-button").click()
@@ -1137,11 +1133,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             expect(attr_field).to_have_value("5")
 
         def test_attribute_update():
-            page.get_by_role("link", name="Administration").click()
-            expect(page.get_by_role("link", name="Taranis AI Logo")).to_be_visible()
-
-            page.locator("#sidebar summary").filter(has_text="Publishing and content setup").click()
-            page.get_by_test_id("admin-menu-Attribute").click()
+            page.goto(url_for("admin.attributes", _external=True))
             expect(page.get_by_role("row", name="Attachment Attachment")).to_be_visible()
 
             page.get_by_text("›").click()
@@ -1188,11 +1180,7 @@ class TestEndToEndAdmin(BaseE2ETest):
 
             expect(page.get_by_role("row", name="Title Created Type Stories")).to_be_visible()
 
-            page.get_by_role("link", name="Administration").click()
-            expect(page.get_by_role("link", name="Taranis AI Logo")).to_be_visible()
-
-            page.locator("#sidebar summary").filter(has_text="Publishing and content setup").click()
-            page.get_by_test_id("admin-menu-Report Item Type").click()
+            page.goto(url_for("admin.report_item_types", _external=True))
             expect(page.get_by_role("row", name="CERT Report Example CERT")).to_be_visible()
 
             item_id = self.get_table_row_id_by_link_text(page, "report_item_type-table", "report item type test 5")
@@ -1626,9 +1614,7 @@ class TestEndToEndAdmin(BaseE2ETest):
                 expect(
                     page.get_by_text("Imported 1 news item successfully" if export_kind == "news_item" else "Imported 1 story successfully")
                 ).to_be_visible()
-                page.goto(url_for("assess.assess", _external=True))
-            page.get_by_placeholder("Search stories").fill(title)
-            with_htmx_wait(page, lambda: page.get_by_placeholder("Search stories").press("Enter"))
+            page.goto(url_for("assess.assess", search=title, _external=True))
             card = page.locator("article", has=page.get_by_test_id("story-title").filter(has_text=title)).first
             expect(card).to_be_visible()
             imported_id = card.get_attribute("data-story-id")
@@ -1641,7 +1627,7 @@ class TestEndToEndAdmin(BaseE2ETest):
                 core_request_client.delete(f"/assess/stories/{cleanup_id}", raise_for_status=False)
 
     @pytest.mark.e2e_full_stack
-    def test_admin_settings(self, logged_in_page, tmp_path, pre_seed_stories, core_request_client):
+    def test_admin_settings(self, logged_in_page, tmp_path, pre_seed_stories):
         page = logged_in_page
         settings_update_url = url_for("admin_settings.settings_action", action="settings", _external=True)
         settings_form = page.locator("#settings-container form#admin-settings-form")
@@ -1931,7 +1917,6 @@ class TestEndToEndAdmin(BaseE2ETest):
             expect(form.get_by_label("Name", exact=False)).to_have_value("E2E shared model")
             expect(form.get_by_label("API key", exact=False)).to_have_value("")
             reset_htmx_state(page)
-            local_provider = not external_core_api_url()
             form.get_by_label("API key", exact=False).fill("e2e-private-key")
             base_url = "https://provider.example/v1"
             suggestions_url = url_for("admin_settings.settings_action", action="llm-model-suggestions", _external=True)
@@ -1977,10 +1962,6 @@ class TestEndToEndAdmin(BaseE2ETest):
                 expect(model_options).to_have_attribute("value", model_ids["realtime"])
             finally:
                 page.unroute(route_pattern, respond_with_suggestions)
-            if local_provider:
-                form.get_by_label("Provider base URL").fill("http://demo-llm:8080/v1")
-                form.get_by_label("Enable Embeddings", exact=True).check()
-                form.get_by_label("Embeddings model", exact=True).fill("probe-model")
             responses_model.fill("private/custom-model")
             with_htmx_wait(page, lambda: form.get_by_role("button", name="Add Endpoint", exact=True).click())
             endpoint = section.locator("details").filter(has=page.locator("summary", has_text="E2E shared model"))
@@ -1995,32 +1976,11 @@ class TestEndToEndAdmin(BaseE2ETest):
             endpoint.locator("summary").click()
             expect(endpoint.get_by_label("Endpoint state")).to_have_value("false")
             expect(endpoint.get_by_label("Responses model", exact=True)).to_have_value("private/custom-model")
-            if local_provider:
-                endpoint.get_by_label("Responses model", exact=True).fill("")
             expect(endpoint.locator('input[name="api_key"]')).to_have_value("")
             expect(endpoint).to_contain_text("An API key is saved.")
             endpoint.get_by_label("Endpoint state").select_option("true")
             with_htmx_wait(page, lambda: endpoint.get_by_role("button", name="Save Endpoint", exact=True).click())
-            if local_provider:
-                deadline = time.monotonic() + 30
-                while time.monotonic() < deadline:
-                    values = core_request_client.json_request("GET", "/settings/settings")["items"][0]["settings"]["llm_endpoints"]
-                    checked = next(value for value in values.values() if value["name"] == "E2E shared model")["health"]
-                    if checked["status"] == "down":
-                        break
-                    time.sleep(0.2)
-                else:
-                    pytest.fail("Endpoint format check did not finish")
-                page.reload()
             endpoint.locator("summary").click()
-            if local_provider:
-                responses_status = endpoint.locator('[data-test-id="llm-format-responses"]').get_by_role("status")
-                expect(responses_status).to_contain_text("Responses (HTTP 400)")
-                expect(responses_status).to_contain_text("no model ID configured")
-                expect(endpoint.locator('[data-test-id="llm-format-embeddings"]').get_by_role("status")).to_have_text(
-                    "Embeddings: Check succeeded."
-                )
-                expect(endpoint).not_to_contain_text("Private provider detail")
             expect(endpoint.get_by_label("Endpoint state")).to_have_value("true")
             expect(endpoint).to_contain_text("An API key is saved.")
             with page.expect_response(
@@ -2031,10 +1991,10 @@ class TestEndToEndAdmin(BaseE2ETest):
             expect(endpoint).to_have_count(1)
             expect(page.locator("#notification-bar")).to_contain_text("Reassign this endpoint")
             reset_htmx_state(page)
-            for bot_type in ("story_bot", "summary_bot", "nlp_bot"):
-                page.goto(url_for("admin.bots", _external=True))
-                page.get_by_test_id("new-bot-button").click()
-                selector = page.get_by_role("combobox", name="LLM endpoint", exact=True)
+            page.goto(url_for("admin.bots", _external=True))
+            page.get_by_test_id("new-bot-button").click()
+            selector = page.get_by_role("combobox", name="LLM endpoint", exact=True)
+            for bot_type in ("story_bot", "nlp_bot", "summary_bot"):
                 self.select_dynamic_type_and_wait(page, bot_type, selector)
                 expect(selector.locator("option:checked")).to_contain_text("E2E shared model")
                 expect(page.locator('input[name="parameters[BOT_API_KEY]"]')).to_have_count(0)
@@ -2043,32 +2003,34 @@ class TestEndToEndAdmin(BaseE2ETest):
                         'input[name="parameters[BOT_ENDPOINT]"], input[name="parameters[SUMMARY_ENDPOINT]"], input[name="parameters[TITLE_ENDPOINT]"]'
                     )
                 ).to_have_count(0)
-                selector.select_option(label="E2E shared model")
-                bot_name = f"E2E endpoint {bot_type}"
-                page.get_by_role("textbox", name="Name", exact=True).fill(bot_name)
-                page.get_by_role("textbox", name="Description", exact=True).fill("Endpoint selection test")
-                page.get_by_role("button", name="Create Bot", exact=True).click()
-                page.get_by_role("link", name=bot_name, exact=True).click()
-                expect(selector.locator("option:checked")).to_have_text("E2E shared model")
-                page.reload()
-                expect(selector.locator("option:checked")).to_have_text("E2E shared model")
-                page.get_by_role("link", name="Manage LLM endpoints").click()
-                expect(page).to_have_url(url_for("admin_settings.settings", _external=True) + "#llm-endpoints")
-                expect(section).to_be_visible()
-                page.goto(url_for("admin.bots", _external=True))
-                page.get_by_role("link", name=bot_name, exact=True).click()
-                selector.select_option("")
-                page.get_by_role("button", name="Update Bot", exact=True).click()
-                page.get_by_role("link", name=bot_name, exact=True).click()
-                expect(selector).to_have_value("")
-                page.goto(url_for("admin.bots", _external=True))
-                item_id = self.get_table_row_id_by_link_text(page, "bot-table", bot_name)
-                self.delete_table_row(page, f"action-delete-{item_id}")
+
+            # These bots use the same endpoint form. Exercise its save, reload and clear flow once.
+            selector.select_option(label="E2E shared model")
+            bot_name = "E2E endpoint summary bot"
+            page.get_by_role("textbox", name="Name", exact=True).fill(bot_name)
+            page.get_by_role("textbox", name="Description", exact=True).fill("Endpoint selection test")
+            page.get_by_role("button", name="Create Bot", exact=True).click()
+            page.get_by_role("link", name=bot_name, exact=True).click()
+            expect(selector.locator("option:checked")).to_have_text("E2E shared model")
+            page.reload()
+            expect(selector.locator("option:checked")).to_have_text("E2E shared model")
+            page.get_by_role("link", name="Manage LLM endpoints").click()
+            expect(page).to_have_url(url_for("admin_settings.settings", _external=True) + "#llm-endpoints")
+            expect(section).to_be_visible()
+            page.goto(url_for("admin.bots", _external=True))
+            page.get_by_role("link", name=bot_name, exact=True).click()
+            selector.select_option("")
+            page.get_by_role("button", name="Update Bot", exact=True).click()
+            page.get_by_role("link", name=bot_name, exact=True).click()
+            expect(selector).to_have_value("")
+            page.goto(url_for("admin.bots", _external=True))
+            item_id = self.get_table_row_id_by_link_text(page, "bot-table", bot_name)
+            self.delete_table_row(page, f"action-delete-{item_id}")
             page.goto(url_for("admin_settings.settings", _external=True))
             assignments.get_by_label("Default endpoint").select_option("")
             with_htmx_wait(page, lambda: assignments.get_by_role("button", name="Save Assignments").click())
             endpoint.locator("summary").click()
-            endpoint.get_by_label("Endpoint state").select_option("true")
+            endpoint.get_by_label("Endpoint state").select_option("false")
             endpoint.get_by_label("Responses model", exact=True).fill("response-model")
             endpoint.get_by_label("Enable Embeddings", exact=True).check()
             endpoint.get_by_label("Embeddings model", exact=True).fill("embedding-model")

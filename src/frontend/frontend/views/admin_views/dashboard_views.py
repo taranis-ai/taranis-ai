@@ -5,9 +5,7 @@ from flask.typing import ResponseReturnValue
 from models.dashboard import Dashboard
 from werkzeug.exceptions import HTTPException
 
-from frontend.auth import admin_required
 from frontend.config import Config
-from frontend.core_api import CoreApi
 from frontend.data_persistence import DataPersistenceLayer
 from frontend.log import logger
 from frontend.views.admin_views.admin_base_view import AdminBaseView
@@ -29,7 +27,6 @@ class AdminDashboardView(AdminBaseView):
 
     @classmethod
     def static_view(cls):
-        collector_status = CoreApi().get_collector_status(progress=True)
         data_persistence = DataPersistenceLayer()
         try:
             dashboard = data_persistence.get_first(Dashboard)
@@ -41,21 +38,15 @@ class AdminDashboardView(AdminBaseView):
 
         template = cls.get_list_template()
         if not dashboard:
-            return render_template(template, data=None, collector_status=collector_status), 404
+            return render_template(template, data=None), 404
         context = {
             "data": dashboard,
-            "collector_status": collector_status,
             "dashboard_health": cls.get_dashboard_health(dashboard),
             "release_info": cls.get_release_info(),
             "health_badge_classes": cls.get_health_badge_classes(),
             **cls._common_context(),
         }
         return render_template(template, **context), 200
-
-    @staticmethod
-    @admin_required()
-    def collector_status():
-        return render_template("admin_dashboard/collector_status.html", collector_status=CoreApi().get_collector_status(progress=True))
 
     @classmethod
     def get_build_info(cls) -> dict[str, str]:

@@ -7,3 +7,11 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version | replace "+" "_" }}
 {{- define "taranis.image" -}}
 {{- printf "%s:%s" .repository .tag -}}
 {{- end }}
+
+{{- define "taranis.basePath" -}}
+{{- with trimAll "/" .Values.config.taranisBasePath -}}
+{{- printf "/%s/" . -}}
+{{- else -}}
+/
+{{- end -}}
+{{- end -}}

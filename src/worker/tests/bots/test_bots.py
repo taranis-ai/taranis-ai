@@ -47,6 +47,68 @@ def test_ioc_bot(stories, story_get_mock, requests_mock):
     assert {item["id"]: result[item["id"]]} in [request.json() for request in uploads.request_history]
 
 
+def test_story_bot_summary_uses_earliest_item_and_source_fallback():
+    from worker.bots.story_bot import cluster_summary
+
+    story = {
+        "title": "Story title",
+        "news_items": [
+            {"title": "Undated", "published": "not a date", "link": "https://undated.example"},
+            {"title": "Same minute, later", "published": "2023-08-01T21:30:59+00:00", "link": "https://later.example"},
+            {
+                "title": "Same minute, earlier",
+                "published": "2023-08-01T21:30:01+00:00",
+                "link": "https://[malformed.example",
+                "source": "https://reader:secret@www.Feed.example:8443/rss",
+                "content": "Lead text",
+            },
+        ],
+    }
+
+    assert cluster_summary(story) == ("Title: Same minute, earlier\nPublished: 2023-08-01 21:30\nSource: feed.example\nLead: Lead text")
+
+
+def test_story_bot_summary_falls_back_to_source_for_relative_links():
+    from worker.bots.story_bot import cluster_summary
+
+    story = {"news_items": [{"title": "Relative", "link": "articles/story", "source": "https://feed.example/rss"}]}
+
+    assert cluster_summary(story) == "Title: Relative\nPublished: \nSource: feed.example\nLead: "
+
+
+def test_story_bot_summary_keeps_all_fields_for_long_titles():
+    from worker.bots.story_bot import cluster_summary
+
+    story = {
+        "news_items": [{"title": "T" * 800, "published": "2023-08-01T21:30:00+00:00", "link": "https://example.org/a", "content": "L" * 200}]
+    }
+
+    summary = cluster_summary(story)
+    assert len(summary) < 800
+    assert summary.endswith("\nPublished: 2023-08-01 21:30\nSource: example.org\nLead: " + "L" * 100)
+
+
+@pytest.mark.parametrize(
+    "url, expected",
+    [
+        ("example.org", "example.org"),
+        ("www.Example.org/rss", "example.org"),
+        ("example.org:8080", "example.org"),
+        ("reader:secret@feed.example:8443", "feed.example"),
+        ("https://reader:secret@feed.example:8443/rss", "feed.example"),
+        ("mailto:editor@example.org", ""),
+        ("MAILTO:editor@example.org", ""),
+        ("https://[malformed.example", ""),
+        ("", ""),
+        (None, ""),
+    ],
+)
+def test_story_bot_host_handles_bare_domains(url, expected):
+    from worker.bots.story_bot import _host
+
+    assert _host(url) == expected
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 def test_story_bot_clusters_via_library(stories, requests_mock, monkeypatch, enabled):
     from worker import bots
@@ -60,9 +122,22 @@ def test_story_bot_clusters_via_library(stories, requests_mock, monkeypatch, ena
         "timeout": 120,
         "enabled": enabled,
     }
+    later_item = {**stories[0]["news_items"][0], "title": "Later report", "published": "2023-08-02T09:00:00+00:00"}
+    earliest_item = {
+        **stories[0]["news_items"][0],
+        "title": "First report",
+        "link": "https://WWW.Example.org/advisory",
+        "published": "2023-08-01T23:30:00+02:00",
+        "content": "x" * 150,
+    }
     input_stories = [
-        {**stories[0], "summary": "Short summary", "tags": {"security": {"name": "security", "tag_type": "misc"}}},
-        {**stories[1], "summary": None, "tags": {}},
+        {
+            **stories[0],
+            "summary": "Ignored story summary",
+            "news_items": [later_item, earliest_item],
+            "tags": {"security": {"name": "security", "tag_type": "misc"}},
+        },
+        {**stories[1], "title": "Story without items", "summary": None, "news_items": [], "tags": {}},
     ]
     requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/stories", json=input_stories)
     parameters = {"llm_endpoint": endpoint, "REQUESTS_TIMEOUT": 17}
@@ -98,8 +173,12 @@ def test_story_bot_clusters_via_library(stories, requests_mock, monkeypatch, ena
         )
         assert json.loads(provider.call_args.args[2]) == {
             "stories": [
-                {"id": 1, "tags": {"security": "misc"}, "summary": "Short summary"},
-                {"id": 2, "tags": {}, "summary": None},
+                {
+                    "id": 1,
+                    "tags": {"security": "misc"},
+                    "summary": f"Title: First report\nPublished: 2023-08-01 21:30\nSource: example.org\nLead: {'x' * 100}",
+                },
+                {"id": 2, "tags": {}, "summary": "Title: Story without items\nPublished: \nSource: \nLead: "},
             ]
         }
 
@@ -242,11 +321,11 @@ def test_classification_bot(stories, requests_mock):
     parameters = {"llm_endpoint": endpoint, "_llm_batch_state": state, "CLASSIFICATION_THRESHOLD": 0.99}
     with patch.object(DecisionsClient, "create_decision", autospec=True) as provider:
         provider.return_value = {"category": scores}
-        result = bots.TopicClassifierBot().execute(parameters)
+        result = bots.CyberSecClassifierBot().execute(parameters)
         assert provider.await_count == 3
         client = provider.call_args.args[0]
         assert (client.url, client.model, client.api_key, client.timeout) == (endpoint["base_url"], "classifier", "classification-key", 45)
-        assert bots.TopicClassifierBot().execute(parameters) == result
+        assert bots.CyberSecClassifierBot().execute(parameters) == result
         assert provider.await_count == 3
     assert result["message"] == "Classified 3 news items"
     assert result["changes"]["story_attributes"] == {selected[0]["id"]: [{"key": "classification", "value": "general news"}]}

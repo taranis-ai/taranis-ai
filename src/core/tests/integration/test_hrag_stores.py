@@ -14,23 +14,15 @@ from core.model.hrag import HragIndex, chunk_embeddings
 from core.service.hrag import falkor, stores
 
 
-@pytest.fixture(params=["neo4j", "falkordb"])
-def hrag_stores(monkeypatch, request):
+@pytest.fixture
+def hrag_stores(monkeypatch):
     uri = os.environ.get("HRAG_TEST_POSTGRES_URI")
-    bolt = os.environ.get("HRAG_TEST_NEO4J_URI")
-    backend = request.param
     url = os.environ.get("HRAG_TEST_FALKORDB_URL")
-    if not uri or not (bolt if backend == "neo4j" else url):
-        pytest.skip(f"Set disposable PostgreSQL and {backend} test URLs")
-    monkeypatch.setattr(Config, "HRAG_GRAPH_BACKEND", backend)
-    monkeypatch.setattr(Config, "HRAG_ENABLED", True)
-    if backend == "neo4j":
-        monkeypatch.setattr(Config, "HRAG_NEO4J_URI", bolt)
-        monkeypatch.setattr(Config, "HRAG_NEO4J_PASSWORD", os.environ["HRAG_TEST_NEO4J_PASSWORD"])
-    else:
-        monkeypatch.setattr(Config, "HRAG_FALKORDB_URL", url)
-        monkeypatch.setattr(Config, "HRAG_FALKORDB_PASSWORD", os.environ.get("HRAG_TEST_FALKORDB_PASSWORD", ""))
-        monkeypatch.setattr(Config, "HRAG_FALKORDB_GRAPH", "test_" + uuid.uuid4().hex)
+    if not uri or not url:
+        pytest.skip("Set disposable PostgreSQL and FalkorDB test URLs")
+    monkeypatch.setattr(Config, "HRAG_FALKORDB_URL", url)
+    monkeypatch.setattr(Config, "HRAG_FALKORDB_PASSWORD", os.environ.get("HRAG_TEST_FALKORDB_PASSWORD", ""))
+    monkeypatch.setattr(Config, "HRAG_FALKORDB_GRAPH", "test_" + uuid.uuid4().hex)
     app = Flask("hrag-store-check")
     schema = "hrag_test_" + uuid.uuid4().hex
     app.config.update(SQLALCHEMY_DATABASE_URI=uri, SQLALCHEMY_ENGINE_OPTIONS={"connect_args": {"options": f"-csearch_path={schema},public"}})
@@ -45,13 +37,7 @@ def hrag_stores(monkeypatch, request):
             try:
                 yield schema
             finally:
-                if backend == "falkordb":
-                    falkor.client().delete(Config.HRAG_FALKORDB_GRAPH)
-                else:
-                    with stores.graph_driver() as driver, driver.session(database=Config.HRAG_NEO4J_DATABASE) as session:
-                        session.run("MATCH (d:Document) WHERE d.index_id STARTS WITH $prefix DETACH DELETE d", prefix=schema).consume()
-                        session.run("MATCH (:Entity)-[r]->(:Entity) WHERE r.index_id STARTS WITH $prefix DELETE r", prefix=schema).consume()
-                        session.run("MATCH (n:Entity) WHERE n.taranis_hrag AND NOT (n)--() DELETE n").consume()
+                falkor.client().delete(Config.HRAG_FALKORDB_GRAPH)
         finally:
             db.session.remove()
             with db.engine.begin() as conn:
@@ -111,55 +97,44 @@ def test_authorized_paths_vector_ranking_projection_retry_and_deletion(hrag_stor
             }
         ).validate_content(content)
         index_id = f"{prefix}-{index}"
-        stores.project_graph(index_id, "current", str(index), prefix, result)
-        stores.project_graph(index_id, "current", str(index), prefix, result)  # Idempotent replay.
+        falkor.project_graph(index_id, "current", str(index), prefix, result)
+        falkor.project_graph(index_id, "current", str(index), prefix, result)  # Idempotent replay.
         keys.append(f"{index_id}:current")
-    if Config.HRAG_GRAPH_BACKEND == "falkordb":
-        rows = falkor.query("MATCH (:Entity)-[r]->(:Entity) WHERE r.key IN $keys RETURN type(r)", {"keys": keys}, read=True)
-        assert rows == [["EXPLOITS"]] * 3
-    else:
-        with stores.graph_driver() as driver:
-            rows, _, _ = driver.execute_query(
-                "MATCH (:Entity)-[r]->(:Entity) WHERE r.key IN $keys RETURN type(r) AS type, properties(r) AS properties",
-                keys=keys,
-                database_=Config.HRAG_NEO4J_DATABASE,
-            )
-            assert len(rows) == 3
-            assert all(row["type"] == "EXPLOITS" and "kind" not in row["properties"] for row in rows)
+    rows = falkor.query("MATCH (:Entity)-[r]->(:Entity) WHERE r.key IN $keys RETURN type(r)", {"keys": keys}, read=True)
+    assert rows == [["EXPLOITS"]] * 3
     plan = GraphPlan(names=["Alpha"], hops=3)
-    full = stores.graph_search(plan, keys, 50)
+    full = falkor.graph_search(plan, keys, 50)
     assert any(len(path) == 2 for path in full)
     assert not any(row["key"] == keys[2] for path in full for row in path)
-    filtered = stores.graph_search(plan, [keys[0]], 50)
-    assert stores.graph_search(plan, lambda batch: batch & {keys[0]}, 50) == filtered
+    filtered = falkor.graph_search(plan, [keys[0]], 50)
+    assert falkor.graph_search(plan, lambda batch: batch & {keys[0]}, 50) == filtered
     assert len(filtered) == 1 and len(filtered[0]) == 1
-    assert stores.graph_search(GraphPlan(names=["Alpha"], relationships=["EXPLOITS"]), [keys[0]], 50) == filtered
-    assert stores.graph_search(GraphPlan(names=["Alpha"], relationships=["USES"]), keys, 50) == []
-    assert stores.graph_search(GraphPlan(names=["Alpha"], hops=0), [keys[0]], 50) == [
+    assert falkor.graph_search(GraphPlan(names=["Alpha"], relationships=["EXPLOITS"]), [keys[0]], 50) == filtered
+    assert falkor.graph_search(GraphPlan(names=["Alpha"], relationships=["USES"]), keys, 50) == []
+    assert falkor.graph_search(GraphPlan(names=["Alpha"], hops=0), [keys[0]], 50) == [
         [{"key": keys[0], "index_id": f"{prefix}-0", "idx": None}]
     ]
-    assert stores.graph_search(GraphPlan(names=["'; MATCH (n) DETACH DELETE n //"]), keys, 50) == []
-    assert stores.graph_search(plan, [], 50) == []
+    assert falkor.graph_search(GraphPlan(names=["'; MATCH (n) DETACH DELETE n //"]), keys, 50) == []
+    assert falkor.graph_search(plan, [], 50) == []
     # A stale callback creates its own revision projection and cannot replace current evidence.
-    stores.project_graph(f"{prefix}-0", "old", "0", prefix, result)
-    assert stores.graph_search(plan, [keys[0]], 50) == filtered
-    projected, cutoff = stores.graph_snapshot()
+    falkor.project_graph(f"{prefix}-0", "old", "0", prefix, result)
+    assert falkor.graph_search(plan, [keys[0]], 50) == filtered
+    projected, cutoff = falkor.graph_snapshot()
     obsolete = sorted(key for key in projected if key.startswith(prefix) and key != keys[0])
     # A projection rewritten after the snapshot survives pruning.
-    stores.project_graph(f"{prefix}-1", "current", "1", prefix, result)
-    stores.prune_graph(obsolete, cutoff)
-    assert {key for key in stores.graph_snapshot()[0] if key.startswith(prefix)} == {keys[0], keys[1]}
-    assert stores.graph_search(plan, keys, 50) == filtered
-    assert stores.graph_search(GraphPlan(names=["Beta"], hops=0), [keys[2]], 50) == []
+    falkor.project_graph(f"{prefix}-1", "current", "1", prefix, result)
+    falkor.prune_graph(obsolete, cutoff)
+    assert {key for key in falkor.graph_snapshot()[0] if key.startswith(prefix)} == {keys[0], keys[1]}
+    assert falkor.graph_search(plan, keys, 50) == filtered
+    assert falkor.graph_search(GraphPlan(names=["Beta"], hops=0), [keys[2]], 50) == []
     db.metadata.drop_all(bind=db.session.connection(), tables=[HragIndex.__table__, chunk_embeddings])
     db.session.commit()
 
 
-@pytest.mark.parametrize("hrag_stores", ["falkordb"], indirect=True)
 def test_falkor_snapshot_and_visibility_at_scale(hrag_stores):
     # The default server row cap must never make reconciliation requeue accepted documents.
     falkor.query("UNWIND range(1,10001) AS i CREATE (:Document {taranis_hrag:true,key:toString(i)})", {})
-    assert len(stores.graph_snapshot()[0]) == 10001
+    assert len(falkor.graph_snapshot()[0]) == 10001
 
     # Both revisions land in the same bucket. Only the complete authorized key may match.
     keys = [f"{uuid.UUID(int=i)}:{'af' * 32}" for i in range(512)]
@@ -169,14 +144,14 @@ def test_falkor_snapshot_and_visibility_at_scale(hrag_stores):
         """UNWIND $keys AS key CREATE (d:Document {key:key})-[:MENTIONS]->(:Entity {name:$name})""",
         {"keys": [keys[0], hidden], "name": name},
     )
-    paths = stores.graph_search(GraphPlan(names=[name], hops=0), keys, 50)
+    paths = falkor.graph_search(GraphPlan(names=[name], hops=0), keys, 50)
     assert [row["key"] for path in paths for row in path] == [keys[0]]
     # An entire denied page must leave room for a later accessible match.
     falkor.query(
         "UNWIND $keys AS key MERGE (d:Document {key:key}) CREATE (d)-[:MENTIONS]->(:Entity {name:'paged'})",
         {"keys": keys[:130]},
     )
-    paths = stores.graph_search(GraphPlan(names=["paged"], hops=0), lambda page: page & {keys[129]}, 1)
+    paths = falkor.graph_search(GraphPlan(names=["paged"], hops=0), lambda page: page & {keys[129]}, 1)
     assert [row["key"] for path in paths for row in path] == [keys[129]]
     falkor.client().delete(Config.HRAG_FALKORDB_GRAPH)
-    assert stores.graph_snapshot() == (set(), 0)
+    assert falkor.graph_snapshot() == (set(), 0)

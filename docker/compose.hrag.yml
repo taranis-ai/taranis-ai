@@ -19,7 +19,6 @@ services:
   core:
     environment:
       HRAG_ENABLED: "true"
-      HRAG_GRAPH_BACKEND: falkordb
       HRAG_FALKORDB_URL: redis://falkordb:6379
       HRAG_FALKORDB_PASSWORD: "${HRAG_FALKORDB_PASSWORD}"
       HRAG_EXTRACTION_LIMIT: "${HRAG_EXTRACTION_LIMIT:-20000}"

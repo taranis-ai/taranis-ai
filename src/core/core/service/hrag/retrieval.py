@@ -34,8 +34,9 @@ from core.model.role import TLPLevel
 from core.model.settings import Settings
 from core.model.story import Story
 from core.model.user import User
+from core.service.hrag.falkor import graph_search
 from core.service.hrag.indexing import fingerprint, generation_endpoint
-from core.service.hrag.stores import graph_search, ranked_chunk_query
+from core.service.hrag.stores import ranked_chunk_query
 
 
 GRAPH_ALLOWLIST_LIMIT = 1024

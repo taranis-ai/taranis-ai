@@ -12,7 +12,7 @@ Article identity is the URL within its OSINT source. Use the sanitized URL as st
 | --- | --- |
 | Known URL, unchanged normalized source fields | Skip without a revision |
 | Known URL, changed content/title/author/language | Update the existing item; preserve before/after story revisions |
-| Known URL, empty replacement body | Reject and preserve existing content |
+| Known URL, title only or body only | Update the supplied field and preserve the other saved field |
 | Strictly older publication date for a known item | Skip as stale |
 | Different URL, strongest same-source score at least the grouping threshold | Keep both items in the same story |
 | No qualifying match, tied strongest matches across stories, or ineligible target | Create a separate story |

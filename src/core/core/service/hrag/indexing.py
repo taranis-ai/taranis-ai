@@ -22,7 +22,8 @@ from core.managers.db_manager import db
 from core.model.hrag import HragGeneration, HragIndex
 from core.model.news_item import NewsItem
 from core.model.settings import Settings
-from core.service.hrag.stores import graph_snapshot, project_graph, prune_graph, save_chunks, vectors_supported
+from core.service.hrag.falkor import graph_snapshot, project_graph, prune_graph
+from core.service.hrag.stores import save_chunks, vectors_supported
 
 
 PIPELINES = ("embedding", "extraction")

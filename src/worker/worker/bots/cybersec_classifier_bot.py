@@ -9,10 +9,11 @@ from worker.llm import get_decisions_client, run_decisions_tasks
 from .base_bot import BaseBot
 
 
-class TopicClassifierBot(BaseBot):
+class CyberSecClassifierBot(BaseBot):
     def __init__(self):
         super().__init__()
-        self.type = "TOPIC_CLASSIFIER_BOT"
+        # Keep the persisted worker type so existing schedules and dependencies still resolve.
+        self.type = "CYBERSEC_CLASSIFIER_BOT"
         self.name = "Topic classification bot"
 
     def execute(self, parameters: dict | None = None) -> dict:

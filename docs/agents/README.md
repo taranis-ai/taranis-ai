@@ -16,7 +16,7 @@ Read matching memories before planning or editing application behavior. Code and
 - [Redis Runtime State](redis-runtime-state.md): disposable Redis/RQ state, persistence settings, and restart recovery.
 - [Story Export](story-export.md): Settings and Assess downloads, metadata, import contracts, dates, and access checks.
 - [Telemetry](telemetry.md): Sentry initialization, OTLP traces and metrics, RQ trace propagation, and the optional Grafana LGTM Compose profile.
-- [Hybrid Retrieval](analyst-chat.md#hrag-turns): FalkorDB or Neo4j with pgvector deployment, durable indexing, generation activation, permissions and recovery.
+- [Hybrid Retrieval](analyst-chat.md#hrag-turns): FalkorDB with pgvector deployment, durable indexing, generation activation, permissions and recovery.
 - [Analyst Chat](analyst-chat.md): persistent chat workflow, Responses and Chat Completions integration, Assess search planning, privacy, ownership, and deployment configuration.
 - [LLM Endpoints](llm-endpoints.md): shared provider settings, feature assignments, secrets, and worker execution.
 - [Global Settings](global-settings.md): transaction-scoped read caching, defaults, and invalidation.
@@ -27,7 +27,7 @@ Read matching memories before planning or editing application behavior. Code and
 - [Story Bookmarks](story-bookmarks.md): private collections, ordering, and Assess action context.
 - [Analyst Review](analyst-review.md): Shift/Unread triage and Report-to-Publish handoff.
 - [Analyze Reports](analyze-reports.md): report lists/editors, story-count sorting, lightweight publishing choices, and cache contracts.
-- [Dashboard Cards](dashboard-cards.md): workflow counts, UTC week boundaries, and admin collector status.
+- [Dashboard Cards](dashboard-cards.md): workflow counts, UTC week boundaries, and admin service health.
 - [PizzINT Dashboard](pizzint-dashboard.md): opt-in external signal, cache, and stale fallback.
 - [OSINT Source Management](osint-source-management.md): bulk creation/deletion, curated lists, and transactions.
 - [Collector HTTP State](collector-http-state.md): validators, request scoping, dates, and 304 handling.
@@ -51,7 +51,7 @@ Read matching memories before planning or editing application behavior. Code and
 - [Admin User Import/Export](admin-user-import-export.md): JSON format, duplicates, and passwordless users.
 - [Admin User CLI](admin-user-cli.md): existing-user password and role repair.
 - [Initial User Onboarding](initial-user-onboarding.md): global defaults and per-user overrides.
-- [Presenter Template API](template-api.md): template names, Pydantic responses, sorting, and admin routing.
+- [Presenter Template API](template-api.md): template names, Pydantic responses, sorting, admin routing, and Product Type compatibility warnings.
 
 ## Maintaining Memories
 

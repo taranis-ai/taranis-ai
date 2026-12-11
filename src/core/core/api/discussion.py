@@ -60,7 +60,7 @@ class Comments(MethodView):
         return self._save(comment)
 
     @staticmethod
-    def _save(comment: Comment, *, creating: bool = False):
+    def _save(comment: Comment, creating: bool = False):
         try:
             payload = CommentPayload.model_validate(request.get_json(silent=True))
         except ValidationError as exc:

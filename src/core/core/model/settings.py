@@ -97,6 +97,7 @@ class Settings(BaseModel):
         data = super().to_dict()
         public_settings = deepcopy(self.with_defaults(self.settings))
         public_settings.pop("collector_state", None)
+        public_settings.pop("internal_llm_endpoint_id", None)
         from core.service.endpoint_health import get_status
 
         for endpoint_id, endpoint in public_settings["llm_endpoints"].items():
@@ -145,7 +146,7 @@ class Settings(BaseModel):
                 return {"error": "Invalid onboarding setting"}, 400
 
         current_settings = cls.with_defaults(settings.settings)
-        if "llm_endpoints" in update_data or any(key.startswith("chat_llm_") for key in update_data):
+        if {"llm_endpoints", "internal_llm_endpoint_id"}.intersection(update_data) or any(key.startswith("chat_llm_") for key in update_data):
             return {"error": "Manage providers in LLM Endpoints"}, 400
         for key in ("llm_default_endpoint", *(f"llm_{feature}_endpoint" for feature in LLM_FEATURES)):
             if key in update_data and (
@@ -332,6 +333,7 @@ class Settings(BaseModel):
 
     @classmethod
     def save_llm_endpoint(cls, data: dict | None, endpoint_id: str | None = None, *, delete: bool = False) -> tuple[dict, int]:
+        """Require callers to name the delete flag because it removes the endpoint and its stored credentials."""
         entry = cls.get_settings_entry(for_update=True)
         if entry is None:
             return {"error": "Settings not found"}, 404
@@ -430,7 +432,9 @@ class Settings(BaseModel):
         from core.service.endpoint_health import schedule_check
 
         Bot.schedule_all_bots()
-        schedule_check("llm", endpoint_id)
+        scheduled = schedule_check("llm", endpoint_id)
+        if not scheduled and provider and provider.enabled:
+            return {"message": "LLM endpoint saved, but its health check could not be queued.", "probe_queued": False, "id": endpoint_id}, 200
         return {"message": "LLM endpoint deleted" if delete else "LLM endpoint saved", "id": endpoint_id}, 200
 
     @classmethod
@@ -461,7 +465,7 @@ class Settings(BaseModel):
         db.session.commit()
 
     @classmethod
-    def get_collector_state(cls, *, for_update: bool = False) -> QueueState:
+    def get_collector_state(cls, for_update: bool = False) -> QueueState:
         # Read just the control state. Workers must fail closed if the singleton is missing.
         query = db.select(cls.settings["collector_state"]).filter_by(singleton_key=cls.SINGLETON_KEY)
         state = db.session.execute(cls._lock_settings_row(query) if for_update else query).scalar_one()
@@ -542,7 +546,7 @@ class Settings(BaseModel):
         return query.with_for_update().execution_options(populate_existing=True)
 
     @classmethod
-    def get_settings_entry(cls, *, for_update: bool = False) -> "Settings | None":
+    def get_settings_entry(cls, for_update: bool = False) -> "Settings | None":
         query = db.select(cls).filter_by(singleton_key=cls.SINGLETON_KEY)
         return cls.get_first(cls._lock_settings_row(query) if for_update else query)
 

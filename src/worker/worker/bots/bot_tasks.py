@@ -186,7 +186,7 @@ def _bot_for_config(bot_config: dict):
         "intel_owl_bot": worker.bots.IntelOwlBot,
         "summary_bot": worker.bots.SummaryBot,
         "sentiment_analysis_bot": worker.bots.SentimentAnalysisBot,
-        "topic_classifier_bot": worker.bots.TopicClassifierBot,
+        "cybersec_classifier_bot": worker.bots.CyberSecClassifierBot,
     }
 
     bot_class = bots.get(bot_type)
@@ -195,7 +195,7 @@ def _bot_for_config(bot_config: dict):
     return bot_class()
 
 
-def _execute_by_config(bot_config: dict, filter: dict | None = None, *, bot=None, batch_state: dict | None = None, save_batch_state=None):
+def _execute_by_config(bot_config: dict, filter: dict | None = None, bot=None, batch_state: dict | None = None, save_batch_state=None):
     bot = bot or _bot_for_config(bot_config)
     bot_type = bot_config["type"]
     bot_params: dict[str, Any] = effective_parameter_values(bot_type, bot_config.get("parameters", {}))

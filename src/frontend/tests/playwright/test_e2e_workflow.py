@@ -13,7 +13,7 @@ from tests.external_e2e import allow_requests_passthru, external_core_api_url, e
 
 
 @pytest.fixture
-def demo_chat_provider(core_request_client):
+def demo_chat_provider(core_request_client, with_hrag):
     if external_core_api_url() or external_frontend_base_url():
         pytest.skip("The scripted chat demo requires the isolated local E2E stack")
 
@@ -71,23 +71,24 @@ def demo_chat_provider(core_request_client):
             news_item_ids.extend(created["news_item_ids"])
             story_ids.append(created["story_id"])
             core_request_client.patch(f"/assess/stories/{created['story_id']}", json_data={"read": index == 2})
-        core_request_client.post("/settings/hrag", json_data={"action": "backfill"})
-        deadline = time.monotonic() + 120
-        while time.monotonic() < deadline:
-            state = core_request_client.json_request("GET", "/settings/hrag")
-            generations = [generation for generation in state["generations"] if generation["model"] == model]
-            if len(generations) == 2 and all(
-                g["scanned"] and g["counts"].get("ready", 0) >= len(news_item_ids) and set(g["counts"]) <= {"ready"} for g in generations
-            ):
-                break
-            time.sleep(0.5)
-        else:
-            pytest.fail("HRAG backfill did not complete")
-        checked_settings = core_request_client.json_request("GET", "/settings/settings")["items"][0]["settings"]
-        assert checked_settings["llm_endpoints"][endpoint["id"]]["health"]["embedding_dimensions"] == 3
-        for generation in generations:
-            if not generation["active"]:
-                core_request_client.post("/settings/hrag", json_data={"action": "activate", "generation_id": generation["id"]})
+        if with_hrag:
+            core_request_client.post("/settings/hrag", json_data={"action": "backfill"})
+            deadline = time.monotonic() + 120
+            while time.monotonic() < deadline:
+                state = core_request_client.json_request("GET", "/settings/hrag")
+                generations = [generation for generation in state["generations"] if generation["model"] == model]
+                if len(generations) == 2 and all(
+                    g["scanned"] and g["counts"].get("ready", 0) >= len(news_item_ids) and set(g["counts"]) <= {"ready"} for g in generations
+                ):
+                    break
+                time.sleep(0.5)
+            else:
+                pytest.fail("HRAG backfill did not complete")
+            checked_settings = core_request_client.json_request("GET", "/settings/settings")["items"][0]["settings"]
+            assert checked_settings["llm_endpoints"][endpoint["id"]]["health"]["embedding_dimensions"] == 3
+            for generation in generations:
+                if not generation["active"]:
+                    core_request_client.post("/settings/hrag", json_data={"action": "activate", "generation_id": generation["id"]})
         yield story_ids
     finally:
         try:
@@ -136,6 +137,7 @@ class TestUserWorkflow(BaseE2ETest):
         expect(page.get_by_role("searchbox", name="Select sources")).to_be_visible()
 
     @pytest.mark.e2e_ci
+    @pytest.mark.e2e_fast
     def test_analyst_review_guides_triage_into_report_and_publish(
         self,
         non_admin_logged_in_page: Page,
@@ -228,7 +230,7 @@ class TestUserWorkflow(BaseE2ETest):
             assert (third_story["read"], third_story["important"]) == (False, True)
 
             report = core_request_client.json_request("GET", f"/analyze/report-items/{report_id}")
-            assert [story["id"] for story in report["stories"]] == [first_story_id]
+            assert report["stories"] == [first_story_id]
         finally:
             if report_id:
                 core_request_client.delete(f"/analyze/report-items/{report_id}", raise_for_status=False)
@@ -430,9 +432,13 @@ class TestUserWorkflow(BaseE2ETest):
         self.wait_for_htmx_settled(page)
 
     @pytest.mark.e2e_ci
-    @pytest.mark.e2e_full_stack
+    @pytest.mark.parametrize(
+        "with_hrag",
+        [pytest.param(False, marks=pytest.mark.e2e_fast, id="chat"), pytest.param(True, marks=pytest.mark.e2e_full_stack, id="hrag")],
+    )
     def test_chat(
         self,
+        with_hrag: bool,
         demo_chat_provider: list[str],
         non_admin_logged_in_page: Page,
         forward_console_and_page_errors_non_admin: None,
@@ -477,29 +483,30 @@ class TestUserWorkflow(BaseE2ETest):
             expect(page.get_by_test_id("chat-message-user")).to_have_count(2)
             expect(timestamps).to_have_text(saved_timestamps)
 
-            page.get_by_test_id("chat-mode").select_option("hrag")
-            page.get_by_test_id("chat-input").fill("Find unread demo ransomware evidence.")
-            page.get_by_test_id("chat-send").click()
-            expect(answer).to_have_count(3)
-            expect(answer.last.locator(".chat-bubble").get_by_role("link").first).to_have_text("[1]")
-            expect(answer.last.locator(".chat-bubble")).not_to_contain_text("[V1]")
-            panels = answer.last.get_by_test_id("chat-hrag-evidence")
-            expect(panels).to_have_count(2)
-            expect(panels.first).not_to_contain_text("Manufacturing sector strengthens ransomware defenses")
-            expect(panels.last).not_to_contain_text("Manufacturing sector strengthens ransomware defenses")
-            expect(panels.first).not_to_have_attribute("open", "")
-            panels.first.locator("summary").click()
-            expect(panels.first.get_by_test_id("chat-hrag-citation").first).to_be_visible()
-            expect(panels.first).to_contain_text("Demo — USES → Example (affirmed)")
-            expect(panels.first).not_to_contain_text("OWNS")
-            page.reload()
-            expect(answer).to_have_count(3)
-            expect(answer.last.locator(".chat-bubble").get_by_role("link").first).to_have_text("[1]")
-            page.get_by_test_id("chat-mode").select_option("chat")
-            page.get_by_test_id("chat-input").fill("Which ransomware stories are unread?")
-            page.get_by_test_id("chat-send").click()
-            expect(answer).to_have_count(4)
-            expect(answer.last).to_contain_text("unread ransomware")
+            if with_hrag:
+                page.get_by_test_id("chat-mode").select_option("hrag")
+                page.get_by_test_id("chat-input").fill("Find unread demo ransomware evidence.")
+                page.get_by_test_id("chat-send").click()
+                expect(answer).to_have_count(3)
+                expect(answer.last.locator(".chat-bubble").get_by_role("link").first).to_have_text("[1]")
+                expect(answer.last.locator(".chat-bubble")).not_to_contain_text("[V1]")
+                panels = answer.last.get_by_test_id("chat-hrag-evidence")
+                expect(panels).to_have_count(2)
+                expect(panels.first).not_to_contain_text("Manufacturing sector strengthens ransomware defenses")
+                expect(panels.last).not_to_contain_text("Manufacturing sector strengthens ransomware defenses")
+                expect(panels.first).not_to_have_attribute("open", "")
+                panels.first.locator("summary").click()
+                expect(panels.first.get_by_test_id("chat-hrag-citation").first).to_be_visible()
+                expect(panels.first).to_contain_text("Demo — USES → Example (affirmed)")
+                expect(panels.first).not_to_contain_text("OWNS")
+                page.reload()
+                expect(answer).to_have_count(3)
+                expect(answer.last.locator(".chat-bubble").get_by_role("link").first).to_have_text("[1]")
+                page.get_by_test_id("chat-mode").select_option("chat")
+                page.get_by_test_id("chat-input").fill("Which ransomware stories are unread?")
+                page.get_by_test_id("chat-send").click()
+                expect(answer).to_have_count(4)
+                expect(answer.last).to_contain_text("unread ransomware")
 
             self.highlight_element(page.get_by_test_id("chat-assess-link").last).click()
             expect(page.get_by_test_id("assess")).to_be_visible()

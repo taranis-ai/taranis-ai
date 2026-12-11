@@ -41,14 +41,6 @@ class Settings(BaseSettings):
     AUDIT_LOG_ENABLED: bool = True
     CHAT_ENABLED: bool = False
     HRAG_ENABLED: bool = False
-    HRAG_NEO4J_URI: str = "bolt://neo4j:7687"
-    HRAG_NEO4J_USER: str = "neo4j"
-    HRAG_NEO4J_PASSWORD: str = Field(default="", repr=False)
-    HRAG_NEO4J_DATABASE: str = "neo4j"
-    # Honor environments from the original HRAG overlay on upgrade.
-    HRAG_GRAPH_BACKEND: Literal["falkordb", "neo4j"] = Field(
-        default_factory=lambda values: "neo4j" if values["HRAG_NEO4J_PASSWORD"] else "falkordb"
-    )
     HRAG_FALKORDB_URL: str = Field(default="redis://falkordb:6379", repr=False)
     HRAG_FALKORDB_PASSWORD: str = Field(default="", repr=False)
     HRAG_FALKORDB_GRAPH: str = "taranis_hrag"
@@ -114,6 +106,8 @@ class Settings(BaseSettings):
     OSINT_SOURCE_ICON_MAX_BYTES: int = 5 * 1024 * 1024
     OSINT_SOURCE_ICON_PIXELS: int = 64
     OSINT_SOURCE_ICON_FORMAT: str = "PNG"
+    TEMPLATE_CHECK_TIMEOUT: Annotated[float, Field(gt=0)] = 3.0
+    TEMPLATE_CHECK_MEMORY_LIMIT_MB: Annotated[int, Field(gt=0)] = 256
 
     @model_validator(mode="after")  # type: ignore
     def set_sqlalchemy_uri(self) -> "Settings":
