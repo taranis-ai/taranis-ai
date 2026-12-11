@@ -1,7 +1,9 @@
 import hashlib
+import json
 import unicodedata
 from collections.abc import Sequence
 from datetime import datetime, timedelta
+from itertools import batched
 from typing import TYPE_CHECKING, Any, cast
 
 import fuzzbite
@@ -9,10 +11,10 @@ from models.assess import NewsItem as AssessNewsItem
 from models.assess import Story as AssessStory
 from models.assess import validate_bcp47
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.orm import Mapped, relationship
+from sqlalchemy.orm import Mapped, joinedload, relationship, selectinload
 from sqlalchemy.sql import Select
 
 from core.log import logger
@@ -231,7 +233,42 @@ class NewsItem(BaseModel):
             query = query.where(cls.title == payload.title)
         elif not payload.link:
             query = query.where(cls.content == (payload.content or ""))
-        return cls.get_by_hash(payload.hash) or cls.get_first(query)
+        return cls.get_by_hash(payload.hash) or cls.get_first(query.order_by(cls.id).limit(1))
+
+    @classmethod
+    def import_identity_matches_bulk(
+        cls, items: Sequence[AssessNewsItem], load_clearance: bool = False
+    ) -> list[tuple["NewsItem | None", "NewsItem | None", bool]]:
+        """Resolve submitted IDs and content identities in bounded SQL batches, in payload order."""
+        matches: list[tuple[NewsItem | None, NewsItem | None, bool]] = []
+        # At most four bound values per entry, including a (title, link) pair.
+        for batch in batched(items, 200):
+            keys = ImportIdentityIndex[NewsItem]()
+            query = select(cls).where(
+                db.or_(
+                    cls.id.in_({item.import_id for item in batch if item.id}),
+                    cls.hash.in_({item.hash for item in batch}),
+                    tuple_(cls.title, cls.link).in_({(item.title, item.link or "") for item in batch if item.title}),
+                    cls.link.in_({item.link for item in batch if not item.title and item.link}),
+                    db.and_(cls.link == "", cls.content.in_({item.content for item in batch if not item.title and not item.link})),
+                )
+            )
+            if load_clearance:
+                query = query.options(joinedload(cls.osint_source), selectinload(cls.attributes))
+            for row in db.session.scalars(query.order_by(cls.id).execution_options(populate_existing=True)):
+                keys.add(row)
+            for item in batch:
+                by_id = keys.ids.get(item_id) if (item_id := item.import_id) else None
+                by_content, multiple = keys.content_match(item)
+                if (
+                    by_id is not None
+                    and by_id.title == (item.title or "")
+                    and by_id.link == (item.link or "")
+                    and (item.title or item.link or by_id.content == (item.content or ""))
+                ):
+                    by_content = by_id
+                matches.append((by_id, by_content, multiple))
+        return matches
 
     @classmethod
     def get_source_distribution(cls, total: int, user: User | None = None) -> list[dict[str, Any]]:
@@ -361,13 +398,24 @@ class NewsItem(BaseModel):
 
     @classmethod
     def update_news_item_lang(cls, news_item_id, lang, actor: str | None = None):
+        from core.model.story import Story
+
         news_item = cls.get(news_item_id)
         if news_item is None:
             return {"error": "Invalid news item id"}, 400
         try:
-            news_item.language = cls._normalize_language(lang)
+            language = cls._normalize_language(lang)
         except (TypeError, ValueError):
             return {"error": "Invalid news item data: Invalid BCP 47 language tag"}, 400
+        owner_id = news_item.story_id
+        if owner_id:
+            Story.lock_for_update([owner_id])
+        query = select(cls).where(cls.id == news_item_id, cls.story_id == owner_id).with_for_update()
+        news_item = db.session.scalar(query.execution_options(populate_existing=True))
+        if news_item is None:
+            db.session.rollback()
+            return {"error": "Article ownership changed. Retry the language update."}, 409
+        news_item.language = language
         news_item._update_status(actor or "internal")
         if story := news_item.story:
             story.record_revision(note="update_news_item_lang")
@@ -404,6 +452,12 @@ class NewsItem(BaseModel):
 
     def find_attribute_by_key(self, key: str) -> NewsItemAttribute | None:
         return next((attribute for attribute in self.attributes if attribute.key == key), None)
+
+    def replace_attribute_values(self, attributes: list) -> None:
+        incoming = NewsItemAttribute.parse_attributes(attributes)
+        self.attributes[:] = [attribute for attribute in self.attributes if attribute.key in incoming]
+        for attribute in incoming.values():
+            self.upsert_attribute(attribute)
 
     def upsert_attribute(self, attribute: NewsItemAttribute) -> None:
         if existing_attribute := self.find_attribute_by_key(attribute.key):
@@ -524,6 +578,37 @@ class NewsItem(BaseModel):
         overrides = [attr.tlp_level for attr in self.attributes if attr.key == "TLP" and attr.value]
         return TLPLevel.get_most_restrictive_tlp(overrides) if overrides else source_tlp
 
+    @staticmethod
+    def collection_hash(source_id: str, title: str | None, link: str | None, content: str | None) -> str:
+        identity = [source_id, link] if link else [source_id, title, content]
+        return hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
+
+    def apply_resolution(self, payload: AssessNewsItem) -> tuple[dict, int]:
+        fields = payload.model_fields_set
+        previous_text = (self.title, self.link, self.content)
+        for name in ("title", "review", "author", "link", "content", "language", "source"):
+            if name in fields:
+                setattr(self, name, getattr(payload, name) or "")
+        source = OSINTSource.get(payload.osint_source_id) or OSINTSource.get_manual()
+        if previous_text != (self.title, self.link, self.content) or self.osint_source_id != source.id:
+            if self.hash == self.get_hash(*previous_text):
+                self.hash = self.get_hash(self.title, self.link, self.content)
+            # For collected articles, an analyst's display edits retain the collector's original lookup key.
+            elif self.osint_source_id != source.id or self.link != previous_text[1]:
+                self.hash = self.collection_hash(source.id, self.title, self.link, self.content)
+        self.osint_source = source
+        if "content" in fields:
+            self.fuzzy_hash = self.get_fuzzy_hash(self.content)
+        if payload.published:
+            self.published = payload.published
+        if payload.collected:
+            self.collected = payload.collected
+        if "attributes" in fields:
+            self.replace_attribute_values(payload.attributes or [])
+        if "tags" in fields:
+            return self._update_tags(payload.tags or [], update_story=False, commit=False)
+        return {"id": self.id}, 200
+
     def update_item(self, data, actor: str | None = None) -> tuple[dict, int]:
         if not self.osint_source or self.osint_source.key != "manual":
             return {"error": "Only manual news items can be updated"}, 400
@@ -551,7 +636,7 @@ class NewsItem(BaseModel):
         self.hash = payload.hash or self.hash
 
         if "attributes" in data:
-            self.attributes = list(NewsItemAttribute.parse_attributes(payload.attributes or []).values())
+            self.replace_attribute_values(payload.attributes or [])
         self._update_status(actor or "internal")
 
         self.updated = self.utcnow()
@@ -628,8 +713,65 @@ class NewsItem(BaseModel):
         rbac = RBACQuery(user=user, resource_type=ItemType.OSINT_SOURCE)
         return RoleBasedAccessService.filter_query_with_acl(query, rbac)
 
+    @classmethod
+    def delete_imported_items(cls, items: Sequence["NewsItem"]) -> None:
+        keys = {key for item in items for key in item.get_tag_summary_keys()}
+        for item in items:
+            item.delete_item()
+        db.session.flush()
+        if keys:
+            from core.model.news_item_tag import NewsItemTagCluster
+
+            NewsItemTagCluster.refresh_for_keys(keys)
+
     def delete_item(self):
         db.session.delete(self)
+
+
+class ImportIdentityIndex[Article: (NewsItem, AssessNewsItem)]:
+    """Match normalized payloads to stored or newly offered articles, in insertion order."""
+
+    def __init__(self):
+        self.ids: dict[str, Article] = {}
+        self.hashes: dict[str, Article] = {}
+        self.fields: dict[tuple[str, ...], Article] = {}
+        self.multiple: set[tuple[str, ...]] = set()
+
+    def add(self, item: Article) -> None:
+        # New rows persist an omitted link as an empty string. Preserve SQL NULL semantics for existing rows.
+        if isinstance(item, AssessNewsItem):
+            item_id, link = item.import_id, item.link or ""
+        else:
+            item_id, link = item.id, item.link
+        if item_id:
+            self.ids[item_id] = item
+        if item.hash:
+            self.hashes.setdefault(item.hash, item)
+        fields: list[tuple[str, ...]] = []
+        if item.title and link is not None:
+            fields.append(("title", item.title, link))
+        if link:
+            fields.append(("link", link))
+        elif link == "" and item.content is not None:
+            fields.append(("content", item.content))
+        for key in fields:
+            if key in self.fields:
+                self.multiple.add(key)
+            else:
+                self.fields[key] = item
+
+    def content_match(self, item: AssessNewsItem) -> tuple[Article | None, bool]:
+        if item.title:
+            key = ("title", item.title, item.link or "")
+        elif item.link:
+            key = ("link", item.link)
+        else:
+            key = ("content", item.content or "")
+        by_hash = self.hashes.get(item.hash) if item.hash else None
+        by_fields = self.fields.get(key)
+        # Deleting the preferred hash match may uncover a different row on the next field lookup.
+        multiple = key in self.multiple or (by_hash is not None and by_fields is not None and by_hash is not by_fields)
+        return by_hash or by_fields, multiple
 
 
 class NewsItemNewsItemAttribute(BaseModel):
