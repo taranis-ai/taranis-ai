@@ -990,7 +990,7 @@ def test_product_type_save_redirects_to_edit_page_with_template_compatibility_wa
     assert compatible.location == ProductTypeView.get_base_route()
 
 
-def test_product_type_save_caps_flashed_template_warnings(authenticated_client, responses_mock, mock_core_get_endpoints):
+def test_product_type_save_caps_template_warnings(authenticated_client, responses_mock, mock_core_get_endpoints):
     product_type_id = "product-type-1"
     core_url = f"{Config.TARANIS_CORE_URL}/config/product-types/{product_type_id}"
     # Random titles: Flask compresses the session cookie, so repeated characters would not grow it.
@@ -1014,6 +1014,49 @@ def test_product_type_save_caps_flashed_template_warnings(authenticated_client, 
     assert len(shown) == 6
     assert all(len(warning) <= 200 for warning in shown[:5])
     assert shown[-1] == "... and 3 more warnings."
+
+
+def test_product_type_template_warnings_stay_with_their_product_type(authenticated_client, responses_mock, mock_core_get_endpoints):
+    core_base_url = f"{Config.TARANIS_CORE_URL}/config/product-types"
+    form = {"title": "CERT Daily", "type": "html_presenter", "parameters[TEMPLATE_PATH]": "cert_at_daily_report.html"}
+    # Saves of A answer in this order; the last one repeats.
+    for warnings in (["Warning for A."], ["Warning for A."], [], ["Warning for A."]):
+        responses_mock.patch(
+            f"{core_base_url}/product-type-a", json={"message": "Product type updated", "id": "product-type-a", "warnings": warnings}
+        )
+    responses_mock.patch(
+        f"{core_base_url}/product-type-b", json={"message": "Product type updated", "id": "product-type-b", "warnings": ["Warning for B."]}
+    )
+    for product_type_id in ("product-type-a", "product-type-b"):
+        responses_mock.get(
+            f"{core_base_url}/{product_type_id}",
+            json={"id": product_type_id, "title": "CERT Daily", "type": "html_presenter", "parameters": {}, "report_types": []},
+        )
+
+    def save(product_type_id: str) -> None:
+        assert authenticated_client.post(ProductTypeView.get_edit_route(product_type_id=product_type_id), data=form).status_code == 302
+
+    def warnings_on(product_type_id: str) -> list[str]:
+        page = authenticated_client.get(ProductTypeView.get_edit_route(product_type_id=product_type_id))
+        tree = html.fromstring(page.text)
+        return [item.text_content().strip() for item in tree.xpath('//*[@data-test-id="product-type-template-warnings"]//li')]
+
+    # Another tab opening B neither consumes nor shows A's warnings.
+    save("product-type-a")
+    assert warnings_on("product-type-b") == []
+    assert warnings_on("product-type-a") == ["Warning for A."]
+    assert warnings_on("product-type-a") == []
+
+    # A compatible save drops A's unread warnings.
+    save("product-type-a")
+    save("product-type-a")
+    assert warnings_on("product-type-a") == []
+
+    # The session keeps only the last save's warnings, so unread entries cannot pile up.
+    save("product-type-a")
+    save("product-type-b")
+    assert warnings_on("product-type-a") == []
+    assert warnings_on("product-type-b") == ["Warning for B."]
 
 
 def test_osint_source_form_shows_current_icon_and_delete_option(app):

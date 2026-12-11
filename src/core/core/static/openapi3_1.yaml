@@ -154,6 +154,36 @@ paths:
                     type: boolean
                     examples:
                     - true
+  /ready:
+    get:
+      tags:
+      - health
+      operationId: readiness.get
+      description: Check that Core can read its built-in manual source and reach its configured queue broker.
+      security: []
+      responses:
+        '200':
+          description: Core is ready to accept requests
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ready]
+                properties:
+                  ready:
+                    type: boolean
+                    const: true
+        '503':
+          description: Core dependencies are unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ready]
+                properties:
+                  ready:
+                    type: boolean
+                    const: false
   /health:
     get:
       tags:
@@ -4361,6 +4391,8 @@ paths:
                     type: string
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '409':
+          description: The previous download has left the waiting queue. Retry after it finishes.
         '500':
           description: could not connect to Redis
           content:
@@ -8582,7 +8614,7 @@ paths:
       - UserAuth: []
       tags:
       - config
-      description: handle word lists gather
+      description: Queue downloads for all eligible word lists in order, skipping downloads already in progress.
       operationId: config.config_word_list_gather_all.post
       requestBody:
         required: true
@@ -8597,6 +8629,11 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [message, accepted, skipped]
+                properties:
+                  message: {type: string}
+                  accepted: {type: integer, minimum: 0}
+                  skipped: {type: integer, minimum: 0}
         '201':
           description: created
           content:
@@ -8605,6 +8642,21 @@ paths:
                 type: object
         '400':
           description: invalid request
+        '500':
+          description: Queue unavailable or a submission failed. A partial batch includes accepted, skipped, and unattempted counts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BulkGatherError'
+        '503':
+          description: The worker queue is disabled.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: {type: string}
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -9804,7 +9856,7 @@ paths:
               required: [name, base_url]
       responses:
         '200':
-          description: Endpoint saved; returns its id and a message
+          $ref: '#/components/responses/LLMEndpointSaved'
         '400':
           description: Invalid endpoint or duplicate name
         '401':
@@ -9838,7 +9890,7 @@ paths:
               type: object
       responses:
         '200':
-          description: Endpoint saved; returns its id and a message
+          $ref: '#/components/responses/LLMEndpointSaved'
         '400':
           description: Invalid endpoint or duplicate name
         '401':
@@ -10770,6 +10822,18 @@ paths:
           $ref: '#/components/responses/404NotFound'
 components:
   schemas:
+    BulkGatherError:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+        accepted: {type: integer, minimum: 0}
+        skipped: {type: integer, minimum: 0}
+        not_attempted: {type: integer, minimum: 0}
+      dependentRequired:
+        accepted: [skipped, not_attempted]
+        skipped: [accepted, not_attempted]
+        not_attempted: [accepted, skipped]
     CollectorState:
       type: object
       required: [stopped, resumed_at]
@@ -12795,6 +12859,17 @@ components:
       in: header
       name: X-Realtime-Proxy-Key
   responses:
+    LLMEndpointSaved:
+      description: Endpoint saved. A failed health-check submission sets probe_queued to false.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [id, message]
+            properties:
+              id: {type: string}
+              message: {type: string}
+              probe_queued: {type: boolean, const: false}
     404NotFound:
       description: Not found response
     401Unauthorized:
