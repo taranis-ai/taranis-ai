@@ -211,14 +211,17 @@ def collector_task(osint_source_id: str, manual: bool = False):
                 previous_data = previous_result.get("data")
                 previous_data = previous_data if isinstance(previous_data, dict) else {}
                 previous_validators = previous_data.get("http_validators")
-                preserve_rss_warning = (
+                previous_reason = previous_result.get("reason")
+                preserve_warning = (
                     previous_task_status == "WARNING"
-                    and previous_result.get("reason") in ("rss_entry_limit", "rss_empty_entries")
-                    and isinstance(collector_impl, RSSCollector)
+                    and (
+                        previous_reason == "bot_scheduling_unconfirmed"
+                        or (isinstance(collector_impl, RSSCollector) and previous_reason in ("rss_entry_limit", "rss_empty_entries"))
+                    )
                     and isinstance(previous_validators, dict)
                     and previous_validators.get("url") == e.url
                 )
-                preserve_previous_result = preserve_http_failure or preserve_empty_feed or preserve_rss_warning
+                preserve_previous_result = preserve_http_failure or preserve_empty_feed or preserve_warning
                 if preserve_previous_result and not (isinstance(collector_impl, RSSCollector) and collector_impl.collection_warning):
                     result_data = dict(previous_data)
                     result_data.update(_collector_result_data(osint_source_id, manual, collector_impl))

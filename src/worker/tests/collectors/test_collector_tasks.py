@@ -584,6 +584,18 @@ def test_image_collection_keeps_progress_when_publication_stops(current_job, req
         assert "If-None-Match" not in feed_request.last_request.headers
         assert bots.last_request.json()["story_ids"] == ["second-story"]
 
+        source["status"] = task
+        source["http_validators"] = task["result"]["data"]["http_validators"]
+        requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/osint-sources/source-1", json=source)
+        unchanged = requests_mock.get(url, status_code=304)
+        assert collector_tasks.collector_task("source-1") == message
+        assert unchanged.last_request.headers["If-None-Match"] == '"accepted"'
+        retained = tasks.last_request.json()
+        assert retained["status"] == "WARNING"
+        assert retained["result"]["reason"] == "bot_scheduling_unconfirmed"
+        assert retained["result"]["data"]["story_ids"] == ["second-story"]
+        assert bots.call_count == 1
+
 
 def test_collector_preview_persists_with_preview_status(current_job, requests_mock, monkeypatch):
     source = {
