@@ -21,6 +21,8 @@ FAILURE_MESSAGES = {
     "bot_pipeline_failed": "The bot pipeline failed during processing or final result submission.",
     "bot_execution_failed": "Bot execution failed. Check the bot configuration and worker logs.",
     "collection_failed": "Source collection failed. Check source configuration, network access, and worker logs.",
+    "rss_article_fetch_failed": "The RSS collector could not fetch any linked articles through their link. Check the worker logs for details.",
+    "digest_article_fetch_failed": "The digest yielded no usable articles. Check the worker logs for details.",
     "preview_failed": "Source preview failed. Check source configuration and connectivity.",
     "mastodon_access_token_required": "This Mastodon instance requires an access token to collect hashtags",
     "mastodon_authentication_failed": "Mastodon authentication failed or access was denied",
