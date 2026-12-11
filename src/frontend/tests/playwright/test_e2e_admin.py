@@ -905,7 +905,6 @@ class TestEndToEndAdmin(BaseE2ETest):
             load_default_button = page.get_by_test_id("load-default-word_list-button")
             expect(load_default_button).to_be_visible()
             with_htmx_wait(page, lambda: load_default_button.click())
-            with_htmx_wait(page, lambda: page.get_by_role("button", name="Update Wordlists", exact=True).click())
             expect(page.get_by_test_id("word_list-table-container")).to_have_count(1)
             expect(page.get_by_test_id("word_list-table").locator("tbody tr")).to_have_count(9)
             dismiss_notifications(page)
