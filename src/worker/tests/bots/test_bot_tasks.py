@@ -35,6 +35,7 @@ BOT_CLASS_NAMES = [
     "SentimentAnalysisBot",
     "CyberSecClassifierBot",
 ]
+DECISIONS_BOTS = {"cybersec_classifier_bot", "sentiment_analysis_bot"}
 
 
 @pytest.fixture
@@ -83,6 +84,30 @@ class TestBotTask:
     """Tests for bot_task function."""
 
     @pytest.mark.parametrize(
+        ("status_code", "body", "reason", "retryable"),
+        [(200, {"answers": {}}, "llm_invalid_output", False), (503, {"error": "private provider detail"}, "bot_service_unavailable", True)],
+    )
+    def test_decisions_response_failures(self, current_job, requests_mock, status_code, body, reason, retryable):
+        endpoint = {"name": "Test", "base_url": "https://llm.test/v1/systemone", "api_format": "systemone"}
+        requests_mock.get(
+            f"{Config.TARANIS_CORE_URL}/worker/bots/bot-456",
+            json={"type": "sentiment_analysis_bot", "parameters": {}, "llm_endpoint": endpoint},
+        )
+        requests_mock.get(
+            f"{Config.TARANIS_CORE_URL}/worker/stories",
+            json=[{"id": "story-1", "tags": {}, "news_items": [{"id": "item-1", "title": "Story", "content": "Content"}]}],
+        )
+        provider = requests_mock.post(endpoint["base_url"], status_code=status_code, json=body)
+        saved = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
+
+        with pytest.raises(RuntimeError):
+            bot_task("bot-456")
+
+        assert provider.call_count == 1
+        result = saved.last_request.json()["result"]
+        assert (result["reason"], result["retryable"]) == (reason, retryable)
+
+    @pytest.mark.parametrize(
         "failure", [RequestException("private provider detail"), UpstreamLLMError("private provider detail"), None, "unconfigured"]
     )
     @pytest.mark.parametrize("bot_type", ["story_bot", "summary_bot", "nlp_bot", "sentiment_analysis_bot", "cybersec_classifier_bot"])
@@ -98,7 +123,7 @@ class TestBotTask:
                 else {
                     "name": "Test",
                     "base_url": "https://llm.test/v1",
-                    "api_format": "systemone" if bot_type == "cybersec_classifier_bot" else "responses",
+                    "api_format": "systemone" if bot_type in DECISIONS_BOTS else "responses",
                 },
             },
         )
@@ -107,13 +132,12 @@ class TestBotTask:
             json=[{"id": "story-1", "tags": {}, "news_items": [{"id": "item-1", "title": "Story", "content": "Content"}]}],
         )
         saved = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
-        client, method = (DecisionsClient, "create_decision") if bot_type == "cybersec_classifier_bot" else (LLMClient, "create_response")
+        client, method = (DecisionsClient, "create_decision") if bot_type in DECISIONS_BOTS else (LLMClient, "create_response")
         with patch.object(client, method, autospec=True, side_effect=failure) as provider:
-            provider.return_value = (
-                {"category": {"invalid": "private invalid provider output"}}
-                if bot_type == "cybersec_classifier_bot"
-                else {"output_text": "private invalid provider output"}
-            )
+            provider.return_value = {
+                "cybersec_classifier_bot": {"category": {"invalid": "private invalid provider output"}},
+                "sentiment_analysis_bot": {"sentiment": {"positive": 0.0, "negative": 0.0, "neutral": 2.0}},
+            }.get(bot_type, {"output_text": "private invalid provider output"})
             with pytest.raises(RuntimeError) as exc_info:
                 bot_task("bot-456")
 

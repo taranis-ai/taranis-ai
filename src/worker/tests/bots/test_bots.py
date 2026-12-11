@@ -7,7 +7,6 @@ from llm_bot.config import Config as LLMConfig
 from llm_bot.decisions_client import DecisionsClient
 from llm_bot.schemas import ClassifyResponse
 from models.classification import CLASSIFICATION_CATEGORIES
-from rq import Retry
 
 from worker.bots.base_bot import BaseBot
 from worker.bots.bot_tasks import bot_task
@@ -341,50 +340,26 @@ def test_classification_bot(stories, requests_mock):
     ]
 
 
-@pytest.mark.parametrize("batch", [False, True])
-def test_sentiment_analysis_bot(stories, requests_mock, mock_job, monkeypatch, batch):
-    endpoint = {"name": "Sentiment", "base_url": "https://llm.test/v1", "model": "test-model"}
+def test_sentiment_analysis_bot(stories, requests_mock, mock_job, monkeypatch):
+    endpoint = {"name": "Sentiment", "base_url": "https://llm.test/v1/systemone", "api_format": "systemone", "model": "test-model"}
     mock_job.meta = {}
     monkeypatch.setattr("worker.bots.bot_tasks.get_current_job", lambda: mock_job)
     stories = [{**story, "revision": index} for index, story in enumerate(stories)]
     story_get_mock = requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/stories", json=stories)
-    if batch:
-        endpoint["processing_mode"] = "openrouter_batch"
     config = requests_mock.get(
         f"{Config.TARANIS_CORE_URL}/worker/bots/sentiment",
         json={"id": "sentiment", "type": "sentiment_analysis_bot", "parameters": {}, "llm_endpoint": endpoint},
     )
     submission = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"status": "SUCCESS"})
     items = [item for story in stories for item in story["news_items"] if item["content"].strip()]
-    outputs = [{"output_text": json.dumps({"sentiment": {"label": "neutral", "score": index / 100}})} for index in range(len(items))]
-    expected_scores = {item["id"]: str(index / 100) for index, item in enumerate(items)}
-    if batch:
-        submitted = requests_mock.post(f"{endpoint['base_url']}/batches", json={"id": "batch_items"}, status_code=202)
-        assert isinstance(bot_task("sentiment"), Retry)
-        assert submission.call_count == 0
-        requests = submitted.last_request.json()["requests"]
-        assert len(requests) == len(items)
-        assert len({request["custom_id"] for request in requests}) == len(items)
-        assert [request["body"]["input"][1]["content"] for request in requests] == [item["content"] for item in items]
-        requests_mock.get(
-            f"{endpoint['base_url']}/batches/batch_items",
-            json={
-                "status": "completed",
-                "results": [
-                    {"custom_id": request["custom_id"], "response": {"status_code": 200, "body": outputs[int(request["custom_id"])]}}
-                    for request in reversed(requests)
-                ],
-            },
-        )
-        mock_job.meta = json.loads(json.dumps(mock_job.meta))
+    neutral = [0.5 + index / 100 for index in range(len(items))]
+    outputs = [{"sentiment": {"positive": (1 - score) / 2, "negative": (1 - score) / 2, "neutral": score}} for score in neutral]
+    expected_scores = {item["id"]: str(score) for item, score in zip(items, neutral, strict=True)}
+    with patch.object(DecisionsClient, "create_decision", autospec=True) as provider:
+        provider.side_effect = outputs
         result = bot_task("sentiment")
-        assert submitted.call_count == 1
-    else:
-        with patch.object(LLMClient, "create_response", autospec=True) as provider:
-            provider.side_effect = outputs
-            result = bot_task("sentiment")
-            assert provider.await_count == len(items)
-            assert [call.args[2] for call in provider.call_args_list] == [item["content"] for item in items]
+        assert provider.await_count == len(items)
+        assert [call.args[1] for call in provider.call_args_list] == [item["content"] for item in items]
     assert story_get_mock.call_count == config.call_count == submission.call_count == 1
     assert result["message"] == "Sentiment analysis complete"
     data = submission.last_request.json()["result"]["data"]

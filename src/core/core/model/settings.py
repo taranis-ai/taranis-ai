@@ -3,7 +3,7 @@ from copy import deepcopy
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from models.llm import LLM_BOT_FEATURES, LLM_FEATURES, LLMEndpoint, LLMProvider
+from models.llm import DECISIONS_FEATURES, LLM_BOT_FEATURES, LLM_FEATURES, LLMEndpoint, LLMProvider
 from models.queue_suspension import QueueState
 from sqlalchemy import event
 from sqlalchemy.orm import Mapped, Session
@@ -144,11 +144,15 @@ class Settings(BaseModel):
         if cls._chat_uses_batch({**current_settings, **update_data}):
             return {"error": "Chat requires a realtime LLM endpoint. Assign Chat explicitly before using a batch default."}, 400
         if cls._nonclassification_uses_decisions({**current_settings, **update_data}):
-            return {"error": "Decisions endpoints support only topic classification. Use a Responses or Chat Completions default."}, 400
-        if (endpoint_id := update_data.get("llm_classification_endpoint")) and not LLMProvider.model_validate(
-            current_settings["llm_endpoints"][endpoint_id]
-        ).supports("classification"):
-            return {"error": "Topic classification requires a realtime Decisions endpoint."}, 400
+            return {
+                "error": "Decisions endpoints support only topic classification and sentiment analysis. "
+                "Use a Responses or Chat Completions default."
+            }, 400
+        for feature in sorted(DECISIONS_FEATURES):
+            if (endpoint_id := update_data.get(f"llm_{feature}_endpoint")) and not LLMProvider.model_validate(
+                current_settings["llm_endpoints"][endpoint_id]
+            ).supports(feature):
+                return {"error": f"{LLM_FEATURES[feature]} requires a realtime Decisions endpoint."}, 400
         if "chat_max_stories" in update_data:
             try:
                 value = cls._validate_non_negative_int(update_data["chat_max_stories"])
@@ -190,7 +194,7 @@ class Settings(BaseModel):
         if cls._chat_uses_batch(values):
             raise ValueError("Chat requires a realtime LLM endpoint")
         if cls._nonclassification_uses_decisions(values):
-            raise ValueError("Decisions endpoints support only topic classification")
+            raise ValueError("Decisions endpoints support only topic classification and sentiment analysis")
         values["chat_max_stories"] = cls._validate_non_negative_int(values["chat_max_stories"])
         if not 1 <= values["chat_max_stories"] <= 20:
             raise ValueError("Maximum stories must be between 1 and 20")
@@ -203,7 +207,7 @@ class Settings(BaseModel):
 
     @classmethod
     def _nonclassification_uses_decisions(cls, values: dict) -> bool:
-        for feature in LLM_FEATURES.keys() - {"classification"}:
+        for feature in LLM_FEATURES.keys() - DECISIONS_FEATURES:
             endpoint_id = values.get(f"llm_{feature}_endpoint") or values.get("llm_default_endpoint")
             endpoint = values.get("llm_endpoints", {}).get(endpoint_id, {})
             if endpoint and not LLMProvider.model_validate(endpoint).supports(feature):
@@ -280,15 +284,18 @@ class Settings(BaseModel):
         if cls._chat_uses_batch(values):
             return {"error": "Chat requires a realtime LLM endpoint. Reassign Chat before changing this endpoint to batch."}, 400
         if cls._nonclassification_uses_decisions(values):
-            return {"error": "Decisions endpoints support only topic classification. Reassign other features first."}, 400
+            return {
+                "error": "Decisions endpoints support only topic classification and sentiment analysis. Reassign other features first."
+            }, 400
         from core.model.bot import Bot
 
         provider = LLMProvider.model_validate(endpoints[endpoint_id]) if endpoint_id in endpoints else None
         lost_features = {
             feature for feature in LLM_FEATURES if provider and previous and previous.supports(feature) and not provider.supports(feature)
         }
-        if endpoint_id == values.get("llm_classification_endpoint") and "classification" in lost_features:
-            return {"error": "Reassign topic classification before changing this endpoint's API format."}, 400
+        for feature in sorted(DECISIONS_FEATURES & lost_features):
+            if endpoint_id == (values.get(f"llm_{feature}_endpoint") or values.get("llm_default_endpoint")):
+                return {"error": f"Reassign {LLM_FEATURES[feature].lower()} before changing this endpoint's API format."}, 400
         for bot in db.session.execute(db.select(Bot)).scalars():
             if bot.parameters.get("LLM_ENDPOINT") == endpoint_id and LLM_BOT_FEATURES.get(bot.type.value) in lost_features:
                 return {"error": "Reassign incompatible bots before changing this endpoint's API format."}, 400

@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.13.*"
 required-markers = [
     "platform_machine == 'x86_64' and sys_platform == 'linux'",
@@ -1898,17 +1898,16 @@ wheels = [
 
 [[package]]
 name = "taranis-llm-bot"
-version = "0.1.6"
+version = "0.2.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "langcodes", extra = ["data"] },
-    { name = "niquests" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/69/42/8dd06d1749143d4ee23481a67fc3ac7e511c7b9eca824f373ae1124e5288/taranis_llm_bot-0.1.6.tar.gz", hash = "sha256:4d1368fe43b837d53af7a5e29cc6657806213ba4014d9301788c409dd5b19503", size = 145208, upload-time = "2026-10-21T11:30:32.197Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c7/b0/584c1ed04af98a6176729705d9be5fbb84b9fa0fedd23ebecd13939a40e2/taranis_llm_bot-0.2.1.tar.gz", hash = "sha256:95002d72ab117d9acfa5174f63d17f61616a92ae58312e964c24f5cb9c33c606", size = 200162, upload-time = "2026-12-11T10:49:09.75Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/82/5c/ed236ac95f27e3d9c5fd7593f8f0b99bdc63942cd09f55a23ee1a0d809fb/taranis_llm_bot-0.1.6-py3-none-any.whl", hash = "sha256:27a6f0a550c400f2cfe65d055d2b453f8137255d202b1f4fa66bd1ad97788d6b", size = 72950, upload-time = "2026-10-21T11:30:31.223Z" },
+    { url = "https://files.pythonhosted.org/packages/a8/da/6b793642b429e7c318037c9ba561e992e3c8a3ffaf3c3c60899c54ec0e10/taranis_llm_bot-0.2.1-py3-none-any.whl", hash = "sha256:b9d74b0d13b5567c8b307e6b97251419707dca5cf2ffcabcb157b1b8003c830e", size = 78721, upload-time = "2026-12-11T10:49:08.88Z" },
 ]
 
 [[package]]
@@ -2029,7 +2028,7 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "setuptools", marker = "extra == 'dev'" },
     { name = "setuptools-scm", marker = "extra == 'dev'" },
-    { name = "taranis-llm-bot", specifier = "==0.1.6" },
+    { name = "taranis-llm-bot", specifier = "==0.2.1" },
     { name = "taranis-models", editable = "../models" },
     { name = "taxii2-client" },
     { name = "trafilatura" },
