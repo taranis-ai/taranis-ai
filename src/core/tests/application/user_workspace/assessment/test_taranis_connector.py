@@ -55,7 +55,7 @@ def test_provider_window_publication_and_independent_subscribers(client, session
         session.add_all([story, earlier])
     session.commit()
     assert client.put(ROOT + "/settings", json={"mode": "provider", "source_group_id": group.id}, headers=auth_header).status_code == 200
-    tokens = [client.post(ROOT + "/subscribers", json={"name": name}, headers=auth_header).json["token"] for name in ("One", "Two")]
+    tokens = [client.post(ROOT + "/subscribers", json={"name": name}, headers=auth_header).json["token"] for name in (" One ", "Two")]
     assert client.get(ROOT + "/v1/feed", headers=api_header).status_code == 401
     assert client.post(ROOT + "/v1/feed", headers=auth_header, json={}).status_code == 405
 
@@ -187,6 +187,9 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     redis_client.zrem(queue_manager.CRON_NEXT_KEY, PULL_TASK)
     assert client.post(ROOT + "/sync", headers=auth_header).status_code == 202
     assert redis_client.hexists(queue_manager.CRON_DEFS_KEY, PULL_TASK)
+    next_pull = redis_client.zscore(queue_manager.CRON_NEXT_KEY, PULL_TASK)
+    assert client.post(ROOT + "/sync", headers=auth_header).status_code == 202
+    assert redis_client.zscore(queue_manager.CRON_NEXT_KEY, PULL_TASK) == next_pull
     scheduled, status = queue_manager.queue_manager.get_scheduled_jobs({"limit": 100})
     assert status == 200 and any(job["id"] == PULL_TASK and job["next_run_time"] for job in scheduled["items"])
     assert client.get(ROOT + "/worker", headers=auth_header).status_code == 401

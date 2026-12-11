@@ -38,6 +38,29 @@ class ConnectorSettings(BaseModel):
         return value
 
 
+class SubscriberCreate(BaseModel):
+    name: str = Field(max_length=160)
+
+    @field_validator("name")
+    @classmethod
+    def normalize_name(cls, value: str) -> str:
+        name = value.strip()
+        if not name:
+            raise ValueError("A subscriber name is required")
+        return name
+
+
+class FeedQuery(BaseModel):
+    days: int | None = Field(default=None, ge=0, le=365000)
+    limit: int = Field(default=50, ge=1, le=50)
+
+    @field_validator("days", "limit", mode="before")
+    @classmethod
+    def parse_integer(cls, value):
+        # Query strings use integer syntax, including for whole-number values.
+        return int(value) if isinstance(value, str) else value
+
+
 class Attribute(BaseModel):
     key: str
     value: str

@@ -3,7 +3,7 @@ import secrets
 
 from flask import Blueprint, Flask, request
 from flask.views import MethodView
-from models.taranis_connector import INTEGRATION_WARNING, ConnectorSettings, FeedPage, Position
+from models.taranis_connector import INTEGRATION_WARNING, ConnectorSettings, FeedPage, FeedQuery, Position, SubscriberCreate
 from psycopg.errors import SerializationFailure
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -126,12 +126,12 @@ class Subscribers(MethodView):
         state = TaranisConnector.current(lock=True)
         if not state or state.mode != "provider" or not state.source_group_id:
             return {"error": "Select a publishing OSINT source group in Provider mode first."}, 409
-        body = request.get_json(silent=True)
-        name = body.get("name") if isinstance(body, dict) else None
-        if not isinstance(name, str) or not name.strip() or len(name) > 160:
+        try:
+            values = SubscriberCreate.model_validate(request.get_json(silent=True))
+        except ValidationError:
             return {"error": "Enter a subscriber name of up to 160 characters."}, 400
         token = secrets.token_urlsafe(32)
-        subscriber = TaranisSubscriber(name=name.strip(), token_digest=hashlib.sha256(token.encode()).hexdigest())
+        subscriber = TaranisSubscriber(name=values.name, token_digest=hashlib.sha256(token.encode()).hexdigest())
         db.session.add(subscriber)
         db.session.commit()
         return {"token": token}, 201
@@ -172,12 +172,8 @@ class Feed(MethodView):
         try:
             raw = request.args.get("position")
             position = Position.model_validate_json(raw) if raw else None
-            days = request.args.get("days")
-            lookback = int(days) if days is not None else None
-            limit = int(request.args.get("limit", 50))
-            if not 1 <= limit <= 50 or (lookback is not None and not 0 <= lookback <= 365000):
-                raise ValueError
-            page = feed_page(state, position, lookback, limit)
+            query = FeedQuery.model_validate(request.args.to_dict())
+            page = feed_page(state, position, query.days, query.limit)
         except (ValueError, OverflowError):
             db.session.rollback()
             return {"error": "Invalid feed position, limit or lookback."}, 400
