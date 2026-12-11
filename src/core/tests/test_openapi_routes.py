@@ -3,6 +3,11 @@ from collections import Counter, defaultdict
 
 import pytest
 import yaml
+from flask_openapi.models import Operation
+from flask_openapi.utils import parse_parameters
+from jsonschema_rs import Draft202012Validator
+
+from core.api.task import CompletedRuns, Task, UserTasks
 
 
 IGNORED_PATHS = {"/"}
@@ -117,6 +122,51 @@ def test_openapi_operation_ids_match_view_funcs(app, published_openapi):
         duplicates,
         missing_operation_ids,
     )
+
+
+def test_task_submission_generates_request_body():
+    operation = Operation()
+    components = {}
+    parse_parameters(Task.post, operation=operation, components_schemas=components)
+
+    request_body = operation.model_dump(mode="json", by_alias=True, exclude_none=True)["requestBody"]
+    assert request_body["required"]
+    schema = request_body["content"]["application/json"]["schema"]
+    schema["components"] = {
+        "schemas": {name: model.model_dump(mode="json", by_alias=True, exclude_none=True) for name, model in components.items()}
+    }
+    validator = Draft202012Validator(schema)
+    result = {"status": "SUCCESS", "result": {"message": "Completed"}}
+    assert validator.is_valid({**result, "id": "job"})
+    assert validator.is_valid({**result, "task_id": "job"})
+    assert not validator.is_valid({**result, "id": "job", "task_id": "job"})
+    assert not validator.is_valid(result)
+    assert not validator.is_valid({**result, "id": "job", "result": {}})
+
+
+@pytest.mark.parametrize(
+    ("path", "handler"),
+    [("/tasks", Task.get), ("/tasks/runs", CompletedRuns.get), ("/tasks/user", UserTasks.get)],
+)
+def test_task_lists_generate_documented_query_parameters(published_openapi, path, handler):
+    operation = Operation()
+    parse_parameters(handler, operation=operation)
+
+    parameters = operation.model_dump(mode="json", by_alias=True, exclude_none=True)["parameters"]
+    generated = {parameter["name"]: parameter for parameter in parameters}
+    published = {parameter["name"]: parameter for parameter in published_openapi["paths"][path]["get"]["parameters"]}
+    assert generated.keys() == published.keys()
+    for name, parameter in generated.items():
+        expected = published[name]
+        assert parameter["in"] == expected["in"] == "query"
+        assert parameter["required"] == expected["required"]
+        schema = parameter["schema"]
+        # A nullable query field is optional on the wire.
+        value_schema = next((variant for variant in schema.get("anyOf", []) if variant.get("type") != "null"), schema)
+        assert value_schema["type"] == expected["schema"]["type"]
+        if path != "/tasks":
+            for key, value in expected["schema"].items():
+                assert schema.get(key, value_schema.get(key)) == value
 
 
 def _format_failure(

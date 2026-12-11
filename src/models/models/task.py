@@ -183,8 +183,8 @@ class UserTaskFilter(TaranisBaseModel):
     model_config = ConfigDict(extra="ignore")
 
     search: str | None = None
-    page: int = 1
-    limit: int = 20
+    page: int = Field(default=1, ge=1)
+    limit: int = Field(default=20, ge=1)
     order: Literal[
         "worker_type_asc",
         "worker_type_desc",
@@ -238,6 +238,7 @@ class TaskRun(UserTask):
 
 class TaskRunFilter(UserTaskFilter):
     status: Literal["SUCCESS", "FAILURE", "WARNING", "NOT_MODIFIED", "PREVIEW"] | None = None
+    limit: int = Field(default=20, ge=1, json_schema_extra={"maximum": 100})
     job_ids: list[str] | None = None
 
     @field_validator("limit", mode="after")
@@ -256,7 +257,13 @@ class TaskSubmission(TaranisBaseModel):
     _model_name = "task_submission"
     _pretty_name = "Task Submission"
 
-    model_config = ConfigDict(extra="forbid", populate_by_name=True, coerce_numbers_to_str=False)
+    @staticmethod
+    def _document_id_alias(schema: dict[str, Any]) -> None:
+        schema["properties"]["task_id"] = schema["properties"]["id"].copy()
+        schema["required"].remove("id")
+        schema["oneOf"] = [{"required": ["id"]}, {"required": ["task_id"]}]
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, coerce_numbers_to_str=False, json_schema_extra=_document_id_alias)
 
     id: str = Field(min_length=1, validation_alias=AliasChoices("id", "task_id"), serialization_alias="id")
     name: str | None = None

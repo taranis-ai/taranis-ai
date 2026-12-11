@@ -4,7 +4,7 @@ Load for: Worker-backed actions, queue warnings/priority, task results, `/health
 
 ## Queue and Result Contracts
 
-Task request models are annotated on the Flask handlers and validated after authentication. Swagger and oasdiff use the manually maintained OpenAPI spec. History uses integer paging with the existing bounds and skips paging validation only for `fetch_all=true`. See the [OpenAPI compatibility checks](../../dev/README.md#openapi-contract-check).
+Task request models are annotated on the Flask handlers and validated after authentication. The Core route tests generate Task submission and query schemas from those annotations. Swagger and oasdiff use the manually maintained OpenAPI spec. History uses integer paging with the existing bounds and skips paging validation only for `fetch_all=true`. See the [OpenAPI compatibility checks](../../dev/README.md#openapi-contract-check).
 
 Task entry points and RQ failure hooks own their HTTP session scope, including result persistence on error. See [HTTP Client Lifetimes](http-clients.md) for cleanup and no-retry service behavior.
 
