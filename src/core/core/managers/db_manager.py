@@ -109,7 +109,7 @@ def setup_fts(engine: Engine, fresh: bool):
         # Older releases need this function before their search-vector migrations can run.
         if not fresh and conn.scalar(text("SELECT to_regprocedure('fts_build_story_search_vector(character varying)')")) is not None:
             return
-        conn.execute(text(Path("core/sql/fulltext_search.sql").read_text(encoding="utf-8")))
+        conn.execute(text(Path("core/sql/fulltext_search_20261211.sql").read_text(encoding="utf-8")))
 
 
 @event.listens_for(Engine, "connect")
