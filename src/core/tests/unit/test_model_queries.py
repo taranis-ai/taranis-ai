@@ -1,15 +1,18 @@
 import os
 import threading
 import time
+from contextlib import closing
 from datetime import datetime
 from uuid import uuid7
 
+import psycopg
 import pytest
 from flask import Flask
 from models.task import TaskSubmission
 from sqlalchemy import func, select, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm.exc import StaleDataError
+from yoyo import get_backend, read_migrations
 
 from core.managers.db_manager import db
 from core.model.bot import Bot
@@ -262,6 +265,44 @@ def test_postgres_report_attachment_waits_for_a_report_rename(postgres_story_and
     assert report_tag is not None and report_tag.value == "T1258-pg-lock-revised"
     latest = select(ReportRevision.data).filter_by(report_item_id=report_id).order_by(ReportRevision.revision.desc()).limit(1)
     assert db.session.execute(latest).scalar_one()["title"] == "T1258-pg-lock-revised"
+
+
+def test_postgres_report_story_restrict_migration_round_trip(postgres_story_and_report):
+    """Roll the #1258 migration back and forward over a linked story; deleting the story must cascade only when rolled back."""
+    _, user, story_id, _, report_id = postgres_story_and_report
+    assert ReportItem.add_stories(report_id, [story_id], user)[1] == 200
+    # End the fixture session's read transaction; its table locks would block the migration's ALTER TABLE.
+    db.session.rollback()
+
+    migration = next(m for m in read_migrations("migrations") if m.id == "20261202_01_R4k7w-restrict-report-item-story-story-delete")
+    backend = get_backend(os.environ["TARANIS_MIGRATION_TEST_DB_URI"])
+    # Every change, including the schema round trip, is rolled back when the outer transaction ends.
+    with closing(backend.connection), backend.transaction(rollback_on_exit=True), backend.connection.cursor() as cursor:
+
+        def delete_story() -> bool:
+            """Try to delete the story inside a savepoint that is rolled back; if it works, its report link must be gone too."""
+            cursor.execute("SAVEPOINT delete_story")
+            try:
+                cursor.execute("DELETE FROM story WHERE id = %s", (story_id,))
+            except psycopg.errors.RestrictViolation:
+                cursor.execute("ROLLBACK TO SAVEPOINT delete_story")
+                return False
+            cursor.execute("SELECT count(*) FROM report_item_story WHERE story_id = %s", (story_id,))
+            assert cursor.fetchone()[0] == 0
+            cursor.execute("ROLLBACK TO SAVEPOINT delete_story")
+            return True
+
+        def link_count() -> int:
+            cursor.execute("SELECT count(*) FROM report_item_story WHERE report_item_id = %s AND story_id = %s", (report_id, story_id))
+            return cursor.fetchone()[0]
+
+        assert link_count() == 1
+        assert not delete_story()
+        migration.process_steps(backend, "rollback")
+        assert delete_story()
+        migration.process_steps(backend, "apply")
+        assert not delete_story()
+        assert link_count() == 1
 
 
 @pytest.fixture
