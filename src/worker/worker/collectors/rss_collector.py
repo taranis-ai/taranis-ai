@@ -1,5 +1,7 @@
 import datetime
 import logging
+from collections.abc import Iterable
+from functools import cache, partial
 from typing import cast
 from urllib.parse import urljoin, urlparse
 
@@ -9,8 +11,9 @@ from bs4 import BeautifulSoup
 from models.assess import NEWS_ITEM_MISSING_TEXT, NewsItem
 from pydantic import ValidationError
 
+from worker.collectors.base_collector import CollectedArticle, ImageSelection
 from worker.collectors.base_web_collector import BaseWebCollector, parse_datetime
-from worker.collectors.playwright_manager import PlaywrightManager
+from worker.collectors.news_images import markup_images, resolve_candidates
 from worker.log import logger
 
 
@@ -34,13 +37,13 @@ class RSSCollector(BaseWebCollector):
         self.name: str = "RSS Collector"
         self.description: str = "Collector for gathering data from RSS feeds"
 
-        self.news_items: list[NewsItem] = []
         self.feed_url: str = ""
         self.feed_content: requests.Response
         self.language: str = ""
         self.use_feed_content: bool = False
         self.max_entries: int = 42
         self.skipped_entries: int | None = None
+        self.considered_entries = 0
         self.empty_entries = 0
 
         logger_trafilatura: logging.Logger = logging.getLogger("trafilatura")
@@ -63,6 +66,11 @@ class RSSCollector(BaseWebCollector):
         self.max_entries = source.get("rss_collector_max_entries", 42)
 
     @property
+    def final_feed_url(self) -> str:
+        response = getattr(self, "feed_content", None)
+        return (response.url if response is not None else None) or self.feed_url
+
+    @property
     def entry_limit_warning(self) -> str | None:
         if self.skipped_entries:
             return (
@@ -83,8 +91,8 @@ class RSSCollector(BaseWebCollector):
         return None
 
     def collect(self, source: dict, manual: bool = False):
-        self.parse_source(source)
-        return self.rss_collector(source, manual)
+        with self.open_source(source):
+            return self.rss_collector(source, manual)
 
     @staticmethod
     def extract_icon_url(icon) -> str | None:
@@ -120,7 +128,7 @@ class RSSCollector(BaseWebCollector):
         self,
         feed_entry: feedparser.FeedParserDict,
         source: dict,
-    ) -> str:
+    ) -> tuple[str, str]:
         params = source.get("parameters", {})
         custom_location = params.get("CONTENT_LOCATION")
 
@@ -137,15 +145,17 @@ class RSSCollector(BaseWebCollector):
 
             value = feed_entry[location]
 
-            if isinstance(value, list) and value:
-                first = value[0]
-                if isinstance(first, dict) and "value" in first and (content := str(first["value"]).strip()):
-                    return content
+            if isinstance(value, list) and value and isinstance(value[0], dict):
+                detail = value[0]
+                value = detail.get("value")
+            else:
+                detail = feed_entry.get(f"{location}_detail")
 
             if isinstance(value, str) and (content := value.strip()):
-                return content
+                base = detail.get("base") if isinstance(detail, dict) else None
+                return content, base if isinstance(base, str) else ""
 
-        return ""
+        return "", ""
 
     def get_published_date(self, feed_entry: feedparser.FeedParserDict) -> datetime.datetime | None:
         for field in ("published", "pubDate", "created", "updated", "modified", "dc:date"):
@@ -182,20 +192,50 @@ class RSSCollector(BaseWebCollector):
         published = self.get_published_date(feed_entry)
         content = ""
 
+        image_base = self.final_feed_url if self.collect_images else self.feed_url
+        try:
+            image_base = urljoin(image_base, link)
+        except ValueError:
+            pass  # Relative images can still resolve against the feed itself.
+
+        def enclosures() -> dict[str, str | None]:
+            candidates = []
+            for media in [*(feed_entry.get("enclosures") or []), *(feed_entry.get("media_content") or [])]:
+                media_url = media.get("href") or media.get("url")
+                if media_url and (media.get("medium") == "image" or str(media.get("type", "")).startswith("image/")):
+                    candidates.append((str(media_url), media.get("alt")))
+            return resolve_candidates(image_base, candidates, limit=len(candidates))
+
+        @cache
+        def feed_images() -> ImageSelection:
+            raw_markup = feed_entry.get("_image_markup")
+            markup, base = raw_markup() if callable(raw_markup) else ("", "")
+            if not markup:
+                markup, base = self.extract_content_from_feed(feed_entry, source)
+            try:
+                base = urljoin(self.final_feed_url, base) if base else image_base
+            except ValueError:
+                base = image_base
+            return markup_images(markup, base, self.xpath, enclosures())
+
+        select_images = None
         if self.use_feed_content:
-            content = self.extract_content_from_feed(feed_entry, source)
+            content, _ = self.extract_content_from_feed(feed_entry, source)
+            select_images = feed_images if self.collect_images else None
 
             if self.xpath and content and (extracted := self.xpath_extraction(content, self.xpath)):
                 content = extracted
         elif link:
-            web_content = self.extract_web_content(link, self.xpath)
-            content = str(web_content.get("content"))
+            web_content = self.extract_web_content(link, self.xpath, enclosures)
+            select_images = web_content["select_images"]
+            content = str(web_content.get("content") or "")
             author = author or str(web_content.get("author"))
             title = title if title.strip() else str(web_content.get("title"))
             published = published or web_content.get("published_date")
 
         else:
             logger.warning("No content could be extracted for the RSS entry")
+            select_images = feed_images if self.collect_images else None
 
         validator_date = self.http_validators.get("last_modified") if self.http_validators else None
         published = published or feed_updated or (parse_datetime(validator_date) if validator_date else None)
@@ -203,11 +243,19 @@ class RSSCollector(BaseWebCollector):
         if content == description:
             description = ""
 
-        return NewsItem(
+        if (
+            select_images
+            and not any(BeautifulSoup(value, "lxml").get_text(strip=True) for value in (title, content) if value)
+            and (image_candidates := select_images()[0])
+        ):
+            title = link or next(iter(image_candidates))
+
+        return CollectedArticle(
             osint_source_id=str(source["id"]),
             author=author,
             title=title,
             source=self.feed_url,
+            select_images=select_images,
             content=content,
             link=link,
             published=published,
@@ -216,8 +264,7 @@ class RSSCollector(BaseWebCollector):
 
     def update_favicon_from_feed(self, feed: feedparser.FeedParserDict, source_id: str):
         logger.info(f"Gathering feed metadata for source {source_id}")
-        response = getattr(self, "feed_content", None)
-        feed_url = (response.url if response is not None else None) or self.feed_url
+        feed_url = self.final_feed_url
         icon_urls: list[str] = []
         for key in ("icon", "image", "logo"):
             if url := self.extract_icon_url(feed.get(key)):
@@ -232,50 +279,34 @@ class RSSCollector(BaseWebCollector):
             page_url = urljoin(feed_url, "/")
         self.update_favicon(page_url, source_id, icon_urls=icon_urls)
 
-    def parse_feed(
-        self,
-        feed_entries: list[feedparser.FeedParserDict],
-        source: dict,
-        feed_updated: datetime.datetime | None = None,
-    ) -> list[NewsItem]:
-        news_items = []
-        for index, feed_entry in enumerate(feed_entries, start=1):
+    def collect_news(self, feed: feedparser.FeedParserDict, source: dict) -> Iterable[NewsItem]:
+        feed_metadata = cast(feedparser.FeedParserDict, feed["feed"])
+        updated = str(feed_metadata.get("updated") or "").strip()
+        feed_updated = parse_datetime(updated) if updated else None
+        feed_entries = feed["entries"][: self.max_entries]
+        self.considered_entries = len(feed_entries)
+        self.skipped_entries = len(feed["entries"]) - self.considered_entries
+
+        if self.digest_splitting:
+            yield from self.handle_digests(feed_entries, feed_updated)
+            return
+
+        for index, entry in enumerate(feed_entries, start=1):
             try:
-                news_items.append(self.parse_feed_entry(feed_entry, source, feed_updated))
+                item = self.parse_feed_entry(entry, source, feed_updated)
             except ValidationError as exc:
                 if exc.error_count() != 1 or exc.errors(include_input=False)[0]["type"] != NEWS_ITEM_MISSING_TEXT:
                     raise
                 self.empty_entries += 1
                 logger.warning(f"Skipping RSS entry {index} with no title or body")
-        return news_items
-
-    def gather_news_items(self, feed: feedparser.FeedParserDict, source: dict) -> list[NewsItem]:
-        if self.browser_mode:
-            self.playwright_manager = PlaywrightManager(self.proxies, self._request_headers(""))
-        try:
-            self.news_items = self.collect_news(feed, source)
-        finally:
-            if self.playwright_manager:
-                self.playwright_manager.stop_playwright_if_needed()
-        return self.news_items
-
-    def collect_news(self, feed: feedparser.FeedParserDict, source: dict) -> list[NewsItem]:
-        feed_metadata = cast(feedparser.FeedParserDict, feed["feed"])
-        updated = str(feed_metadata.get("updated") or "").strip()
-        feed_updated = parse_datetime(updated) if updated else None
-        feed_entries = feed["entries"][: self.max_entries]
-        self.skipped_entries = len(feed["entries"]) - len(feed_entries)
-
-        if self.digest_splitting:
-            return self.handle_digests(feed_entries, feed_updated)
-
-        return self.parse_feed(feed_entries, source, feed_updated)
+                continue
+            yield item
 
     def handle_digests(
         self,
         feed_entries: list[feedparser.FeedParserDict],
         feed_updated: datetime.datetime | None = None,
-    ) -> list[NewsItem]:
+    ) -> Iterable[NewsItem]:
         self.split_digest_urls = self.get_digest_url_list(feed_entries)
         logger.info(f"RSS feed returned {len(self.split_digest_urls)} digest URLs")
 
@@ -290,7 +321,7 @@ class RSSCollector(BaseWebCollector):
             for result in self.get_urls(self.feed_url, feed_entry.get("summary"))  # type: ignore
         ]  # Flat list of URLs
 
-    def get_feed(self) -> feedparser.FeedParserDict:
+    def get_feed(self, source: dict) -> feedparser.FeedParserDict:
         """Send GET request to URL of RSS feed."""
 
         self.feed_content = self.send_get_request(self.feed_url)
@@ -319,19 +350,29 @@ class RSSCollector(BaseWebCollector):
                         suggestion = f". Suggested feed URL: {urljoin(base_url, href.strip())}"
                         break
             raise RSSCollectorError(f"No parseable RSS or Atom feed was detected at {self.feed_url}{suggestion}")
+        if self.collect_images and self.use_feed_content and not self.digest_splitting:
+            # Feedparser strips responsive and lazy attributes. Only the image selector sees raw markup.
+            @cache
+            def raw_entries():
+                return feedparser.parse(feed_content, sanitize_html=False).entries[: self.max_entries]
+
+            def raw_markup(index: int):
+                entries = raw_entries()
+                return self.extract_content_from_feed(entries[index], source) if index < len(entries) else ("", "")
+
+            for index, entry in enumerate(feed.entries[: self.max_entries]):
+                entry["_image_markup"] = partial(raw_markup, index)
         return feed
 
     def preview_collector(self, source: dict):
-        self.parse_source(source)
-        self.configure_primary_http_resource(source, self.feed_url, manual=True)
-        feed = self.get_feed()
-        self.news_items = self.gather_news_items(feed, source)
-        return self.preview(self.news_items, source)
+        with self.open_source(source):
+            self.configure_primary_http_resource(source, self.feed_url, manual=True)
+            return self.preview(self.collect_news(self.get_feed(source), source), source)
 
     def rss_collector(self, source: dict, manual: bool = False):
         self.last_attempted = self.get_last_attempted(source)
         self.configure_primary_http_resource(source, self.feed_url, manual=manual)
-        feed = self.get_feed()
+        feed = self.get_feed(source)
         self.language = feed.feed.get("language", feed.feed.get("lang", ""))  # type: ignore
 
         if not self.last_attempted and not source.get("http_validators"):
@@ -341,6 +382,4 @@ class RSSCollector(BaseWebCollector):
 
         if not feed["entries"]:
             raise EmptyRSSFeedError(self.feed_url)
-        self.news_items = self.gather_news_items(feed, source)
-
-        return self.publish(self.news_items, source)
+        return self.publish(self.collect_news(feed, source), source)

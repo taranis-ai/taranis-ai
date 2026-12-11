@@ -62,7 +62,7 @@ def get_decisions_client(parameters: dict) -> DecisionsClient:
     config = LLMEndpoint.model_validate(endpoint)
     if not config.enabled or not config.is_decisions:
         raise LLMTaskError(
-            "Select a realtime Decisions endpoint for topic classification in Admin Settings > LLM Endpoints.",
+            "Select a realtime Decisions endpoint in Admin Settings > LLM Endpoints.",
             "llm_not_configured",
         )
     return DecisionsClient(

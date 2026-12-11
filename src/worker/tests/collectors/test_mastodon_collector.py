@@ -163,58 +163,41 @@ def test_latest_collection_warns_only_when_skipping(requests_mock, returned_ids,
 
 
 def test_account_collection_resolves_configured_account(requests_mock):
-    requests_mock.get(f"{INSTANCE_URL}/api/v1/accounts/lookup", json={"id": "account-9"})
+    lookup = requests_mock.get(f"{INSTANCE_URL}/api/v1/accounts/lookup", json={"id": "account-9"})
     requests_mock.get(re.compile(rf"{INSTANCE_URL}/api/v1/accounts/account-9/statuses.*"), json=[])
 
     collector = MastodonCollector()
     with pytest.raises(NoChangeError, match="No new Mastodon statuses"):
         collector.collect(source("account"))
 
-    lookup = next(request for request in requests_mock.request_history if "/api/v1/accounts/lookup" in request.url)
-    assert lookup.qs["acct"] == ["alice@example.social"]
-
-
-def test_bootstrap_reads_only_newest_page(requests_mock):
-    first_page = [status(status_id) for status_id in range(100, 60, -1)]
-    requests_mock.get(re.compile(rf"{INSTANCE_URL}/api/v1/timelines/tag/security.*"), json=first_page)
-    requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"message": "Added"})
-
-    collector = MastodonCollector()
-    collector.collect(source("hashtag", access_token=""))
-
-    assert len(_published_items(requests_mock)) == 40
-    requests = [request for request in requests_mock.request_history if "/api/v1/timelines/tag/security" in request.url]
-    assert len(requests) == 1
-    assert collector.mastodon_cursor["last_status_id"] == "100"
+    assert lookup.last_request.qs["acct"] == ["alice@example.social"]
 
 
 def test_preview_ignores_and_preserves_cursor(requests_mock):
-    requests_mock.get(re.compile(rf"{INSTANCE_URL}/api/v1/timelines/tag/security.*"), json=[status(200)])
+    timeline = requests_mock.get(re.compile(rf"{INSTANCE_URL}/api/v1/timelines/tag/security.*"), json=[status(200)])
     cursor = {"timeline": f"{INSTANCE_URL}|hashtag|security", "last_status_id": "100"}
 
     collector = MastodonCollector()
     preview = collector.preview_collector(source("hashtag", access_token="", cursor=cursor))
 
-    request = next(request for request in requests_mock.request_history if "/api/v1/timelines/tag/security" in request.url)
-    assert "min_id" not in request.qs
+    assert "min_id" not in timeline.last_request.qs
     assert collector.mastodon_cursor == cursor
     assert preview[0]["link"].endswith("/200")
 
 
-def test_changed_timeline_identity_bootstraps_and_replaces_cursor(requests_mock):
-    requests_mock.get(re.compile(rf"{INSTANCE_URL}/api/v1/timelines/tag/security.*"), json=[status(200)])
+@pytest.mark.parametrize("cursor", [None, {"timeline": f"{INSTANCE_URL}|hashtag|old-target", "last_status_id": "99"}])
+def test_bootstrap_reads_only_newest_page(requests_mock, cursor):
+    first_page = [status(status_id) for status_id in range(100, 60, -1)]
+    timeline = requests_mock.get(re.compile(rf"{INSTANCE_URL}/api/v1/timelines/tag/security.*"), json=first_page)
     requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"message": "Added"})
-    cursor = {"timeline": f"{INSTANCE_URL}|hashtag|old-target", "last_status_id": "100"}
 
     collector = MastodonCollector()
     collector.collect(source("hashtag", access_token="", cursor=cursor))
 
-    request = next(request for request in requests_mock.request_history if "/api/v1/timelines/tag/security" in request.url)
-    assert "min_id" not in request.qs
-    assert collector.mastodon_cursor == {
-        "timeline": f"{INSTANCE_URL}|hashtag|security",
-        "last_status_id": "200",
-    }
+    assert timeline.call_count == 1
+    assert "min_id" not in timeline.last_request.qs
+    assert len(_published_items(requests_mock)) == 40
+    assert collector.mastodon_cursor == {"timeline": f"{INSTANCE_URL}|hashtag|security", "last_status_id": "100"}
 
 
 def test_duplicate_only_publication_advances_cursor(requests_mock):
@@ -243,7 +226,7 @@ def test_core_publication_failure_preserves_cursor(requests_mock):
     assert collector.mastodon_cursor == cursor
 
 
-def test_access_token_transport_rules(requests_mock):
+def test_access_token_transport_rules(requests_mock, monkeypatch):
     insecure_source = source("hashtag", access_token="secret-token-value")
     insecure_source["parameters"]["INSTANCE_URL"] = "http://mastodon.example"
 
@@ -255,15 +238,26 @@ def test_access_token_transport_rules(requests_mock):
     assert exception.value.reason == "mastodon_https_required"
     assert collector.client is None
 
-    requests_mock.get(re.compile(r"http://mastodon.example/api/v1/timelines/tag/security.*"), json=[status(1)])
-    requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"message": "Added"})
-    insecure_source["parameters"]["ACCESS_TOKEN"] = "   "
+    session = requests.Session()
+    session.cookies.set("run", "mastodon", domain=".example")
+    monkeypatch.setattr("worker.collectors.mastodon_collector.Session", lambda: session)
+    proxy = "http://source-proxy.example"
+    monkeypatch.setenv("http_proxy", "http://environment-proxy.example")
+    monkeypatch.setenv("https_proxy", "http://environment-proxy.example")
+    insecure_source["parameters"].update(ACCESS_TOKEN="   ", PROXY_SERVER=proxy, COLLECT_IMAGES=True)
+    post = status(1)
+    post["media_attachments"] = [{"type": "image", "url": "https://media.example/chart"}]
+    timeline = requests_mock.get(re.compile(r"http://mastodon.example/api/v1/timelines/tag/security.*"), json=[post])
+    image = requests_mock.get("https://media.example/chart", status_code=302, headers={"Location": "https://cdn.example/chart"})
+    cdn = requests_mock.get("https://cdn.example/chart", status_code=404)
+    requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items/prepare", json={"needs_images": [0]})
+    requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"news_item_ids": ["1"], "story_ids": ["s"]})
 
-    collector = MastodonCollector()
-    assert collector.collect(insecure_source) == "Added"
-
-    mastodon_request = next(request for request in requests_mock.request_history if request.url.startswith("http://mastodon.example"))
-    assert "Authorization" not in mastodon_request.headers
+    assert collector.collect(insecure_source) == "Collected 1 stories. Skipped 1 images"
+    for endpoint in (timeline, image, cdn):
+        assert endpoint.last_request.headers["Cookie"] == "run=mastodon"
+        assert endpoint.last_request.proxies == {"http": proxy, "https": proxy}
+        assert "Authorization" not in endpoint.last_request.headers
 
 
 @pytest.mark.parametrize(

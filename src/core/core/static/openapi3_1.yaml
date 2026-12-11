@@ -1385,6 +1385,33 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
         '404':
           $ref: '#/components/responses/404NotFound'
+  /assess/images/{image_id}:
+    parameters:
+      - name: image_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      security:
+        - UserAuth: []
+      tags: [assess]
+      description: Retrieve the stored bytes of a news-item image.
+      operationId: assess.image_content.get
+      responses:
+        "200":
+          description: Stored image
+          content:
+            image/png: {}
+            image/jpeg: {}
+            image/webp: {}
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          description: Access denied
+        "404":
+          $ref: "#/components/responses/404NotFound"
   /assess/news-items:
     post:
       security:
@@ -2629,6 +2656,12 @@ paths:
       description: Get stories
       operationId: worker.stories_worker.get
       parameters:
+      - name: image_max_tlp
+        in: query
+        description: Limit Image2Text selection to stories within the provider's allowed classification.
+        schema:
+          type: string
+          enum: [clear, green, amber, amber+strict, red]
       - name: story_ids
         in: query
         description: Filter to one or more story IDs. Repeat the query parameter for multiple stories.
@@ -4572,6 +4605,12 @@ paths:
                     RUN_AFTER_BOTS:
                       type: string
                       description: comma-separated bot instance IDs
+                    LLM_ENDPOINT:
+                      type: string
+                      description: selected endpoint ID or an empty string to inherit
+                    CAPTIONING_API:
+                      type: string
+                      enum: [llm_bot, media_miner]
       security:
       - UserAuth: []
       responses:
@@ -6507,7 +6546,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: handle news items fetch
+      description: Queue a URL import for the authenticated user
       operationId: assess.news_item_fetch.post
       requestBody:
         required: true
@@ -6516,28 +6555,85 @@ paths:
             schema:
               type: object
       responses:
-        '200':
-          description: success
+        '202':
+          description: Queued URL import
           content:
             application/json:
               schema:
                 type: object
-        '201':
-          description: created
-          content:
-            application/json:
-              schema:
-                type: object
+                required: [id]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
         '400':
-          description: invalid request
+          description: Invalid URL
         '409':
           description: Collection is stopped
+        '503':
+          description: Collector queue unavailable
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
-          description: forbidden
+          description: Forbidden
+  /assess/news-items/fetch/{fetch_id}:
+    get:
+      security:
+      - UserAuth: []
+      tags:
+      - assess
+      description: Read progress and saved story IDs for your URL import
+      operationId: assess.news_item_fetch_status.get
+      parameters:
+      - name: fetch_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Import completed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  story_ids:
+                    type: array
+                    items:
+                      type: string
+                  news_item_ids:
+                    type: array
+                    items:
+                      type: string
+                  warning:
+                    type: [string, 'null']
+        '202':
+          description: Queued or running
+        '400':
+          description: Import failed
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: Import interrupted
+        '502':
+          description: The worker returned an invalid import result
+        '503':
+          description: Collector queue unavailable. A finished import skipped by the worker returns skipped=true.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: {type: string}
+                  skipped: {type: boolean}
   /assess/news-items/ungroup:
     put:
       security:
@@ -9838,7 +9934,7 @@ paths:
         Get settings including llm_endpoints (API keys omitted, api_key_configured
         indicates whether a key is stored). Assignments use llm_default_endpoint,
         llm_chat_endpoint, llm_clustering_endpoint, llm_summarization_endpoint,
-        llm_ner_endpoint, llm_sentiment_endpoint, and llm_classification_endpoint.
+        llm_ner_endpoint, llm_image2text_endpoint, llm_sentiment_endpoint, and llm_classification_endpoint.
         Empty feature assignments inherit the default; an empty default leaves
         unassigned features unconfigured. Change assignments through settings
         PATCH and manage endpoint definitions through the llm-endpoints routes.
@@ -10271,6 +10367,41 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+  /worker/images/{image_id}:
+    parameters:
+      - name: image_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      security:
+        - APIKey: []
+      tags: [worker]
+      description: Retrieve the stored bytes of a news-item image.
+      operationId: worker.image_worker.get
+      parameters:
+        - name: image_max_tlp
+          in: query
+          description: The maximum story classification configured on the captioning bot. Images outside the limit return 404.
+          schema:
+            type: string
+            enum: [clear, green, amber, amber+strict, red]
+            default: green
+      responses:
+        "200":
+          description: Stored image
+          content:
+            image/png: {}
+            image/jpeg: {}
+            image/webp: {}
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          description: Access denied
+        "404":
+          $ref: "#/components/responses/404NotFound"
   /worker/news-items:
     post:
       security:
@@ -10282,7 +10413,20 @@ paths:
         content:
           application/json:
             schema:
-              type: object
+              type: array
+              items:
+                type: object
+                properties:
+                  captured_images:
+                    type: array
+                    maxItems: 8
+                    items:
+                      type: object
+                      required: [source_url, data]
+                      properties:
+                        source_url: {type: string, format: uri}
+                        alt_text: {type: [string, "null"], description: Source alt text used as the initial image description.}
+                        data: {type: string, contentEncoding: base64}
       responses:
         '200':
           description: success
@@ -10290,6 +10434,9 @@ paths:
             application/json:
               schema:
                 type: object
+                properties:
+                  images_at_capacity: {type: integer, description: Number of images skipped because the item reached its retention limit.}
+                  images_on_duplicates: {type: integer, description: Number of distinct captures discarded with duplicate manual articles.}
         '201':
           description: created
           content:
@@ -10304,6 +10451,28 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+  /worker/news-items/prepare:
+    post:
+      security:
+      - APIKey: []
+      description: Check articles before image discovery. Finish unchanged or stale items and request full submissions for new or changed articles.
+      operationId: worker.prepare_news_items_worker.post
+      requestBody:
+        $ref: '#/paths/~1worker~1news-items/post/requestBody'
+      responses:
+        '200':
+          description: Collection counts and zero-based indexes of articles to submit to /worker/news-items after image capture.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  needs_images: {type: array, items: {type: integer, minimum: 0}}
+                  counts: {type: object, additionalProperties: {type: integer}}
+        '400':
+          description: Invalid news item
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
   /worker/osint-sources:
     get:
       security:
@@ -11579,6 +11748,15 @@ components:
       type: object
       additionalProperties: false
       properties:
+        images:
+          type: array
+          readOnly: true
+          items:
+            type: object
+            properties:
+              id: {type: string, format: uuid}
+              mime_type: {type: string, enum: [image/jpeg, image/png, image/webp]}
+              description: {type: [string, "null"]}
         tlp_level:
           type: string
           readOnly: true

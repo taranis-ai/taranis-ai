@@ -15,6 +15,12 @@ from models.worker_parameters import (
 from core.config import Config
 
 
+class BotEndpointError(ValueError):
+    def __init__(self, public_message: str):
+        super().__init__(public_message)
+        self.public_message = public_message
+
+
 def set_parameters(
     worker_type: str,
     current: dict[str, Any] | None,
@@ -43,6 +49,14 @@ def set_parameters(
     normalized = normalize_parameter_values(
         worker_type, candidate, complete=complete, context={"rq_job_timeout": Config.RQ_DEFAULT_JOB_TIMEOUT}
     )
+    if worker_type.lower() == "image2text_bot":
+        inactive = (
+            ("LLM_ENDPOINT", "REQUESTS_TIMEOUT")
+            if normalized.get("CAPTIONING_API") == "media_miner"
+            else ("MEDIA_MINER_URL", "USERNAME", "PASSWORD")
+        )
+        for name in inactive:
+            normalized.pop(name, None)
     if endpoint_id := normalized.get("LLM_ENDPOINT"):
         from core.managers.db_manager import db
         from core.model.settings import Settings
@@ -50,11 +64,11 @@ def set_parameters(
         # Serialize assignments with endpoint deletion so selected endpoints cannot disappear.
         entry = Settings.get_first(db.select(Settings).with_for_update().execution_options(populate_existing=True))
         if entry is None or endpoint_id not in Settings.with_defaults(entry.settings)["llm_endpoints"]:
-            raise ValueError("Select a configured LLM endpoint")
+            raise BotEndpointError("Select a configured LLM endpoint")
         endpoint = Settings.with_defaults(entry.settings)["llm_endpoints"][endpoint_id]
         feature = LLM_BOT_FEATURES.get(worker_type.lower(), "")
         if not LLMProvider.model_validate(endpoint).supports(feature):
-            raise ValueError("Select an endpoint with a compatible API format for this bot")
+            raise BotEndpointError("Select an endpoint with a compatible API format for this bot")
     return normalized
 
 

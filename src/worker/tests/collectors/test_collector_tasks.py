@@ -114,6 +114,27 @@ def test_mastodon_failure_result_uses_curated_message_and_recovers(current_job, 
     assert payloads[-1]["result"]["data"]["mastodon_cursor"] == cursor
     assert collector_tasks.collector_preview("source-1") == []
 
+    source["parameters"]["COLLECT_IMAGES"] = True
+    posts = [{"id": str(i), "url": f"{instance_url}/@alice/{i}", "content": "New post"} for i in (125, 124)]
+    requests_mock.get(f"{instance_url}/api/v1/timelines/tag/security", [{"json": posts}, {"json": []}])
+    requests_mock.post(
+        f"{Config.TARANIS_CORE_URL}/worker/news-items",
+        [{"json": {"story_ids": ["story-1"], "news_item_ids": ["item-1"]}}, {"status_code": 503, "json": {}}],
+    )
+    requests_mock.put(f"{Config.TARANIS_CORE_URL}/worker/post-collection-bots", json={})
+    tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={})
+    with pytest.raises(collector_tasks.CollectionPublishError):
+        collector_tasks.collector_task("source-1")
+    failure = tasks.last_request.json()
+    assert failure["status"] == "FAILURE"
+    assert failure["result"]["data"] == {
+        "source_id": "source-1",
+        "manual": False,
+        "mastodon_cursor": cursor,
+        "story_ids": ["story-1"],
+        "news_item_ids": ["item-1"],
+    }
+
 
 def test_collector_task_no_change_persists_not_modified_status(current_job, requests_mock, monkeypatch):
     source = {"id": "source-1", "name": "Source 1", "type": "rss_collector", "parameters": {"FEED_URL": "https://example.com/feed"}}
@@ -298,17 +319,22 @@ def test_rss_entry_limit_warning_and_recovery(
 
 
 @pytest.mark.parametrize(
-    ("publish_message", "expected_status"),
-    [("News items added", "WARNING"), ("All news items were skipped", "WARNING"), (None, "FAILURE")],
+    ("publish_message", "collect_images", "expected_status"),
+    [
+        ("News items added", False, "WARNING"),
+        ("All news items were skipped", False, "WARNING"),
+        (None, False, "FAILURE"),
+        (None, True, "FAILURE"),
+    ],
 )
-def test_rss_empty_entries(current_job, requests_mock, publish_message, expected_status):
+def test_rss_empty_entries(current_job, requests_mock, publish_message, collect_images, expected_status):
     feed_url = "https://example.com/feed"
     source = {
         "id": "source-1",
         "name": "Source 1",
         "type": "rss_collector",
         "rss_collector_max_entries": 2,
-        "parameters": {"FEED_URL": feed_url, "USE_FEED_CONTENT": True},
+        "parameters": {"FEED_URL": feed_url, "USE_FEED_CONTENT": True, "COLLECT_IMAGES": collect_images},
     }
     empty_entry = "<item><title>   </title><description><![CDATA[<p>&nbsp;</p>]]></description></item>"
     usable_entry = "<item><title>Usable article</title><description>Article body</description></item>"
@@ -353,7 +379,7 @@ def test_rss_parse_failure_cleans_up_persists_failure_and_skips_bots(
     source |= {"name": "Source 1", "type": "rss_collector", "rss_collector_max_entries": 1}
     source["parameters"] |= {"BROWSER_MODE": "true", "DIGEST_SPLITTING": "false"}
     playwright_manager = MagicMock()
-    monkeypatch.setattr("worker.collectors.rss_collector.PlaywrightManager", lambda *_: playwright_manager)
+    monkeypatch.setattr("worker.collectors.base_web_collector.PlaywrightManager", lambda *_: playwright_manager)
     monkeypatch.setattr(rss_collector, "parse_feed_entry", MagicMock(side_effect=ValueError("RSS parsing failed")))
     monkeypatch.setattr(collector_tasks.Collector, "get_source", lambda self, osint_source_id: source)
     monkeypatch.setattr(collector_tasks.Collector, "get_collector", lambda self, source_data: rss_collector)
@@ -428,6 +454,9 @@ def test_fetch_single_news_item_accepts_simple_web_source_payload_and_persists_s
     from tests.testdata import web_collector_result_title, web_collector_url
 
     requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
+    published = requests_mock.post(
+        f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"story_ids": ["story-1"], "news_item_ids": ["item-1"]}
+    )
     result = collector_tasks.fetch_single_news_item(
         {
             "id": "manual",
@@ -442,10 +471,11 @@ def test_fetch_single_news_item_accepts_simple_web_source_payload_and_persists_s
             },
         }
     )
-    assert len(result) == 1
-    assert result[0]["title"] == web_collector_result_title
-    assert result[0]["link"] == web_collector_url
-    assert result[0]["attributes"] == [{"key": "TLP", "value": "green"}]
+    assert result["story_ids"] == ["story-1"]
+    (item,) = published.last_request.json()
+    assert item["title"] == web_collector_result_title
+    assert item["link"] == web_collector_url
+    assert item["attributes"] == [{"key": "TLP", "value": "green"}]
     if browser_mode in (True, "true"):
         browser_web_collector_mock.fetch_content_with_js.assert_called_once_with(web_collector_url, "")
         browser_web_collector_mock.stop_playwright_if_needed.assert_called_once()
@@ -477,6 +507,94 @@ def test_fetch_single_news_item_persists_failure_result(current_job, requests_mo
     assert saved["result"]["reason"] == "collection_failed"
     assert saved["result"]["message"] == str(error.value)
     assert saved["result"]["data"] == {"source_id": "https://example.com/story"}
+
+
+@pytest.mark.parametrize("from_url", [False, True])
+def test_image_collection_keeps_progress_when_publication_stops(current_job, requests_mock, from_url):
+    from rq.timeouts import JobTimeoutException
+
+    url = "https://example.com/index"
+    parameters = {"COLLECT_IMAGES": True}
+    if from_url:
+        parameters |= {"WEB_URL": url, "DIGEST_SPLITTING": True, "XPATH": "//main"}
+        requests_mock.get(url, text='<main><a href="/first">First</a><a href="/second">Second</a></main>')
+        for title in ("First", "Second"):
+            requests_mock.get(
+                f"https://example.com/{title.lower()}",
+                text=f"<html><head><title>{title}</title></head><body><article><p>Article body for {title}.</p></article></body></html>",
+            )
+    else:
+        parameters |= {"FEED_URL": url, "USE_FEED_CONTENT": True}
+        source = {
+            "id": "source-1",
+            "name": "Source 1",
+            "type": "rss_collector",
+            "parameters": parameters,
+            "http_validators": {"url": url, "etag": '"accepted"', "last_modified": None},
+        }
+        requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/osint-sources/source-1", json=source)
+        feed = "<rss version='2.0'><channel><title>Feed</title><item><title>First</title></item><item><title>Second</title></item></channel></rss>"
+        feed_request = requests_mock.get(url, text=feed, headers={"ETag": '"accepted"'})
+
+    prepare_url = f"{Config.TARANIS_CORE_URL}/worker/news-items/prepare"
+    requests_mock.post(prepare_url, json={"needs_images": [0]})
+    published = requests_mock.post(
+        f"{Config.TARANIS_CORE_URL}/worker/news-items",
+        [{"json": {"story_ids": ["first-story"], "news_item_ids": ["first-item"]}}, {"status_code": 500}],
+    )
+    bots = requests_mock.put(f"{Config.TARANIS_CORE_URL}/worker/post-collection-bots", [{"exc": JobTimeoutException}, {"json": {}}])
+    tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
+
+    if from_url:
+        result = collector_tasks.fetch_single_news_item({"id": "manual", "type": "simple_web_collector", "parameters": parameters})
+        assert "before all articles were saved" in result["warning"]
+        assert "bot scheduling" in result["warning"]
+        assert tasks.last_request.json()["status"] == "WARNING"
+    else:
+        with pytest.raises(RuntimeError, match="Cannot add news items"):
+            collector_tasks.collector_task("source-1")
+        task = tasks.last_request.json()
+        assert task["status"] == "FAILURE"
+        result = task["result"]["data"]
+        assert result["http_validators"] == {"url": url, "etag": None, "last_modified": None}
+        assert feed_request.last_request.headers["If-None-Match"] == '"accepted"'
+
+    assert result["story_ids"] == ["first-story"]
+    assert result["news_item_ids"] == ["first-item"]
+    assert published.call_count == 2
+    assert bots.call_count == 1
+    assert bots.last_request.json()["story_ids"] == ["first-story"]
+    if not from_url:
+        source["http_validators"] = result["http_validators"]
+        requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/osint-sources/source-1", json=source)
+        requests_mock.post(prepare_url, [{"json": {"counts": {"unchanged": 1}}}, {"json": {"needs_images": [0]}}])
+        retry_publish = requests_mock.post(
+            f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"story_ids": ["second-story"], "news_item_ids": ["second-item"]}
+        )
+        bots = requests_mock.put(f"{Config.TARANIS_CORE_URL}/worker/post-collection-bots", exc=JobTimeoutException)
+        message = collector_tasks.collector_task("source-1")
+        assert "Collected 1 stories" in message and "Could not confirm post-collection bot scheduling" in message
+        assert bots.call_count == 1
+        task = tasks.last_request.json()
+        assert task["status"] == "WARNING"
+        assert task["result"]["data"]["story_ids"] == ["second-story"]
+        assert retry_publish.call_count == 1
+        (retried_article,) = retry_publish.last_request.json()
+        assert retried_article["title"] == "Second"
+        assert "If-None-Match" not in feed_request.last_request.headers
+        assert bots.last_request.json()["story_ids"] == ["second-story"]
+
+        source["status"] = task
+        source["http_validators"] = task["result"]["data"]["http_validators"]
+        requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/osint-sources/source-1", json=source)
+        unchanged = requests_mock.get(url, status_code=304)
+        assert collector_tasks.collector_task("source-1") == message
+        assert unchanged.last_request.headers["If-None-Match"] == '"accepted"'
+        retained = tasks.last_request.json()
+        assert retained["status"] == "WARNING"
+        assert retained["result"]["reason"] == "bot_scheduling_unconfirmed"
+        assert retained["result"]["data"]["story_ids"] == ["second-story"]
+        assert bots.call_count == 1
 
 
 def test_collector_preview_persists_with_preview_status(current_job, requests_mock, monkeypatch):

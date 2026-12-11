@@ -32,6 +32,30 @@ class TestAssessApi(BaseTest):
         assert job.kwargs["filter"] == {"story_id": story.id}
         assert job.meta["user_id"] == User.find_by_name("admin").id
 
+    def test_regenerate_image_descriptions_queues_only_the_selected_story(self, app, client, auth_header, session, redis_client):
+        from core.model.bot import Bot
+        from tests.application.support.builders import build_news_item_payload, create_story
+
+        story = create_story(news_items=[build_news_item_payload()])
+        action = {"story_id": story.id, "bot_id": "regenerate_image_descriptions"}
+        url = f"{self.base_uri}/stories/botactions"
+        assert client.post(url, headers=auth_header, json=action).status_code == 404
+        bot = Bot(name="Image captions", type="image2text_bot")
+        session.add(bot)
+        session.commit()
+        assert client.post(url, headers=auth_header, json=action).status_code == 200
+        queue = app.extensions["rq"].get_queue("bots")
+        (job,) = queue.get_jobs()
+        assert job.kwargs == {
+            "bot_id": bot.id,
+            "filter": {"story_id": story.id, "missing_image_description": False},
+            "trigger_dependents": False,
+        }
+        bot.enabled = False
+        session.commit()
+        assert client.post(url, headers=auth_header, json=action).status_code == 400
+        assert queue.count == 1
+
     @pytest.mark.parametrize("unavailable", [None, "missing_bot", "disabled_bot", "disabled_endpoint", "queue_disabled"])
     def test_generate_tags_queues_one_scoped_pipeline(self, app, client, auth_header, session, redis_client, monkeypatch, unavailable):
         from core.config import Config
@@ -286,28 +310,21 @@ class TestAssessNewsItems(BaseTest):
         story_response = self.assert_get_ok(client, f"story/{story_id}", auth_header)
         assert story_response.get_json()["relevance"] == 0
 
-    def test_post_news_item_fetch_uses_simple_web_collector_payload(self, client, auth_header, admin_user, monkeypatch):
-        captured = {}
+    def test_post_news_item_fetch_uses_simple_web_collector_payload(self, client, redis_client, auth_header, auth_header_user_permissions):
+        from rq.job import Job
 
-        def fake_fetch_and_create_story(parameters, user_id=None):
-            captured["parameters"] = parameters
-            captured["user_id"] = user_id
-            return {"story_ids": ["story-1"], "news_item_ids": ["news-1"], "message": "1 News items added successfully"}, 200
-
-        monkeypatch.setattr("core.api.assess.StoryService.fetch_and_create_story", fake_fetch_and_create_story)
-
-        payload = {
-            "id": "manual",
-            "type": "simple_web_collector",
-            "parameters": {"WEB_URL": "https://example.com/story", "XPATH": "//article"},
-        }
-
-        response = client.post(self.concat_url("news-items/fetch"), json=payload, headers=auth_header)
-
-        assert response.status_code == 200
-        assert response.get_json()["story_ids"] == ["story-1"]
-        assert captured["parameters"] == payload
-        assert captured["user_id"] == admin_user.id
+        endpoint = self.concat_url("news-items/fetch")
+        payload = {"parameters": {"WEB_URL": "https://example.com/story", "XPATH": "//article"}}
+        response = client.post(endpoint, json=payload, headers=auth_header)
+        assert response.status_code == 202
+        fetch_id = response.json["id"]
+        status_url = f"{endpoint}/{fetch_id}"
+        job = Job.fetch(f"url_import_{fetch_id}", connection=redis_client)
+        assert job.args[0]["parameters"] == payload["parameters"]
+        assert client.get(status_url, headers=auth_header).status_code == 202
+        assert client.get(status_url, headers=auth_header_user_permissions).status_code == 404
+        job.cancel()
+        assert client.get(status_url, headers=auth_header).status_code == 409
 
     def test_post_news_item_fetch_rejects_non_object_parameters(self, client, auth_header):
         response = client.post(

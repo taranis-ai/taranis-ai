@@ -3,11 +3,14 @@ import importlib.util
 import json
 import sys
 import uuid
+from base64 import b64encode
 from datetime import datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from PIL import Image
 from sqlalchemy import select
 
 
@@ -356,14 +359,10 @@ class TestWorkerApi:
         assert response.status_code == 409
         assert response.json["skipped_news_item_story_id"] == unlinked_item.story_id
 
-    def test_collection_invalid_batch_is_not_unchanged(self, client, api_header, session, monkeypatch):
+    def test_collection_invalid_batch_is_not_unchanged(self, client, api_header, savepoint_session, monkeypatch):
         from core.model.news_item import NewsItem
         from tests.application.support.builders import build_news_item_payload, create_osint_source
 
-        # Keep per-item commits and rollbacks independent inside the fixture's transaction.
-        if session.get_bind().dialect.name == "sqlite":
-            session.get_bind().exec_driver_sql("BEGIN")
-        session().join_transaction_mode = "create_savepoint"
         response = client.post(f"{self.base_uri}/news-items", json=[{"osint_source_id": "missing"}], headers=api_header)
         assert response.status_code == 400
         assert "error" in response.json
@@ -437,7 +436,7 @@ class TestWorkerApi:
     )
     def test_news_item_ingestion_notifies_only_when_items_are_added(self, client, api_header, monkeypatch, add_result, should_notify):
         assess_changed = Mock()
-        monkeypatch.setattr("core.api.worker.Story.add_news_items", lambda _, **kwargs: (add_result, 200))
+        monkeypatch.setattr("core.api.worker.CollectionService.ingest", lambda _, **kwargs: (add_result, 200))
         monkeypatch.setattr("core.api.worker.realtime_publisher.assess_changed", assess_changed)
 
         response = client.post(f"{self.base_uri}/news-items", json=[{"id": "news-1"}], headers=api_header)
@@ -447,7 +446,7 @@ class TestWorkerApi:
         assert assess_changed.call_count == int(should_notify)
 
         assess_changed.reset_mock()
-        monkeypatch.setattr("core.api.worker.Story.add_news_items", lambda _, **kwargs: (add_result, 400))
+        monkeypatch.setattr("core.api.worker.CollectionService.ingest", lambda _, **kwargs: (add_result, 400))
         response = client.post(f"{self.base_uri}/news-items", json=[{"id": "news-1"}], headers=api_header)
         assert response.status_code == 400
         assert assess_changed.call_count == int(should_notify)
@@ -1895,3 +1894,232 @@ class TestOSINTSourceScheduling:
                 from core.model.osint_source import OSINTSource
 
                 OSINTSource.delete(source_id)
+
+
+def _image_capture(picture, name, fmt, **options):
+    buf = BytesIO()
+    picture.save(buf, format=fmt, **options)
+    return {"source_url": f"https://example.org/{name}", "data": b64encode(buf.getvalue()).decode()}
+
+
+def test_image_caption_preserves_story_publication_date(client, savepoint_session, api_header):
+    from core.model.bot import Bot
+    from core.model.story import Story
+    from tests.application.support.builders import build_news_item_payload, create_osint_source
+
+    article = build_news_item_payload(create_osint_source(rank=0).id)
+    article["published"] = "2020-01-01"
+    article["captured_images"] = [_image_capture(Image.new("RGB", (2, 3)), "chart.png", "PNG")]
+    response = client.post("/api/worker/news-items", json=[article], headers=api_header)
+    assert response.status_code == 200
+    story = Story.get(response.json["story_ids"][0])
+    created = story.created
+    article.pop("published")
+    assert client.post("/api/worker/news-items", json=[article], headers=api_header).json["counts"]["unchanged"] == 1
+    image = story.news_items[0].images[0]
+    updated = story.updated
+
+    bot = Bot(name="Caption bot", type="image2text_bot")
+    savepoint_session.add(bot)
+    savepoint_session.commit()
+    stage = {
+        "bot_type": bot.type.name,
+        "bot_id": bot.id,
+        "story_ids": [story.id],
+        "result": {"changes": {"image_descriptions": {image.id: "Case counts"}}},
+    }
+    task = {
+        "id": str(uuid.uuid4()),
+        "task": bot.task_id,
+        "status": "SUCCESS",
+        "result": {"message": "Described image", "data": {"bot_stages": [stage], "story_revisions": {story.id: story.revision}}},
+    }
+    assert client.post("/api/tasks", json=task, headers=api_header).status_code == 200
+    assert image.description == "Case counts"
+    assert story.created == created and story.updated > updated
+
+
+def test_capture_retains_distinct_images_and_checks_access(client, savepoint_session, api_header, auth_header, auth_header_user_permissions):
+    from unittest.mock import patch
+
+    from PIL import PngImagePlugin, WebPImagePlugin
+
+    from core.model.news_item_attribute import NewsItemAttribute
+    from core.model.osint_source import OSINTSource
+    from core.model.role import Role, TLPLevel
+    from core.model.role_based_access import ItemType
+    from core.model.story import Story
+    from tests.application.support.builders import build_news_item_payload, create_osint_source
+    from tests.application.support.rbac import grant_acl
+
+    source = create_osint_source(rank=0)
+    article = build_news_item_payload(source.id, content="First\nSecond") | {"published": "2020-01-01"}
+    captures = [_image_capture(Image.new("RGB", (2, 3), (0, 0, color)), str(color), "PNG") for color in range(9)]
+
+    def ingest(images, defer_images=False, **changes):
+        url = "/api/worker/news-items/prepare" if defer_images else "/api/worker/news-items"
+        response = client.post(url, json=[article | {"captured_images": images} | changes], headers=api_header)
+        assert response.status_code == 200
+        return response.json
+
+    assert ingest([], defer_images=True)["needs_images"] == [0]
+    with patch.object(WebPImagePlugin.WebPImageFile, "load", side_effect=EOFError):
+        initial = ingest(
+            [
+                captures[0] | {"alt_text": "  Source caption  "},
+                captures[0],
+                {"source_url": "https://example.org/invalid", "data": "AAAA"},
+                _image_capture(Image.new("RGB", (2, 3)), "incomplete.webp", "WEBP"),
+            ]
+        )
+    assert initial["skipped_images"] == 2
+    story = Story.get(initial["story_ids"][0])
+    item = story.news_items[0]
+    original = item.images[0]
+    assert original.description == "Source caption"
+    with patch.object(PngImagePlugin.PngImageFile, "load", side_effect=AssertionError("Decoded an unchanged article's image")):
+        assert ingest([captures[8]])["counts"]["unchanged"] == 1
+        assert ingest([], defer_images=True)["counts"]["unchanged"] == 1
+    assert ingest(captures[:2], published="2000-01-01")["counts"]["stale"] == 1
+    story.read = True
+    savepoint_session.commit()
+    assert ingest(captures[:2], content="First Second")["counts"]["unchanged"] == 1
+    assert story.read and len(item.images) == 1
+    article["content"] = "First Second, with a correction."
+    assert ingest([], defer_images=True)["needs_images"] == [0]
+    assert item.content != article["content"]
+    assert ingest(captures[:2])["counts"]["updated"] == 1
+    assert not story.read and item.content == article["content"]
+    article["content"] += " A figure is now captioned."
+    captioned = [captures[0] | {"alt_text": "Different caption"}, captures[1] | {"alt_text": "Second figure"}]
+    result = ingest([*captioned, captures[8] | {"alt_text": ["invalid"]}])
+    assert result["skipped_images"] == 1
+    assert result["counts"]["updated"] == 1
+    assert ingest(captioned)["counts"]["unchanged"] == 1
+    assert [image.description for image in item.images] == ["Source caption", "Second figure"]
+    worker_url = f"/api/worker/images/{original.id}"
+    assert client.get(worker_url).status_code == 401
+    assert b64encode(client.get(worker_url, headers=api_header).data).decode() == captures[0]["data"]
+
+    assert client.patch("/api/settings/settings", json={"settings": {"default_tlp_level": "red"}}, headers=auth_header).status_code == 200
+    assert client.get(worker_url, headers=api_header).status_code == 404
+    source.parameters = source.parameters | {"TLP_LEVEL": "green"}
+    savepoint_session.commit()
+    assert client.get(worker_url, headers=api_header).status_code == 200
+    source.parameters = source.parameters | {"TLP_LEVEL": "red"}
+    savepoint_session.commit()
+    assert story.to_worker_dict()["tlp_level"] == "red"
+    story_filter = {"story_id": story.id, "image_max_tlp": "green"}
+    assert client.get("/api/worker/stories", query_string=story_filter, headers=api_header).status_code == 404
+    assert client.get(worker_url, headers=api_header).status_code == 404
+    role = Role.filter_by_name("User")
+    role.tlp_level = TLPLevel.CLEAR
+    acl = grant_acl(role, ItemType.OSINT_SOURCE, source.id, read_only=True)
+    detail_url = f"/api/assess/stories/{story.id}"
+    caption_search = {"search": "Second figure", "source": source.id}
+    assert client.get(detail_url, headers=auth_header_user_permissions).status_code == 404
+    assert client.get("/api/assess/stories", query_string=caption_search, headers=auth_header_user_permissions).json["items"] == []
+    news = client.get("/api/assess/news-items", query_string={"search": item.title}, headers=auth_header_user_permissions).json["items"]
+    assert news and all("images" not in entry for entry in news)
+    item.attributes.append(NewsItemAttribute("TLP", "clear"))
+    savepoint_session.commit()
+    assert client.get("/api/worker/stories", query_string=story_filter, headers=api_header).status_code == 200
+    assert client.get(worker_url, headers=api_header).status_code == 200
+    assert client.get(detail_url, headers=auth_header_user_permissions).json["news_items"][0]["images"][1]["description"] == "Second figure"
+    assert (
+        client.get("/api/assess/stories", query_string=caption_search, headers=auth_header_user_permissions).json["items"][0]["id"]
+        == story.id
+    )
+    overview = client.get("/api/assess/stories", query_string={"story_ids": story.id}, headers=auth_header_user_permissions).json["items"][0]
+    assert overview["image_count"] == 2
+    assert "images" not in overview["news_items"][0]
+    url = f"/api/assess/images/{original.id}"
+    assert client.get(url, headers=auth_header_user_permissions).mimetype == "image/png"
+    acl.item_id = "unrelated-source"
+    savepoint_session.commit()
+    assert client.get(url, headers=auth_header_user_permissions).status_code == 404
+    acl.item_id = source.id
+    story.upsert_attribute(NewsItemAttribute("tlp_override", "red"))
+    story.refresh_tlp()
+    savepoint_session.commit()
+    assert client.get(url, headers=auth_header_user_permissions).status_code == 404
+    # Imported stories can carry conflicting TLP attributes.
+    story.attributes.append(NewsItemAttribute("TLP", "clear"))
+    savepoint_session.commit()
+    assert client.get(url, headers=auth_header_user_permissions).status_code == 404
+    assert story.to_worker_dict()["tlp_level"] == "red"
+    assert client.get(worker_url, headers=api_header).status_code == 404
+    assert client.get(worker_url, query_string={"image_max_tlp": "red"}, headers=api_header).mimetype == "image/png"
+    assert client.get("/api/worker/stories", query_string=story_filter, headers=api_header).status_code == 404
+    article["content"] += " Additional figures."
+    filled = ingest(captures[2:])
+    assert filled["counts"]["updated"] == 1
+    assert filled["images_at_capacity"] == 1
+    assert [image.source_url for image in item.images] == [capture["source_url"] for capture in captures[:8]]
+    replaced = captures[8] | {"source_url": captures[7]["source_url"], "alt_text": "A different image"}
+    article["content"] += " Corrected figure."
+    assert ingest([replaced])["images_at_capacity"] == 1
+    assert item.images[7].description is None
+    assert client.patch("/api/settings/settings", json={"settings": {"news_item_image_limit": 3}}, headers=auth_header).status_code == 200
+    repeat = ingest(captures[2:])
+    assert repeat["counts"]["unchanged"] == 1 and "images_at_capacity" not in repeat
+    assert repeat["story_ids"] == [] and len(item.images) == 8
+    another = build_news_item_payload(source.id)
+    assert ingest(captures[1:], **another)["images_at_capacity"] == 5
+    retained_url = f"/api/worker/images/{item.images[-1].id}"
+    assert client.get(retained_url, query_string={"image_max_tlp": "red"}, headers=api_header).status_code == 200
+    item.delete_item()
+    savepoint_session.commit()
+    assert client.get(retained_url, query_string={"image_max_tlp": "red"}, headers=api_header).status_code == 404
+
+    manual = build_news_item_payload(OSINTSource.get_manual().id)
+    original_manual = ingest([captures[0]], **manual)
+    assert ingest([], defer_images=True, **manual)["counts"]["unchanged"] == 1
+    duplicate = ingest([captures[1]], **manual)
+    assert duplicate["counts"]["unchanged"] == duplicate["images_on_duplicates"] == 1
+    assert duplicate["story_ids"] == []
+    assert len(Story.get(original_manual["story_ids"][0]).news_items[0].images) == 1
+
+
+def test_chart_edits_and_file_identity_are_scoped_to_the_article(client, savepoint_session, api_header):
+    from PIL import ImageDraw
+
+    from core.model.news_item_attribute import NewsItemAttribute
+    from core.model.story import Story
+    from tests.application.support.builders import build_news_item_payload, create_osint_source
+
+    article = build_news_item_payload(create_osint_source(rank=0).id)
+
+    def ingest(target, *images):
+        return client.post("/api/worker/news-items", json=[target | {"captured_images": images}], headers=api_header)
+
+    charts = []
+    for value in ("12", "13"):
+        chart = Image.linear_gradient("L").resize((640, 480)).convert("RGB")
+        ImageDraw.Draw(chart).text((320, 240), value, fill="black")
+        charts.append(_image_capture(chart, f"chart?value={value}", "JPEG"))
+    first, revised = charts
+    initial = ingest(article, first)
+    story = Story.get(initial.json["story_ids"][0])
+    item = story.news_items[0]
+    alias = first | {"source_url": "https://example.org/copy", "alt_text": "Original chart"}
+    assert ingest(article, alias, revised).json["counts"]["unchanged"] == 1
+    article["content"] += " Forecast revised."
+    assert ingest(article, alias, revised).json["counts"]["updated"] == 1
+    assert [(img.source_url, img.description) for img in item.images] == [
+        (first["source_url"], "Original chart"),
+        (revised["source_url"], None),
+    ]
+    story.attributes.append(NewsItemAttribute("rt_id", "protected"))
+    savepoint_session.commit()
+    assert ingest(article, first).json["counts"]["unchanged"] == 1
+    assert ingest(article | {"content": "Another correction"}, first).status_code == 409
+
+    other = build_news_item_payload(create_osint_source(rank=1).id)
+    foreign = ingest(other, first | {"alt_text": "Other source"})
+    (attachment,) = Story.get(foreign.json["story_ids"][0]).news_items[0].images
+    assert attachment.id != item.images[0].id and attachment.description == "Other source"
+    item.delete_item()
+    savepoint_session.commit()
+    response = client.get(f"/api/worker/images/{attachment.id}", headers=api_header)
+    assert response.status_code == 200 and b64encode(response.data).decode() == first["data"]

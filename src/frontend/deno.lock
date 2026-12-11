@@ -1,31 +1,31 @@
 {
   "version": "5",
   "specifiers": {
-    "npm:@codemirror/commands@^6.11.1": "6.11.1",
+    "npm:@codemirror/commands@^6.11.2": "6.11.2",
     "npm:@codemirror/language@^6.13.1": "6.13.1",
     "npm:@codemirror/legacy-modes@^6.5.5": "6.5.5",
-    "npm:@codemirror/merge@^6.12.3": "6.12.3",
+    "npm:@codemirror/merge@^6.13.0": "6.13.0",
     "npm:@codemirror/state@^6.7.6": "6.7.6",
-    "npm:@codemirror/view@^6.43.15": "6.43.15",
+    "npm:@codemirror/view@^6.44.2": "6.44.2",
     "npm:@tailwindcss/cli@4.3.0": "4.3.0",
-    "npm:alpinejs@*": "3.17.5",
-    "npm:alpinejs@^3.17.5": "3.17.5",
+    "npm:alpinejs@*": "3.17.6",
+    "npm:alpinejs@^3.17.6": "3.17.6",
     "npm:choices.js@*": "11.2.4",
     "npm:choices.js@^11.2.4": "11.2.4",
     "npm:codemirror@^6.0.2": "6.0.2",
-    "npm:daisyui@^5.8.0": "5.8.0",
+    "npm:daisyui@^5.8.3": "5.8.3",
     "npm:driver.js@*": "1.14.0",
     "npm:driver.js@^1.14.0": "1.14.0",
     "npm:fuse.js@*": "7.5.0",
     "npm:fuse.js@^7.5.0": "7.5.0",
     "npm:highlight-search-term@*": "1.0.3",
     "npm:highlight-search-term@^1.0.3": "1.0.3",
-    "npm:htmx.org@4": "4.0.1",
-    "npm:htmx.org@^4.0.1": "4.0.1",
+    "npm:htmx.org@4": "4.0.2",
+    "npm:htmx.org@^4.0.2": "4.0.2",
     "npm:sortablejs@*": "1.15.7",
     "npm:sortablejs@^1.15.7": "1.15.7",
-    "npm:sweetalert2@*": "11.26.25",
-    "npm:sweetalert2@^11.26.25": "11.26.25",
+    "npm:sweetalert2@*": "11.26.26",
+    "npm:sweetalert2@^11.26.26": "11.26.26",
     "npm:tailwindcss@4.3.0": "4.3.0"
   },
   "npm": {
@@ -38,8 +38,8 @@
         "@lezer/common"
       ]
     },
-    "@codemirror/commands@6.11.1": {
-      "integrity": "sha512-O/4hG3SC1YwcmQ0d2UVNDs+AsaNWd1iHVxbTeEBuqH+6bExAiPK3iS/BvpY6rZGURALv4ZD3sIgcCmRvw3ehBg==",
+    "@codemirror/commands@6.11.2": {
+      "integrity": "sha512-NbH6Q9lmcXvf9s5/mMJIwL2Hjl2NEdsN/dDlezGnaFOQgNZ59dT7ndKUf21/PIjJacD/Ti2Ifi4TsBkO6WHvsg==",
       "dependencies": [
         "@codemirror/language",
         "@codemirror/state",
@@ -73,8 +73,8 @@
         "crelt"
       ]
     },
-    "@codemirror/merge@6.12.3": {
-      "integrity": "sha512-Wq9wXrp41cW/nIpi1CQPyNwD+36kg8KIX676ym0Hyfn3Dpr+XQHNAIsZYVNlaivuVB4SAASbreG3V0VXinbqZA==",
+    "@codemirror/merge@6.13.0": {
+      "integrity": "sha512-JiGYUH7C3o+dDNdc3k8Rcn3aCkczWn3RgonF7n8Psy2S5YRlPFx60NRgcCoO69SVP9lxqDiedqHWt9dNP1dUWw==",
       "dependencies": [
         "@codemirror/language",
         "@codemirror/state",
@@ -100,8 +100,8 @@
     "@codemirror/streamparser@6.0.0": {
       "integrity": "sha512-JTFPF6xrfjt0mnfGPgzcLiMwYmvIyNaoizp8BYzv8FE8KrT6GBGDZ190rtt+O7Wke3gG/MFHyiY9YGNeimof4w=="
     },
-    "@codemirror/view@6.43.15": {
-      "integrity": "sha512-HHsfpqFeHyXLs983pSRe38Xajs0vFWZQ2BuX0m7Ki8w3jZ5iD8cuR3lBz2/5/X53Dhf32SBHKh6rtSTB6tKeGw==",
+    "@codemirror/view@6.44.2": {
+      "integrity": "sha512-7yxTh7+iCbxIV9QCJAVlkYjWV/TCHD0zmLIaIR3NOb47YpCWwVUuFUnHwkRC3z+8cXNgeJzrCy4QtlR3fVt5kg==",
       "dependencies": [
         "@codemirror/state",
         "crelt",
@@ -339,17 +339,17 @@
         "@tailwindcss/oxide-win32-x64-msvc"
       ]
     },
-    "@vue/reactivity@3.5.43": {
-      "integrity": "sha512-G/c9GyOZNI2jVaaS6OX1EF1SSFSv7H0ERqNTl4+DTFMlZmB5eVAB53aLQNam/7NL2NPtaDD7RdVrzf8uJzMuOA==",
+    "@vue/reactivity@3.5.47": {
+      "integrity": "sha512-6iuspHOyn9yenqhwELQiOeBa+JX3bpLVadwg8cwNkslqcOJZHuSUsbF7EUw92nV4ifKjZzF78EQnLThHwOnfAA==",
       "dependencies": [
         "@vue/shared"
       ]
     },
-    "@vue/shared@3.5.43": {
-      "integrity": "sha512-uksS7YGMR5NZyr4JNq0Rp+QyLns0ueaz20KwzIPW9R0LH1Vnt4E+XUM29PNseEbf1www2gOuhuDi5AKOIXag9Q=="
+    "@vue/shared@3.5.47": {
+      "integrity": "sha512-MrIBiAoWPEs9NBg2ZElTghaUMDfpVL+Zbogw31saY9vmHXShBncOAUzuYkAVASRWB3AsDhgCcn8L9LDG7Lez2Q=="
     },
-    "alpinejs@3.17.5": {
-      "integrity": "sha512-XewMqRC6zjy8iaUPn86dxjvooAsNai3hUtQbdn0A5H2w7Jt10xHGZ1SczN5+Dvp3UKkuSEt9moy/UaUWOwKdnQ==",
+    "alpinejs@3.17.6": {
+      "integrity": "sha512-cUjW/G/rjIUy9o/XKnwHFOeQ3+k00p4gs+coaKMxA68Zhs3ZNpMsjTANA0ibsY3hP+9ZnvGVumQzsO1SUQeTRA==",
       "dependencies": [
         "@vue/reactivity"
       ]
@@ -375,8 +375,8 @@
     "crelt@1.0.7": {
       "integrity": "sha512-aK6BbWfhf4U/wCcLHKPJl/xa6VkVstRaPywWtMKGwuOLc/wZTyQYuoxgvZnNsBvv7Kg3YTBQYYBCggcviQczuA=="
     },
-    "daisyui@5.8.0": {
-      "integrity": "sha512-pIdff0OLXTgCNvbRZlY2W2qjCnJd7DgRLyTpzhHgg+JqMzVDsQoRzJXyDKyPCOUYvTFHlOt97+JCeGyxQav4Zw=="
+    "daisyui@5.8.3": {
+      "integrity": "sha512-BCMsfKOgxxYWt4tYezGkn9VR/4IUqtnPFRSBvBjavI3n8sfk2t0CE1oGk4yQJSsd5x6beT1oGZt/WUvVeEP40g=="
     },
     "detect-libc@2.1.2": {
       "integrity": "sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ=="
@@ -400,8 +400,8 @@
     "highlight-search-term@1.0.3": {
       "integrity": "sha512-cCZNdQp6Dpq54QvixkrUltZ6rPHnLHapQUOQiZqTojntJRyBuX/jeWY0LvBS76JcDEd7QKbZL780vz3TtbJDJQ=="
     },
-    "htmx.org@4.0.1": {
-      "integrity": "sha512-oF7JgXhDW9UXCy/k1ZYFUQgzu/rm19ORWPSPNL91vPluB2PB9+MV55tyQdH/w7o2EAbTYUG5SDW1R60mdkdqGg==",
+    "htmx.org@4.0.2": {
+      "integrity": "sha512-rt+yUQwgQXLhpMZQZmT97vP9wiThqfTyxsPy60WntlQHKyS0o4uBCbcdNWOTh6n5LCCPuI8WYSQedP1K7xaQlQ==",
       "bin": true
     },
     "is-extglob@2.1.1": {
@@ -518,8 +518,8 @@
     "style-mod@4.1.3": {
       "integrity": "sha512-i/n8VsZydrugj3Iuzll8+x/00GH2vnYsk1eomD8QiRrSAeW6ItbCQDtfXCeJHd0iwiNagqjQkvpvREEPtW3IoQ=="
     },
-    "sweetalert2@11.26.25": {
-      "integrity": "sha512-+hunCOJdJ6FLj04T9YSLvvZXRjsvIkTeTKP2e4VF8CaBias961BTnWiSFAy7F/CM5eq3QK2Rraoc5Gzftslvkg=="
+    "sweetalert2@11.26.26": {
+      "integrity": "sha512-ihhDJ/0wA+jpuakxnD5CTBzhos96NVSnt7iHoIS6IaqHFwkQNQ2Q4BJwXeHARfsCvhVH4o1GMm80LZRWN9ST6g=="
     },
     "tailwindcss@4.3.0": {
       "integrity": "sha512-y6nxMGB1nMW9R6k96e5gdIFzcfL/gTJRNaqGes1YvkLnPVXzWgbqFF2yLC0T8G774n24cx3Pe8XrKoniCOAH+Q=="
@@ -533,23 +533,23 @@
   },
   "workspace": {
     "dependencies": [
-      "npm:@codemirror/commands@^6.11.1",
+      "npm:@codemirror/commands@^6.11.2",
       "npm:@codemirror/language@^6.13.1",
       "npm:@codemirror/legacy-modes@^6.5.5",
-      "npm:@codemirror/merge@^6.12.3",
+      "npm:@codemirror/merge@^6.13.0",
       "npm:@codemirror/state@^6.7.6",
-      "npm:@codemirror/view@^6.43.15",
+      "npm:@codemirror/view@^6.44.2",
       "npm:@tailwindcss/cli@4.3.0",
-      "npm:alpinejs@^3.17.5",
+      "npm:alpinejs@^3.17.6",
       "npm:choices.js@^11.2.4",
       "npm:codemirror@^6.0.2",
-      "npm:daisyui@^5.8.0",
+      "npm:daisyui@^5.8.3",
       "npm:driver.js@^1.14.0",
       "npm:fuse.js@^7.5.0",
       "npm:highlight-search-term@^1.0.3",
-      "npm:htmx.org@^4.0.1",
+      "npm:htmx.org@^4.0.2",
       "npm:sortablejs@^1.15.7",
-      "npm:sweetalert2@^11.26.25",
+      "npm:sweetalert2@^11.26.26",
       "npm:tailwindcss@4.3.0"
     ]
   }

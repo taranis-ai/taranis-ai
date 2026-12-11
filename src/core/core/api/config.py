@@ -52,7 +52,7 @@ from core.service.template_service import (
     product_type_compatibility_warnings,
     validate_template_content,
 )
-from core.service.worker_parameters import reveal_parameter
+from core.service.worker_parameters import BotEndpointError, reveal_parameter
 
 
 def handle_integrity_error(error: IntegrityError):
@@ -582,6 +582,8 @@ class Bots(MethodView):
                 return jsonify({"message": "Bot updated", "id": f"{updated_bot.id}"}), 200
         except bot.BotIndexConflictError:
             return {"error": bot.BotIndexConflictError.public_message}, 400
+        except BotEndpointError as exc:
+            return {"error": exc.public_message}, 400
         except (TypeError, ValueError) as e:
             db.session.rollback()
             logger.warning("Invalid bot update payload: %s", e)
@@ -600,6 +602,8 @@ class Bots(MethodView):
                 return {"message": "Bot updated", "id": updated_bot.id}, 200
         except bot.BotIndexConflictError:
             return {"error": bot.BotIndexConflictError.public_message}, 400
+        except BotEndpointError as exc:
+            return {"error": exc.public_message}, 400
         except (TypeError, ValueError) as exc:
             db.session.rollback()
             logger.warning("Invalid bot patch payload: %s", exc)
@@ -622,6 +626,9 @@ class Bots(MethodView):
             if index is not None and bot.Bot.index_exists(index):
                 return {"error": bot.BotIndexConflictError.public_message}, 400
             raise
+        except BotEndpointError as exc:
+            db.session.rollback()
+            return {"error": exc.public_message}, 400
         except (TypeError, ValueError) as e:
             logger.warning("Invalid bot create payload: %s", e)
             return {"error": "Invalid bot create payload"}, 400

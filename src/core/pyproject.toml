@@ -32,7 +32,7 @@ dependencies = [
     "niquests",
     "authlib",
     "setuptools",
-    "taranis-models",
+    "taranis-models[images]",
     "opentelemetry-exporter-otlp-proto-http",
     "opentelemetry-instrumentation-flask",
     "sentry-sdk[flask]",
@@ -147,8 +147,7 @@ config-settings = { editable_mode = "compat" }
 no-binary-package = ["urllib3-future"]
 extra-build-variables = { "urllib3-future" = { URLLIB3_NO_OVERRIDE = "1" } }
 exclude-newer = "1 week"
-# Allow security updates to the certificate bundle and image decoders without the release delay.
-exclude-newer-package = { fuzzbite = "2026-09-15T00:00:00Z", certifi = false, pillow = false }
+exclude-newer-package = { fuzzbite = "2026-09-15T00:00:00Z" }
 
 required-environments = [
   "sys_platform == 'linux' and platform_machine == 'x86_64'",

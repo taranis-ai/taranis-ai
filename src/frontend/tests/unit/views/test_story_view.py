@@ -116,7 +116,6 @@ def test_assess_upstream_failure_returns_safe_error_page(authenticated_client, r
         assert "Stories updated" not in tree.text_content()
         assert "private upstream details" not in tree.text_content()
 
-        responses_mock.get(f"{Config.TARANIS_CORE_URL}/assess/stories/story-1", body=RequestException("private upstream details"))
         for endpoint in ("assess.story_details", "assess.story_actions"):
             response = authenticated_client.get(url_for(endpoint, story_id="story-1"), headers=htmx_header)
             assert response.status_code == 502
@@ -139,7 +138,9 @@ def test_assess_upstream_failure_returns_safe_error_page(authenticated_client, r
     ],
 )
 def test_story_assess_return_navigation(authenticated_client, responses_mock, return_url, expected_return):
-    mock_story_for_edit(responses_mock, story_with_news_item_tags())
+    story = story_with_news_item_tags()
+    mock_story_for_edit(responses_mock, story)
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}/assess/stories", json={"items": [story]})
     responses_mock.get(f"{Config.TARANIS_CORE_URL}/assess/bookmarks", json={"items": [], "total_count": 0})
     responses_mock.patch(f"{Config.TARANIS_CORE_URL}/assess/stories/story-1", json={"message": "Story updated"})
 
@@ -280,6 +281,7 @@ def test_story_card_shows_distinct_top_source_icons(authenticated_client, respon
     ]
     assert [badge.text_content().strip() for badge in tree.xpath('//*[@data-test-id="news-item-source"]')] == expected_item_sources
 
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}/assess/stories", json={"items": [story_payload]})
     details = authenticated_client.get(url_for("assess.story_details", story_id=story_payload["id"]))
     assert details.status_code == 200
     detail_sources = html.fromstring(details.text).xpath('//*[@data-test-id="news-item-source"]')
@@ -1577,10 +1579,12 @@ def test_create_news_item_from_file_validates_json_content(authenticated_client,
 
 
 def test_create_news_item_from_url_posts_simple_web_collector_payload(authenticated_client, responses_mock):
-    responses_mock.post(
-        f"{Config.TARANIS_CORE_URL}/assess/news-items/fetch",
-        json={"story_ids": ["story-1"], "news_item_ids": ["news-1"], "message": "1 News items added successfully"},
-    )
+    fetch_id = "0e1cdd45-33ee-4720-bd82-505ca74b68e1"
+    endpoint = f"{Config.TARANIS_CORE_URL}/assess/news-items/fetch"
+    responses_mock.post(endpoint, status=202, json={"id": fetch_id})
+    responses_mock.get(f"{endpoint}/{fetch_id}", status=503)
+    responses_mock.get(f"{endpoint}/{fetch_id}", status=503, json={"error": "Collection was skipped.", "skipped": True})
+    responses_mock.get(f"{endpoint}/{fetch_id}", json={"story_ids": ["story-1"], "warning": "Some articles were skipped."})
 
     response = authenticated_client.post(
         url_for("assess.create_news_item"),
@@ -1594,8 +1598,21 @@ def test_create_news_item_from_url_posts_simple_web_collector_payload(authentica
         },
     )
 
-    assert response.status_code == 200
-    assert response.headers["HX-Redirect"] == url_for("assess.story_edit", story_id="story-1")
+    assert response.status_code == 202
+    status_url = html.fromstring(response.text).xpath(".//@hx-get")[0]
+    assert status_url == url_for("assess.url_import_status", fetch_id=fetch_id)
+    unavailable = authenticated_client.get(status_url, headers={"HX-Request": "true"})
+    assert unavailable.status_code == 503
+    retry_button = html.fromstring(unavailable.text).xpath("//button[@hx-get]")[0]
+    assert retry_button.text == "Check status"
+    assert "load" not in retry_button.get("hx-trigger")
+    skipped = authenticated_client.get(status_url, headers={"HX-Request": "true"})
+    assert skipped.status_code == 503 and "Collection was skipped." in skipped.text
+    assert "Check status" not in skipped.text
+    result = authenticated_client.get(status_url, headers={"HX-Request": "true"})
+    assert result.headers["HX-Redirect"] == url_for("assess.story_edit", story_id="story-1")
+    with authenticated_client.session_transaction() as browser_session:
+        assert ("warning", "Some articles were skipped.") in browser_session["_flashes"]
     assert responses_mock.calls[0].request.url == f"{Config.TARANIS_CORE_URL}/assess/news-items/fetch"
     assert responses_mock.calls[0].request.body
     assert json.loads(responses_mock.calls[0].request.body) == {

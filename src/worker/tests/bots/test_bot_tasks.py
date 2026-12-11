@@ -88,6 +88,7 @@ class TestBotTask:
     @pytest.mark.parametrize("bot_type", ["story_bot", "summary_bot", "nlp_bot", "sentiment_analysis_bot", "cybersec_classifier_bot"])
     def test_llm_bot_failure_is_safe(self, current_job, requests_mock, failure, bot_type):
         requests_mock.real_http = False
+        uses_decisions = bot_type in {"cybersec_classifier_bot", "sentiment_analysis_bot"}
         requests_mock.get(
             f"{Config.TARANIS_CORE_URL}/worker/bots/bot-456",
             json={
@@ -98,7 +99,7 @@ class TestBotTask:
                 else {
                     "name": "Test",
                     "base_url": "https://llm.test/v1",
-                    "api_format": "systemone" if bot_type == "cybersec_classifier_bot" else "responses",
+                    "api_format": "systemone" if uses_decisions else "responses",
                 },
             },
         )
@@ -107,17 +108,20 @@ class TestBotTask:
             json=[{"id": "story-1", "tags": {}, "news_items": [{"id": "item-1", "title": "Story", "content": "Content"}]}],
         )
         saved = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
-        client, method = (DecisionsClient, "create_decision") if bot_type == "cybersec_classifier_bot" else (LLMClient, "create_response")
-        with patch.object(client, method, autospec=True, side_effect=failure) as provider:
-            provider.return_value = (
-                {"category": {"invalid": "private invalid provider output"}}
-                if bot_type == "cybersec_classifier_bot"
-                else {"output_text": "private invalid provider output"}
-            )
-            with pytest.raises(RuntimeError) as exc_info:
-                bot_task("bot-456")
+        client, method = (DecisionsClient, "create_decision") if uses_decisions else (LLMClient, "create_response")
+        invalid_output = {
+            "cybersec_classifier_bot": {"category": {"invalid": "private invalid provider output"}},
+            "sentiment_analysis_bot": {"sentiment": {"positive": 2.0, "neutral": 0.0, "negative": 0.0}},
+        }.get(bot_type, {"output_text": "private invalid provider output"})
+        with (
+            patch.object(client, method, autospec=True, side_effect=failure, return_value=invalid_output),
+            pytest.raises(RuntimeError) as exc_info,
+        ):
+            bot_task("bot-456")
 
-        assert "private" not in "".join(traceback.format_exception(exc_info.value))
+        formatted_error = "".join(traceback.format_exception(exc_info.value))
+        assert "private provider detail" not in formatted_error
+        assert "private invalid provider output" not in formatted_error
         task_data = saved.last_request.json()
         assert task_data["status"] == "FAILURE"
         if failure == "unconfigured":
@@ -418,10 +422,12 @@ def test_pipeline_submits_surviving_group_ids(current_job, requests_mock, redund
         {
             "id": story_id,
             "revision": 0,
+            "tlp_level": "red" if story_id == "B" else "green",
             "tags": {story_id: {"name": story_id, "tag_type": "misc"}},
             "news_items": [
                 {
                     "id": f"{story_id}-{index}",
+                    "images": [{"id": f"image-{story_id}-{index}", "mime_type": "image/png"}],
                     "title": "",
                     "content": f"CVE-2026-{cve}",
                     "tags": [{"name": story_id, "tag_type": "misc"}],
@@ -444,11 +450,15 @@ def test_pipeline_submits_surviving_group_ids(current_job, requests_mock, redund
         f"{Config.TARANIS_CORE_URL}/worker/bots/cluster",
         json={"id": "cluster", "type": "story_bot", "parameters": {}, "llm_endpoint": {"name": "Cluster", "base_url": "https://llm.test/v1"}},
     )
+    requests_mock.get(
+        f"{Config.TARANIS_CORE_URL}/worker/bots/captions",
+        json={"id": "captions", "type": "image2text_bot", "parameters": {}},
+    )
     requests_mock.post(
         f"{Config.TARANIS_CORE_URL}/worker/bot-pipeline/stories",
         json={
             "stories": stories,
-            "selected": {bot_id: ["A", "B", "C"] for bot_id in ("group", "regroup", "cluster")},
+            "selected": {"group": ["A", "B", "C"], "regroup": ["A", "B", "C"], "cluster": ["A", "B", "C"], "captions": ["A", "C"]},
             "revisions": {story["id"]: 0 for story in stories},
         },
     )
@@ -456,17 +466,19 @@ def test_pipeline_submits_surviving_group_ids(current_job, requests_mock, redund
 
     with patch.object(LLMClient, "create_response", autospec=True) as provider:
         provider.return_value = {"output_text": '{"cluster_ids": {"event_clusters": [[1]]}, "cluster_reasons": [], "message": "Done"}'}
-        bot_pipeline_task(["group", "regroup", "cluster"])
+        bot_pipeline_task(["group", "regroup", "cluster", "captions"])
     assert json.loads(provider.call_args.args[2])["stories"][0]["tags"] == {"A": "misc", "B": "misc", "C": "misc"}
 
     assert submission.call_count == 1
     payload = submission.last_request.json()
     assert payload["status"] == "SUCCESS"
-    first, second, cluster = payload["result"]["data"]["bot_stages"]
+    first, second, cluster, captions = payload["result"]["data"]["bot_stages"]
     assert first["result"]["changes"]["groups"] == [["A", "B"], ["A", "C"]]
     assert second["story_ids"] == ["A"]
     assert second["result"]["changes"]["groups"] == []
     assert cluster["story_ids"] == ["A"]
+    assert captions["story_ids"] == [] and captions["result"]["changes"] == {"image_descriptions": {}}
+    assert all("/worker/images/" not in request.url for request in requests_mock.request_history)
     assert current_job.meta == {}
 
 

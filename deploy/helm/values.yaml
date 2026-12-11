@@ -28,7 +28,6 @@ secrets:
   centrifugoApiKey: CHANGE_ME_CENTRIFUGO_API_KEY
   centrifugoConnectProxySecret: CHANGE_ME_CENTRIFUGO_CONNECT_PROXY_SECRET
   llmInferenceApiKey: ""
-  botApiKey: CHANGE_ME_BOT_API_KEY
   preSeedPasswordAdmin: CHANGE_ME_ADMIN_PASSWORD
   preSeedPasswordUser: CHANGE_ME_DEFAULT_USER_PASSWORD
 

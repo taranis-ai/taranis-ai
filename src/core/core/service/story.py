@@ -7,11 +7,10 @@ from flask import Response, abort, jsonify
 from flask_jwt_extended import current_user
 from models.assess import Story as StoryPayload
 from sqlalchemy import Row, bindparam, func
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 from sqlalchemy.sql import Select
 
 from core.log import logger
-from core.managers import queue_manager
 from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.model.news_item import NewsItem
 from core.model.news_item_attribute import NewsItemAttribute
@@ -186,7 +185,7 @@ class StoryService:
 
     @classmethod
     def export_with_metadata(cls, time_from: datetime | None, time_to: datetime | None) -> bytes:
-        query = db.select(Story).join(NewsItem, NewsItem.story_id == Story.id)
+        query = db.select(Story).where(Story.news_items.any())
 
         if time_from is not None:
             query = query.where(Story.created >= time_from)
@@ -197,13 +196,10 @@ class StoryService:
 
     @staticmethod
     def _load_export_stories(query: Select) -> list[Story]:
+        items = joinedload(Story.news_items)
         query = query.options(
-            selectinload(Story.attributes),
-            selectinload(Story.misp_auto_update),
-            selectinload(Story.news_items).selectinload(NewsItem.attributes),
-            selectinload(Story.news_items).selectinload(NewsItem.tags),
-            selectinload(Story.news_items).selectinload(NewsItem.osint_source),
-        )
+            selectinload(Story.attributes), selectinload(Story.misp_auto_update), items.joinedload(NewsItem.osint_source)
+        ).options(items.selectinload(NewsItem.attributes), items.selectinload(NewsItem.tags), items.selectinload(NewsItem.images))
         return list(db.session.scalars(query).unique().all())
 
     @classmethod
@@ -211,18 +207,10 @@ class StoryService:
         story_ids = list(dict.fromkeys(story_ids))
         if not story_ids or not all(story_ids):
             return {"error": "Select at least one story to export"}, 400
-        stories = cls._load_export_stories(db.select(Story).where(Story.id.in_(story_ids)))
-        accessible_tlps = user.get_highest_tlp().get_accessible_levels()
-        if len(stories) != len(story_ids) or any(
-            story.tlp_level.value not in accessible_tlps
-            or any(
-                item.tlp_level.value not in accessible_tlps or not item.allowed_with_acl(user, require_write_access=False)
-                for item in story.news_items
-            )
-            for story in stories
-        ):
+        query = Story.visible_query(user).where(Story.id.in_(story_ids)).execution_options(populate_existing=True)
+        stories_by_id = {story.id: story for story in cls._load_export_stories(query)}
+        if len(stories_by_id) != len(story_ids):
             return {"error": "One or more selected stories are unavailable"}, 404
-        stories_by_id = {story.id: story for story in stories}
         payload = [StoryPayload.model_validate(stories_by_id[story_id].to_export_dict()).to_core_dict() for story_id in story_ids]
         response = jsonify({"total_count": len(payload), "items": payload})
         timestamp = Story.utcnow().strftime("%Y%m%d_%H%M%S")
@@ -332,19 +320,6 @@ class StoryService:
         story.record_revision(note="update_story_attributes")
         db.session.commit()
         refresh_misp_auto_update_jobs([story.id])
-
-    @staticmethod
-    def fetch_and_create_story(parameters: dict[str, Any], user_id: str | None = None) -> tuple[dict[str, Any], int]:
-        result = queue_manager.queue_manager.fetch_single_news_item(parameters=parameters, user_id=user_id)
-        if isinstance(result, tuple):
-            return result
-        if isinstance(result, list):
-            return Story.add_news_items(result)
-        if isinstance(result, dict):
-            return result, 400 if "error" in result else 200
-        if isinstance(result, str):
-            return {"message": result}, 200
-        return {"error": "Couldn't create News Item"}, 400
 
     @staticmethod
     def _import_story_list(json_data: list[dict[str, Any]], user: User) -> Response:

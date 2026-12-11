@@ -3,8 +3,10 @@
 from datetime import UTC, datetime
 from typing import Any
 
+from models.news_image import image_caption
 from models.task import Task as TaskResponseModel
 from models.task import TaskSubmission
+from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
 from core.log import logger
@@ -13,13 +15,14 @@ from core.model.bot import Bot
 from core.model.ioc import IOC
 from core.model.news_item import NewsItem
 from core.model.news_item_attribute import NewsItemAttribute
+from core.model.news_item_image import NewsItemImage
 from core.model.story import Story
 from core.model.task import Task
 from core.service.misp_auto_update import refresh_misp_auto_update_jobs
 
 
 TAGGING_BOTS = {"WORDLIST_BOT", "IOC_BOT", "NLP_BOT", "TAGGING_BOT"}
-CHANGE_KEYS = {"groups", "item_attributes", "story_attributes", "story_updates"}
+CHANGE_KEYS = {"image_descriptions", "groups", "item_attributes", "story_attributes", "story_updates"}
 
 
 class InvalidBotRun(ValueError):
@@ -58,13 +61,19 @@ class BotPipelineService:
             if existing and existing.status == "SUCCESS":
                 return TaskResponseModel.model_validate(existing.to_dict()).model_dump(mode="json", exclude_none=False), 200, False
 
-            stories = {story.id: story for story in Story.get_bulk(list(revisions))}
+            # Match collection's lock order before any stage can flush image or item changes.
+            locked_stories = db.select(Story).where(Story.id.in_(revisions)).order_by(Story.id).with_for_update()
+            stories = {story.id: story for story in db.session.scalars(locked_stories)}
             if len(stories) != len(revisions) or any(stories[story_id].revision != revision for story_id, revision in revisions.items()):
                 raise StaleBotRun
             allowed_items = {item.id for story in stories.values() for item in story.news_items}
             affected_story_ids: set[str] = set()
+            run_filter = data.get("filter")
+            regenerate_story_id = (
+                run_filter.get("story_id") if isinstance(run_filter, dict) and run_filter.get("missing_image_description") is False else None
+            )
             for stage in stages:
-                cls._apply_stage(stage, set(revisions), allowed_items, affected_story_ids)
+                cls._apply_stage(stage, set(revisions), allowed_items, affected_story_ids, regenerate_story_id)
 
             result_payload = submission.result.model_dump(mode="json", exclude_none=False)
             task_data: dict[str, Any] = {
@@ -139,7 +148,9 @@ class BotPipelineService:
             db.session.add(entry)
 
     @classmethod
-    def _apply_stage(cls, stage: Any, allowed_stories: set[str], allowed_items: set[str], affected_story_ids: set[str]) -> None:
+    def _apply_stage(
+        cls, stage: Any, allowed_stories: set[str], allowed_items: set[str], affected_story_ids: set[str], regenerate_story_id: str | None
+    ) -> None:
         if not isinstance(stage, dict):
             raise InvalidBotRun
         bot_id, bot_type, result = stage.get("bot_id"), stage.get("bot_type"), stage.get("result")
@@ -171,6 +182,29 @@ class BotPipelineService:
                 if item.story_id:
                     tag_counts[item.story_id] = tag_counts.get(item.story_id, 0) + len(tags)
                     affected_story_ids.add(item.story_id)
+
+        if "image_descriptions" in changes:
+            captions = changes["image_descriptions"]
+            if bot_type != "IMAGE2TEXT_BOT" or not isinstance(captions, dict):
+                raise InvalidBotRun
+            changed_stories = set()
+            for image_id, caption in captions.items():
+                try:
+                    caption = image_caption.validate_python(caption)
+                except ValidationError:
+                    raise InvalidBotRun from None
+                image = NewsItemImage.get(image_id)
+                item = NewsItem.get(image.news_item_id) if image else None
+                if not image or not item or item.id not in allowed_items or item.story_id not in story_ids or not item.story:
+                    raise InvalidBotRun
+                if (image.description is None or item.story_id == regenerate_story_id) and image.description != caption:
+                    image.description = caption
+                    changed_stories.add(item.story)
+            for story in changed_stories:
+                story.updated = story.utcnow()
+                story.update_status(change="bot", refresh_timestamps=False)
+                story.record_revision(note="image_descriptions")
+                affected_story_ids.add(story.id)
 
         item_attributes = changes.get("item_attributes", {})
         if not isinstance(item_attributes, dict):

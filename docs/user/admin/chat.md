@@ -4,28 +4,15 @@ description: Configure the LLM provider used by analyst Chat.
 weight: 9
 ---
 
-[Chat](../chat/_index.md) uses a provider configured in **Administration > Settings > Chat**. This section appears only when Chat is enabled in the deployment. See [Chat deployment](../getting-started/09_chat.md) to enable it first.
+Enable [Chat in the deployment](../getting-started/09_chat.md), then configure its provider in **Admin Settings → LLM Endpoints**.
 
 ## Configure the provider
 
-Expand **Chat**, enter the connection settings, and select **Save Chat Settings**. Saved changes apply to the next message without restarting the application.
+1. Enable a realtime endpoint with a Responses or Chat Completions model that supports function calling.
+2. Assign that endpoint to **Chat**, or choose **Use default** to inherit the shared endpoint. Save the assignments.
+3. Under **Admin Settings → Chat**, set **Maximum stories per answer** (1–20, default 5). This limits how many story summaries the provider receives for one answer.
 
-![Expanded Chat settings with API format, provider URL, model, API key, timeout, and maximum Stories per answer](../images/chat-settings.png)
-
-| Setting | What to enter |
-| --- | --- |
-| **API format** | **Responses** (the default) or **Chat Completions**, matching the provider and model. Both require function calling. |
-| **Provider base URL** | The provider's API base URL, for example `https://provider.example/v1`. Omit `/responses` and `/chat/completions`; Taranis appends the endpoint for the selected format. |
-| **Model** | The model identifier expected by the provider. Leave blank only if the provider supplies a default. |
-| **API key** | A key for the configured provider, or blank for a provider that requires no authentication. |
-| **Provider timeout (seconds)** | Timeout for provider response reads. Default: `120`; minimum: `1`. This is separate from the overall turn deadline. |
-| **Maximum stories per answer** | Maximum number of Story summaries supplied for an answer. Default: `5`; allowed range: `1–20`. This does not limit the total matching count or the results available in Assess. |
-
-Existing settings retain **Responses** unless an administrator changes the API format. The **Configured** badge indicates that a base URL is saved; verify the connection by sending a message in Chat.
-
-The API key field never displays a saved key. **Leave it blank to keep the existing key**. To remove it, select **Remove saved API key** and save. Updating other fields does not require re-entering the key.
-
-Chat has its own provider configuration. The deployment variables used by [LLM Bot Service](../getting-started/08_llm-bot.md) do not configure Chat.
+See [LLM-backed bots](../getting-started/08_llm-bot.md) for endpoint setup.
 
 ## Verify setup
 

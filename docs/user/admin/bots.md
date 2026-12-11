@@ -18,8 +18,9 @@ Bots run as worker jobs. They can be triggered manually, scheduled with `REFRESH
 | NLP Bot | Sends text to an NLP endpoint for named entity tags. |
 | Story Clustering Bot | Sends Stories to a clustering endpoint and groups related items. |
 | Summary Bot | Generates Story summaries and, optionally, Story titles. |
-| Sentiment Analysis Bot | Adds sentiment attributes to News Items. |
-| Cybersecurity Classifier Bot | Classifies whether Story content is cybersecurity related. |
+| Image2Text | Describes stored News Item images using Media Miner or an assigned vision model. |
+| Sentiment Analysis Bot | Adds a sentiment category and score to News Items using realtime Decisions. |
+| Topic Classifier | Assigns a topic to each News Item and derives the most common topic for the Story. |
 | IntelOwl Bot | Enriches IOC tags through an IntelOwl instance. |
 
 Implementation details are available in the [worker bot source](https://github.com/taranis-ai/taranis-ai/tree/master/src/worker/worker/bots).
@@ -36,7 +37,6 @@ Implementation details are available in the [worker bot source](https://github.c
 | `RUN_AFTER_BOTS` | Optional configured bot instances that must finish before this bot runs. |
 | `REFRESH_INTERVAL` | Cron-like schedule, for example `0 */8 * * *`. |
 | `REQUESTS_TIMEOUT` | HTTP timeout for calls to external bot services. |
-| `BOT_API_KEY` | API key sent to external bot services when needed. |
 
 Scheduled bots are handled by Redis/RQ. See [Background Jobs](../getting-started/07_background-jobs.md) for worker and scheduler health checks.
 
@@ -44,19 +44,13 @@ Use the bot run-order editor instead of entering `RUN_AFTER_BOTS` manually. Bot 
 
 ## LLM-backed bots
 
-The optional [LLM Bot Service](../getting-started/08_llm-bot.md) can serve several bot endpoints.
+Configure providers and feature assignments in **Admin Settings → LLM Endpoints**. A bot’s **LLM endpoint** overrides its feature assignment and the shared default. See [LLM-backed bots](../getting-started/08_llm-bot.md).
 
-| Bot | Worker default | Per-bot override | Typical `llm-bot` endpoint |
-| --- | --- | --- | --- |
-| Summary Bot | `SUMMARY_API_ENDPOINT` | `SUMMARY_ENDPOINT` | `http://llm-bot:8000/summarize` |
-| Summary Bot title generation | none | `TITLE_ENDPOINT` | `http://llm-bot:8000/title` |
-| NLP Bot | `NLP_API_ENDPOINT` | `BOT_ENDPOINT` | `http://llm-bot:8000/ner` |
-| Story Clustering Bot | `STORY_API_ENDPOINT` | `BOT_ENDPOINT` | `http://llm-bot:8000/cluster` |
-| Sentiment Analysis Bot | `SENTIMENT_ANALYSIS_API_ENDPOINT` | `BOT_ENDPOINT` | `http://llm-bot:8000/sentiment` |
+## Image descriptions
 
-Per-bot endpoint fields take precedence over worker environment defaults. After upgrading from older standalone bot services, update LLM-backed bot parameters that still point to `summary_bot`, `nlp_bot`, `story_bot`, or `sentiment_analysis_bot`. If you keep the Cybersecurity Classifier Bot, make sure its configured classifier endpoint is still deployed.
+Create an **Image2Text** bot and choose its **Captioning API**. The default **llm-bot** sends saved images to the vision model assigned to **Image descriptions**. For **Media Miner API**, enter the service URL, username, and password. Use HTTPS across untrusted networks.
 
-The Summary Bot only updates Story titles when `TITLE_ENDPOINT` is configured and the Story contains more than one News Item.
+**Maximum image TLP** limits which stories can send images to that provider. The default allows CLEAR and GREEN. Select **Run after collector** to fill missing descriptions after collection. Analysts can also [regenerate captions in Assess](../assess/_index.md#news-item-images).
 
 ## Sentiment output
 

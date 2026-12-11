@@ -60,12 +60,6 @@ spec:
                   name: taranis-secrets
                   key: LLM_INFERENCE_API_KEY
                   optional: true
-            - name: BOT_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: taranis-secrets
-                  key: BOT_API_KEY
-                  optional: true
             - name: PRE_SEED_PASSWORD_ADMIN
               valueFrom:
                 secretKeyRef:

@@ -351,6 +351,20 @@ class CoreApi:
     def get_connector_config(self, connector_id: str) -> dict | None:
         return self.api_get(f"/worker/connectors/{connector_id}")
 
+    def get_image(self, image_id: str, max_tlp: str) -> bytes:
+        response = http_request(
+            "GET",
+            url=f"{self.api_url}/worker/images/{image_id}",
+            params={"image_max_tlp": max_tlp},
+            headers=self.get_request_headers(),
+            verify=self.verify,
+            timeout=self.timeout,
+        )
+        response.raise_for_status()
+        if not response.content:
+            raise ValueError("Stored image is empty")
+        return response.content
+
     def get_product(self, product_id: str) -> dict | None:
         return self.api_get(f"/worker/products/{product_id}")
 
@@ -484,7 +498,8 @@ class CoreApi:
                     "story_ids": story_ids,
                 },
             )
-        except requests.exceptions.RequestException:
+        except Exception:
+            # Publication has committed. Dispatch errors, including RQ timeouts, must preserve its result.
             logger.exception("Can't run Post Collection Bots")
             return None
 
@@ -534,10 +549,11 @@ class CoreApi:
         except requests.exceptions.RequestException:
             return None
 
-    def add_news_items(self, news_items) -> dict | None:
+    def add_news_items(self, news_items, defer_images: bool = False) -> dict | None:
+        path = "/worker/news-items/prepare" if defer_images else "/worker/news-items"
         response = http_request(
             "POST",
-            url=f"{self.api_url}/worker/news-items",
+            url=f"{self.api_url}{path}",
             headers=self.get_request_headers(),
             verify=self.verify,
             json=news_items,

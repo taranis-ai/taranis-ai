@@ -14,6 +14,8 @@ URL collection defaults to a single article with automatic extraction and direct
 
 Validation failures target notifications without replacing the editor or clearing inputs. File uploads are validated by parsing JSON regardless of MIME type; invalid JSON/encoding returns 400, unexpected local failures return 500, and Core failures preserve its status. Successful imports return to Assess. See [Story Export](story-export.md) for formats and import semantics.
 
+From URL returns 202 and an owner-scoped import ID. Status reads task history or the retained RQ result. The form checks on load, realtime events, and **Check status**. It opens the first saved story, shows partial-import warnings, and keeps the draft when nothing was saved. Job results contain IDs and status messages. See [News Item Images](news-item-images.md).
+
 ## Code and Tests
 
 Flow: `src/frontend/frontend/templates/assess/news_item_create.html`, `news_item_create_url.html`, and `src/frontend/frontend/views/story_views.py`.

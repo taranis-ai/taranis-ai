@@ -3,7 +3,9 @@ from datetime import timedelta
 from flask import Blueprint, Flask, Response, jsonify, make_response, request, send_file
 from flask.views import MethodView
 from models.task import TaskChangeNotice
+from models.types import TLPLevel
 from pydantic import ValidationError
+from sqlalchemy import select
 from werkzeug.datastructures import FileStorage
 
 from core.config import Config
@@ -17,6 +19,7 @@ from core.model.bot import Bot, BotIndexConflictError
 from core.model.connector import Connector
 from core.model.ioc import IOC
 from core.model.news_item import NewsItem
+from core.model.news_item_image import NewsItemImage
 from core.model.news_item_tag import NewsItemTag
 from core.model.osint_source import InvalidOSINTSourceIconError, OSINTSource
 from core.model.product import Product
@@ -32,6 +35,7 @@ from core.service.cache_invalidation import (
     SCOPE_STORY_REPORT_VIEWS,
     invalidate_frontend_cache_on_success,
 )
+from core.service.collection import CollectionService
 from core.service.misp_auto_update import cancel_misp_auto_update_jobs
 from core.service.news_item import NewsItemService
 from core.service.news_item_tag import NewsItemTagService
@@ -42,20 +46,38 @@ from core.service.task_events import notify_task_change
 
 class AddNewsItems(MethodView):
     @api_key_required
-    def post(self):
+    def post(self, defer_images: bool = False):
         json_data = request.json
 
         if not isinstance(json_data, list):
             logger.debug(f"Received invalid news items payload type: {type(json_data).__name__}")
             return {"error": "Expected a list of news items"}, 400
         logger.debug(f"Received {len(json_data)} news items for worker ingestion")
-        result, status = Story.add_news_items(json_data, collection=True)
+        result, status = CollectionService.ingest(json_data, defer_images=defer_images)
+        if result.get("needs_images") and len(result["needs_images"]) == len(json_data):
+            return result, status
         if result.get("news_item_ids"):
             realtime_publisher.assess_changed()
         invalidate_frontend_cache_on_success(
             200 if result.get("news_item_ids") else status, scopes=(SCOPE_ASSESS_VIEWS, SCOPE_STORY_REPORT_VIEWS)
         )
         return result, status
+
+
+class StoredImage(MethodView):
+    @api_key_required
+    def get(self, image_id: str):
+        limit = request.args.get("image_max_tlp", TLPLevel.GREEN)
+        query = (
+            select(NewsItemImage.data, NewsItemImage.mime_type)
+            .join(NewsItem, NewsItem.id == NewsItemImage.news_item_id)
+            .join(Story, Story.id == NewsItem.story_id)
+            .where(NewsItemImage.id == image_id, Story.within_tlp_limit(limit))
+        )
+        if image := db.session.execute(query).one_or_none():
+            data, mime_type = image
+            return Response(data, mimetype=mime_type, headers={"Cache-Control": "no-store"})
+        return {"error": "Image not found"}, 404
 
 
 class Products(MethodView):
@@ -212,9 +234,9 @@ def _cancel_deleted_misp_story_jobs(story_ids: set[str]) -> None:
 
 
 class Stories(MethodView):
-    @api_key_required
-    def get(self):
-        filter_keys = [
+    @staticmethod
+    def supported_filters(values) -> dict:
+        filter_keys = {
             "search",
             "source",
             "in_report",
@@ -224,14 +246,20 @@ class Stories(MethodView):
             "limit",
             "worker",
             "exclude_attr",
+            "missing_image_description",
+            "image_max_tlp",
             "include_attr",
             "story_id",
             "story_ids",
             "classification",
-        ]
-        filter_args: dict[str, str | int | list] = {k: v for k, v in request.args.items() if k in filter_keys}
-        filter_list_keys = ["source", "group", "story_ids"]
-        for key in filter_list_keys:
+            "group",
+        }
+        return {key: value for key, value in values.items() if key in filter_keys}
+
+    @api_key_required
+    def get(self):
+        filter_args: dict[str, str | int | list] = self.supported_filters(request.args)
+        for key in ("source", "group", "story_ids"):
             filter_args[key] = request.args.getlist(key)
 
         is_bot_query = str(filter_args.get("worker", "")).lower() == "true"
@@ -261,28 +289,12 @@ class BotPipelineStories(MethodView):
         if not isinstance(filters, dict) or not filters or any(not isinstance(item, dict) for item in filters.values()):
             return {"error": "Invalid bot pipeline filters"}, 400
 
-        allowed = {
-            "search",
-            "source",
-            "in_report",
-            "timefrom",
-            "sort",
-            "range",
-            "limit",
-            "worker",
-            "exclude_attr",
-            "include_attr",
-            "story_id",
-            "story_ids",
-            "classification",
-            "group",
-        }
         selected: dict[str, list[str]] = {}
         try:
             for bot_id, raw_filter in filters.items():
                 if not isinstance(bot_id, str):
                     return {"error": "Invalid bot pipeline filters"}, 400
-                filter_args = {key: value for key, value in raw_filter.items() if key in allowed}
+                filter_args = Stories.supported_filters(raw_filter)
                 for key in ("source", "group", "story_ids"):
                     if key in filter_args and not isinstance(filter_args[key], list):
                         filter_args[key] = [filter_args[key]]
@@ -504,7 +516,11 @@ def initialize(app: Flask):
     worker_bp.add_url_rule("/presenters/<string:presenter>", view_func=Presenters.as_view("presenters_worker"))
     worker_bp.add_url_rule("/publishers/<string:publisher>", view_func=Publishers.as_view("publishers_worker"))
     worker_bp.add_url_rule("/connectors/<string:connector_id>", view_func=Connectors.as_view("connectors_worker"))
+    worker_bp.add_url_rule("/images/<string:image_id>", view_func=StoredImage.as_view("image_worker"))
     worker_bp.add_url_rule("/news-items", view_func=AddNewsItems.as_view("news_items_worker"))
+    worker_bp.add_url_rule(
+        "/news-items/prepare", view_func=AddNewsItems.as_view("prepare_news_items_worker"), defaults={"defer_images": True}
+    )
     worker_bp.add_url_rule("/endpoint-health/<string:kind>/<string:endpoint_id>", view_func=EndpointHealth.as_view("endpoint_health_worker"))
     worker_bp.add_url_rule("/bots", view_func=BotInfo.as_view("bots_worker"))
     worker_bp.add_url_rule("/tags", view_func=Tags.as_view("tags_worker"))
