@@ -562,6 +562,70 @@ def test_grouping_rejects_an_empty_source_story_before_moving_items(
     assert _report_story_ids(report.id) == [story.id]
 
 
+@pytest.mark.parametrize(
+    ("method", "path", "header_fixture"),
+    [
+        ("put", "/api/assess/stories/group", "auth_header"),
+        ("post", "/api/assess/stories/group", "auth_header"),
+        ("put", "/api/bots/stories/group", "api_header"),
+        (None, "move_items_to_story", None),
+    ],
+    ids=["assess-put", "assess-post", "bot-group", "move-items"],
+)
+def test_an_empty_story_is_not_refilled(
+    request,
+    session,
+    client,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+    story_relevance_report_payload_factory,
+    method,
+    path,
+    header_fixture,
+):
+    story, _ = _empty_report_story(
+        story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, story_relevance_report_payload_factory
+    )
+    other = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Other story")
+    other_item_id = other.news_items[0].id
+
+    if method is None:
+        response, status = Story.move_items_to_story(story.id, [other_item_id], user=_admin())
+    else:
+        result = getattr(client, method)(path, json=[story.id, other.id], headers=request.getfixturevalue(header_fixture))
+        response, status = result.get_json(), result.status_code
+
+    assert (response, status) == ({"error": "Stories without news items cannot be grouped"}, 409)
+    db.session.expire_all()
+    assert not story.news_items and story.tlp_level.value == "red"
+    assert [item.id for item in other.news_items] == [other_item_id]
+
+
+@pytest.mark.usefixtures("app")
+def test_collection_does_not_refill_an_empty_matching_story(
+    session,
+    monkeypatch,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+    story_relevance_report_payload_factory,
+):
+    from core.model.news_item import NewsItem
+    from core.service.collection import CollectionService
+
+    story, _ = _empty_report_story(
+        story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, story_relevance_report_payload_factory
+    )
+    # The matched item may move away before the story is locked, leaving the match pointing at an empty story.
+    monkeypatch.setattr(NewsItem, "find_collection_match", classmethod(lambda cls, payload: ("moved-item", story.id, 100)))
+
+    response, status = CollectionService.ingest([build_news_item_payload(create_osint_source(rank=0).id)])
+
+    assert status == 200, response
+    assert response["counts"]["created"] == 1 and response["story_ids"] != [story.id]
+    db.session.expire_all()
+    assert not story.news_items and story.tlp_level.value == "red"
+
+
 @pytest.mark.parametrize("path", ["add_stories", "update_report_item"])
 @pytest.mark.usefixtures("app")
 def test_attaching_uses_only_stories_locked_before_the_report(

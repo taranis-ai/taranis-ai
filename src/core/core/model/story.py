@@ -1244,6 +1244,15 @@ class Story(BaseModel):
             raise
         return None
 
+    @staticmethod
+    def _reject_empty_story(story: "Story", user: User | None) -> tuple[dict[str, str], int] | None:
+        """Reject a locked story without news items as a grouping target or source (#1258)."""
+        if story.news_items:
+            return None
+        if user is not None and not story.allowed_to_read(user):
+            return {"error": "Story not found"}, 404
+        return {"error": "Stories without news items cannot be grouped"}, 409
+
     @classmethod
     def group_multiple_stories(
         cls,
@@ -1272,9 +1281,11 @@ class Story(BaseModel):
     ):
         actor = cls.resolve_actor(user=user, actor=actor)
         try:
-            story = cls.get(story_id)
+            story = cls.lock_many([story_id]).get(story_id)
             if not story:
                 return {"error": "not_found"}, 404
+            if response := cls._reject_empty_story(story, user):
+                return response
             source_stories_by_id: dict[str, Story] = {}
             items = {item.id: item for item in NewsItem.get_bulk(list(news_item_ids))}
             for item_id in news_item_ids:
@@ -1318,17 +1329,13 @@ class Story(BaseModel):
             # Use only locked stories: one created after the lock is treated as missing.
             locked_stories = cls.lock_many(ordered_story_ids)
             first_story = locked_stories.get(ordered_story_ids[0])
-            # Items moved into an empty report story the user can't see would make it visible to them (#1258).
-            if not first_story or (user is not None and not first_story.news_items and not first_story.allowed_to_read(user)):
+            if not first_story:
                 return {"error": "Story not found"}, 404
-            # An empty source (kept in a report, #1258) has no items to move, so it would never be merged and its
-            # report would keep pointing at it. Reject it before any item moves.
-            for source_story_id in ordered_story_ids[1:]:
-                source_story = locked_stories.get(source_story_id)
-                if source_story and not source_story.news_items:
-                    if user is not None and not source_story.allowed_to_read(user):
-                        return {"error": "Story not found"}, 404
-                    return {"error": "Stories without news items cannot be grouped"}, 409
+            # Empty stories are kept only for reports (#1258). Refilling one as the target would drop its stored TLP and
+            # expose its history; an empty source would never be merged. Reject both before any item moves.
+            for story_id in ordered_story_ids:
+                if (story := locked_stories.get(story_id)) and (response := cls._reject_empty_story(story, user)):
+                    return response
             source_stories_by_id: dict[str, Story] = {}
             for source_story_id in ordered_story_ids[1:]:
                 source_story = locked_stories.get(source_story_id)
