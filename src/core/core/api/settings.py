@@ -2,6 +2,7 @@ from time import time
 
 from flask import Blueprint, Flask, jsonify, request, url_for
 from flask.views import MethodView
+from flask_jwt_extended import current_user
 from models.llm import LLM_API_FORMATS
 from models.llm_catalog import LLMModelCatalogQuery
 from models.queue_suspension import QueueState
@@ -32,7 +33,7 @@ class DeleteTags(MethodView):
 class DeleteStories(MethodView):
     @auth_required("ADMIN_OPERATIONS")
     def post(self):
-        response, status = StoryService.delete_all()
+        response, status = StoryService.delete_all(current_user)
         invalidate_frontend_cache_on_success(status, full=True)
         return response, status
 

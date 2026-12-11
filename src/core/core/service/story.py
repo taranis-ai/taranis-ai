@@ -103,10 +103,15 @@ class StoryService:
         return result
 
     @classmethod
-    def delete_all(cls) -> tuple[dict, int]:
-        story_ids = db.session.execute(db.select(Story.id)).scalars().all()
-        # Report links restrict deleting stories (#1258); deleting every story deliberately empties the reports.
-        db.session.execute(db.delete(ReportItemStory))
+    def delete_all(cls, user: User | None = None) -> tuple[dict, int]:
+        from core.service.report_story_sync import ReportStorySyncService
+
+        # Lock every story, then its reports (#1258). Detach the stories from their reports first, clearing STORY fields,
+        # recording report revisions and clearing product renders; report links restrict deleting linked stories.
+        story_ids = db.session.execute(db.select(Story.id).order_by(Story.id).with_for_update()).scalars().all()
+        linked_story_ids = db.session.execute(db.select(ReportItemStory.story_id)).scalars().all()
+        reports = ReportStorySyncService.detach_stories(linked_story_ids)
+        ReportStorySyncService.record_report_revisions(reports, user, "delete_all_stories")
         result = Story.delete_all()
         if result[1] == 200:
             cancel_misp_auto_update_jobs(story_ids)

@@ -498,6 +498,9 @@ def test_forced_source_deletion_deletes_emptied_report_stories(session, story_re
     report = _report_with_stories(story_relevance_report_payload_factory, [emptied, kept])
     field = _add_story_field(report, [emptied, kept])
     product = _rendered_product(report)
+    # The kept story stays in its own report, whose render still holds the deleted news item.
+    kept_report = _report_with_stories(story_relevance_report_payload_factory, [kept])
+    kept_product = _rendered_product(kept_report)
     emptied_id, kept_id = emptied.id, kept.id
 
     assert OSINTSource.delete(source.id, force=True)[1] == 200
@@ -505,6 +508,9 @@ def test_forced_source_deletion_deletes_emptied_report_stories(session, story_re
     assert Story.get(emptied_id) is None
     assert len(Story.get(kept_id).news_items) == 1
     _assert_detached(report, field, product, [kept], "delete_osint_source")
+    assert _report_story_ids(kept_report.id) == [kept_id]
+    assert _report_revision_notes(kept_report.id)[-1] == "delete_osint_source"
+    assert db.session.get(Product, kept_product.id).render_result is None
 
 
 @pytest.mark.usefixtures("app")
@@ -516,11 +522,13 @@ def test_deleting_all_stories_removes_report_links(
 ):
     story = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Report story")
     report = _report_with_stories(story_relevance_report_payload_factory, [story])
+    field = _add_story_field(report, [story])
+    product = _rendered_product(report)
 
-    assert StoryService.delete_all()[1] == 200
+    assert StoryService.delete_all(_admin())[1] == 200
 
     assert db.session.execute(db.select(Story.id)).first() is None
-    assert _report_story_ids(report.id) == []
+    _assert_detached(report, field, product, [], "delete_all_stories")
 
 
 @pytest.mark.parametrize("path", ["add_stories", "update_report_item"])

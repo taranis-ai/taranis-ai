@@ -768,6 +768,7 @@ class OSINTSource(BaseModel):
     def delete_many(cls, source_ids: list[str], force: bool = False) -> tuple[dict, int]:
         from core.managers import queue_manager
         from core.model.news_item import NewsItem
+        from core.model.report_item import ReportItem
         from core.model.story import Story
         from core.service.misp_auto_update import cancel_misp_auto_update_jobs, refresh_misp_auto_update_jobs
         from core.service.news_item import NewsItemService
@@ -797,6 +798,8 @@ class OSINTSource(BaseModel):
                 # Lock the source's stories, then their reports (#1258), before deleting the news items.
                 source_items = db.select(NewsItem.story_id).where(NewsItem.osint_source_id.in_(source_ids))
                 affected_story_ids = [story.id for story in db.session.execute(Story.lock_select(source_items)).scalars()]
+                # Stories that keep news items stay in their reports, but those reports' renders contain the deleted items.
+                reports = ReportItem.lock_for_stories(affected_story_ids)
                 deleted_from = db.session.execute(
                     db.delete(NewsItem).where(NewsItem.osint_source_id.in_(source_ids)).returning(NewsItem.story_id)
                 )
@@ -805,7 +808,7 @@ class OSINTSource(BaseModel):
                     db.session.rollback()
                     return {"error": "The OSINT source received new news items. Try again."}, 409
                 # Every story keeps at least one news item: detach emptied stories from their reports, then delete them.
-                deleted_story_ids, reports = ReportStorySyncService.delete_empty_stories(affected_story_ids)
+                deleted_story_ids, _ = ReportStorySyncService.delete_empty_stories(affected_story_ids)
                 ReportStorySyncService.record_report_revisions(reports, None, "delete_osint_source")
             for source in sources:
                 db.session.delete(source)
