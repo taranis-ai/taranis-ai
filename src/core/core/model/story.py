@@ -1321,6 +1321,14 @@ class Story(BaseModel):
             # Items moved into an empty report story the user can't see would make it visible to them (#1258).
             if not first_story or (user is not None and not first_story.news_items and not first_story.allowed_to_read(user)):
                 return {"error": "Story not found"}, 404
+            # An empty source (kept in a report, #1258) has no items to move, so it would never be merged and its
+            # report would keep pointing at it. Reject it before any item moves.
+            for source_story_id in ordered_story_ids[1:]:
+                source_story = locked_stories.get(source_story_id)
+                if source_story and not source_story.news_items:
+                    if user is not None and not source_story.allowed_to_read(user):
+                        return {"error": "Story not found"}, 404
+                    return {"error": "Stories without news items cannot be grouped"}, 409
             source_stories_by_id: dict[str, Story] = {}
             for source_story_id in ordered_story_ids[1:]:
                 source_story = locked_stories.get(source_story_id)

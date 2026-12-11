@@ -2334,6 +2334,8 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: a source story has no news items
     post:
       security:
       - UserAuth: []
@@ -2368,6 +2370,8 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: a source story has no news items
   /assess/stories/ungroup:
     put:
       security:

@@ -540,6 +540,28 @@ def test_worker_attribute_update_keeps_an_empty_report_story(
     assert _report_story_ids(report.id) == [story.id]
 
 
+@pytest.mark.usefixtures("app")
+def test_grouping_rejects_an_empty_source_story_before_moving_items(
+    session,
+    story_relevance_news_item_payload_factory,
+    story_relevance_story_payload_factory,
+    story_relevance_report_payload_factory,
+):
+    story, report = _empty_report_story(
+        story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, story_relevance_report_payload_factory
+    )
+    target = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Target story")
+    other = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Other story")
+    other_item_id = other.news_items[0].id
+
+    response, status = Story.group_stories([target.id, other.id, story.id], user=_admin())
+
+    assert status == 409, response
+    db.session.expire_all()
+    assert [item.id for item in other.news_items] == [other_item_id]
+    assert _report_story_ids(report.id) == [story.id]
+
+
 @pytest.mark.parametrize("path", ["add_stories", "update_report_item"])
 @pytest.mark.usefixtures("app")
 def test_attaching_uses_only_stories_locked_before_the_report(
