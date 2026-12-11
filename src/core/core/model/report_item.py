@@ -635,16 +635,21 @@ class ReportItem(BaseModel):
         for _attempt in range(2):
             locked_stories = Story.lock_many([*(story.id for story in report_item.stories), *(requested_ids or [])])
             if db.session.execute(cls.lock_select([report_item.id])).scalar_one_or_none() is None:
+                db.session.rollback()
                 return {"error": "Report Item not Found"}, 404
             if all(story.id in locked_stories for story in report_item.stories):
                 break
             db.session.rollback()
         else:
+            db.session.rollback()
             return {"error": "Report stories changed. Reload the report and try again."}, 409
+        # Rejections below release the story and report locks before returning.
         # The locked report is current; its TLP may have changed since the first check.
         if not report_item.access_allowed(user, True):
+            db.session.rollback()
             return {"error": "User is not allowed to update report"}, 403
         if conflict := check_edit_revision(report_item, data):
+            db.session.rollback()
             return conflict
 
         current = {story.id: story for story in report_item.stories}
@@ -657,6 +662,7 @@ class ReportItem(BaseModel):
         affected = list(current.values()) if renamed else removed
         added, missing = Story.get_visible_bulk(new_ids, user, locked_ids=locked_stories.keys())
         if missing:
+            db.session.rollback()
             return cls._stories_not_found_error(missing)
 
         number = advance_revision(report_item)

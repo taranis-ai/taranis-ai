@@ -574,6 +574,7 @@ def test_attaching_uses_only_stories_locked_before_the_report(
 ):
     story = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Late story")
     report = _report_with_stories(story_relevance_report_payload_factory, [])
+    story_id, report_id = story.id, report.id
     lock_many = Story.lock_many
     calls = []
 
@@ -581,15 +582,17 @@ def test_attaching_uses_only_stories_locked_before_the_report(
         # The story appears only after the first lock, so locking it later would happen after the report lock.
         calls.append(list(story_ids))
         locked = lock_many(story_ids)
-        return {story_id: locked_story for story_id, locked_story in locked.items() if len(calls) > 1 or story_id != story.id}
+        return {locked_id: locked_story for locked_id, locked_story in locked.items() if len(calls) > 1 or locked_id != story_id}
 
     monkeypatch.setattr(Story, "lock_many", staticmethod(miss_story_on_first_lock))
     if path == "add_stories":
-        result = ReportItem.add_stories(report.id, [story.id], _admin())
+        result = ReportItem.add_stories(report_id, [story_id], _admin())
     else:
-        result = ReportItem.update_report_item(report.id, {"story_ids": [story.id]}, _admin())
+        result = ReportItem.update_report_item(report_id, {"story_ids": [story_id]}, _admin())
     monkeypatch.undo()
 
-    assert result == ({"error": "One or more stories were not found", "story_ids": [story.id]}, 404)
+    assert result == ({"error": "One or more stories were not found", "story_ids": [story_id]}, 404)
     assert len(calls) == 1
-    assert _report_story_ids(report.id) == []
+    # update_report_item rolls back the rejection, which also rolls back this test's data.
+    if path == "add_stories":
+        assert _report_story_ids(report_id) == []

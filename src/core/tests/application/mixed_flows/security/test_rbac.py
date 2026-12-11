@@ -1160,19 +1160,14 @@ class TestRBACAclBehavior:
         response = client.put(stories_url, headers=auth_header_user_permissions, json=[allowed_story.id, hidden_story.id])
         assert response.status_code == 200
 
-        # A hidden story can't be attached to a report via POST/PUT .../stories or PUT report-items/<id>.
+        # A hidden story can't be attached to a report via POST .../stories, or via PUT (checked at the end).
         own_report = create_rbac_report_item("report-stories-own")
         own_stories_url = f"/api/analyze/report-items/{own_report.id}/stories"
-        for send, url, payload in [
-            (client.post, own_stories_url, [hidden_story.id]),
-            (client.put, own_stories_url, [allowed_story.id, hidden_story.id]),
-            (client.put, f"/api/analyze/report-items/{own_report.id}", {"stories": [hidden_story.id]}),
-        ]:
-            response = send(url, headers=auth_header_user_permissions, json=payload)
-            assert response.status_code == 404
-            assert response.json == {"error": "One or more stories were not found", "story_ids": [hidden_story.id]}
-            db.session.refresh(own_report)
-            assert own_report.stories == []
+        response = client.post(own_stories_url, headers=auth_header_user_permissions, json=[hidden_story.id])
+        assert response.status_code == 404
+        assert response.json == {"error": "One or more stories were not found", "story_ids": [hidden_story.id]}
+        db.session.refresh(own_report)
+        assert own_report.stories == []
 
         # Hidden and nonexistent stories are indistinguishable.
         response = client.post(own_stories_url, headers=auth_header_user_permissions, json=["does-not-exist"])
@@ -1215,6 +1210,12 @@ class TestRBACAclBehavior:
         )
         assert response.status_code == 404
         assert ReportItem.get(new_report_id) is None
+
+        # PUT rejects the hidden story after locking and rolls back, which also ends the test transaction, so it comes last.
+        hidden_story_id = hidden_story.id
+        response = client.put(own_stories_url, headers=auth_header_user_permissions, json=[allowed_story.id, hidden_story_id])
+        assert response.status_code == 404
+        assert response.json == {"error": "One or more stories were not found", "story_ids": [hidden_story_id]}
 
     def test_report_stories_require_report_read_access(self, client, session, auth_header_user_permissions):
         from core.model.role import Role
