@@ -5,7 +5,7 @@ restrict deleting stories that are linked to a report (#1258)
 from yoyo import step
 
 
-__depends__ = {"20261126_01_s7Q3c-index-news-item-source-story"}
+__depends__ = {"20261201_01_b6T3k-report-revision-story-ids"}
 
 steps = [
     step(
