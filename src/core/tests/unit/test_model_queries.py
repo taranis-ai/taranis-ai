@@ -11,7 +11,6 @@ from flask import Flask
 from models.task import TaskSubmission
 from sqlalchemy import func, select, text
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.orm.exc import StaleDataError
 from yoyo import get_backend, read_migrations
 
 from core.managers.db_manager import db
@@ -218,8 +217,7 @@ def _report_link_exists(report_id: str, story_id: str) -> bool:
     return db.session.execute(link).scalar() is not None
 
 
-# #1258: deleting waits for the attachment's story lock. The attachment advanced the story revision, so the
-# deletion fails as a concurrent edit (409 through the API's StaleDataError handler) and the report link stays.
+# #1258: deleting waits for the attachment's story lock, then sees the committed report link and rejects the deletion.
 def test_postgres_report_attachment_blocks_deleting_the_last_news_item(postgres_story_and_report, monkeypatch):
     app, user, story_id, item_id, report_id = postgres_story_and_report
 
@@ -230,7 +228,7 @@ def test_postgres_report_attachment_blocks_deleting_the_last_news_item(postgres_
         wait=lambda: NewsItemService.delete(item_id, user),
     )
 
-    assert isinstance(result, StaleDataError)
+    assert result == ({"error": "Story is used in a report"}, 409)
     assert _report_link_exists(report_id, story_id)
 
 
