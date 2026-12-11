@@ -1,23 +1,15 @@
 from functools import wraps
 
-from flask import Blueprint, Flask, g, make_response, request
+from flask import Blueprint, Flask, g, request
 from flask.views import MethodView
 from flask_jwt_extended import current_user
 from flask_openapi import validate_request
-from models.base import TaranisBaseModel
 from models.task import TaskHistoryFilter, TaskRunFilter, TaskSubmission, UserTaskFilter
-from pydantic import ValidationError
 
 from core.config import Config
 from core.log import logger
 from core.managers.auth_manager import api_key_or_auth_required, api_key_required, auth_required
 from core.service.task import TaskService
-
-
-def task_validation_error(error: ValidationError):
-    if request.method == "POST":
-        return make_response({"error": TaskSubmission.format_validation_errors(error)}, 400)
-    return make_response(TaranisBaseModel.validation_error_response(error, "Invalid query parameters"), 400)
 
 
 def _require_json_object(view):

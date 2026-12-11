@@ -10,6 +10,8 @@ Task entry points and RQ failure hooks own their HTTP session scope, including r
 
 Task submission returns HTTP 200 with a full task result or `{"message": "Preview superseded."}`. It checks for a JSON object after API-key authentication and before Pydantic validation, preserving the existing 400 error for non-object bodies.
 
+Core's shared Flask-OpenAPI callback in `core/managers/api_manager.py` preserves Task submission and query error messages. Other routes using Flask-OpenAPI validation receive the shared `Validation failed` format.
+
 - With `QUEUE_ENABLED=false`, core skips queue connections and scheduling; broker/worker health is `n/a` and queue actions are unavailable (503). Source collection/preview and bot execution/chains reject disabled queues before source/bot validation or graph construction. Enabled queues require Redis at startup.
 - Accepted jobs report queue success. Only cached core health `services.workers == "down"` changes this to a queued-but-no-worker warning; failed/missing health checks retain the original notice. Do not change queue endpoint status codes or poll for final failures through this notification.
 - Story AI actions resolve bot types to the first configured instance by index; explicit UUIDs select that bot. `generate_tags` queues Wordlist → IOC → NER for the selected story. Check write access first; any missing/disabled/invalid bot or endpoint rejects dispatch. Return only notifications with Core’s status, preserving the editor on errors. Assess E2E temporarily enables and restores its LLM endpoint.
