@@ -10,7 +10,9 @@ import requests
 from urllib3.connection import HTTPConnection
 from urllib3.response import HTTPResponse
 
+from core.managers.db_manager import db
 from core.model.settings import Settings
+from core.model.token_usage import TokenUsage
 from core.service.chat import ChatClient, ChatProviderError, ChatProviderTimeoutError, ChatService
 from tests.application.support.builders import build_news_item_payload, create_story
 
@@ -36,10 +38,15 @@ def _chat_response(text: str) -> requests.Response:
     return _response({"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": text}}]})
 
 
-def _chat_stream(*deltas: dict, finish_reason: str = "stop") -> requests.Response:
+CHAT_USAGE = {"prompt_tokens": 120, "completion_tokens": 30, "completion_tokens_details": {"reasoning_tokens": 12}, "cost": 0.0000058}
+RESPONSES_USAGE = {"input_tokens": 120, "output_tokens": 30, "output_tokens_details": {"reasoning_tokens": 12}, "cost": 0.0000058}
+
+
+def _chat_stream(*deltas: dict, finish_reason: str = "stop", usage: dict | None = None) -> requests.Response:
     response = _stream_response(
         *({"choices": [{"index": 0, "delta": delta, "finish_reason": None}]} for delta in deltas),
         {"choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]},
+        *([{"choices": [], "usage": usage}] if usage else []),
     )
     response.raw = io.BytesIO(response.raw.read() + b"data: [DONE]\n\n")
     return response
@@ -58,32 +65,37 @@ def configured_chat(monkeypatch, request):
 
 
 def test_general_answer_streams_and_is_saved(configured_chat, admin_user, monkeypatch):
-    if configured_chat == "chat_completions":
-        monkeypatch.setattr(
-            requests,
-            "post",
-            lambda *args, **kwargs: _chat_stream(
+    sent = []
+
+    def post(*args, **kwargs):
+        sent.append(kwargs["json"])
+        if configured_chat == "chat_completions":
+            return _chat_stream(
                 {"content": [{"type": "thinking", "thinking": [{"type": "text", "text": "Private reasoning"}]}]},
                 {"content": "Hello "},
                 {"content": "there!"},
-            ),
+                usage=CHAT_USAGE,
+            )
+        return _stream_response(
+            {"type": "response.output_text.delta", "delta": "Hello "},
+            {"type": "response.output_text.delta", "delta": "there!"},
+            {"type": "response.completed", "response": {"status": "completed", "usage": RESPONSES_USAGE}},
         )
-    else:
-        monkeypatch.setattr(
-            requests,
-            "post",
-            lambda *args, **kwargs: _stream_response(
-                {"type": "response.output_text.delta", "delta": "Hello "},
-                {"type": "response.output_text.delta", "delta": "there!"},
-                {"type": "response.completed", "response": {"status": "completed"}},
-            ),
-        )
+
+    monkeypatch.setattr(requests, "post", post)
+    db.session.execute(db.delete(TokenUsage))
+    db.session.commit()
 
     conversation = ChatService.create_turn(admin_user, "Hello", "turn-id")
     try:
         saved = ChatService.get_conversation(conversation["id"], admin_user)
         assert [message["content"] for message in saved["messages"]] == ["Hello", "Hello there!"]
         assert saved["messages"][-1]["search_result"] is None
+        assert ("stream_options" in sent[0]) == (configured_chat == "chat_completions")
+        usage = db.session.scalars(db.select(TokenUsage)).one()
+        assert (usage.feature, usage.llm_endpoint_id, usage.model) == ("chat", "existing-chat", "test-model")
+        assert (usage.input_tokens, usage.cached_input_tokens, usage.output_tokens, usage.reasoning_tokens) == (120, None, 30, 12)
+        assert float(usage.provider_cost) == 0.0000058
         # A disconnected follow-up must not save the partial answer or retry it.
         attempted = []
 
@@ -101,8 +113,13 @@ def test_general_answer_streams_and_is_saved(configured_chat, admin_user, monkey
             ChatService.create_turn(admin_user, "Continue", "interrupted-turn", conversation["id"])
         assert len(attempted) == 1
         assert ChatService.get_conversation(conversation["id"], admin_user)["messages"] == saved["messages"]
+
+        # Failed turns are not counted yet; only the successful turn's call is recorded.
+        assert db.session.scalar(db.select(db.func.count()).select_from(TokenUsage)) == 1
     finally:
         ChatService.delete_conversation(conversation["id"], admin_user)
+        db.session.execute(db.delete(TokenUsage))
+        db.session.commit()
 
 
 def test_story_search_supplies_context_and_saves_answer(configured_chat, db_persistent_session, admin_user, monkeypatch):
@@ -160,16 +177,23 @@ def test_story_search_supplies_context_and_saves_answer(configured_chat, db_pers
 
 
 def test_answer_works_when_provider_does_not_support_streaming(configured_chat, monkeypatch):
+    completion = {"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "Hello"}}], "usage": CHAT_USAGE}
     responses = iter(
-        [_response({}, status=422), _chat_response("Hello") if configured_chat == "chat_completions" else _response({"output_text": "Hello"})]
+        [
+            _response({}, status=422),
+            _response(completion) if configured_chat == "chat_completions" else _response({"output_text": "Hello", "usage": RESPONSES_USAGE}),
+        ]
     )
     monkeypatch.setattr(requests, "post", lambda *args, **kwargs: next(responses))
     received = []
+    client = ChatClient()
 
-    result = ChatClient().create_response([], received.append)
+    result = client.create_response([], received.append)
 
     assert ChatClient.output_text(result) == "Hello"
     assert received == ["Hello"]
+    # The rejected streaming attempt is not a provider call; the retry reports its usage once.
+    assert [entry["usage"]["cost"] for entry in client.usage] == [0.0000058]
 
 
 def test_turn_deadline_closes_continuously_streaming_response(configured_chat, monkeypatch):

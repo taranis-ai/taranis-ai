@@ -8825,6 +8825,45 @@ paths:
           description: forbidden
         "404":
           $ref: "#/components/responses/404NotFound"
+  /config/token-usage:
+    get:
+      security:
+        - UserAuth: []
+      tags: [config]
+      description: Daily LLM token usage sums for UTC days, grouped by feature, endpoint, or model. Sums are null when no call reported the value.
+      operationId: config.config_token_usage.get
+      parameters:
+        - name: from
+          in: query
+          description: First UTC day, inclusive. Defaults to 29 days before `to`.
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          description: Last UTC day, inclusive. Defaults to today.
+          schema:
+            type: string
+            format: date
+        - name: group_by
+          in: query
+          schema:
+            type: string
+            enum: [feature, endpoint, model]
+            default: feature
+      responses:
+        "200":
+          description: success
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: invalid filter
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          description: forbidden
   /config/workers/tasks:
     get:
       security:

@@ -21,6 +21,7 @@ from core.model.chat import ChatConversation, ChatMessage
 from core.model.filter_data import FilterData
 from core.model.settings import Settings
 from core.model.story import Story
+from core.model.token_usage import TokenUsage
 from core.model.user import User
 
 
@@ -132,6 +133,10 @@ class ChatClient:
         endpoint = Settings.get_llm_endpoint("chat", settings)
         if not endpoint:
             raise ChatUnavailableError("Chat provider is not configured")
+        self.endpoint_id = Settings.get_llm_endpoint_id("chat", settings)
+        self.endpoint_name = endpoint["name"]
+        # Usage of each accepted provider response; the turn stores it together with its messages.
+        self.usage: list[dict[str, Any]] = []
         self.base_url = endpoint["base_url"].rstrip("/")
         self.api_format = endpoint["api_format"]
         self.endpoint = "chat/completions" if self.api_format == "chat_completions" else "responses"
@@ -170,7 +175,10 @@ class ChatClient:
             payload["model"] = self.model
 
         for streaming in (True, False):
-            with self._response({**payload, "stream": streaming}) as response:
+            request = {**payload, "stream": streaming}
+            if streaming and self.api_format == "chat_completions":
+                request["stream_options"] = {"include_usage": True}
+            with self._response(request) as response:
                 if streaming and response.status_code in {400, 404, 405, 415, 422}:
                     continue
                 response.raise_for_status()
@@ -194,8 +202,21 @@ class ChatClient:
                     answer = self.output_text(result)
                     if not is_stream or not result.get("output_text"):
                         on_delta(answer)
+                self._add_usage(result)
                 return result
         raise ChatProviderError("Chat provider request failed")
+
+    def _add_usage(self, result: dict[str, Any]) -> None:
+        reported_model = result.get("model")
+        self.usage.append(
+            {
+                "endpoint_id": self.endpoint_id,
+                "endpoint_name": self.endpoint_name,
+                "model": self.model or (reported_model if isinstance(reported_model, str) else ""),
+                "api_format": self.api_format,
+                "usage": result.get("usage"),
+            }
+        )
 
     @staticmethod
     def _chat_payload(input_items: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
@@ -250,7 +271,7 @@ class ChatClient:
                 for part in content
                 if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)
             )
-        return {"output": output, "output_text": content}
+        return {"output": output, "output_text": content, "usage": completion.get("usage"), "model": completion.get("model")}
 
     @staticmethod
     def _read_chat_stream(response: requests.Response, on_delta: Callable[[str], None]) -> dict[str, Any]:
@@ -258,6 +279,8 @@ class ChatClient:
         calls: dict[int, dict[str, Any]] = {}
         finish_reason = None
         done = False
+        usage = None
+        model = None
         for line in response.iter_lines():
             if isinstance(line, bytes):
                 line = line.decode("utf-8")
@@ -268,6 +291,9 @@ class ChatClient:
                 done = True
                 break
             event = json.loads(data)
+            if isinstance(event, dict) and event.get("usage"):
+                # include_usage sends the totals in a final chunk without choices, after the finish reason.
+                usage, model = event["usage"], event.get("model")
             if not isinstance(event, dict) or "error" in event or not isinstance(event.get("choices"), list):
                 raise ChatProviderError("Chat provider returned an invalid response")
             for choice in event["choices"]:
@@ -308,7 +334,7 @@ class ChatClient:
             raise ChatProviderError("Chat provider did not complete the response")
         if calls:
             message["tool_calls"] = [calls[index] for index in sorted(calls)]
-        return {"choices": [{"message": message, "finish_reason": finish_reason}]}
+        return {"choices": [{"message": message, "finish_reason": finish_reason}], "usage": usage, "model": model}
 
     def remaining_time(self) -> float:
         remaining = self.deadline - time.monotonic()
@@ -548,6 +574,8 @@ class ChatService:
         )
         client.remaining_time()
         conversation.updated = ChatConversation.utcnow()
+        for entry in client.usage:
+            TokenUsage.record("chat", **entry)
         db.session.commit()
         stream.complete()
         return conversation.to_detail_dict()

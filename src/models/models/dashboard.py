@@ -1,7 +1,7 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, Self
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from models.assess import StoryTag
 from models.base import TaranisBaseModel
@@ -148,3 +148,46 @@ class NewsItemConflict(TaranisBaseModel):
     existing_story_id: str
     incoming_story: dict[str, Any]
     misp_address: str | None = None
+
+
+TOKEN_USAGE_DEFAULT_DAYS = 30
+
+
+class TokenUsageFilter(BaseModel):
+    """UTC calendar days, inclusive on both ends; defaults to the last 30 days."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    start: date | None = Field(default=None, alias="from")
+    end: date | None = Field(default=None, alias="to")
+    group_by: Literal["feature", "endpoint", "model"] = "feature"
+
+    @model_validator(mode="after")
+    def default_range(self) -> Self:
+        self.end = self.end or datetime.now(UTC).date()
+        self.start = self.start or self.end - timedelta(days=TOKEN_USAGE_DEFAULT_DAYS - 1)
+        if self.start > self.end:
+            raise ValueError("from must not be after to")
+        return self
+
+
+class TokenUsageBucket(BaseModel):
+    """Token sums for one day and group; a sum is None when no call in the bucket reported that value."""
+
+    day: date
+    key: str
+    llm_endpoint_id: str | None = None
+    input_tokens: int | None = None
+    cached_input_tokens: int | None = None
+    output_tokens: int | None = None
+    reasoning_tokens: int | None = None
+    provider_cost: float | None = None
+    calls: int = 0
+    calls_without_usage: int = 0
+
+
+class TokenUsageSummary(BaseModel):
+    start: date
+    end: date
+    group_by: Literal["feature", "endpoint", "model"]
+    buckets: list[TokenUsageBucket] = Field(default_factory=list)
