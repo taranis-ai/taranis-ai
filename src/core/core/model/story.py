@@ -935,8 +935,6 @@ class Story(BaseModel):
                 else item.allowed_with_acl(user, require_write_access=True)
                 for item in self.news_items
             )
-            # An empty story (kept in a report, #1258) has no items to check, so the story ACL filter decides.
-            and (bool(self.news_items) or self.allowed_to_read(user))
         )
 
     @classmethod
@@ -1194,8 +1192,7 @@ class Story(BaseModel):
     @classmethod
     def delete_by_id(cls, story_id, user):
         story = cls.get(story_id)
-        # An empty story has no items for the ACL check below, so only delete it if the user can read it (#1258).
-        if not story or (not story.news_items and not story.allowed_to_read(user)):
+        if not story:
             logger.debug(f"Story with id: {story_id} not found")
             return {"error": "Story not found"}, 404
 
@@ -1245,15 +1242,6 @@ class Story(BaseModel):
             raise
         return None
 
-    @staticmethod
-    def _reject_empty_story(story: "Story", user: User | None) -> tuple[dict[str, str], int] | None:
-        """Reject a locked story without news items as a grouping target or source (#1258)."""
-        if story.news_items:
-            return None
-        if user is not None and not story.allowed_to_read(user):
-            return {"error": "Story not found"}, 404
-        return {"error": "Stories without news items cannot be grouped"}, 409
-
     @classmethod
     def group_multiple_stories(
         cls,
@@ -1285,8 +1273,6 @@ class Story(BaseModel):
             story = cls.lock_many([story_id]).get(story_id)
             if not story:
                 return {"error": "not_found"}, 404
-            if response := cls._reject_empty_story(story, user):
-                return response
             source_stories_by_id: dict[str, Story] = {}
             items = {item.id: item for item in NewsItem.get_bulk(list(news_item_ids))}
             for item_id in news_item_ids:
@@ -1332,11 +1318,6 @@ class Story(BaseModel):
             first_story = locked_stories.get(ordered_story_ids[0])
             if not first_story:
                 return {"error": "Story not found"}, 404
-            # Empty stories are kept only for reports (#1258). Refilling one as the target would drop its stored TLP and
-            # expose its history; an empty source would never be merged. Reject both before any item moves.
-            for story_id in ordered_story_ids:
-                if (story := locked_stories.get(story_id)) and (response := cls._reject_empty_story(story, user)):
-                    return response
             source_stories_by_id: dict[str, Story] = {}
             for source_story_id in ordered_story_ids[1:]:
                 source_story = locked_stories.get(source_story_id)
@@ -1381,8 +1362,7 @@ class Story(BaseModel):
         try:
             # Lock before the report check, so the emptied story cannot be assigned before it is deleted.
             story = cls.lock_many([story_id]).get(story_id)
-            # An empty story has no items for the ACL check below, but ungrouping still deletes it (#1258).
-            if not story or (user is not None and not story.news_items and not story.allowed_to_read(user)):
+            if not story:
                 db.session.rollback()
                 return {"error": "Story not found"}, 404
             if ReportItemStory.is_assigned(story_id):
@@ -1649,9 +1629,6 @@ class Story(BaseModel):
 
     def refresh_tlp(self) -> None:
         levels = [item.tlp_level for item in self.news_items]
-        if not levels and (stored := self.find_attribute_by_key("TLP")):
-            # Without news items the revisions still hold their content, so never lower the stored TLP (#1258).
-            levels.append(stored.tlp_level)
         if (override := self.find_attribute_by_key("tlp_override")) and override.value:
             levels.append(override.tlp_level)
         self.upsert_attribute(NewsItemAttribute("TLP", TLPLevel.get_most_restrictive_tlp(levels).value))

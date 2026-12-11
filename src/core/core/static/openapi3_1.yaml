@@ -2342,8 +2342,6 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
         '404':
           $ref: '#/components/responses/404NotFound'
-        '409':
-          description: a story to group has no news items
     post:
       security:
       - UserAuth: []
@@ -2378,8 +2376,6 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
-        '409':
-          description: a story to group has no news items
   /assess/stories/ungroup:
     put:
       security:
@@ -3137,8 +3133,6 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
         '404':
           $ref: '#/components/responses/404NotFound'
-        '409':
-          description: a story to group has no news items
   /config/attributes:
     get:
       security:

@@ -20,7 +20,6 @@ from core.model.story import ReportItemStory, Story
 from core.model.user import User
 from core.service.cache_invalidation import invalidate_frontend_cache_on_success
 from core.service.misp_auto_update import cancel_misp_auto_update_jobs, refresh_misp_auto_update_jobs
-from core.service.role_based_access import RoleBasedAccessService
 
 
 if TYPE_CHECKING:
@@ -154,10 +153,10 @@ class StoryService:
 
         for row in result:
             data = row._mapping
-            story = stories.setdefault(data["id"], {"id": data["id"], "created": Story.serialize_datetime(data["created"]), "news_items": []})
-            # A story kept in a report without news items (#1258) is exported with an empty list.
             if data.get("news_item_id") is None:
                 continue
+            story = stories.setdefault(data["id"], {"id": data["id"], "created": Story.serialize_datetime(data["created"]), "news_items": []})
+
             story["news_items"].append(
                 {
                     "id": data["news_item_id"],
@@ -189,7 +188,7 @@ class StoryService:
 
     @classmethod
     def export_with_metadata(cls, time_from: datetime | None, time_to: datetime | None) -> bytes:
-        query = db.select(Story)
+        query = db.select(Story).join(NewsItem, NewsItem.story_id == Story.id)
 
         if time_from is not None:
             query = query.where(Story.created >= time_from)
@@ -214,9 +213,7 @@ class StoryService:
         story_ids = list(dict.fromkeys(story_ids))
         if not story_ids or not all(story_ids):
             return {"error": "Select at least one story to export"}, 400
-        # The story ACL filter also denies an empty story kept in a report (#1258); the item checks below can't see it.
-        query = RoleBasedAccessService.filter_story_query_with_acl(db.select(Story).where(Story.id.in_(story_ids)), user)
-        stories = cls._load_export_stories(query)
+        stories = cls._load_export_stories(db.select(Story).where(Story.id.in_(story_ids)))
         accessible_tlps = user.get_highest_tlp().get_accessible_levels()
         if len(stories) != len(story_ids) or any(
             story.tlp_level.value not in accessible_tlps
@@ -359,7 +356,7 @@ class StoryService:
         """
         Import a list of stories from JSON data.
         """
-        # Exports include stories kept in a report without news items (#1258); an import would leave them empty.
+        # Every story has at least one news item (#1258).
         if any(story_data.get("news_items") == [] for story_data in json_data):
             abort(400, description="Stories without news items cannot be imported. Remove them from the file and try again.")
         imported_stories = []

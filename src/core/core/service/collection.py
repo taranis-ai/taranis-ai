@@ -135,8 +135,7 @@ class CollectionService:
         story = None
         if match:
             story = db.session.execute(db.select(Story).where(Story.id == match[1]).with_for_update()).scalar_one_or_none()
-            # An empty story is kept only for a report (#1258); refilling it would drop its stored TLP.
-            if story and (not story.news_items or any(attribute.key == "rt_id" for attribute in story.attributes)):
+            if story and any(attribute.key == "rt_id" for attribute in story.attributes):
                 story = None
 
         order = [entry.id for entry in story.ordered_news_items] if story else []
