@@ -245,6 +245,10 @@ class QueueManager:
             from core.service.endpoint_health import schedule_all
 
             schedule_all()
+            if Config.HRAG_ENABLED:
+                from core.service.hrag.indexing import restore_pending_wakeups
+
+                return restore_pending_wakeups()
             return True
         except Exception:
             logger.exception("Failed to restore queue runtime state")
@@ -1769,7 +1773,8 @@ class QueueManager:
             return False
         try:
             with self._redis.pipeline() as pipe:
-                self._write_cron_job(pipe, spec)
+                saved = TypeAdapter(bytes | None).validate_python(self._redis.hget(CRON_DEFS_KEY, spec.job_id))
+                self._write_cron_job(pipe, spec, saved)
                 pipe.execute()
             notify_task_change()
             return True

@@ -556,6 +556,10 @@ def test_hrag_indexing_schedule_settings(app, client, auth_header, redis_client,
     assert spec["interval"] == 3600 and spec.get("cron") is None
     assert all(job.func_name != "worker.hrag.reconcile_index" for job in manager.get_queue("misc").jobs)
 
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(manager, "register_cron_job", lambda spec: False)
+        response = client.patch(settings_url, json={"settings": {"hrag_index_interval_minutes": "90"}}, headers=auth_header)
+        assert response.status_code == 503 and response.json["saved"]
     response = client.patch(settings_url, json={"settings": {"hrag_index_interval_minutes": "90"}}, headers=auth_header)
     assert response.status_code == 200
     assert response.json["settings"]["hrag_index_interval_minutes"] == 90

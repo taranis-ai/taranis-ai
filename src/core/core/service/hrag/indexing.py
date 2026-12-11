@@ -15,6 +15,7 @@ from models.hrag import (
     input_fingerprint,
     split_content,
 )
+from sqlalchemy import select
 
 from core.config import Config
 from core.log import logger
@@ -63,6 +64,7 @@ def current_configuration(pipeline: str, settings: dict) -> dict | None:
         "dimensions": dimensions,
     }
     if pipeline == "embedding":
+        configuration["title_limit"] = 256
         configuration["automatic_dimensions"] = endpoint.get("dimensions") is None
         configuration["chunking"] = {
             "enabled": embedding_settings.hrag_chunking_enabled,
@@ -121,6 +123,9 @@ def fingerprint(item: NewsItem, generation: HragGeneration) -> str:
     identity = generation.id
     if generation.pipeline == "extraction" and generation.config.get("topic_profiles"):
         identity += "\0" + extraction_profile(item.get_classification())
+    if title_limit := generation.config.get("title_limit"):
+        title = bounded_content(item.title, title_limit)
+        identity += f"\0{len(title)}:{title}"
     return input_fingerprint(bounded_content(item.content, generation.config["limit"]), identity)
 
 
@@ -228,9 +233,14 @@ def reconcile(generation_id: str | None = None, reset: bool = False, cursor: str
     queued = sum(_dispatch_pending(ids) for ids in generation_ids.values())
     from core.managers.queue_manager import queue_manager
 
+    continuation_failed = False
     for continuation, next_cursor in continuations:
         if queue_manager.enqueue_task("misc", "hrag_reconcile", generation_id=continuation, cursor=next_cursor, job_timeout=720):
             queued += 1
+        else:
+            continuation_failed = True
+    if continuation_failed:
+        raise RuntimeError("HRAG scan continuation could not be queued")
     # Pruning is best effort. Authorization never depends on projection cleanup.
     if snapshot is not None:
         try:
@@ -279,19 +289,23 @@ def _dispatch_pending(generation_ids: list[str], limit: int = 50) -> int:
     for index_record in eligible:
         index_record.status, index_record.token = "queued", None
         index_record.lease_until = now + timedelta(minutes=15)
-        jobs.append(("embeddings" if pipelines[index_record.generation_id] == "embedding" else "hrag", index_record.id))
+        jobs.append(
+            ("embeddings" if pipelines[index_record.generation_id] == "embedding" else "hrag", index_record.id, index_record.lease_until)
+        )
     db.session.commit()
     from core.managers.queue_manager import queue_manager
 
     queued = 0
-    for queue, index_id in jobs:
+    for queue, index_id, lease_until in jobs:
         if queue_manager.enqueue_task(queue, "hrag_index", index_id=index_id, job_timeout=720, result_ttl=0):
             queued += 1
         else:
-            index_record = db.session.get(HragIndex, index_id)
-            if index_record and index_record.status == "queued":
-                index_record.lease_until = None
-                db.session.commit()
+            db.session.execute(
+                db.update(HragIndex)
+                .where(HragIndex.id == index_id, HragIndex.status == "queued", HragIndex.lease_until == lease_until)
+                .values(lease_until=None)
+            )
+            db.session.commit()
     return queued
 
 
@@ -301,8 +315,25 @@ def _schedule_retry(index_id: str, retry_after, queue: str):
 
     from core.managers.queue_manager import queue_manager
 
-    if not queue_manager.enqueue_at(queue, "hrag_index", retry_after.replace(tzinfo=UTC), index_id=index_id, job_timeout=720, result_ttl=0):
-        logger.warning("HRAG retry could not be scheduled; the next indexing pass will recover it")
+    return queue_manager.enqueue_at(queue, "hrag_index", retry_after.replace(tzinfo=UTC), index_id=index_id, job_timeout=720, result_ttl=0)
+
+
+def restore_pending_wakeups() -> bool:
+    """Resume only in-flight work after a broker outage, including in manual mode."""
+    from core.managers.queue_manager import queue_manager
+
+    for generation_id, cursor in db.session.execute(db.select(HragGeneration.id, HragGeneration.cursor).where(HragGeneration.cursor != "")):
+        if not queue_manager.enqueue_task("misc", "hrag_reconcile", generation_id=generation_id, cursor=cursor, job_timeout=720):
+            return False
+    retries = (
+        select(HragIndex.id, HragIndex.retry_after, HragGeneration.pipeline)
+        .join(HragGeneration)
+        .where(HragIndex.status == "pending", HragIndex.retry_after.is_not(None))
+    )
+    for index_id, retry_after, pipeline in db.session.execute(retries.execution_options(yield_per=100)):
+        if not _schedule_retry(index_id, retry_after, "embeddings" if pipeline == "embedding" else "hrag"):
+            return False
+    return True
 
 
 def _continue_indexing(generation_id: str):
@@ -361,6 +392,8 @@ def claim(index_id: str) -> dict | None:
         if generation.pipeline == "embedding"
         else [],
     }
+    if title_limit := generation.config.get("title_limit"):
+        payload["title"] = bounded_content(item.title, title_limit)
     db.session.commit()
     return payload
 
@@ -397,7 +430,8 @@ def submit(index_id: str, submission: IndexSubmission) -> tuple[dict, int]:
         index_record.updated = HragIndex.utcnow()
         retry = (index_record.id, index_record.retry_after, "embeddings" if generation.pipeline == "embedding" else "hrag")
         db.session.commit()
-        _schedule_retry(*retry)
+        if not _schedule_retry(*retry):
+            return {"error": "Retry saved but could not be queued. Restore the queue or start indexing after the retry time."}, 503
         _continue_indexing(generation.id)
         return {"message": "HRAG retry scheduled"}, 200
     content = bounded_content(item.content, generation.config["limit"])
@@ -412,7 +446,8 @@ def submit(index_id: str, submission: IndexSubmission) -> tuple[dict, int]:
         index_record.revision = result_revision(index_record.fingerprint, index_record.result)
         # Freeze identifiers before commit expires ORM state. The revision key keeps a stale
         # attempt from replacing the projection of a different accepted result.
-        projection = (index_record.id, index_record.revision, item.id, generation.id)
+        accepted_revision = index_record.revision
+        projection = (index_record.id, accepted_revision, item.id, generation.id)
         db.session.commit()
         project_graph(*projection, result)
     else:
@@ -428,8 +463,8 @@ def submit(index_id: str, submission: IndexSubmission) -> tuple[dict, int]:
             return {"error": "Unexpected embedding dimensions"}, 400
         save_chunks(index_record.id, chunks)
         index_record.result, index_record.revision = None, None
+        accepted_revision = None
     # Content can change during graph projection. Never reactivate a stale submission.
-    accepted_revision = index_record.revision
     db.session.flush()
     db.session.expire_all()
     item = db.session.scalar(db.select(NewsItem).where(NewsItem.id == news_item_id).with_for_update())

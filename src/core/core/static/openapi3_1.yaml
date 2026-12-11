@@ -10059,6 +10059,8 @@ paths:
           description: invalid request
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '503':
+          description: Settings saved but the HRAG schedule could not be applied. Retry saving the interval.
         '403':
           description: forbidden
         '404':
@@ -10087,6 +10089,8 @@ paths:
           description: invalid request
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '503':
+          description: Settings saved but the HRAG schedule could not be applied. Retry saving the interval.
         '403':
           description: forbidden
         '404':
@@ -10121,6 +10125,8 @@ paths:
           description: invalid request
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '503':
+          description: Settings saved but the HRAG schedule could not be applied. Retry saving the interval.
         '403':
           description: forbidden
         '404':

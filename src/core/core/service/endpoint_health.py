@@ -200,7 +200,7 @@ def schedule_all(only_missing_or_failed: bool = False) -> None:
 
 
 def record_result(
-    kind: str, endpoint_id: str, check_id: str, healthy: bool, *, embedding_dimensions: int | None = None, failure_reason: str | None = None
+    kind: str, endpoint_id: str, check_id: str, healthy: bool, embedding_dimensions: int | None = None, failure_reason: str | None = None
 ) -> bool:
     qm = getattr(queue_manager, "queue_manager", None)
     if not Config.QUEUE_ENABLED or not qm or not qm.redis:

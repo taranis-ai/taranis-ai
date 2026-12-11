@@ -259,7 +259,7 @@ class CompactExtractionResult(HragContract):
     relations: list[QuotedRelation] = Field(default_factory=list, max_length=2000)
 
     def resolve(
-        self, content: str, *, quarantine_invalid_relations: bool = False, profile: ExtractionProfile = "cybersecurity"
+        self, content: str, quarantine_invalid_relations: bool = False, profile: ExtractionProfile = "cybersecurity"
     ) -> ExtractionResult:
         entities = []
         for entity in self.entities:
@@ -415,6 +415,7 @@ class IndexJob(HragContract):
     fingerprint: str
     pipeline: Literal["extraction", "embedding"]
     content: str
+    title: str = ""
     extraction_profile: ExtractionProfile = "cybersecurity"
     endpoint: LLMEndpoint
     verification_endpoint: LLMEndpoint | None = None

@@ -22,7 +22,7 @@ from models.hrag import (
 )
 from models.llm import EmbeddingDimensionMismatch
 from sqlalchemy import select
-from sqlalchemy.orm import defer, joinedload, load_only, selectinload
+from sqlalchemy.orm import defer, joinedload, load_only, selectinload, undefer
 
 from core.config import Config
 from core.log import logger
@@ -96,11 +96,19 @@ def _candidate_indexes(user: User, pipeline: str | None = None, filters: dict | 
         select(HragIndex, HragGeneration, NewsItem)
         .join(HragGeneration, HragGeneration.id == HragIndex.generation_id)
         .join(NewsItem, NewsItem.id == HragIndex.news_item_id)
-        .where(HragIndex.status == "ready", NewsItem.story_id.in_(story_query))
+        .where(NewsItem.story_id.in_(story_query))
     )
+    if filters and any(filters.get(key) for key in ("source", "group", "language")):
+        matching = db.select(NewsItem.id).join(OSINTSource, NewsItem.osint_source_id == OSINTSource.id)
+        query = query.where(NewsItem.id.in_(Story.filter_matching_news_items(matching, filters).correlate(None)))
     # Saved references may point at a replaced generation; they stay valid while their records remain current.
     if ids is None or pipeline:
-        query = query.where(HragGeneration.active)
+        query = query.where(HragGeneration.active, HragIndex.status == "ready")
+    else:
+        # A saved assertion lives in PostgreSQL even while its graph projection is being repaired.
+        query = query.where(
+            db.or_(HragIndex.status == "ready", db.and_(HragGeneration.pipeline == "extraction", HragIndex.revision.is_not(None)))
+        )
     if pipeline:
         query = query.where(HragGeneration.pipeline == pipeline)
     if ids is not None:
@@ -112,6 +120,8 @@ def iter_authorized_indexes(user: User, pipeline: str | None = None, filters: di
     """Check current content, ACL and both item and story TLP before admitting evidence."""
     query = _candidate_indexes(user, pipeline, filters, ids)
     accessible_tlps = user.get_highest_tlp().get_accessible_levels()
+    if ids is not None and pipeline is None:
+        query = query.options(undefer(HragIndex.result))
     query = query.options(
         load_only(HragIndex.id, HragIndex.revision, HragIndex.fingerprint),
         # Every item in a generation uses the same config. Fetch it once per identity map.
@@ -309,7 +319,7 @@ def _vector_references(user: User, vector: list[float], generation_id: str, filt
     return references
 
 
-def retrieve(context: dict, user_id: str, settings: dict, deadline: float, stream, *, filters: dict) -> HragResult:
+def retrieve(context: dict, user_id: str, settings: dict, deadline: float, stream, filters: dict) -> HragResult:
     from core.service.chat import ChatProviderError, ChatUnavailableError
 
     if not Config.HRAG_ENABLED:
@@ -323,7 +333,9 @@ def retrieve(context: dict, user_id: str, settings: dict, deadline: float, strea
         endpoint = Settings.get_llm_endpoint("graph_planning", settings)
         if not endpoint or endpoint["processing_mode"] != "realtime":
             raise ValueError("Graph planning endpoint unavailable")
-        client = PlanningClient(endpoint, deadline)
+        now = time.monotonic()
+        graph_deadline = now + (deadline - now) / 2
+        client = PlanningClient(endpoint, graph_deadline)
         db.session.rollback()
         request = GraphQueryGenerationRequest.model_validate(
             {"question": context["latest_message"], "schema": extraction_vocabulary(), "context": context}
@@ -335,14 +347,14 @@ def retrieve(context: dict, user_id: str, settings: dict, deadline: float, strea
             + "\nPreserve entity names as written in the question or conversation, including their language and spelling.\n"
             + relationship_instructions(),
         )
-        proposed = run_inference(task.run(client), deadline)
+        proposed = run_inference(task.run(client), graph_deadline)
         plan = GraphPlan.model_validate(proposed.model_dump())
         plan_ok = True
         stream.stage("searching")
         user = db.session.get(User, user_id)
         if user is None:
             raise ValueError("User unavailable")
-        references = _graph_references(user, plan, result.filters, deadline)
+        references = _graph_references(user, plan, result.filters, graph_deadline)
         result.evidence.extend(reauthorize(references, user_id, result.filters))
         graph_ok = True
     except Exception:
@@ -361,8 +373,6 @@ def retrieve(context: dict, user_id: str, settings: dict, deadline: float, strea
         embedding_generation_id = generation.id
         db.session.rollback()
         vector = query_embedding(context["latest_message"], endpoint, dimensions, deadline)
-        if len(vector.embedding) != dimensions:
-            raise ValueError("Unexpected embedding dimensions")
         user = db.session.get(User, user_id)
         if user is None:
             raise ValueError("User unavailable")

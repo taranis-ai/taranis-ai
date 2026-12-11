@@ -156,6 +156,9 @@ class Settings(BaseModel):
         for feature in HRAG_FEATURES:
             if endpoint_id := update_data.get(f"llm_{feature}_endpoint"):
                 provider = LLMProvider.model_validate(current_settings["llm_endpoints"][endpoint_id])
+                if feature == "extraction_verification" and endpoint_id == current_settings["llm_extraction_verification_endpoint"]:
+                    # Enabling verification is validated against the merged settings below.
+                    continue
                 if feature == "extraction_verification" and (not provider.enabled or not provider.supports(feature)):
                     return {"error": "HRAG relationship verification requires an enabled realtime Decisions endpoint."}, 400
                 if not provider.supports(feature) or (provider.for_feature(feature) or {}).get("processing_mode") != "realtime":
@@ -177,8 +180,8 @@ class Settings(BaseModel):
             for feature in ("classification", "sentiment", *HRAG_FEATURES):
                 if (
                     not merged[f"llm_{feature}_endpoint"]
-                    and cls._effective_supports(feature, current_settings)
-                    and not cls._effective_supports(feature, merged)
+                    and (cls.get_llm_endpoint(feature, current_settings) or {}).get("processing_mode") == "realtime"
+                    and (cls.get_llm_endpoint(feature, merged) or {}).get("processing_mode") != "realtime"
                 ):
                     return {"error": f"Assign {LLM_FEATURES[feature].lower()} explicitly before changing the endpoint it inherits."}, 400
         if "chat_max_stories" in update_data:
@@ -214,10 +217,6 @@ class Settings(BaseModel):
                 )
             except ValueError:
                 return {"error": "HRAG indexing interval must be between 0 and 525600 minutes"}, 400
-        interval_changed = (
-            update_data.get("hrag_index_interval_minutes", current_settings["hrag_index_interval_minutes"])
-            != current_settings["hrag_index_interval_minutes"]
-        )
         embedding_keys = set(EmbeddingSettings.model_fields)
         if embedding_keys.intersection(update_data):
             try:
@@ -261,10 +260,14 @@ class Settings(BaseModel):
             for checked_id in dict.fromkeys((previous_extraction_endpoint, endpoint_id)):
                 if checked_id and checked_id in current_settings["llm_endpoints"]:
                     schedule_check("llm", checked_id)
-        if interval_changed:
+        if "hrag_index_interval_minutes" in update_data and Config.HRAG_ENABLED:
             from core.managers.queue_manager import queue_manager
 
-            queue_manager.schedule_hrag_indexing()
+            if not queue_manager.schedule_hrag_indexing():
+                return {
+                    "saved": True,
+                    "error": "Settings saved, but the indexing schedule could not be applied. Retry saving the interval.",
+                }, 503
         return {"message": "Successfully updated settings", "settings": settings.to_dict()["settings"]}, 200
 
     @classmethod

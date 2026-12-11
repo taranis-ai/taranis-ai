@@ -17,9 +17,10 @@ from models.hrag import (
 )
 from models.llm import EmbeddingDimensionMismatch
 from pydantic import ValidationError
+from rq import get_current_job
 from rq.timeouts import JobTimeoutException
 
-from worker.core_api import CoreApi
+from worker.core_api import CoreApi, build_success_task_result
 from worker.embedding import create_embeddings
 from worker.hrag_verification import verify_extraction
 from worker.http_client import http_session_scope
@@ -32,8 +33,11 @@ from worker.telemetry import instrument_job
 @http_session_scope()
 def reconcile_index(generation_id: str | None = None, reset: bool = False, cursor: str | None = None):
     payload = {"action": "reconcile", "generation_id": generation_id, "reset": reset, "cursor": cursor} if generation_id else None
-    if CoreApi().api_post("/worker/hrag/reconcile", payload) is None:
+    core = CoreApi()
+    if core.api_post("/worker/hrag/reconcile", payload) is None:
         raise RuntimeError("HRAG reconciliation unavailable")
+    if (job := get_current_job()) and job.id.startswith("cron_hrag_reconcile_"):
+        core.save_task_result(job.id, "hrag_reconcile", "SUCCESS", result=build_success_task_result(default_message="HRAG index reconciled"))
 
 
 async def infer(job: IndexJob) -> dict:
@@ -43,7 +47,10 @@ async def infer(job: IndexJob) -> dict:
         chunks = []
         for offset in range(0, len(job.chunks), 32):
             batch = job.chunks[offset : offset + 32]
-            vectors = create_embeddings([job.content[span.start : span.end] for span in batch], job.endpoint.model_dump(), job.dimensions)
+            passages = [job.content[span.start : span.end] for span in batch]
+            if job.title:
+                passages = [f"{job.title}\n\n{passage}" for passage in passages]
+            vectors = create_embeddings(passages, job.endpoint.model_dump(), job.dimensions)
             chunks.extend(
                 ChunkEmbedding(**span.model_dump(), embedding=vector).model_dump() for span, vector in zip(batch, vectors, strict=True)
             )
@@ -109,7 +116,7 @@ def index_item(index_id: str):
         logger.exception("HRAG indexing failed")
         # A lost callback is recovered by the PostgreSQL lease and periodic reconciliation.
         _report_failure(core, route, job.token, job.fingerprint)
-        message = "HRAG indexing failed; retry scheduled"
+        message = "HRAG indexing failed"
         if isinstance(exc, EmbeddingDimensionMismatch):
             message = EmbeddingDimensionMismatch.public_message
         raise RuntimeError(message) from None

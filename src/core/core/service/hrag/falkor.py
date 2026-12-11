@@ -1,5 +1,6 @@
 """FalkorDB projection and parameterized openCypher transport."""
 
+import asyncio
 import json
 import os
 import time
@@ -9,6 +10,7 @@ from functools import lru_cache
 
 from models.hrag import RELATION_ENDPOINTS, ExtractionResult, GraphPlan, entity_identity
 from redis import Redis
+from redis.asyncio import Redis as AsyncRedis
 from redis.backoff import NoBackoff
 from redis.exceptions import ResponseError
 from redis.retry import Retry
@@ -33,8 +35,8 @@ def client() -> Redis:
     return _client(os.getpid(), Config.HRAG_FALKORDB_URL, Config.HRAG_FALKORDB_PASSWORD)
 
 
-def query(
-    statement: str, params: dict, timeout: float = 30, *, read: bool = False, buckets: dict | None = None, compact: bool = False
+def _command(
+    statement: str, params: dict, timeout: float = 30, read: bool = False, buckets: dict | None = None, compact: bool = False
 ) -> list:
     # Falkor's wire protocol encodes parameters in a CYPHER prefix. Parameter names are application constants.
     args = [f"{k}={json.dumps(v, ensure_ascii=False, separators=(',', ':'), allow_nan=False)}" for k, v in params.items()]
@@ -42,20 +44,27 @@ def query(
         # Field names are a fixed 'b' followed by two validated hex digits.
         args.append("buckets={" + ",".join(k + ":" + json.dumps(v, separators=(",", ":")) for k, v in buckets.items()) + "}")
     command = "CYPHER " + " ".join(args) + " " + statement if args else statement
-    result = client().execute_command(
+    return [
         "GRAPH.RO_QUERY" if read else "GRAPH.QUERY",
         Config.HRAG_FALKORDB_GRAPH,
         command,
         "timeout",
         max(1, int(timeout * 1000)),
         *(["--compact"] if compact else []),
-    )
+    ]
+
+
+def _rows(result) -> list:
     if not isinstance(result, list):
         raise TypeError("Invalid graph response")
     for value in result:
         if isinstance(value, ResponseError):
             raise value
     return result[1] if len(result) == 3 else []
+
+
+def query(statement: str, params: dict, timeout: float = 30, read: bool = False, compact: bool = False) -> list:
+    return _rows(client().execute_command(*_command(statement, params, timeout, read=read, compact=compact)))
 
 
 @lru_cache(maxsize=1)
@@ -142,12 +151,13 @@ def visibility_buckets(keys: list[str]) -> dict[str, list[str]] | None:
     return groups
 
 
-def _path_query(plan: GraphPlan, depth: int, bucketed: bool, filter_keys: bool) -> str:
+def _path_query(plan: GraphPlan, depth: int, bucketed: bool, filter_keys: bool, after: bool) -> str:
     # Only application-owned identifiers enter the statement. Names, types and full keys are parameters.
     kinds = "|".join(kind for kind in RELATION_ENDPOINTS if not plan.relationships or kind in plan.relationships)
     predicates = []
+    exact_name = "replace(replace(n.name, '-', ''), ' ', '') IN $normalized"
     if plan.names:
-        predicates.append("any(name IN $names WHERE n.name CONTAINS name)")
+        predicates.append(f"({exact_name} OR any(name IN $names WHERE (' ' + replace(n.name, '-', ' ') + ' ') CONTAINS (' ' + name + ' ')))")
     if plan.entity_types:
         predicates.append("n.entity_type IN $types")
     pattern = "(n:Entity)"
@@ -168,7 +178,18 @@ def _path_query(plan: GraphPlan, depth: int, bucketed: bool, filter_keys: bool) 
             if depth > 1:
                 predicates.extend([f"{var}.assertion='affirmed'", f"type({var}) <> 'ALIAS_OF'"])
                 predicates.extend(f"{var} <> r{j}" for j in range(i))
-    return f"MATCH {pattern} WHERE {' AND '.join(predicates)} RETURN DISTINCT {','.join(columns)} ORDER BY {','.join(order)} SKIP $offset LIMIT $limit"
+    # Collapse paths reached from both ends before ranking or paging them.
+    rank = f"min(CASE WHEN {exact_name} THEN 0 ELSE 1 END)" if plan.names else "0"
+    columns.append(f"{rank} AS match_rank")
+    sort = ["match_rank", *order]
+    statement = f"MATCH {pattern} WHERE {' AND '.join(predicates)} WITH DISTINCT {','.join(columns)}"
+    if after:
+        # Lexicographic keyset comparison, including the rank column.
+        later = "false"
+        for key in reversed(sort):
+            later = f"({key} > ${key} OR ({key} = ${key} AND {later}))"
+        statement += f" WHERE {later}"
+    return statement + f" RETURN {','.join(sort)} ORDER BY {','.join(sort)} LIMIT $limit"
 
 
 def graph_search(
@@ -176,25 +197,41 @@ def graph_search(
 ) -> list[list[dict]]:
     if not allowed_keys or limit <= 0:
         return []
-    deadline = time.monotonic() + timeout
+
+    async def search():
+        # Include DNS, connection setup and the complete read in the graph budget.
+        async with (
+            asyncio.timeout(timeout),
+            AsyncRedis.from_url(
+                Config.HRAG_FALKORDB_URL, password=Config.HRAG_FALKORDB_PASSWORD or None, decode_responses=True, protocol=2
+            ) as connection,
+        ):
+            return await _search_pages(connection, plan, allowed_keys, limit, time.monotonic() + timeout)
+
+    return asyncio.run(search())
+
+
+async def _search_pages(connection, plan, allowed_keys, limit, deadline):
     buckets = visibility_buckets(allowed_keys) if isinstance(allowed_keys, list) else None
     params: dict = {"allowed": allowed_keys} if isinstance(allowed_keys, list) and not buckets else {}
     if plan.names:
-        params["names"] = plan.names
+        params["names"] = [name.replace("-", " ") for name in plan.names]
+        params["normalized"] = [name.replace("-", "").replace(" ", "") for name in plan.names]
     if plan.entity_types:
         params["types"] = plan.entity_types
     paths = []
     # Shorter paths rank first. For broad scopes, check every edge in each page before admitting the path.
     for depth in range(1, plan.hops + 1) if plan.hops else (0,):
-        statement = _path_query(plan, depth, bool(buckets), isinstance(allowed_keys, list))
         page_size = 128 if callable(allowed_keys) else limit - len(paths)
-        offset = 0
+        cursor = {}
         while len(paths) < limit:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("Graph search deadline elapsed")
-            arguments = {**params, "offset": offset, "limit": page_size}
-            rows = query(statement, arguments, remaining, read=True, buckets=buckets)
+            statement = _path_query(plan, depth, bool(buckets), isinstance(allowed_keys, list), bool(cursor))
+            command = _command(statement, {**params, **cursor, "limit": page_size}, remaining, read=True, buckets=buckets)
+            ranked = _rows(await connection.execute_command(*command))
+            rows = [row[1:] for row in ranked]
             allowed = allowed_keys({key for row in rows for key in row[::2]}) if callable(allowed_keys) and rows else None
             for row in rows:
                 if allowed is not None and not all(key in allowed for key in row[::2]):
@@ -210,5 +247,7 @@ def graph_search(
                     return paths
             if len(rows) < page_size or not callable(allowed_keys):
                 break
-            offset += len(rows)
+            cursor = {"match_rank": ranked[-1][0]}
+            for i, value in enumerate(rows[-1]):
+                cursor[f"{'i' if i % 2 else 'k'}{i // 2}"] = value
     return paths

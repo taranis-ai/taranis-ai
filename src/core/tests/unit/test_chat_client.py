@@ -246,14 +246,15 @@ def test_turn_deadline_closes_continuously_streaming_response(configured_chat, m
 
 
 def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat, db_persistent_session, admin_user, monkeypatch, caplog):
+    from llm_bot.tasks.hrag import load_hrag_prompt
+
     from core.managers.db_manager import db
     from core.model.hrag import HragGeneration, HragIndex, HragMessage
     from core.service.hrag import retrieval
     from core.service.hrag.indexing import fingerprint
 
+    assert " and in the question's language" in load_hrag_prompt()
     original_profile = dict(admin_user.profile or {})
-    admin_user.profile = {**original_profile, "language": "de"}
-    db.session.commit()
     monkeypatch.setattr(retrieval.Config, "HRAG_ENABLED", True)
     story = create_story(news_items=[build_news_item_payload(content="Acme reported an incident.")])
     story.read = False
@@ -342,6 +343,8 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
             assert context["question"] == "What is known about Acme?"
             answer = json.dumps({"names": ["Acme"], "hops": 0})
         elif response_format.get("name") == "hrag_response":
+            assert "in the question's language" not in system_prompt
+            assert "one ID per bracket" in system_prompt
             if invalid_citations:
                 invalid_replies.append(context)
                 invalid = json.dumps({"answer": "private-provider-detail [G999]", "citations": ["G1"], "insufficient_evidence": False})
@@ -362,6 +365,8 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
     monkeypatch.setattr(requests, "post", post)
     conversation = None
     try:
+        admin_user.profile = {**original_profile, "language": "de"}
+        db.session.commit()
         conversation = ChatService.create_turn(admin_user, "What is known about Acme?", "hrag-turn", mode="hrag")
         answer = conversation["messages"][-1]
         assert answer["mode"] == "hrag" and answer["hrag_result"]["evidence"][0]["citation"] == "G1"
@@ -373,11 +378,20 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
         assert all(expected_answer.startswith(snapshot) for snapshot in snapshots)
         metadata = db.session.get(HragMessage, answer["id"]).metadata_json
         assert "quote" not in json.dumps(metadata) and "Acme" not in json.dumps(metadata)
+        index_record.status = "pending"
+        db.session.commit()
+        repaired_history = ChatService.get_conversation(conversation["id"], admin_user)
+        assert repaired_history["messages"][-1]["content"] == expected_answer
+        index_record.status = "ready"
+        db.session.commit()
         followup = ChatService.create_turn(admin_user, "Continue", "chat-turn", conversation["id"])
         assert followup["messages"][-1]["content"] == "Continuing in Chat."
         assert contexts[-1]["conversation"][-1]["content"] == expected_answer
         from core.managers.queue_manager import queue_manager
 
+        queue_manager.redis.flushall()
+        retried = ChatService.create_turn(admin_user, "What is known about Acme?", "hrag-turn", mode="hrag")
+        assert retried["id"] == conversation["id"] and len(retried["messages"]) == 4
         queue_manager.redis.flushall()
         invalid_filters = True
         with pytest.raises(ChatProviderError):
@@ -411,10 +425,16 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
         assert "no longer accessible" in saved["messages"][1]["content"]
         # The in-process Redis fake lacks Lua lock release; real Redis is covered by the browser flow.
         queue_manager.redis.flushall()
+
         # Both unavailable branches fail without appending a half-turn.
-        monkeypatch.setattr(retrieval, "graph_search", lambda *args: (_ for _ in ()).throw(RuntimeError("offline")))
+        def offline_graph(*args):
+            graph_calls.append("offline")
+            raise RuntimeError("offline")
+
+        monkeypatch.setattr(retrieval, "graph_search", offline_graph)
         with pytest.raises(ChatProviderError):
-            ChatService.create_turn(admin_user, "Try again", "failed-hrag", conversation["id"], mode="hrag")
+            ChatService.create_turn(admin_user, "What is known about Acme?", "failed-hrag", conversation["id"], mode="hrag")
+        assert graph_calls[-1] == "offline"
         assert len(ChatService.get_conversation(conversation["id"], admin_user)["messages"]) == 4
     finally:
         if conversation:

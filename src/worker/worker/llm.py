@@ -37,7 +37,7 @@ class LLMTaskError(RuntimeError):
         super().__init__(public_message)
 
 
-def get_llm_client(parameters: dict, *, reasoning_effort: ReasoningEffort | None = None) -> LLMClient:
+def get_llm_client(parameters: dict, reasoning_effort: ReasoningEffort | None = None) -> LLMClient:
     endpoint = parameters.get("llm_endpoint")
     if not endpoint:
         raise LLMConfigurationError

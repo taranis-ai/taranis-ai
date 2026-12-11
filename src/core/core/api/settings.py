@@ -178,31 +178,14 @@ class SettingsView(MethodView):
     def put(self):
         if data := request.json:
             response, status = Settings.update(data)
-            invalidate_frontend_cache_on_success(
-                status, models=("settings", "bot", "core_health", "dashboard", "admin_menu_badges"), user_profiles=("*",)
-            )
+            if status == 200 or response.get("saved"):
+                invalidate_frontend_cache_on_success(
+                    200, models=("settings", "bot", "core_health", "dashboard", "admin_menu_badges"), user_profiles=("*",)
+                )
             return response, status
         return {"error": "No data provided"}, 400
 
-    @auth_required("ADMIN_OPERATIONS")
-    def post(self):
-        if data := request.json:
-            response, status = Settings.update(data)
-            invalidate_frontend_cache_on_success(
-                status, models=("settings", "bot", "core_health", "dashboard", "admin_menu_badges"), user_profiles=("*",)
-            )
-            return response, status
-        return {"error": "No data provided"}, 400
-
-    @auth_required("ADMIN_OPERATIONS")
-    def patch(self):
-        if data := request.json:
-            response, status = Settings.update(data)
-            invalidate_frontend_cache_on_success(
-                status, models=("settings", "bot", "core_health", "dashboard", "admin_menu_badges"), user_profiles=("*",)
-            )
-            return response, status
-        return {"error": "No data provided"}, 400
+    post = patch = put
 
 
 class LLMEndpoints(MethodView):

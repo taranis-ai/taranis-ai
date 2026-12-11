@@ -99,7 +99,9 @@ def test_durable_index_lifecycle_cutoffs_retries_and_generations(configured_inde
         item.content += "Outside both cutoffs"
         db.session.commit()
         indexing.reconcile()
-        assert {kind: index_record.fingerprint for kind, index_record in indexes.items()} == original
+        assert extraction.fingerprint == original["extraction"]
+        assert embedding.fingerprint != original["embedding"]
+        original["embedding"] = embedding.fingerprint
         assert extraction.status == "ready"
 
         classification = NewsItemAttribute(key="classification", value="general news")
@@ -143,7 +145,10 @@ def test_durable_index_lifecycle_cutoffs_retries_and_generations(configured_inde
         assert indexing.reconcile()["queued"] >= 1
         fresh = indexing.claim(extraction.id)
         failure = IndexSubmission(token=fresh["token"], fingerprint=fresh["fingerprint"], failed=True)
-        assert indexing.submit(extraction.id, failure)[1] == 200
+        queue_manager.enqueue_at.return_value = False
+        assert indexing.submit(extraction.id, failure)[1] == 503
+        queue_manager.enqueue_at.return_value = True
+        assert indexing.restore_pending_wakeups()
         assert extraction.status == "pending" and extraction.retry_after > HragIndex.utcnow()
         # Deferred retries wake themselves; repeated failures stop consuming provider calls.
         assert queue_manager.enqueue_at.call_args.args[:2] == ("hrag", "hrag_index")
@@ -321,7 +326,15 @@ def test_backfill_drains_dispatch_batches_and_continues_scans(configured_index, 
         cursor = None
         for number in range(2):
             calls = len(queue_manager.enqueue_task.call_args_list)
-            indexing.reconcile(generation.id, reset=number == 0, cursor=cursor)
+            if number == 0:
+                queue_manager.enqueue_task.side_effect = lambda _queue, task, **kw: task != "hrag_reconcile"
+                with pytest.raises(RuntimeError, match="continuation"):
+                    indexing.reconcile(generation.id, reset=True)
+                queue_manager.enqueue_task.side_effect = None
+                calls = len(queue_manager.enqueue_task.call_args_list)
+                assert indexing.restore_pending_wakeups()
+            else:
+                indexing.reconcile(generation.id, cursor=cursor)
             assert generation.cursor and not generation.scanned
             continuation = next(call for call in queue_manager.enqueue_task.call_args_list[calls:] if call.args[1] == "hrag_reconcile")
             assert continuation.kwargs["generation_id"] == generation.id

@@ -30,6 +30,13 @@ TARANIS_DATABASE_PORT=127.0.0.1:55432 podman-compose --env-file "$HRAG_ENV_FILE"
   -p taranis-hrag -f dev/compose.yml -f dev/compose.hrag.yml up -d --no-deps database falkordb
 ```
 
+Stop this project with the same environment and Compose files:
+
+```bash
+TARANIS_DATABASE_PORT=127.0.0.1:55432 podman-compose --env-file "$HRAG_ENV_FILE" \
+  -p taranis-hrag -f dev/compose.yml -f dev/compose.hrag.yml stop database falkordb
+```
+
 Set `HRAG_ENABLED=true` in Core and frontend and `HRAG_FALKORDB_URL=redis://127.0.0.1:6380` with the matching password in Core's private environment. Restart those processes in their tmux panes. Core installs `vector` on startup. See the [provider and indexing setup](../docker/README.md#hybrid-retrieval-hrag).
 
 ### Create sample data

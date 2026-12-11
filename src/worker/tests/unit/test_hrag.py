@@ -74,7 +74,7 @@ def test_worker_claim_extraction_and_cached_retry(requests_mock, monkeypatch):
     assert submitted.last_request.json()["chunks"] == [{"start": 0, "end": len(content), "embedding": [1, 0, 0]}]
     for vector in ([1, 0], [float("nan"), 1, 0]):
         requests_mock.post("https://provider.invalid/v1/embeddings", json={"data": [{"embedding": vector}]})
-        message = "^Embedding output dimensions do not match" if len(vector) == 2 else "^HRAG indexing failed; retry scheduled$"
+        message = "^Embedding output dimensions do not match" if len(vector) == 2 else "^HRAG indexing failed$"
         with pytest.raises(RuntimeError, match=message):
             index_item("test-index")
         assert submitted.last_request.json()["failed"] is True
@@ -86,6 +86,7 @@ def test_worker_claim_extraction_and_cached_retry(requests_mock, monkeypatch):
             "pipeline": "embedding",
             "dimensions": 3,
             "endpoint": {**job["endpoint"], "api_format": "embeddings"},
+            "title": "Update",
             "chunks": [{"start": 0, "end": 4}, {"start": 5, "end": len(content)}],
         },
     )
@@ -93,7 +94,7 @@ def test_worker_claim_extraction_and_cached_retry(requests_mock, monkeypatch):
         "https://provider.invalid/v1/embeddings", json={"data": [{"index": 1, "embedding": [0, 1, 0]}, {"index": 0, "embedding": [1, 0, 0]}]}
     )
     index_item("test-index")
-    assert embedding.last_request.json()["input"] == ["Acme", "did not attack Beta."]
+    assert embedding.last_request.json()["input"] == ["Update\n\nAcme", "Update\n\ndid not attack Beta."]
     assert submitted.last_request.json()["chunks"] == [
         {"start": 0, "end": 4, "embedding": [1, 0, 0]},
         {"start": 5, "end": len(content), "embedding": [0, 1, 0]},
@@ -102,7 +103,7 @@ def test_worker_claim_extraction_and_cached_retry(requests_mock, monkeypatch):
     inference.side_effect = None
     inference.return_value = {"output_text": json.dumps(compact)}
     verification.side_effect = RuntimeError("private verification failure")
-    with pytest.raises(RuntimeError, match="^HRAG indexing failed; retry scheduled$"):
+    with pytest.raises(RuntimeError, match="^HRAG indexing failed$"):
         index_item("test-index")
     assert submitted.last_request.json()["failed"] is True
     assert submitted.last_request.json()["extraction"] is None

@@ -338,6 +338,38 @@ class Story(BaseModel):
 
         return db.session.execute(count_query).one()
 
+    @staticmethod
+    def filter_matching_news_items(matching_items: Select, filter_args: dict) -> Select:
+        """Apply source/group alternatives and language to the same joined NewsItem and OSINTSource."""
+        source_group_filters = []
+
+        if filter_args.get("group"):
+            matching_items = matching_items.outerjoin(
+                OSINTSourceGroupOSINTSource, OSINTSource.id == OSINTSourceGroupOSINTSource.osint_source_id
+            )
+            matching_items = matching_items.outerjoin(
+                OSINTSourceGroup, OSINTSourceGroupOSINTSource.osint_source_group_id == OSINTSourceGroup.id
+            )
+
+        if group := filter_args.get("group"):
+            source_group_filters.append(OSINTSourceGroup.id.in_(group))
+
+        if source := filter_args.get("source"):
+            source_group_filters.append(OSINTSource.id.in_(source))
+
+        if source_group_filters:
+            matching_items = matching_items.where(or_(*source_group_filters))
+
+        if language := filter_args.get("language"):
+            languages = language if isinstance(language, list) else [language]
+            languages = [str(lang).strip().lower() for lang in languages if lang is not None and str(lang).strip()]
+            if languages:
+                matching_items = matching_items.where(func.lower(NewsItem.language).in_(languages))
+            else:
+                matching_items = matching_items.where(false())
+
+        return matching_items
+
     @classmethod
     def get_filter_query(cls, filter_args: dict) -> Select:
         matching_items = (
@@ -354,39 +386,19 @@ class Story(BaseModel):
                 query = cls._add_attribute_filter_to_query(query, exclude_attr, exclude=True)
             return query
 
-        source_group_filters = []
-
-        if filter_args.get("group"):
-            matching_items = matching_items.outerjoin(
-                OSINTSourceGroupOSINTSource, OSINTSource.id == OSINTSourceGroupOSINTSource.osint_source_id
-            )
-            matching_items = matching_items.outerjoin(
-                OSINTSourceGroup, OSINTSourceGroupOSINTSource.osint_source_group_id == OSINTSourceGroup.id
-            )
-
-        if group := filter_args.get("group"):
-            source_group_filters.append(OSINTSourceGroup.id.in_(group))
-
-        if source := filter_args.get("source"):
-            source_group_filters.append(OSINTSource.id.in_(source))
-            if len(source) == 1 and not group and filter_args.get("limit") and db.engine.dialect.name == "postgresql":
-                # Bound a single feed's page by linked IDs while still sorting by the story dates.
-                from_source = NewsItem.osint_source_id == source[0]
-                first_id = db.select(func.min(NewsItem.story_id)).where(from_source).scalar_subquery()
-                last_id = db.select(func.max(NewsItem.story_id)).where(from_source).scalar_subquery()
-                query = query.where(cls.id.between(first_id, last_id))
-
-        if source_group_filters:
-            matching_items = matching_items.where(or_(*source_group_filters))
-
-        if language := filter_args.get("language"):
-            languages = language if isinstance(language, list) else [language]
-            languages = [str(lang).strip().lower() for lang in languages if lang is not None and str(lang).strip()]
-            if languages:
-                matching_items = matching_items.where(func.lower(NewsItem.language).in_(languages))
-            else:
-                matching_items = matching_items.where(false())
-
+        matching_items = cls.filter_matching_news_items(matching_items, filter_args)
+        if (
+            (source := filter_args.get("source"))
+            and len(source) == 1
+            and not filter_args.get("group")
+            and filter_args.get("limit")
+            and db.engine.dialect.name == "postgresql"
+        ):
+            # Bound a single feed's page by linked IDs while still sorting by the story dates.
+            from_source = NewsItem.osint_source_id == source[0]
+            first_id = db.select(func.min(NewsItem.story_id)).where(from_source).scalar_subquery()
+            last_id = db.select(func.max(NewsItem.story_id)).where(from_source).scalar_subquery()
+            query = query.where(cls.id.between(first_id, last_id))
         query = query.where(matching_items.exists())
 
         if search := filter_args.get("search"):

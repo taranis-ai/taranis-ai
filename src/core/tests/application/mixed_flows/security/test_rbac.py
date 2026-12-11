@@ -99,6 +99,11 @@ class TestRBAC:
         acl = grant_acl(role, ItemType.OSINT_SOURCE, hidden_source.id)
         db.session.commit()
         assert evidence_from_reference(reference, authorized_indexes(user)) is not None
+        hidden_item.story_id = item.story_id
+        item.language, hidden_item.language = "en", "de"
+        group = create_rbac_source_group("hrag-source-filter", [hidden_source])
+        assert set(authorized_indexes(user, filters={"source": [source.id]})) == {indexes[0].id}
+        assert set(authorized_indexes(user, filters={"source": [source.id], "group": [group.id], "language": ["DE"]})) == {indexes[1].id}
         hidden_item.upsert_attribute(NewsItemAttribute("TLP", "red"))
         db.session.commit()
         assert evidence_from_reference(reference, authorized_indexes(user)) is None

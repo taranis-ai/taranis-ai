@@ -68,6 +68,7 @@ def test_authorized_paths_vector_ranking_projection_retry_and_deletion(hrag_stor
     assert ranked_chunks(2) == [(ids[2], 0)]
     db.session.execute(text("DELETE FROM hrag_index WHERE id = :id"), {"id": ids[2]})
     db.session.commit()
+    assert db.session.scalar(select(chunk_embeddings.c.index_id).where(chunk_embeddings.c.index_id == ids[2])) is None
     assert ranked_chunks(2) == []
 
     keys = []
@@ -103,6 +104,7 @@ def test_authorized_paths_vector_ranking_projection_retry_and_deletion(hrag_stor
     rows = falkor.query("MATCH (:Entity)-[r]->(:Entity) WHERE r.key IN $keys RETURN type(r)", {"keys": keys}, read=True)
     assert rows == [["EXPLOITS"]] * 3
     plan = GraphPlan(names=["Alpha"], hops=3)
+    assert falkor.graph_search(GraphPlan(names=["Al"], hops=0), keys, 50) == []
     full = falkor.graph_search(plan, keys, 50)
     assert any(len(path) == 2 for path in full)
     assert not any(row["key"] == keys[2] for path in full for row in path)
@@ -151,7 +153,13 @@ def test_falkor_snapshot_and_visibility_at_scale(hrag_stores):
         "UNWIND $keys AS key MERGE (d:Document {key:key}) CREATE (d)-[:MENTIONS]->(:Entity {name:'paged'})",
         {"keys": keys[:130]},
     )
-    paths = falkor.graph_search(GraphPlan(names=["paged"], hops=0), lambda page: page & {keys[129]}, 1)
-    assert [row["key"] for path in paths for row in path] == [keys[129]]
+
+    def allow_last(page):
+        if keys[0] in page:
+            falkor.query("MATCH (d:Document {key:$key}) DETACH DELETE d", {"key": keys[0]})
+        return page & {keys[128]}
+
+    paths = falkor.graph_search(GraphPlan(names=["paged"], hops=0), allow_last, 1)
+    assert [row["key"] for path in paths for row in path] == [keys[128]]
     falkor.client().delete(Config.HRAG_FALKORDB_GRAPH)
     assert falkor.graph_snapshot() == (set(), 0)

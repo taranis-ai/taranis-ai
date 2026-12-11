@@ -71,6 +71,7 @@ def synthesize(question: str, history: list[dict], result: "HragResult", client:
     task = replace(
         task,
         system_input=prompt + "\nReturn an object with answer, citations and insufficient_evidence. "
+        "Use one ID per bracket in the answer, for example [G1][V1]. "
         'In citations, list the distinct IDs used inline in answer as bare strings, for example ["G1", "V1"].',
     )
     parse_response = task.parse_response

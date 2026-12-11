@@ -4,8 +4,9 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
-from threading import Thread, Timer
+from threading import BoundedSemaphore, Thread, Timer
 from typing import Any
+from uuid import NAMESPACE_URL, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import requests
@@ -131,6 +132,10 @@ class ChatTurnStream:
             self.enabled = False
 
 
+# Bound requests still waiting for response headers, including those whose turn has timed out.
+_PROVIDER_HEADER_SLOTS = BoundedSemaphore(32)
+
+
 class ProviderTransport:
     """Requests transport shared by Chat and HRAG under the turn deadline."""
 
@@ -166,6 +171,8 @@ class ProviderTransport:
                 )
             except Exception as exc:
                 pending.set_exception(exc)
+            finally:
+                _PROVIDER_HEADER_SLOTS.release()
 
         def close_late_response(result: Future[requests.Response]) -> None:
             with suppress(Exception):
@@ -175,7 +182,13 @@ class ProviderTransport:
         timer = None
         try:
             remaining = self.remaining_time()
-            Thread(target=post, daemon=True).start()
+            if not _PROVIDER_HEADER_SLOTS.acquire(blocking=False):
+                raise ChatProviderError("Chat provider is busy. Retry the request.")
+            try:
+                Thread(target=post, daemon=True).start()
+            except RuntimeError:
+                _PROVIDER_HEADER_SLOTS.release()
+                raise
             try:
                 response = pending.result(timeout=remaining)
             except TimeoutError:
@@ -512,6 +525,14 @@ class ChatService:
             if not conversation:
                 raise ChatConversationNotFoundError
 
+        # A retried POST must return the committed turn, including after a lost response.
+        user_message_id = str(uuid5(NAMESPACE_URL, f"taranis:chat:{user_id}:{turn_id}"))
+        if previous := db.session.get(ChatMessage, user_message_id):
+            saved = ChatConversation.get_for_user(previous.conversation_id, user_id)
+            if not saved or (conversation_id and saved.id != conversation_id) or previous.content != content:
+                raise ChatTurnConflictError
+            return cls._conversation_detail(saved, user_id)
+
         # History text and its evidence dependencies are collected together, so revocation
         # between the two cannot hide a dependency of text sent to the provider.
         history, history_dependencies = cls._history_context(conversation, user_id)
@@ -574,7 +595,7 @@ class ChatService:
 
             conversation.messages.extend(
                 [
-                    ChatMessage.from_dict({"role": "user", "content": content}),
+                    ChatMessage.from_dict({"id": user_message_id, "role": "user", "content": content}),
                     ChatMessage.from_dict({"role": "assistant", "content": answer, "search_result": search_result}),
                 ]
             )
@@ -620,6 +641,8 @@ class ChatService:
         from core.service.hrag.answering import synthesize
         from core.service.hrag.retrieval import reauthorize, retrieve
 
+        if history_dependencies and len(reauthorize(history_dependencies, user_id)) != len(history_dependencies):
+            raise ChatProviderError("Conversation evidence changed during this turn")
         graph_context = {
             "latest_message": content,
             "conversation": [{"role": message["role"], "content": message["content"]} for message in history],
