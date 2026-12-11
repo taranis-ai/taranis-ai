@@ -61,7 +61,7 @@ A story’s image count shows how many pictures its news items contain. Open the
 
 To save images when importing an article yourself, select **From URL**, turn on **Collect images (experimental)**, and submit. The first saved story opens when the import finishes. Use **Check status** while you wait.
 
-Source captions appear automatically when available. If Image2Text is configured, **Edit Story → AI assisted actions → Regenerate image descriptions** requests new captions for images within the bot’s [Maximum image TLP](../admin/bots.md#image-descriptions). Both the story and the news item must be within that limit. The default allows CLEAR and GREEN. Each successful caption replaces the existing text.
+Source captions appear automatically when available. If Image2Text is configured, **Edit Story → AI assisted actions → Regenerate image descriptions** requests new captions for the story’s images. If the story or any of its news items exceeds the bot’s [Maximum image TLP](../admin/bots.md#image-descriptions), Image2Text skips the entire story. The default allows CLEAR and GREEN. Each successful caption replaces the existing text.
 
 ### Story import and export
 
