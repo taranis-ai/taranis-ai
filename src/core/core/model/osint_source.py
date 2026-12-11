@@ -768,9 +768,10 @@ class OSINTSource(BaseModel):
     def delete_many(cls, source_ids: list[str], force: bool = False) -> tuple[dict, int]:
         from core.managers import queue_manager
         from core.model.news_item import NewsItem
-        from core.model.story import ReportItemStory, Story
+        from core.model.story import Story
         from core.service.misp_auto_update import cancel_misp_auto_update_jobs, refresh_misp_auto_update_jobs
         from core.service.news_item import NewsItemService
+        from core.service.report_story_sync import ReportStorySyncService
 
         if not source_ids:
             return {"error": "OSINT Source not found"}, 404
@@ -793,21 +794,19 @@ class OSINTSource(BaseModel):
         deleted_story_ids: list[str] = []
         try:
             if force:
-                news_item_table = db.metadata.tables.get("news_item")
-                if news_item_table is not None:
-                    affected_story_ids = list(
-                        db.session.execute(
-                            db.select(news_item_table.c.story_id).where(news_item_table.c.osint_source_id.in_(source_ids)).distinct()
-                        )
-                        .scalars()
-                        .all()
-                    )
-                    db.session.execute(news_item_table.delete().where(news_item_table.c.osint_source_id.in_(source_ids)))
-                # Emptied stories in a report stay, so deleting a source never removes a story from a report (#1258).
-                orphaned_stories = db.delete(Story).where(
-                    ~db.exists().where(NewsItem.story_id == Story.id), ~db.exists().where(ReportItemStory.story_id == Story.id)
+                # Lock the source's stories, then their reports (#1258), before deleting the news items.
+                source_items = db.select(NewsItem.story_id).where(NewsItem.osint_source_id.in_(source_ids))
+                affected_story_ids = [story.id for story in db.session.execute(Story.lock_select(source_items)).scalars()]
+                deleted_from = db.session.execute(
+                    db.delete(NewsItem).where(NewsItem.osint_source_id.in_(source_ids)).returning(NewsItem.story_id)
                 )
-                deleted_story_ids = list(db.session.execute(orphaned_stories.returning(Story.id)).scalars().all())
+                if not set(deleted_from.scalars()).issubset(affected_story_ids):
+                    # A news item arrived in a story created after the lock; that story was never locked.
+                    db.session.rollback()
+                    return {"error": "The OSINT source received new news items. Try again."}, 409
+                # Every story keeps at least one news item: detach emptied stories from their reports, then delete them.
+                deleted_story_ids, reports = ReportStorySyncService.delete_empty_stories(affected_story_ids)
+                ReportStorySyncService.record_report_revisions(reports, None, "delete_osint_source")
             for source in sources:
                 db.session.delete(source)
             db.session.commit()

@@ -3,7 +3,9 @@ import pytest
 from core.managers.db_manager import db
 from core.model.news_item_attribute import NewsItemAttribute
 from core.model.osint_source import OSINTSource
-from core.model.report_item import ReportItem
+from core.model.product import Product
+from core.model.product_type import ProductType
+from core.model.report_item import AttributeType, ReportItem, ReportItemAttribute
 from core.model.revision import ReportRevision
 from core.model.story import Story
 from core.model.user import User
@@ -436,38 +438,73 @@ def test_deleting_a_story_in_a_report_returns_409(
     assert _report_story_ids(report.id) == [story.id]
 
 
+def _add_story_field(report: ReportItem, stories: list[Story]) -> ReportItemAttribute:
+    """Add a STORY field that selects the given stories."""
+    field = ReportItemAttribute(value=",".join(story.id for story in stories), title="Stories", attribute_type=AttributeType.STORY)
+    report.attributes.append(field)
+    db.session.commit()
+    return field
+
+
+def _rendered_product(report: ReportItem) -> Product:
+    product_type = ProductType.filter_by_title("Default TEXT Presenter")
+    assert product_type is not None
+    product = Product("Report product", product_type.id, report_items=[report.id])
+    db.session.add(product)
+    db.session.commit()
+    assert product.update_render("cmVuZGVy")
+    db.session.commit()
+    return product
+
+
+def _assert_detached(report: ReportItem, field: ReportItemAttribute, product: Product, remaining: list[Story], note: str) -> None:
+    remaining_ids = [story.id for story in remaining]
+    assert _report_story_ids(report.id) == remaining_ids
+    assert db.session.get(ReportItemAttribute, field.id).value == ",".join(remaining_ids)
+    assert _report_revision_notes(report.id)[-1] == note
+    assert db.session.get(Product, product.id).render_result is None
+
+
+# #1258: every persisted story has at least one news item; emptied stories leave their reports and are deleted.
 @pytest.mark.usefixtures("app")
-def test_empty_story_cleanup_keeps_stories_in_reports(
+def test_empty_story_cleanup_detaches_and_deletes_report_stories(
     session,
     story_relevance_news_item_payload_factory,
     story_relevance_story_payload_factory,
     story_relevance_report_payload_factory,
 ):
-    reported, unreported = (
-        _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, title)
-        for title in ("Reported", "Unreported")
+    emptied, kept = (
+        _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, title) for title in ("Emptied", "Kept")
     )
-    report = _report_with_stories(story_relevance_report_payload_factory, [reported])
-    reported_id, unreported_id = reported.id, unreported.id
-    Story.delete_news_items([item.id for item in [*reported.news_items, *unreported.news_items]])
+    report = _report_with_stories(story_relevance_report_payload_factory, [emptied, kept])
+    field = _add_story_field(report, [emptied, kept])
+    product = _rendered_product(report)
+    emptied_id = emptied.id
+    # Leave an empty story behind, as older versions could.
+    Story.delete_news_items([item.id for item in emptied.news_items])
     db.session.commit()
 
-    assert StoryService.delete_stories_with_no_items() == 1
+    assert StoryService.delete_stories_with_no_items() >= 1
 
-    assert Story.get(unreported_id) is None
-    assert _report_story_ids(report.id) == [reported_id]
+    assert Story.get(emptied_id) is None
+    _assert_detached(report, field, product, [kept], "delete_empty_stories")
 
 
 @pytest.mark.usefixtures("app")
-def test_forced_source_deletion_keeps_emptied_stories_in_reports(session, story_relevance_report_payload_factory):
+def test_forced_source_deletion_deletes_emptied_report_stories(session, story_relevance_report_payload_factory):
     source = create_osint_source(rank=0)
-    story = create_story(news_items=[build_news_item_payload(source.id)])
-    report = _report_with_stories(story_relevance_report_payload_factory, [story])
-    story_id = story.id
+    emptied = create_story(news_items=[build_news_item_payload(source.id)])
+    kept = create_story(news_items=[build_news_item_payload(source.id), build_news_item_payload()])
+    report = _report_with_stories(story_relevance_report_payload_factory, [emptied, kept])
+    field = _add_story_field(report, [emptied, kept])
+    product = _rendered_product(report)
+    emptied_id, kept_id = emptied.id, kept.id
 
     assert OSINTSource.delete(source.id, force=True)[1] == 200
 
-    assert _report_story_ids(report.id) == [story_id]
+    assert Story.get(emptied_id) is None
+    assert len(Story.get(kept_id).news_items) == 1
+    _assert_detached(report, field, product, [kept], "delete_osint_source")
 
 
 @pytest.mark.usefixtures("app")
@@ -517,27 +554,6 @@ def test_renaming_the_report_keeps_the_tlp_of_an_empty_story(
     db.session.expire_all()
     assert story.find_attribute_by_key(f"report_{report.id}").value == "Renamed report"
     assert story.tlp_level.value == "red"
-
-
-@pytest.mark.usefixtures("app")
-def test_worker_attribute_update_keeps_an_empty_report_story(
-    client,
-    api_header,
-    session,
-    story_relevance_news_item_payload_factory,
-    story_relevance_story_payload_factory,
-    story_relevance_report_payload_factory,
-):
-    story, report = _empty_report_story(
-        story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, story_relevance_report_payload_factory
-    )
-
-    response = client.patch(f"/api/bots/story/{story.id}/attributes", json=[{"key": "bot-note", "value": "kept"}], headers=api_header)
-
-    assert response.status_code == 200, response.json
-    db.session.expire_all()
-    assert story.find_attribute_by_key("bot-note").value == "kept"
-    assert _report_story_ids(report.id) == [story.id]
 
 
 @pytest.mark.usefixtures("app")

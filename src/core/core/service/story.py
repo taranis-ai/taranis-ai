@@ -312,15 +312,13 @@ class StoryService:
 
     @staticmethod
     def delete_stories_with_no_items() -> int:
-        # Empty stories in a report stay, so the cleanup never removes a story from a report (#1258).
-        query = (
-            db.delete(Story)
-            .where(~db.exists().where(NewsItem.story_id == Story.id), ~db.exists().where(ReportItemStory.story_id == Story.id))
-            .returning(Story.id)
-        )
+        """Delete stories without news items, detaching them from their reports first (#1258)."""
+        from core.service.report_story_sync import ReportStorySyncService
 
-        result = db.session.execute(query)
-        deleted_ids = result.scalars().all()
+        empty = db.select(Story.id).where(~db.exists().where(NewsItem.story_id == Story.id))
+        locked_ids = [story.id for story in db.session.execute(Story.lock_select(empty)).scalars()]
+        deleted_ids, reports = ReportStorySyncService.delete_empty_stories(locked_ids)
+        ReportStorySyncService.record_report_revisions(reports, None, "delete_empty_stories")
         db.session.commit()
         cancel_misp_auto_update_jobs(deleted_ids)
 

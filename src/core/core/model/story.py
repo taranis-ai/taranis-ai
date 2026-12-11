@@ -877,9 +877,10 @@ class Story(BaseModel):
         return db.session.execute(self.visible_query(user).where(Story.id == self.id)).scalar() is not None
 
     @classmethod
-    def lock_select(cls, story_ids: Iterable[str]) -> Select:
+    def lock_select(cls, story_ids: Iterable[str] | Select) -> Select:
         """Lock story rows in id order. Lock stories before reports to avoid deadlocks (#1258)."""
-        return db.select(cls).where(cls.id.in_(list(story_ids))).order_by(cls.id).with_for_update().execution_options(populate_existing=True)
+        ids = story_ids if isinstance(story_ids, Select) else list(story_ids)
+        return db.select(cls).where(cls.id.in_(ids)).order_by(cls.id).with_for_update().execution_options(populate_existing=True)
 
     @classmethod
     def lock_many(cls, story_ids: Iterable[str]) -> dict[str, "Story"]:
@@ -1598,8 +1599,7 @@ class Story(BaseModel):
         return leaders[0] if len(leaders) == 1 else "mixed"
 
     def remove_empty_story(self) -> bool:
-        # A story in a report stays even without news items; its report links restrict deleting it (#1258).
-        if len(self.news_items) == 0 and not ReportItemStory.is_assigned(self.id):
+        if len(self.news_items) == 0:
             StoryOperationsService.delete_votes_for_story_ids([self.id])
             NewsItemTag.remove_by_story(self)
             db.session.delete(self)

@@ -112,6 +112,43 @@ class ReportStorySyncService:
         return reports
 
     @classmethod
+    def detach_stories(cls, story_ids: Iterable[str]) -> list[ReportItem]:
+        """Lock every report that contains one of the stories and detach them, clearing their IDs from STORY fields.
+
+        The caller has locked the stories (stories before reports, #1258) and records the returned reports' revisions.
+        """
+        from core.model.report_item import ReportItem
+
+        detached_ids = set(story_ids)
+        reports = ReportItem.lock_for_stories(list(detached_ids))
+        for report in reports:
+            detached = [story for story in report.stories if story.id in detached_ids]
+            report.stories = [story for story in report.stories if story.id not in detached_ids]
+            cls._clear_detached_story_attributes(report, detached)
+        db.session.flush()
+        return reports
+
+    @classmethod
+    def delete_empty_stories(cls, story_ids: Iterable[str]) -> tuple[list[str], list[ReportItem]]:
+        """Delete the given locked stories that have no news items left, detaching them from their reports first.
+
+        Every persisted story has at least one news item (#1258). Returns the deleted story IDs and the reports they
+        were detached from; the caller records those reports' revisions.
+        """
+        from core.model.news_item import NewsItem
+        from core.model.story import Story
+
+        candidate_ids = list(story_ids)
+        if not candidate_ids:
+            return [], []
+        empty = db.select(Story.id).where(Story.id.in_(candidate_ids), ~db.exists().where(NewsItem.story_id == Story.id))
+        if not (empty_ids := list(db.session.execute(empty).scalars())):
+            return [], []
+        reports = cls.detach_stories(empty_ids)
+        db.session.execute(db.delete(Story).where(Story.id.in_(empty_ids)))
+        return empty_ids, reports
+
+    @classmethod
     def clear_product_renders(cls, reports: Iterable[ReportItem]) -> None:
         """Discard renders that could expose content from an earlier version of these Reports."""
         from core.model.product import Product, ProductReportItem
