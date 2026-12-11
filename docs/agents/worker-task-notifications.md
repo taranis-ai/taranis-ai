@@ -8,7 +8,7 @@ Task request models are annotated on the Flask handlers and validated after auth
 
 Task entry points and RQ failure hooks own their HTTP session scope, including result persistence on error. See [HTTP Client Lifetimes](http-clients.md) for cleanup and no-retry service behavior.
 
-Task submission returns HTTP 200 with a full task result or `{"message": "Preview superseded."}`. It checks for a JSON object after API-key authentication and before Pydantic validation, preserving the existing 400 error for non-object bodies.
+Task submission returns HTTP 200 with a full task result or `{"message": "Preview superseded."}`. The shared `validate_json_object` decorator checks for a JSON object after API-key authentication and before Flask-OpenAPI model validation, preserving the existing 400 error for non-object bodies.
 
 Core's shared Flask-OpenAPI callback in `core/managers/api_manager.py` preserves Task submission and query error messages. Other routes using Flask-OpenAPI validation receive the shared `Validation failed` format.
 

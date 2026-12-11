@@ -1,6 +1,4 @@
-from functools import wraps
-
-from flask import Blueprint, Flask, g, request
+from flask import Blueprint, Flask, g
 from flask.views import MethodView
 from flask_jwt_extended import current_user
 from flask_openapi import validate_request
@@ -9,18 +7,8 @@ from models.task import TaskHistoryFilter, TaskRunFilter, TaskSubmission, UserTa
 from core.config import Config
 from core.log import logger
 from core.managers.auth_manager import api_key_or_auth_required, api_key_required, auth_required
+from core.managers.decorators import validate_json_object
 from core.service.task import TaskService
-
-
-def _require_json_object(view):
-    @wraps(view)
-    def wrapper(*args, **kwargs):
-        # shortcut: flask-openapi also parses JSON strings, remove this guard when it requires an object.
-        if not isinstance(request.get_json(silent=True), dict):
-            return {"error": "No data provided"}, 400
-        return view(*args, **kwargs)
-
-    return wrapper
 
 
 class Task(MethodView):
@@ -33,8 +21,7 @@ class Task(MethodView):
         return TaskService.get_tasks(filter_args=filter_args, user=g.authenticated_user)
 
     @api_key_required
-    @_require_json_object
-    @validate_request()
+    @validate_json_object
     def post(self, body: TaskSubmission):
         logger.debug(f"Received task result with id {body.id} and status {body.status}")
         return TaskService.save_task_result(body)
