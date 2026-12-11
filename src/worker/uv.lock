@@ -1898,16 +1898,16 @@ wheels = [
 
 [[package]]
 name = "taranis-llm-bot"
-version = "0.2.0"
+version = "0.2.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "langcodes", extra = ["data"] },
     { name = "pydantic" },
     { name = "pydantic-settings" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/05/08/0d7de774d51c7fdc45fbcff62b1acfc5e74415f7679418722bc98b51ac7e/taranis_llm_bot-0.2.0.tar.gz", hash = "sha256:33f73a653a924203425f45a45aa2c8c53ebf904f184ff7ffc5a9306a53f2b17b", size = 189638, upload-time = "2026-12-01T10:24:11.143Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c7/b0/584c1ed04af98a6176729705d9be5fbb84b9fa0fedd23ebecd13939a40e2/taranis_llm_bot-0.2.1.tar.gz", hash = "sha256:95002d72ab117d9acfa5174f63d17f61616a92ae58312e964c24f5cb9c33c606", size = 200162, upload-time = "2026-12-11T10:49:09.75Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/38/cf/208b305d743d1968ce3d10158d572a2d6777c6f3dfa2d5191d88c47dd3a2/taranis_llm_bot-0.2.0-py3-none-any.whl", hash = "sha256:3dceeb353e69107c79fa6aaf0fbc086a141b2b2d056bba4380368985e3f30fae", size = 74812, upload-time = "2026-12-01T10:24:10.131Z" },
+    { url = "https://files.pythonhosted.org/packages/a8/da/6b793642b429e7c318037c9ba561e992e3c8a3ffaf3c3c60899c54ec0e10/taranis_llm_bot-0.2.1-py3-none-any.whl", hash = "sha256:b9d74b0d13b5567c8b307e6b97251419707dca5cf2ffcabcb157b1b8003c830e", size = 78721, upload-time = "2026-12-11T10:49:08.88Z" },
 ]
 
 [[package]]
@@ -2028,7 +2028,7 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "setuptools", marker = "extra == 'dev'" },
     { name = "setuptools-scm", marker = "extra == 'dev'" },
-    { name = "taranis-llm-bot", specifier = "==0.2.0" },
+    { name = "taranis-llm-bot", specifier = "==0.2.1" },
     { name = "taranis-models", editable = "../models" },
     { name = "taxii2-client" },
     { name = "trafilatura" },
