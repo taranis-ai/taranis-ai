@@ -644,6 +644,15 @@ def test_import_rolls_back_invalid_batch(client, auth_header, invalid_item):
     assert client.get(f"/api/assess/stories/{story_id}", headers=auth_header).status_code == 404
 
 
+def test_import_rejects_story_without_news_items(client, auth_header):
+    story_id = str(uuid.uuid4())
+    story = {"id": story_id, "title": "Has items", "news_items": [{"title": f"Item {story_id}"}]}
+    response = client.post("/api/assess/import", json=[story, {"title": "Empty", "news_items": []}], headers=auth_header)
+    assert response.status_code == 400
+    assert response.get_json() == {"error": "Stories without news items cannot be imported. Remove them from the file and try again."}
+    assert client.get(f"/api/assess/stories/{story_id}", headers=auth_header).status_code == 404
+
+
 def test_export_stories_rejects_invalid_datetime_filters(client, auth_header):
     r = client.get("/api/settings/export-stories?timefrom=invalid", headers=auth_header)
 

@@ -361,6 +361,9 @@ class StoryService:
         """
         Import a list of stories from JSON data.
         """
+        # Exports include stories kept in a report without news items (#1258); an import would leave them empty.
+        if any(story_data.get("news_items") == [] for story_data in json_data):
+            abort(400, description="Stories without news items cannot be imported. Remove them from the file and try again.")
         imported_stories = []
         try:
             for story_data in json_data:
