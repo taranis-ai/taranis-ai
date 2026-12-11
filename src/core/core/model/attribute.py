@@ -86,7 +86,6 @@ class AttributeEnum(BaseModel):
     @classmethod
     def delete_unused(cls, attribute_id, used_enums):
         db.session.execute(db.delete(cls).where(cls.attribute_id == attribute_id).where(cls.id.notin_(used_enums)))
-        db.session.commit()
 
     @classmethod
     def delete_imported_for_attribute(cls, attribute_id):
@@ -94,14 +93,14 @@ class AttributeEnum(BaseModel):
         db.session.commit()
 
     @classmethod
-    def add_or_update(cls, data):
-        if "id" not in data:
-            return cls.add(data), 201
-        if entry := cls.get(data["id"]):
-            entry.update(data)
-            db.session.commit()
-            return entry, 200
-        return cls.add(data), 201
+    def stage_for_attribute(cls, attribute_id, data):
+        if data.get("id") and (entry := cls.get(data["id"])):
+            for key, value in data.items():
+                if key != "id" and hasattr(entry, key):
+                    setattr(entry, key, value)
+            entry.attribute_id = attribute_id
+        else:
+            db.session.add(cls.from_dict({**data, "attribute_id": attribute_id}))
 
     def to_dict(self):
         data = super().to_dict()
@@ -158,23 +157,21 @@ class Attribute(BaseModel):
 
     @classmethod
     def add(cls, data):
+        data = dict(data)
         attribute_enums = data.pop("attribute_enums", None)
         item = cls.from_dict(data)
         db.session.add(item)
-        db.session.commit()
-
         if attribute_enums:
+            db.session.flush()
             for enum in attribute_enums:
-                enum["attribute_id"] = item.id
-                AttributeEnum.add_or_update(enum)
-
-            db.session.commit()
+                AttributeEnum.stage_for_attribute(item.id, enum)
+        db.session.commit()
 
         return item
 
     @classmethod
     def update(cls, attribute_id, data) -> tuple[dict, int]:
-        attribute = cls.get(attribute_id)
+        attribute = db.session.get(cls, attribute_id, with_for_update=True)
         if not attribute:
             return {"error": "Attribute not found"}, 404
 
@@ -182,8 +179,7 @@ class Attribute(BaseModel):
             used_enums = [enum["id"] for enum in attribute_enums if "id" in enum]
             AttributeEnum.delete_unused(attribute_id, used_enums)
             for enum in attribute_enums:
-                enum["attribute_id"] = attribute_id
-                AttributeEnum.add_or_update(enum)
+                AttributeEnum.stage_for_attribute(attribute_id, enum)
 
         data = cls.convert_enum(data)
 

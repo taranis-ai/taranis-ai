@@ -20,32 +20,17 @@ def test_health_reports_configured_debug(client, app, monkeypatch, debug, databa
     assert response.json["healthy"] is (expected_status == 200)
 
 
-@pytest.mark.parametrize(
-    ("manual_exists", "product_type_exists", "expected"),
-    [
-        (True, True, "up"),
-        (False, True, "down"),
-        (True, False, "down"),
-        (False, False, "down"),
-    ],
-)
-def test_check_seed_data(monkeypatch, manual_exists, product_type_exists, expected):
-    monkeypatch.setattr("core.model.osint_source.OSINTSource.get_by_key", lambda key: object() if manual_exists else None)
-    monkeypatch.setattr("core.model.product_type.ProductType.get_first", lambda query: object() if product_type_exists else None)
-
-    assert health.check_seed_data() == expected
-
-
-def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_persistent_session, redis_client):
+def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_persistent_session, redis_client, monkeypatch):
     from copy import deepcopy
 
+    from redis.exceptions import ConnectionError as RedisConnectionError
     from rq import Worker
     from rq.job import Job
 
     from core.managers.queue_manager import CRON_DEFS_KEY
     from core.model.bot import Bot
     from core.model.settings import Settings
-    from core.service.endpoint_health import read_state, schedule_all
+    from core.service.endpoint_health import read_state, schedule_all, state_key
 
     session = db_persistent_session
     with app.app_context():
@@ -76,6 +61,14 @@ def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_pers
             job = next(job for job in jobs if job.func_name == "worker.endpoint_health.check_endpoint" and job.args[1] == endpoint_id)
             assert job.retry_intervals == [10, 30, 120, 300]
             assert "private-health-key" not in str(job.args)
+            schedule_all(only_missing_or_failed=True)
+            assert read_state("llm", endpoint_id)["check_id"] == state["check_id"]
+            job.delete()
+            schedule_all(only_missing_or_failed=True)
+            replacement = read_state("llm", endpoint_id)
+            assert replacement["check_id"] != state["check_id"]
+            assert misc_queue.fetch_job(replacement["check_id"]).args[-1] == replacement["check_id"]
+            state = replacement
             route = f"/api/worker/endpoint-health/llm/{endpoint_id}"
             assert client.get(route).status_code == 401
             snapshot = client.get(route, query_string={"check_id": state["check_id"]}, headers=api_header)
@@ -89,6 +82,8 @@ def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_pers
             assert "private-health-key" not in public.text
             assert public.json["items"][0]["settings"]["llm_endpoints"][endpoint_id]["health"]["status"] == "down"
             assert client.get("/api/health").status_code == 503
+            schedule_all(only_missing_or_failed=True)
+            assert read_state("llm", endpoint_id)["check_id"] == state["check_id"]
 
             response = client.post(
                 "/api/config/bots",
@@ -119,15 +114,52 @@ def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_pers
             assert client.get("/api/health").status_code == 200
             assert client.get(f"/api/config/bots/{bot_id}", headers=auth_header).json["endpoint_health"]["status"] == "up"
             # Startup rechecks and edits each invalidate results from older check runs.
-            app.extensions["rq"].post_init()
-            assert read_state("llm", endpoint_id)["check_id"] != state["check_id"]
+            qm = app.extensions["rq"]
+            with monkeypatch.context() as unavailable_queue:
+                unavailable_queue.setattr(qm, "enqueue_task", lambda *args, **kwargs: False)
+                qm.restore_for_build("health-test", force=True)
+            assert read_state("llm", endpoint_id)["enqueue_failed"] is True
+            assert client.get("/api/health").json["services"]["worker_endpoints"] == "down"
+            qm.restore_for_build("health-test", force=False)
+            retry_id = read_state("llm", endpoint_id)["check_id"]
+            assert retry_id != state["check_id"]
+            assert misc_queue.fetch_job(retry_id) is not None
             assert client.post(route, json=result, headers=api_header).json == {"accepted": False}
             assert client.get(route, query_string={"check_id": state["check_id"]}, headers=api_header).json == {"skip": True}
+            assert client.post(route, json={"check_id": retry_id, "healthy": True}, headers=api_header).json["accepted"]
+            transaction = redis_client.transaction
+            with monkeypatch.context() as offline:
+
+                def fail_probe_watch(func, *keys, **kwargs):
+                    if state_key("llm", endpoint_id) in keys:
+                        raise RedisConnectionError()
+                    return transaction(func, *keys, **kwargs)
+
+                offline.setattr(redis_client, "transaction", fail_probe_watch)
+                qm.restore_for_build("health-test", force=True)
+            assert read_state("llm", endpoint_id)["status"] == "up"
+            qm.restore_for_build("health-test", force=False)
+            assert read_state("llm", endpoint_id)["check_id"] != retry_id
+            old_settings = Settings.get_settings()
             assert (
                 client.post(f"/api/settings/llm-endpoints/{endpoint_id}", json={"model": "new-model"}, headers=auth_header).status_code == 200
             )
             current = read_state("llm", endpoint_id)
             assert current["status"] == "pending"
+            with monkeypatch.context() as joining_replica:
+                joining_replica.setattr(Settings, "get_settings", classmethod(lambda cls: old_settings))
+                schedule_all(only_missing_or_failed=True)
+            assert read_state("llm", endpoint_id) == current
+            assert client.post(route, json={"check_id": current["check_id"], "healthy": True}, headers=api_header).json["accepted"]
+
+            redis_client.set(misc_queue.key, "invalid queue type")
+            response = client.post(endpoint_url, json={}, headers=auth_header)
+            redis_client.delete(misc_queue.key)
+            assert response.status_code == 200 and response.json["probe_queued"] is False
+            assert read_state("llm", endpoint_id)["status"] == "down"
+            assert client.get(route, headers=api_header).json == {"skip": True}
+            schedule_all(only_missing_or_failed=True)
+            current = read_state("llm", endpoint_id)
             assert client.post(route, json={"check_id": current["check_id"], "healthy": True}, headers=api_header).json["accepted"]
 
             for bot_type in ("nlp_bot", "sentiment_analysis_bot", "cybersec_classifier_bot"):
@@ -224,18 +256,27 @@ def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_pers
             worker.register_death()
 
 
-@pytest.mark.parametrize("failed_service", ["worker_endpoints", "database", "seed_data", "broker", "workers"])
-def test_core_process_probe_keeps_endpoint_failures_repairable(monkeypatch, failed_service):
-    import json
+def test_readiness_without_product_types_or_workers(client, session, monkeypatch):
+    from sqlalchemy import delete
 
-    import requests
+    from core.model.osint_source import OSINTSource
+    from core.model.product_type import ProductType
 
-    from core.healthcheck import main
+    session.execute(delete(ProductType))
+    monkeypatch.setattr(health.Config, "QUEUE_ENABLED", True)
+    services = client.get("/api/health").json["services"]
+    assert services["workers"] == "down"
+    assert services["seed_data"] == "down"
+    response = client.get("/api/ready")
+    assert response.status_code == 200
+    assert response.json == {"ready": True}
 
-    services = dict.fromkeys(("database", "seed_data", "broker", "workers", "worker_endpoints"), "up")
-    services[failed_service] = "down"
-    response = requests.Response()
-    response.status_code = 503
-    response._content = json.dumps({"healthy": False, "services": services}).encode()
-    monkeypatch.setattr("core.healthcheck.requests.get", lambda *args, **kwargs: response)
-    assert main() == (0 if failed_service == "worker_endpoints" else 1)
+    monkeypatch.setattr(health, "check_broker", lambda: "down")
+    response = client.get("/api/ready")
+    assert response.status_code == 503
+    assert response.json == {"ready": False}
+    monkeypatch.setattr(health.Config, "QUEUE_ENABLED", False)
+    assert client.get("/api/ready").status_code == 200
+
+    monkeypatch.setattr(OSINTSource, "get_by_key", lambda key: None)
+    assert client.get("/api/ready").status_code == 503
