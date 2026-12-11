@@ -1,7 +1,7 @@
 import hashlib
 import secrets
 
-from flask import Blueprint, Flask, request
+from flask import Blueprint, Flask, current_app, request
 from flask.views import MethodView
 from models.taranis_connector import INTEGRATION_WARNING, ConnectorSettings, FeedPage, FeedQuery, Position, SubscriberCreate
 from psycopg.errors import SerializationFailure
@@ -191,6 +191,7 @@ class Worker(MethodView):
             return {"error": "A subscriber credential is required."}, 409
         return {
             "enabled": True,
+            "max_bytes": current_app.config["MAX_CONTENT_LENGTH"],
             "generation": state.generation,
             "url": state.provider_url,
             "token": state.credential,
@@ -210,23 +211,28 @@ class Worker(MethodView):
             or data.get("previous") != state.position
         ):
             return {"error": "Subscription changed. Retry the pull."}, 409
+        state.last_run = state.utcnow()
         if data.get("failed"):
-            state.error = (
-                "One feed record exceeds the transfer size limit. Increase the request limit before retrying."
-                if data["failed"] == "too_large"
-                else "Unable to read the provider feed. Check the URL, credential, TLS and provider status."
-            )
+            match data["failed"]:
+                case "too_large":
+                    state.error = "One feed record exceeds the transfer size limit. Increase the request limit before retrying."
+                case "import":
+                    state.error = "Local import failed. Check Core and proxy availability."
+                case "destination":
+                    state.error = "Provider destination is not approved. Check the connector worker configuration."
+                case _:
+                    state.error = "Unable to read the provider feed. Check the URL, credential, TLS and provider status."
             db.session.commit()
             return {}, 200
         try:
-            page = FeedPage.model_validate(data["page"])
+            page = FeedPage.model_validate(data["page"], context={"importing": True})
             if state.position and str(page.position.provider) != state.position["provider"]:
                 raise ValueError
             apply_page(page)
             state.position = page.position.model_dump(mode="json")
             state.error = None
             if page.caught_up:
-                state.last_success = state.utcnow()
+                state.last_success = state.last_run
             db.session.commit()
         except (KeyError, ValueError, IntegrityError) as exc:
             db.session.rollback()
@@ -237,6 +243,7 @@ class Worker(MethodView):
             )
             state = TaranisConnector.current(lock=True)
             if state and data.get("generation") == state.generation and data.get("previous") == state.position:
+                state.last_run = state.utcnow()
                 state.error = message
                 db.session.commit()
             logger.warning("Taranis feed page rejected (%s)", type(exc).__name__)
@@ -244,7 +251,7 @@ class Worker(MethodView):
         if page.records:
             invalidate_frontend_cache_on_success(200, full=True)
             realtime_publisher.assess_changed()
-        return {"caught_up": page.caught_up}
+        return {"caught_up": page.caught_up, "position": page.position.model_dump(mode="json")}
 
 
 def initialize(app: Flask):

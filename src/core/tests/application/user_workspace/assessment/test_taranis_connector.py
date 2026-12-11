@@ -7,6 +7,7 @@ from sqlalchemy import select
 from core.managers import queue_manager
 from core.model.ioc import IOC
 from core.model.news_item import NewsItem
+from core.model.news_item_tag import NewsItemTag
 from core.model.osint_source import OSINTSource, OSINTSourceGroup
 from core.model.story import Story
 from core.model.taranis_connector import PULL_TASK, PendingEnrichment, TaranisConnector, TaranisSubscriber
@@ -50,9 +51,13 @@ def test_provider_window_publication_and_independent_subscribers(client, session
             )
             for n, date in enumerate([old, now, old])
         ]
+        tag = NewsItemTag("Untyped")
+        items[0].tags.append(tag)
         story = Story(title="Enriched", news_items=items[:2], summary="Summary", created=old)
         earlier = Story(title="Outside window", news_items=items[2:])
         session.add_all([story, earlier])
+    session.commit()
+    session.execute(NewsItemTag.__table__.update().where(NewsItemTag.id == tag.id).values(tag_type=None))
     session.commit()
     assert client.put(ROOT + "/settings", json={"mode": "provider", "source_group_id": group.id}, headers=auth_header).status_code == 200
     tokens = [client.post(ROOT + "/subscribers", json={"name": name}, headers=auth_header).json["token"] for name in (" One ", "Two")]
@@ -62,10 +67,23 @@ def test_provider_window_publication_and_independent_subscribers(client, session
     assert all(row.token_digest not in tokens and len(row.token_digest) == 64 for row in session.scalars(select(TaranisSubscriber)))
     first_page = client.get(ROOT + "/v1/feed", headers={"Authorization": f"Bearer {tokens[0]}"}, query_string={"days": 0, "limit": 1})
     assert first_page.json["position"]["baseline"] == 1
+    # Collection during backlog indexing must be visible to the original future-only cursor.
+    items[1].collected = Story.utcnow()
+    session.commit()
+    cursor = FeedPage.model_validate(first_page.json).position
+    during_setup = []
+    while True:
+        page = feed_page(TaranisConnector.current(), cursor, None, limit=1)
+        during_setup.extend(row.id for row in page.records if row.kind == "story")
+        if page.caught_up:
+            break
+        cursor = page.position
+    assert [str(key) for key in during_setup] == [story.id]
     records, pos = _pull_history(client, tokens[0], 7)
     assert [str(row.id) for row in records if row.kind == "story"] == [story.id]
     snapshot = next(row for row in records if row.kind == "story")
     assert {"read", "important", "vote", "likes", "dislikes"}.isdisjoint(snapshot.model_dump())
+    assert [(tag.name, tag.tag_type) for article in snapshot.articles for tag in article.tags] == [("Untyped", "misc")]
     assert len(snapshot.articles) == 2 and snapshot.articles[0].published == old
     assert not any(row.kind == "story" for row in _pull_history(client, tokens[1], 0)[0])
     state = TaranisConnector.current()
@@ -263,6 +281,10 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
         assert receive(page, None).status_code == 413
         assert TaranisConnector.current().position is None
 
+    article["tags"].append({"name": "x" * 256, "tag_type": "misc"})
+    assert receive(page, None).status_code == 409
+    assert TaranisConnector.current().position is None and TaranisConnector.current().error
+    article["tags"].pop()
     conflict = OSINTSource("Provider Newsroom", "", "RSS_COLLECTOR", enabled=False)
     session.add(conflict)
     session.commit()
@@ -270,7 +292,9 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     assert TaranisConnector.current().position is None and not Story.get(story)
     conflict.name = "Local newsroom"
     session.commit()
-    assert receive(page, None).status_code == 200
+    raw = {key: value for key, value in pos.items() if key != "scope"}
+    assert receive({**page, "position": raw}, None).json["position"] == pos
+    assert TaranisConnector.current().last_run == TaranisConnector.current().last_success
     assert receive(page, None).status_code == 409
     mirrored = Story.get(story)
     assert (
@@ -282,7 +306,7 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     assert mirrored.ordered_news_items[0].content == article["content"]
     assert mirrored and mirrored.revision == 1 and mirrored.ordered_news_items[0].updated == now
     assert IOC.get_by_value("CVE-123").updated_at == now
-    assert mirrored.news_items[0].osint_source.groups[0].name == "Provider Group"
+    assert {g.id for g in mirrored.news_items[0].osint_source.groups} == {group, OSINTSourceGroup.get_default().id}
     assert not mirrored.news_items[0].osint_source.enabled
     admin_user = session.merge(admin_user)
     assert mirrored.to_detail_dict(admin_user)["can_edit"]

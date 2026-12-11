@@ -1603,6 +1603,7 @@ class QueueManager:
                         "queue": spec.queue_name,
                         "type": "cron",
                         "schedule": f"Every {state.interval_minutes} minutes",
+                        "last_run": state.last_run or state.last_success,
                         "last_success": state.last_success,
                         "next_run_time": datetime.fromtimestamp(next_run, UTC) if next_run is not None else None,
                     }

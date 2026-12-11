@@ -697,7 +697,8 @@ class Story(BaseModel):
             cls.delete_news_items(news_item_to_delete)
 
         cls.group_stories(story_ids)
-        if pending_enrichment and (story := cls.get(data["id"])):
+        # Bot completion also takes the story lock before touching its markers.
+        if pending_enrichment and (story := db.session.get(cls, data["id"], with_for_update=True, populate_existing=True)):
             PendingEnrichment.mark([item.id for item in story.news_items])
         return cls.update(data["id"], data, external=True)
 

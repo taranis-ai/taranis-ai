@@ -32,20 +32,15 @@ class CollectionService:
         item_ids: list[str] = []
         error = {}
         status = 200
-        has_post_collection_bots = None
+        has_post_collection_bots = bool(payloads and Bot.get_collector_run_graph()[0])
         try:
             for payload in payloads:
-                result, status = CollectionService.ingest_item(payload)
+                result, status = CollectionService.ingest_item(payload, has_post_collection_bots)
                 if status >= 300:
                     db.session.rollback()
                     error = result
                     break
                 action = result["action"]
-                if action in ("created", "updated", "grouped"):
-                    if has_post_collection_bots is None:
-                        has_post_collection_bots = bool(Bot.get_collector_run_graph()[0])
-                    if has_post_collection_bots:
-                        PendingEnrichment.mark(result["news_item_ids"])
                 db.session.commit()
                 counts[action] += 1
                 if action in ("created", "updated", "grouped"):
@@ -72,7 +67,7 @@ class CollectionService:
         }, status
 
     @classmethod
-    def ingest_item(cls, payload: AssessNewsItem) -> tuple[dict, int]:
+    def ingest_item(cls, payload: AssessNewsItem, pending_enrichment: bool = False) -> tuple[dict, int]:
         """Resolve collection identity while holding the source lock until the caller commits."""
         source = db.session.execute(
             db.select(OSINTSource).where(OSINTSource.id == payload.osint_source_id).with_for_update()
@@ -80,7 +75,7 @@ class CollectionService:
         if source is None:
             return {"error": "OSINT source not found"}, 400
         if source.key == "manual":
-            result, status = Story.add_from_news_item(payload)
+            result, status = Story.add_from_news_item(payload, pending_enrichment=pending_enrichment)
             if status == 409:
                 return {"action": "unchanged"}, 200
             return {**result, "action": "created"}, status
@@ -91,8 +86,12 @@ class CollectionService:
         identity = [source.id, payload.link] if payload.link else [source.id, payload.title, payload.content]
         collection_hash = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
         if item := cls._find_existing_item(payload, collection_hash):
-            return cls._update_item(item, payload, now)
-        return cls._create_item(payload, collection_hash)
+            result, status = cls._update_item(item, payload, now)
+        else:
+            result, status = cls._create_item(payload, collection_hash)
+        if pending_enrichment and result.get("action") in ("created", "updated", "grouped"):
+            PendingEnrichment.mark(result["news_item_ids"])
+        return result, status
 
     @staticmethod
     def _find_existing_item(payload: AssessNewsItem, collection_hash: str) -> NewsItem | None:

@@ -14,6 +14,7 @@ from core.managers.db_manager import db
 from core.model.base_model import BaseModel
 from core.model.ioc import IOC
 from core.model.news_item import NewsItem
+from core.model.news_item_attribute import NewsItemAttribute
 from core.model.osint_source import OSINTSource, OSINTSourceGroup, OSINTSourceGroupOSINTSource
 from core.model.story import Story
 from core.model.taranis_connector import FeedRecord, PendingEnrichment, PublishedArticle, TaranisConnector
@@ -41,7 +42,11 @@ def _story_payload(story: Story, items: list[NewsItem], publication_id: str) -> 
     articles = []
     iocs: set[tuple[str, str]] = set()
     for item in items:
-        tags = [tag.to_dict() for tag in item.tags if not (tag.tag_type or "").lower().startswith("report_")]
+        tags = [
+            {"name": tag.name, "tag_type": tag.tag_type or "misc"}
+            for tag in item.tags
+            if not (tag.tag_type or "").lower().startswith("report_")
+        ]
         for tag in tags:
             if kind := normalize_ioc_type(tag["tag_type"]):
                 iocs.add((kind, normalize_ioc_value(tag["name"], kind)))
@@ -123,9 +128,11 @@ def _publish_new(state: TaranisConnector, member_ids, limit: int) -> bool:
             _shareable_story(member_ids),
         )
         .options(
-            selectinload(Story.attributes),
+            selectinload(Story.attributes).undefer(NewsItemAttribute.binary_data),
             selectinload(Story.news_items).options(
-                selectinload(NewsItem.osint_source), selectinload(NewsItem.tags), selectinload(NewsItem.attributes)
+                selectinload(NewsItem.osint_source),
+                selectinload(NewsItem.tags),
+                selectinload(NewsItem.attributes).undefer(NewsItemAttribute.binary_data),
             ),
         )
         .order_by(Story.id)
@@ -205,7 +212,7 @@ def feed_page(state: TaranisConnector, position: Position | None, days: int | No
     # Revisit previously withheld records if the operator edits the group. Imports are idempotent.
     scope = sha256("|".join([group_id, *sorted(members)]).encode()).hexdigest()
     if position is None:
-        cutoff = BaseModel.utcnow() - timedelta(days=days) if days else None
+        cutoff = BaseModel.utcnow() - timedelta(days=days) if days is not None else None
         position = Position(
             provider=state.identity, baseline=state.head, cutoff=cutoff, skip_history=days == 0, initializing=days is not None, scope=scope
         )
@@ -221,7 +228,7 @@ def feed_page(state: TaranisConnector, position: Position | None, days: int | No
         more = _publish_new(state, member_ids, limit)
         db.session.flush()
     if position.initializing:
-        # Establish the history boundary in bounded transactions without sending pre-existing articles to future-only subscribers.
+        # Keep the first request’s collection cutoff even as indexing advances the publication baseline.
         position = position.model_copy(update={"baseline": state.head, "initializing": more})
         return FeedPage(version=1, records=[], position=position, caught_up=False)
     query = db.select(FeedRecord).where(FeedRecord.delivery_seq > position.after)

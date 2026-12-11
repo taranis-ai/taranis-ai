@@ -72,6 +72,11 @@ paths:
               schema: {type: object}
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Admin Operations permission required.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
     put:
       tags: [config]
       operationId: taranis_connector.settings.put
@@ -85,6 +90,15 @@ paths:
             schema:
               type: object
               required: [mode]
+              additionalProperties: false
+              allOf:
+              - if:
+                  properties:
+                    mode: {const: subscriber}
+                then:
+                  required: [provider_url]
+                  properties:
+                    provider_url: {minLength: 9, format: uri, pattern: '^https://[^/?#@\s]+(/[^?#\s]*)?$'}
               if:
                 properties:
                   mode: {const: provider}
@@ -95,8 +109,8 @@ paths:
               properties:
                 mode: {type: string, enum: ["off", provider, subscriber]}
                 source_group_id: {type: [string, "null"], format: uuid, description: Non-default OSINT source group required in provider mode.}
-                provider_url: {type: string}
-                token: {type: string, writeOnly: true}
+                provider_url: {type: string, description: HTTPS base URL without credentials or query or fragment. Fixed after the first pull.}
+                token: {type: string, writeOnly: true, description: Required on first subscriber setup or a provider URL change. Omit to reuse the saved credential for the same provider.}
                 lookback_days: {type: [integer, "null"], minimum: 0, maximum: 365000}
                 interval_minutes: {type: integer, minimum: 1, maximum: 525600, default: 5}
       responses:
@@ -107,6 +121,31 @@ paths:
               schema: {type: object}
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '400':
+          description: Correct the settings, source group, provider URL or credential.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
+        '403':
+          description: Admin Operations permission required.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
+        '409':
+          description: Keep the original provider and lookback after the first pull.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
+        '413':
+          description: Request exceeds the configured body limit.
+          content:
+            text/html:
+              schema: {type: string}
+        '503':
+          description: Settings are already saved. Restore the queue and use Sync now.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
   /taranis-connector/subscribers:
     post:
       tags: [config]
@@ -131,6 +170,26 @@ paths:
               schema: {type: object}
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '400':
+          description: Supply a nonblank subscriber name of at most 160 characters.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
+        '403':
+          description: Admin Operations permission required.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
+        '409':
+          description: Enable Provider mode and choose a publishing group first.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
+        '413':
+          description: Request exceeds the configured body limit.
+          content:
+            text/html:
+              schema: {type: string}
   /taranis-connector/subscribers/{key_id}:
     delete:
       tags: [config]
@@ -151,6 +210,11 @@ paths:
               schema: {type: object}
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Admin Operations permission required.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
   /taranis-connector/sync:
     post:
       tags: [config]
@@ -166,6 +230,21 @@ paths:
               schema: {type: object}
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Admin Operations permission required.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
+        '409':
+          description: Enable Subscriber mode first.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
+        '503':
+          description: Restore the connector queue and retry.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
   /taranis-connector/v1/feed:
     get:
       tags: [config]
@@ -188,12 +267,17 @@ paths:
         schema: {type: integer, minimum: 1, maximum: 50, default: 50}
       responses:
         '200':
-          description: Read an ordered page of provider content
+          description: Continue with the returned position until caught_up is true, even for empty pages.
           content:
             application/json:
-              schema: {type: object}
+              schema: {$ref: '#/components/schemas/ConnectorFeedPage'}
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '400':
+          description: Check the cursor, page limit and lookback.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
   /taranis-connector/worker:
     get:
       tags: [config]
@@ -203,12 +287,35 @@ paths:
       - APIKey: []
       responses:
         '200':
-          description: Read private subscriber job configuration
+          description: Disabled state or private job settings including the maximum page size in bytes.
           content:
             application/json:
-              schema: {type: object}
+              schema:
+                type: object
+                required: [enabled]
+                properties:
+                  enabled: {type: boolean}
+                  generation: {type: string, format: uuid}
+                  url: {type: string, format: uri}
+                  token: {type: string}
+                  max_bytes: {type: integer, minimum: 1}
+                  days: {type: [integer, "null"]}
+                  position:
+                    anyOf:
+                    - {$ref: '#/components/schemas/ConnectorPosition'}
+                    - {type: "null"}
+                if:
+                  properties:
+                    enabled: {const: true}
+                then:
+                  required: [generation, url, token, max_bytes, days, position]
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '409':
+          description: Configure a subscriber credential.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
     post:
       tags: [config]
       operationId: taranis_connector.worker.post
@@ -221,14 +328,44 @@ paths:
           application/json:
             schema:
               type: object
+              required: [generation, previous]
+              properties:
+                generation: {type: string, format: uuid}
+                previous:
+                  description: Exact committed cursor, or null before the first page.
+                  anyOf:
+                  - {$ref: '#/components/schemas/ConnectorPosition'}
+                  - {type: "null"}
+                page: {$ref: '#/components/schemas/ConnectorFeedPage'}
+                failed: {enum: [true, too_large, import, destination]}
+              oneOf:
+              - required: [page]
+              - required: [failed]
       responses:
         '200':
-          description: Apply a provider page and advance the local cursor atomically
+          description: A page returns the committed position and completion flag. A failure report returns an empty object.
           content:
             application/json:
-              schema: {type: object}
+              schema:
+                oneOf:
+                - type: object
+                  required: [caught_up, position]
+                  properties:
+                    caught_up: {type: boolean}
+                    position: {$ref: '#/components/schemas/ConnectorPosition'}
+                - {type: object, maxProperties: 0}
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '409':
+          description: Reload changed settings or cursor. Resolve any local import conflict before retrying.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
+        '413':
+          description: Retry the same position with a smaller page. Increase the request limit if a single record is too large.
+          content:
+            text/html:
+              schema: {type: string}
   /auth/login:
     post:
       tags:
@@ -10859,6 +10996,377 @@ paths:
           $ref: '#/components/responses/404NotFound'
 components:
   schemas:
+    ConnectorArticle:
+      properties:
+        id:
+          format: uuid
+          type: string
+        hash:
+          type: string
+        title:
+          anyOf:
+          - type: string
+          - type: 'null'
+        review:
+          anyOf:
+          - type: string
+          - type: 'null'
+        author:
+          anyOf:
+          - type: string
+          - type: 'null'
+        link:
+          anyOf:
+          - type: string
+          - type: 'null'
+        language:
+          anyOf:
+          - type: string
+          - type: 'null'
+        content:
+          anyOf:
+          - type: string
+          - type: 'null'
+        published:
+          format: date-time
+          type: string
+        collected:
+          format: date-time
+          type: string
+        updated:
+          format: date-time
+          type: string
+        osint_source_id:
+          anyOf:
+          - format: uuid
+            type: string
+          - type: 'null'
+        tlp_level:
+          $ref: '#/components/schemas/ConnectorTLPLevel'
+        attributes:
+          items:
+            $ref: '#/components/schemas/ConnectorAttribute'
+          type: array
+        tags:
+          items:
+            $ref: '#/components/schemas/ConnectorTag'
+          type: array
+        last_change:
+          anyOf:
+          - type: string
+          - type: 'null'
+      required:
+      - id
+      - hash
+      - title
+      - review
+      - author
+      - link
+      - language
+      - content
+      - published
+      - collected
+      - updated
+      - osint_source_id
+      - tlp_level
+      - attributes
+      - tags
+      - last_change
+      type: object
+    ConnectorAttribute:
+      properties:
+        key:
+          type: string
+        value:
+          type: string
+        created:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+        binary_mime_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+        binary_value:
+          anyOf:
+          - type: string
+          - type: 'null'
+      required:
+      - key
+      - value
+      type: object
+    ConnectorCOLLECTOR_TYPES:
+      enum:
+      - rss_collector
+      - mastodon_collector
+      - simple_web_collector
+      - rt_collector
+      - misp_collector
+      - manual_collector
+      - ppn_collector
+      type: string
+    ConnectorCTIEnrichment:
+      additionalProperties: true
+      properties:
+        ioc_type:
+          enum:
+          - cve
+          - email
+          - ip
+          - domain
+          - url
+          - hash
+          type: string
+        value:
+          type: string
+        status:
+          anyOf:
+          - type: string
+          - type: 'null'
+        analyzers:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+        errors:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+        submitted_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+        completed_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+        updated_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+      required:
+      - ioc_type
+      - value
+      type: object
+    ConnectorGroup:
+      properties:
+        kind:
+          const: group
+          type: string
+        id:
+          format: uuid
+          type: string
+        name:
+          type: string
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+        key:
+          anyOf:
+          - type: string
+          - type: 'null'
+        sources:
+          items:
+            format: uuid
+            type: string
+          type: array
+      required:
+      - kind
+      - id
+      - name
+      - description
+      - default
+      - sources
+      type: object
+    ConnectorPosition:
+      properties:
+        after:
+          minimum: 0
+          type: integer
+        scope:
+          type: string
+        initializing:
+          type: boolean
+        baseline:
+          minimum: 0
+          type: integer
+        cutoff:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+        skip_history:
+          type: boolean
+        provider:
+          format: uuid
+          type: string
+      required:
+      - baseline
+      - provider
+      type: object
+    ConnectorPublishedStory:
+      properties:
+        kind:
+          const: story
+          type: string
+        id:
+          format: uuid
+          type: string
+        title:
+          anyOf:
+          - type: string
+          - type: 'null'
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+        summary:
+          anyOf:
+          - type: string
+          - type: 'null'
+        last_change:
+          anyOf:
+          - type: string
+          - type: 'null'
+        created:
+          format: date-time
+          type: string
+        updated:
+          format: date-time
+          type: string
+        relevance_override:
+          type: integer
+        attributes:
+          items:
+            $ref: '#/components/schemas/ConnectorAttribute'
+          type: array
+        articles:
+          items:
+            $ref: '#/components/schemas/ConnectorArticle'
+          type: array
+        enrichments:
+          items:
+            $ref: '#/components/schemas/ConnectorCTIEnrichment'
+          type: array
+      required:
+      - kind
+      - id
+      - title
+      - description
+      - summary
+      - last_change
+      - created
+      - updated
+      - relevance_override
+      - attributes
+      - articles
+      - enrichments
+      type: object
+    ConnectorSource:
+      properties:
+        kind:
+          const: source
+          type: string
+        id:
+          format: uuid
+          type: string
+        key:
+          anyOf:
+          - type: string
+          - type: 'null'
+        groups:
+          items:
+            format: uuid
+            type: string
+          type: array
+        manual:
+          type: boolean
+        name:
+          type: string
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+        rank:
+          type: integer
+        type:
+          $ref: '#/components/schemas/ConnectorCOLLECTOR_TYPES'
+        tlp:
+          $ref: '#/components/schemas/ConnectorTLPLevel'
+        icon:
+          anyOf:
+          - type: string
+          - type: 'null'
+      required:
+      - kind
+      - id
+      - name
+      - description
+      - rank
+      - type
+      - tlp
+      - icon
+      type: object
+    ConnectorTLPLevel:
+      enum:
+      - clear
+      - green
+      - amber+strict
+      - amber
+      - red
+      type: string
+    ConnectorTag:
+      properties:
+        name:
+          type: string
+        tag_type:
+          type: string
+      required:
+      - name
+      - tag_type
+      type: object
+    ConnectorFeedPage:
+      properties:
+        version:
+          const: 1
+          type: integer
+        records:
+          items:
+            discriminator:
+              mapping:
+                group: '#/components/schemas/ConnectorGroup'
+                source: '#/components/schemas/ConnectorSource'
+                story: '#/components/schemas/ConnectorPublishedStory'
+              propertyName: kind
+            oneOf:
+            - $ref: '#/components/schemas/ConnectorSource'
+            - $ref: '#/components/schemas/ConnectorGroup'
+            - $ref: '#/components/schemas/ConnectorPublishedStory'
+          maxItems: 50
+          type: array
+        position:
+          $ref: '#/components/schemas/ConnectorPosition'
+        caught_up:
+          type: boolean
+      required:
+      - version
+      - records
+      - position
+      - caught_up
+      type: object
+    ConnectorError:
+      type: object
+      required:
+      - error
+      properties:
+        error:
+          type: string
     BulkGatherError:
       type: object
       required: [error]

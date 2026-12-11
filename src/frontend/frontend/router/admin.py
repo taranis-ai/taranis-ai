@@ -1,6 +1,7 @@
 from flask import Blueprint, Flask, render_template, request
 from flask.views import MethodView
-from models.taranis_connector import INTEGRATION_WARNING
+from models.taranis_connector import INTEGRATION_WARNING, ConnectorSettings
+from pydantic import ValidationError
 
 from frontend.auth import admin_required
 from frontend.core_api import CoreApi
@@ -173,9 +174,14 @@ class TaranisConnectorView(MethodView):
                         lookback_days=form.get("lookback_days") or None,
                         interval_minutes=form.get("interval_minutes", "5"),
                     )
-                response = api.api_put(
-                    f"{self.endpoint}/settings", {**submitted, "token": form.get("token") if submitted["mode"] == "subscriber" else None}
-                )
+                try:
+                    settings = ConnectorSettings.model_validate(submitted)
+                except ValidationError:
+                    return self.render(error="Check the connector mode, HTTPS URL, lookback and sync interval.", submitted=submitted), 400
+                payload = settings.model_dump(mode="json", exclude_unset=True)
+                if settings.mode == "subscriber" and form.get("token"):
+                    payload["token"] = form["token"]
+                response = api.api_put(f"{self.endpoint}/settings", payload)
             case "issue":
                 response = api.api_post(f"{self.endpoint}/subscribers", {"name": form.get("name")})
             case "revoke":

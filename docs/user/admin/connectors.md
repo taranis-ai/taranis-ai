@@ -58,11 +58,13 @@ Explanation of individual permissions:
 
 ## Taranis AI Connector
 
-An administrator with **Admin Operations** opens **Admin → Connectors → Taranis AI Connector**. Select one mode per instance. The provider serves read requests. Only subscribers open connections.
+An administrator with **Admin Operations** opens **Admin → Processing and integrations → Taranis AI Connector**. Select one mode per instance. The provider serves read requests. Only subscribers open connections.
+
+Before enabling Provider on an existing installation, upgrade every collecting Core instance and let all pre-upgrade collection and bot jobs finish. Otherwise the first pull can permanently publish a snapshot before enrichment finishes.
 
 1. On the gathering instance, add the sources you want to share to an OSINT source group. Select **Provider**, choose that group and save. The automatically populated default group cannot be selected. Issue a named credential for each subscriber and deliver it privately. Each credential grants access to everything published from that group, including restricted TLP content. Revoke a credential here to stop future downloads.
-2. On each receiving instance, select **Subscriber**. Enter the provider’s HTTPS base URL, including any deployment base path, and its credential. The subscriber worker must trust the provider’s TLS certificate.
-3. Choose **Initial history in days**. Leave it blank for all eligible history, use 0 for newly published articles, or enter a lookback. If any article was collected within the window, the subscriber receives its complete story. Every selection includes the publishing group and its member sources.
+2. On each receiving instance, select **Subscriber**. Enter the provider’s HTTPS base URL, including any deployment base path, and its credential. On each worker processing the connectors queue, set `TARANIS_PROVIDER_URL` to that exact base URL and `TARANIS_PROVIDER_IP` to its approved IP address, then restart the worker. Pulls stay blocked until both match the intended deployment. The worker connects directly to that address and verifies the certificate against the URL. Update the pin when the provider moves.
+3. Choose **Initial history in days**. Leave it blank for all eligible history, use 0 for articles collected during setup and new publications after setup, or enter a lookback. If any article was collected within the window, the subscriber receives its complete story. Every selection includes the publishing group and its member sources.
 4. Choose **Sync interval in minutes** and save. The first pull starts immediately. Enable the connectors worker queue and the deployment’s RQ cron process for recurring pulls. **Sync now** also runs on demand. Check the last successful sync or the error displayed on this page.
 
 Every article in a story must have a known source in the selected group. Grouping a published article with a private article withholds its snapshot. If it becomes shareable again, subscribers can receive the original snapshot within their chosen history window. Removing a source immediately withholds its stories from future downloads. Deleting the selected group stops downloads until an administrator selects another. Changes leave copies already downloaded on subscribers intact.

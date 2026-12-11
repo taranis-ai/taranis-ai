@@ -65,6 +65,8 @@ def _source(record: Source) -> None:
             if record.icon:
                 row.icon = row._parse_icon(record.icon)
             db.session.add(row)
+            if default_group := OSINTSourceGroup.get_default():
+                row.groups.append(default_group)
         db.session.add(MirroredObject("source", str(record.id), row.id))
     for group_id in record.groups:
         if (mapping := _mapping("group", group_id)) and (group := OSINTSourceGroup.get(mapping.local_id)) and group not in row.groups:
@@ -103,7 +105,7 @@ def _attributes(attributes: list[Attribute]) -> list[NewsItemAttribute]:
     return rows
 
 
-def _story(record: PublishedStory):
+def _story(record: PublishedStory, tag_keys: set[tuple[str, str]]):
     key = str(record.id)
     if Story.get(key):
         raise SyncConflict("story", key)
@@ -118,7 +120,6 @@ def _story(record: PublishedStory):
     story.created, story.updated = _utc(record.created), _utc(record.updated)
     db.session.add(story)
     story.attributes = _attributes(record.attributes)
-    tag_keys = set()
     for article in record.articles:
         item_id = str(article.id)
         if NewsItem.get(item_id) or NewsItem.get_by_hash(article.hash):
@@ -153,27 +154,25 @@ def _story(record: PublishedStory):
         tag_keys.update(item.get_tag_summary_keys())
     story.news_item_order = [str(article.id) for article in record.articles]
     for result in record.enrichments:
-        if IOC.get_by_value(result.value):
-            continue
-        row = IOC()
-        row.ioc_type, row.value, row.status = result.ioc_type, result.value, result.status
-        row.analyzers, row.errors = result.analyzers, result.errors
-        row.submitted_at = _utc(result.submitted_at) if result.submitted_at else None
-        row.completed_at = _utc(result.completed_at) if result.completed_at else None
-        row.updated_at = _utc(result.updated_at) if result.updated_at else Story.utcnow()
-        db.session.add(row)
+        values = result.model_dump(exclude_none=False)
+        for field in ("submitted_at", "completed_at", "updated_at"):
+            if values[field]:
+                values[field] = _utc(values[field])
+        values["updated_at"] = values["updated_at"] or Story.utcnow()
+        db.session.execute(IOC.insert_statement().values(**values).on_conflict_do_nothing(index_elements=[IOC.value]))
     db.session.add(MirroredObject("story", key, key))
     story.recompute_relevance()
     story.record_revision(note="Provider import")
-    NewsItemTagCluster.refresh_for_keys(tag_keys)
 
 
 def apply_page(page: FeedPage):
+    tag_keys: set[tuple[str, str]] = set()
     for record in page.records:
         if isinstance(record, Source):
             _source(record)
         elif isinstance(record, Group):
             _group(record)
         elif not _mapping(record.kind, record.id):
-            _story(record)
+            _story(record, tag_keys)
         db.session.flush()
+    NewsItemTagCluster.refresh_for_keys(tag_keys)

@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta
 
 from models.admin import CronSpec
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Mapped
 
 from core.managers.db_manager import db
@@ -25,6 +27,7 @@ class TaranisConnector(BaseModel):
     interval_minutes: Mapped[int] = db.Column(db.Integer, nullable=False, default=5)
     position: Mapped[dict | None] = db.Column(db.JSON(none_as_null=True))
     generation: Mapped[str] = db.Column(db.String(36), nullable=False, default=BaseModel.uuid7_str)
+    last_run: Mapped[datetime | None] = db.Column(db.DateTime)
     last_success: Mapped[datetime | None] = db.Column(db.DateTime)
     error: Mapped[str | None] = db.Column(db.Text)
 
@@ -94,8 +97,10 @@ class PendingEnrichment(BaseModel):
 
     @classmethod
     def mark(cls, item_ids: list[str]) -> None:
-        for item_id in item_ids:
-            db.session.merge(cls(id=item_id, generation=cls.uuid7_str()))
+        insert = pg_insert(cls) if db.engine.dialect.name == "postgresql" else sqlite_insert(cls)
+        for item_id in sorted(set(item_ids)):
+            values = {"generation": cls.uuid7_str(), "marked_at": cls.utcnow()}
+            db.session.execute(insert.values(id=item_id, **values).on_conflict_do_update(index_elements=[cls.id], set_=values))
 
     def __init__(self, id: str, generation: str):
         self.id = id

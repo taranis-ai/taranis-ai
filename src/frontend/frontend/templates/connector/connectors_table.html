@@ -11,12 +11,6 @@
         <a href="{{ routes.edit_route }}" class="btn btn-primary" data-testid="new-{{ model_name }}-button">New {{ name }}</a>
       </div>
     {% endif %}
-    {% if "ADMIN_OPERATIONS" in current_user.permissions %}
-      <a class="btn"
-         href="{{ url_for('admin.taranis_connector') }}"
-         hx-get="{{ url_for('admin.taranis_connector') }}"
-         hx-target="#form-container">Taranis AI Connector</a>
-    {% endif %}
     {{ table_search_bar(table_container, routes.base_route) }}
     {% if routes.edit_route %}
       <div class="grow-0">
