@@ -2807,10 +2807,20 @@ paths:
                       const: Preview superseded.
         '400':
           description: invalid payload
-        '409':
-          description: Story revisions changed before a bot run could commit
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '409':
+          description: Story revisions changed before a bot run could commit, or a database conflict occurred
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/task_error'
+        '500':
+          description: A bot run could not be saved or a database operation failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/task_error'
     get:
       tags:
       - config
@@ -2864,6 +2874,10 @@ paths:
                 $ref: '#/components/schemas/task_history_response'
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '409':
+          $ref: '#/components/responses/TaskDatabaseConflict'
+        '500':
+          $ref: '#/components/responses/TaskDatabaseFailure'
     delete:
       security:
       - APIKey: []
@@ -2921,6 +2935,10 @@ paths:
                     example: PENDING
                 required:
                 - status
+        '409':
+          $ref: '#/components/responses/TaskDatabaseConflict'
+        '500':
+          $ref: '#/components/responses/TaskDatabaseFailure'
     delete:
       tags:
       - config
@@ -2945,6 +2963,10 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          $ref: '#/components/responses/TaskDatabaseConflict'
+        '500':
+          $ref: '#/components/responses/TaskDatabaseFailure'
   /tasks/runs:
     get:
       tags:
@@ -3017,6 +3039,10 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
         '403':
           description: forbidden
+        '409':
+          $ref: '#/components/responses/TaskDatabaseConflict'
+        '500':
+          $ref: '#/components/responses/TaskDatabaseFailure'
   /tasks/user:
     get:
       tags:
@@ -3068,6 +3094,10 @@ paths:
                 $ref: '#/components/schemas/user_task_list'
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '409':
+          $ref: '#/components/responses/TaskDatabaseConflict'
+        '500':
+          $ref: '#/components/responses/TaskDatabaseFailure'
   /bots/news-item/{news_item_id}/attributes:
     parameters:
     - name: news_item_id
@@ -12244,6 +12274,12 @@ components:
           type: string
         message:
           type: string
+    task_error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
     task_submission:
       type: object
       additionalProperties: false
@@ -12553,3 +12589,15 @@ components:
                 type: string
     405MethodNotAllowed:
       description: method not allowed
+    TaskDatabaseConflict:
+      description: A database conflict occurred
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/task_error'
+    TaskDatabaseFailure:
+      description: A database operation failed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/task_error'
