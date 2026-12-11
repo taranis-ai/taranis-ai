@@ -1,16 +1,17 @@
 """Wire format for the pull-only Taranis AI Connector."""
 
 from datetime import datetime
-from typing import Annotated, Literal
-from urllib.parse import urlsplit
+from ipaddress import ip_address
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationInfo, field_validator
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, SecretStr, ValidationInfo, field_validator, model_validator
 
 from models.cti import CTIEnrichment
 from models.types import COLLECTOR_TYPES, TLPLevel
 
 
+SETTINGS_ERROR = "Check the HTTPS URL, approved IP address, lookback and sync interval."
 INTEGRATION_WARNING = (
     "This publishing group contains MISP or Request Tracker sources. Sharing their content can disclose private events or tickets "
     "and cause duplicate records or conflicts on subscribers."
@@ -21,21 +22,34 @@ class ConnectorSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mode: Literal["off", "provider", "subscriber"]
+    generation: UUID | None = None
     source_group_id: UUID | None = None
     provider_url: str = ""
+    provider_ip: str | None = Field(default=None, max_length=45, pattern=r"^[0-9a-fA-F:.]+$")
     token: SecretStr | None = None
     lookback_days: int | None = Field(default=None, ge=0, le=365000)
     interval_minutes: int = Field(default=5, ge=1, le=525600)
 
-    @field_validator("provider_url")
-    @classmethod
-    def validate_url(cls, value: str) -> str:
-        value = value.strip().rstrip("/")
-        if value:
-            parts = urlsplit(value)
-            if parts.scheme != "https" or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
-                raise ValueError("A provider HTTPS base URL is required")
-        return value
+    @model_validator(mode="after")
+    def validate_destination(self) -> Self:
+        if self.provider_ip is not None:
+            self.provider_ip = str(ip_address(self.provider_ip))
+        if not self.provider_url and self.mode != "subscriber":
+            return self
+        url = AnyHttpUrl(self.provider_url)
+        if url.scheme != "https" or not url.host or url.username or url.password or url.query is not None or url.fragment is not None:
+            raise ValueError("A provider HTTPS base URL is required")
+        self.provider_url = str(url).rstrip("/")
+        try:
+            literal = str(ip_address(url.host.strip("[]")))
+        except ValueError:
+            if self.mode == "subscriber" and self.provider_ip is None:
+                raise ValueError("Enter the approved IP address for the provider hostname") from None
+        else:
+            if self.provider_ip is not None and self.provider_ip != literal:
+                raise ValueError("The provider address must match the IP in the URL")
+            self.provider_ip = literal
+        return self
 
 
 class SubscriberCreate(BaseModel):

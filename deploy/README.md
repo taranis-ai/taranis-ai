@@ -20,7 +20,7 @@ Always required:
 
 ## Enabling the Taranis AI connector
 
-Upgrade all collecting Core instances and drain pre-upgrade collection and bot jobs before enabling Provider. The first publication is immutable. On subscriber workers serving the connectors queue, set `TARANIS_PROVIDER_URL` to the approved HTTPS base URL and `TARANIS_PROVIDER_IP` to the approved IP address. Restart those workers and check **Sync now** and the last successful pull. Disable the connector before rolling back to a release without it.
+Upgrade all collecting Core instances and drain pre-upgrade collection and bot jobs before enabling Provider. The first publication is immutable. On the subscriber, [approve the destination once in Admin](../docs/user/admin/connectors.md#taranis-ai-connector). Workers read the URL and pinned address from Core on each pull. Check **Sync now** and the last successful pull. Disable the connector before rolling back to a release without it.
 
 ## Report revision history upgrade
 

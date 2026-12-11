@@ -23,8 +23,6 @@ class Settings(BaseSettings):
     DEBUG: bool = False
     SSL_VERIFICATION: bool = False
     DISABLE_HTTP3: bool = False
-    TARANIS_PROVIDER_URL: str = ""
-    TARANIS_PROVIDER_IP: str = ""
     REQUESTS_TIMEOUT: int = 60
     # This selects which task types the worker handles. The worker defines their dequeue-priority order.
     WORKER_TYPES: list[str] = list(WORKER_TYPE_PRIORITIES)

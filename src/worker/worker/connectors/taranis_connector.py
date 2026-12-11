@@ -1,44 +1,28 @@
 """Subscriber-initiated pull. Provider credentials never enter RQ arguments or results."""
 
 import json
-from ipaddress import ip_address
 from urllib.parse import urlsplit
 
 from niquests import Response, Session
 from niquests.exceptions import RequestException
-from niquests.models import PreparedRequest
 from urllib3.contrib.resolver.in_memory import InMemoryResolver
 
-from worker.config import Config
 from worker.core_api import CoreApi
-from worker.http_client import http_session_scope
+from worker.http_client import discard_redirect_location, http_session_scope
 from worker.telemetry import instrument_job
 
 
-def _provider_session(url: str) -> Session:
+def _provider_session(url: str, address: str) -> Session:
     parts = urlsplit(url)
     host = parts.hostname
-    if not host or parts.scheme != "https" or url != Config.TARANIS_PROVIDER_URL.rstrip("/"):
-        raise ValueError
-    address = ip_address(Config.TARANIS_PROVIDER_IP)
-    try:
-        literal = ip_address(host)
-    except ValueError:
-        literal = None
-    if literal and literal != address:
+    if not host or parts.scheme != "https" or not address:
         raise ValueError
     # Keep TLS hostname verification while binding every connection to the deployed IP.
     resolver = InMemoryResolver()
-    resolver.register(host, str(address))
+    resolver.register(host, address)
     session = Session(resolver=resolver, retries=0, disable_http3=True, allow_incoming_cookies=False)
     session.trust_env = False
     return session
-
-
-def _discard_location(response: Response | PreparedRequest, **_kwargs):
-    # Niquests otherwise buffers redirect bodies while preparing Response.next.
-    if isinstance(response, Response):
-        response.headers.pop("Location", None)
 
 
 def _read_page(response: Response, maximum: int):
@@ -68,12 +52,7 @@ def pull():
     if not config["enabled"]:
         return
     position = config["position"]
-    try:
-        session = _provider_session(config["url"])
-    except ValueError:
-        core.api_post(endpoint, {"generation": config["generation"], "previous": position, "failed": "destination"})
-        raise RuntimeError("Provider destination is not approved") from None
-    with session:
+    with _provider_session(config["url"], config["provider_ip"]) as session:
         limit = 50
         while True:
             params = {"position": json.dumps(position)} if position else {"days": config["days"]}
@@ -89,7 +68,7 @@ def pull():
                     timeout=(min(10, core.timeout), core.timeout),
                     stream=True,
                     allow_redirects=False,
-                    hooks={"response": [_discard_location]},
+                    hooks={"response": [discard_redirect_location]},
                 ) as response:
                     if response.status_code not in (200, 413):
                         raise ValueError

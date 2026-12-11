@@ -7,11 +7,9 @@ from worker.connectors.taranis_connector import pull
 
 
 @pytest.mark.parametrize("final_status", [200, 413])
-def test_pull_retries_oversized_page_from_last_saved_position(requests_mock, final_status, monkeypatch):
+def test_pull_retries_oversized_page_from_last_saved_position(requests_mock, final_status):
     endpoint = f"{Config.TARANIS_CORE_URL}/taranis-connector/worker"
     provider = "https://provider.test"
-    monkeypatch.setattr(Config, "TARANIS_PROVIDER_URL", provider)
-    monkeypatch.setattr(Config, "TARANIS_PROVIDER_IP", "192.0.2.1")
     previous = {"after": 4}
     requests_mock.get(
         endpoint,
@@ -20,6 +18,7 @@ def test_pull_retries_oversized_page_from_last_saved_position(requests_mock, fin
             "max_bytes": 1024,
             "generation": "initial",
             "url": provider,
+            "provider_ip": "192.0.2.1",
             "token": "test",
             "position": previous,
             "days": None,

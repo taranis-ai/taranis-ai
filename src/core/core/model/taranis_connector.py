@@ -22,6 +22,7 @@ class TaranisConnector(BaseModel):
     head: Mapped[int] = db.Column(db.BigInteger, nullable=False, default=0)
     source_group_id: Mapped[str | None] = db.Column(db.String(36), db.ForeignKey("osint_source_group.id", ondelete="SET NULL"))
     provider_url: Mapped[str] = db.Column(db.String, nullable=False, default="")
+    provider_ip: Mapped[str | None] = db.Column(db.String(45))
     credential: Mapped[str | None] = db.Column(db.Text)
     lookback_days: Mapped[int | None] = db.Column(db.Integer)
     interval_minutes: Mapped[int] = db.Column(db.Integer, nullable=False, default=5)

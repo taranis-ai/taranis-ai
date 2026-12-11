@@ -17,6 +17,18 @@
       <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
       <input type="hidden" name="action" value="{{ action }}">
     {% endmacro %}
+    {% macro action_form(action) %}
+      <form method="post"
+            action="{{ endpoint }}"
+            hx-post="{{ endpoint }}"
+            hx-target="#taranis-connector"
+            hx-swap="outerHTML"
+            hx-status:4xx="target:#taranis-connector"
+            hx-status:5xx="target:#taranis-connector">
+        {{ form_fields(action) }}
+        {{ caller() }}
+      </form>
+    {% endmacro %}
     <form method="post"
           action="{{ endpoint }}"
           hx-post="{{ endpoint }}"
@@ -29,6 +41,7 @@
           :novalidate="false"
           x-data="{{ {'mode': values.mode, 'group': values.source_group_id or '', 'risky': state.source_groups | default([]) | selectattr('has_integrations') | map(attribute='id') | list} | tojson | forceescape }}">
       {{ form_fields("save") }}
+      <input type="hidden" name="generation" value="{{ values.generation or '' }}">
       <label class="block">
         Mode
         <select class="select" name="mode" x-model="mode">
@@ -56,6 +69,7 @@
         {% endif %}
       </fieldset>
       <fieldset x-show="mode === 'subscriber'" :disabled="mode !== 'subscriber'" class="space-y-3">
+        {% set can_approve = "CONFIG_CONNECTOR_UPDATE" in current_user.permissions %}
         <label class="block">
           Provider base URL
           <input class="input w-full"
@@ -63,8 +77,18 @@
                  type="url"
                  placeholder="https://taranis.example"
                  value="{{ values.provider_url or '' }}"
-                 {% if state.initialized %}readonly{% endif %}>
+                 required
+                 {% if state.initialized or not can_approve %}readonly{% endif %}>
         </label>
+        <label class="block">
+          Approved provider IP address
+          <input class="input w-full" name="provider_ip" value="{{ values.provider_ip or '' }}" {% if not can_approve %}readonly{% endif %}>
+        </label>
+        {% if can_approve %}
+          <p class="text-sm">For a hostname, enter the IPv4 or IPv6 address the worker should connect to. Leave blank if the URL already contains the IP address.</p>
+        {% else %}
+          <p class="text-sm">Changing the destination requires Config connector update permission.</p>
+        {% endif %}
         <label class="block">
           Subscriber credential
           <input class="input" type="password" name="token" autocomplete="new-password" placeholder="Leave blank to keep stored credential">
@@ -92,47 +116,28 @@
       <p>Last successful sync · {{ state.last_success or 'Waiting for first sync' }}</p>
       {% if state.provider_id %}<p>Provider ID · {{ state.provider_id }}</p>{% endif %}
       {% if state.sync_error %}<p role="alert" class="alert alert-error">{{ state.sync_error }}</p>{% endif %}
-      <form method="post"
-            action="{{ endpoint }}"
-            hx-post="{{ endpoint }}"
-            hx-target="#taranis-connector"
-            hx-swap="outerHTML"
-            hx-status:4xx="target:#taranis-connector"
-            hx-status:5xx="target:#taranis-connector">
-        {{ form_fields("sync") }}<button class="btn" type="submit">Sync now</button>
-      </form>
+      {% call action_form("sync") %}
+        <button class="btn" type="submit">Sync now</button>
+      {% endcall %}
     {% elif state.mode == "provider" %}
       <h2 class="text-lg font-semibold">Subscribers</h2>
       {% if not state.source_group_id %}
         <p role="alert" class="alert alert-warning">Publishing is paused. Select a publishing OSINT source group to resume downloads.</p>
       {% endif %}
       <p>Each credential grants read access to the publishing group, including restricted TLP content.</p>
-      <form method="post"
-            action="{{ endpoint }}"
-            hx-post="{{ endpoint }}"
-            hx-target="#taranis-connector"
-            hx-swap="outerHTML"
-            hx-status:4xx="target:#taranis-connector"
-            hx-status:5xx="target:#taranis-connector">
-        {{ form_fields("issue") }}
+      {% call action_form("issue") %}
         <label>
           Subscriber name
           <input class="input" name="name" maxlength="160" required>
         </label>
         <button class="btn" type="submit" {% if not state.source_group_id %}disabled{% endif %}>Issue credential</button>
-      </form>
+      {% endcall %}
       {% for subscriber in state.subscribers %}
-        <form method="post"
-              action="{{ endpoint }}"
-              hx-post="{{ endpoint }}"
-              hx-target="#taranis-connector"
-              hx-swap="outerHTML"
-              hx-status:4xx="target:#taranis-connector"
-              hx-status:5xx="target:#taranis-connector">
-          {{ form_fields("revoke") }}<input type="hidden" name="id" value="{{ subscriber.id }}">
+        {% call action_form("revoke") %}
+          <input type="hidden" name="id" value="{{ subscriber.id }}">
           {{ subscriber.name }}
           <button class="btn btn-sm" type="submit">Revoke</button>
-        </form>
+        {% endcall %}
       {% endfor %}
     {% endif %}
   </div>

@@ -11,6 +11,7 @@ from core.model.news_item_tag import NewsItemTag
 from core.model.osint_source import OSINTSource, OSINTSourceGroup
 from core.model.story import Story
 from core.model.taranis_connector import PULL_TASK, PendingEnrichment, TaranisConnector, TaranisSubscriber
+from core.model.user import User
 from core.service.taranis_feed import feed_page
 
 
@@ -149,11 +150,13 @@ def test_provider_shares_only_the_selected_group(client, session, auth_header):
         safe = Story(title="Public story", news_items=[NewsItem(title="Public article", osint_source_id=source.id)])
         session.add(safe)
     session.commit()
-    assert client.put(ROOT + "/settings", json={"mode": "provider", "source_group_id": group.id}, headers=auth_header).status_code == 200
-    assert client.put(ROOT + "/settings", json={"mode": "provider"}, headers=auth_header).status_code == 400
+    saved = client.put(ROOT + "/settings", json={"mode": "provider", "source_group_id": group.id}, headers=auth_header)
+    assert saved.status_code == 200
+    provider_settings = {"mode": "provider", "generation": saved.json["generation"]}
+    assert client.put(ROOT + "/settings", json=provider_settings, headers=auth_header).status_code == 400
     assert (
         client.put(
-            ROOT + "/settings", json={"mode": "provider", "source_group_id": OSINTSourceGroup.get_default().id}, headers=auth_header
+            ROOT + "/settings", json={**provider_settings, "source_group_id": OSINTSourceGroup.get_default().id}, headers=auth_header
         ).status_code
         == 400
     )
@@ -178,7 +181,7 @@ def test_provider_shares_only_the_selected_group(client, session, auth_header):
     assert Story.group_stories([safe.id, private_item.story_id])[1] == 200
     changed = client.put(f"/api/config/osint-source-groups/{group.id}", json={"osint_sources": [source.id, misp.id]}, headers=auth_header)
     assert changed.status_code == 201 and "MISP" in changed.json["warning"]
-    chosen = client.put(ROOT + "/settings", json={"mode": "provider", "source_group_id": group.id}, headers=auth_header)
+    chosen = client.put(ROOT + "/settings", json={**provider_settings, "source_group_id": group.id}, headers=auth_header)
     assert "Request Tracker" in chosen.json["warning"]
     records, _ = _pull_history(client, token)
     assert {str(row.id) for row in records if row.kind == "source"} == {source.id, misp.id}
@@ -197,10 +200,36 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     session.configure(join_transaction_mode="create_savepoint")
     session.get_bind().exec_driver_sql("BEGIN")
     token = str(uuid4())
-    settings = {"mode": "subscriber", "provider_url": "https://provider.test", "interval_minutes": 17, "lookback_days": 9}
+    settings = {
+        "mode": "subscriber",
+        "provider_url": "https://provider.test",
+        "provider_ip": "192.0.2.1",
+        "interval_minutes": 17,
+        "lookback_days": 9,
+    }
+    assert client.put(ROOT + "/settings", json={**settings, "provider_ip": None, "token": token}, headers=auth_header).status_code == 400
+    assert (
+        client.put(
+            ROOT + "/settings", json={**settings, "provider_url": "https://192.0.2.2", "token": token}, headers=auth_header
+        ).status_code
+        == 400
+    )
     saved = client.put(ROOT + "/settings", json={**settings, "token": token}, headers=auth_header)
     assert saved.status_code == 200 and token.encode() not in saved.data
-    assert client.put(ROOT + "/settings", json=settings, headers=auth_header).status_code == 200
+    settings["generation"] = saved.json["generation"]
+    with monkeypatch.context() as permissions:
+        permissions.setattr(User, "get_permissions", lambda self: ["ADMIN_OPERATIONS"])
+        assert client.put(ROOT + "/settings", json={**settings, "provider_ip": "192.0.2.2"}, headers=auth_header).status_code == 403
+        assert (
+            client.put(
+                ROOT + "/settings", json={**settings, "provider_url": "https://other.test", "token": token}, headers=auth_header
+            ).status_code
+            == 403
+        )
+        saved = client.put(ROOT + "/settings", json=settings, headers=auth_header)
+        assert saved.status_code == 200
+    assert client.put(ROOT + "/settings", json={**settings, "provider_ip": "192.0.2.3"}, headers=auth_header).status_code == 409
+    settings["generation"] = saved.json["generation"]
     redis_client.hdel(queue_manager.CRON_DEFS_KEY, PULL_TASK)
     redis_client.zrem(queue_manager.CRON_NEXT_KEY, PULL_TASK)
     assert client.post(ROOT + "/sync", headers=auth_header).status_code == 202
@@ -213,6 +242,7 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     assert client.get(ROOT + "/worker", headers=auth_header).status_code == 401
     config = client.get(ROOT + "/worker", headers=api_header)
     assert config.json["token"] == token and config.cache_control.no_store
+    assert config.json["url"] == settings["provider_url"] and config.json["provider_ip"] == settings["provider_ip"]
     now = BaseModel.utcnow().replace(microsecond=0)
     stamp = now.isoformat()
     source, group, story, item, provider = (str(uuid4()) for _ in range(5))

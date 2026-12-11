@@ -1,6 +1,6 @@
 from flask import Blueprint, Flask, render_template, request
 from flask.views import MethodView
-from models.taranis_connector import INTEGRATION_WARNING, ConnectorSettings
+from models.taranis_connector import INTEGRATION_WARNING, SETTINGS_ERROR, ConnectorSettings
 from pydantic import ValidationError
 
 from frontend.auth import admin_required
@@ -145,8 +145,9 @@ class TaranisConnectorView(MethodView):
     def get(self):
         return self.render()
 
-    def render(self, error=None, message=None, token=None, submitted=None):
-        state = CoreApi().api_get(f"{self.endpoint}/settings")
+    def render(self, error=None, message=None, token=None, submitted=None, state=None):
+        if state is None:
+            state = CoreApi().api_get(f"{self.endpoint}/settings")
         return render_template(
             "connector/taranis.html",
             state=state or {"mode": "off"},
@@ -165,19 +166,20 @@ class TaranisConnectorView(MethodView):
         submitted = None
         match form.get("action"):
             case "save":
-                submitted = {"mode": form.get("mode")}
+                submitted = {"mode": form.get("mode"), "generation": form.get("generation") or None}
                 if submitted["mode"] == "provider":
                     submitted["source_group_id"] = form.get("source_group_id") or None
                 elif submitted["mode"] == "subscriber":
                     submitted.update(
                         provider_url=form.get("provider_url", ""),
+                        provider_ip=form.get("provider_ip") or None,
                         lookback_days=form.get("lookback_days") or None,
                         interval_minutes=form.get("interval_minutes", "5"),
                     )
                 try:
                     settings = ConnectorSettings.model_validate(submitted)
                 except ValidationError:
-                    return self.render(error="Check the connector mode, HTTPS URL, lookback and sync interval.", submitted=submitted), 400
+                    return self.render(error=SETTINGS_ERROR, submitted=submitted), 400
                 payload = settings.model_dump(mode="json", exclude_unset=True)
                 if settings.mode == "subscriber" and form.get("token"):
                     payload["token"] = form["token"]
@@ -199,8 +201,10 @@ class TaranisConnectorView(MethodView):
         payload = response.json() if response.headers.get("Content-Type", "").startswith("application/json") else {}
         if not response.ok:
             return self.render(
-                error=payload.get("error", "Connector request failed."), submitted=submitted if response.status_code in (400, 409) else None
+                error=payload.get("error", "Connector request failed."), submitted=submitted if response.status_code == 400 else None
             ), response.status_code
+        if form.get("action") == "save":
+            return self.render(message="Saved.", state=payload)
         return self.render(message=payload.get("message", "Saved."), token=payload.get("token"))
 
 

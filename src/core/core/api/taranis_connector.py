@@ -1,9 +1,11 @@
 import hashlib
 import secrets
+from uuid import UUID
 
 from flask import Blueprint, Flask, current_app, request
 from flask.views import MethodView
-from models.taranis_connector import INTEGRATION_WARNING, ConnectorSettings, FeedPage, FeedQuery, Position, SubscriberCreate
+from flask_jwt_extended import current_user
+from models.taranis_connector import INTEGRATION_WARNING, SETTINGS_ERROR, ConnectorSettings, FeedPage, FeedQuery, Position, SubscriberCreate
 from psycopg.errors import SerializationFailure
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -34,12 +36,14 @@ def _status(state: TaranisConnector | None):
         return {"mode": "off", "interval_minutes": 5, "source_groups": options}
     return {
         "mode": state.mode,
+        "generation": state.generation,
         "source_groups": options,
         "warning": INTEGRATION_WARNING
         if state.mode == "provider" and any(g["id"] == state.source_group_id and g["has_integrations"] for g in options)
         else None,
         "source_group_id": state.source_group_id,
         "provider_url": state.provider_url,
+        "provider_ip": state.provider_ip,
         "lookback_days": state.lookback_days,
         "interval_minutes": state.interval_minutes,
         "subscribers": [dict(row) for row in db.session.execute(select(TaranisSubscriber.id, TaranisSubscriber.name)).mappings()],
@@ -60,18 +64,13 @@ class Settings(MethodView):
         try:
             values = ConnectorSettings.model_validate(request.get_json(silent=True))
         except ValidationError:
-            return {"error": "Invalid connector settings. Check the HTTPS URL, lookback and sync interval."}, 400
+            return {"error": SETTINGS_ERROR}, 400
         state = TaranisConnector.current(lock=True)
+        stale = {"error": "Connector settings changed. Reload before saving."}, 409
+        if values.generation != (UUID(state.generation) if state else None):
+            return stale
         if not state:
-            try:
-                with db.session.begin_nested():
-                    state = TaranisConnector()
-                    db.session.add(state)
-                    db.session.flush()
-            except IntegrityError:
-                state = TaranisConnector.current(lock=True)
-                if state is None:
-                    raise
+            state = TaranisConnector()
         previous = state.mode
         if values.mode == "provider":
             group = OSINTSourceGroup.get(str(values.source_group_id)) if values.source_group_id else None
@@ -81,19 +80,28 @@ class Settings(MethodView):
         if values.mode == "subscriber":
             if state.position and values.provider_url != state.provider_url:
                 return {"error": "This subscription has started. Keep its original provider URL."}, 409
-            if not values.provider_url or not (values.token or state.credential):
-                return {"error": "Enter a provider URL and subscriber credential."}, 400
-            if state.provider_url and state.provider_url != values.provider_url and not values.token:
-                return {"error": "Enter a credential for the new provider URL."}, 400
+            changed = (values.provider_url, values.provider_ip) != (state.provider_url, state.provider_ip)
+            if changed and "CONFIG_CONNECTOR_UPDATE" not in current_user.get_permissions():
+                return {"error": "Config connector update permission is required to approve a provider destination."}, 403
+            if not values.token and (not state.credential or state.provider_url != values.provider_url):
+                return {"error": "Enter a credential for this provider URL."}, 400
             if state.position and values.lookback_days != state.lookback_days:
                 return {"error": "Initial history can only be set before the first pull."}, 409
             if values.token:
                 state.credential = values.token.get_secret_value()
-            state.provider_url = values.provider_url
+            state.provider_url, state.provider_ip = values.provider_url, values.provider_ip
             state.interval_minutes, state.lookback_days = values.interval_minutes, values.lookback_days
         state.mode = values.mode
         state.generation = state.uuid7_str()
-        db.session.commit()
+        db.session.add(state)
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            # A competing first save can create the singleton after our read.
+            if values.generation is None and TaranisConnector.current():
+                return stale
+            raise
         # Serialize Redis updates against later saves and manual syncs using the latest committed mode.
         state = TaranisConnector.current(lock=True)
         assert state is not None
@@ -187,13 +195,14 @@ class Worker(MethodView):
         state = TaranisConnector.current()
         if not state or state.mode != "subscriber":
             return {"enabled": False}
-        if not state.credential:
-            return {"error": "A subscriber credential is required."}, 409
+        if not state.credential or not state.provider_ip:
+            return {"error": "An approved destination and subscriber credential are required."}, 409
         return {
             "enabled": True,
             "max_bytes": current_app.config["MAX_CONTENT_LENGTH"],
             "generation": state.generation,
             "url": state.provider_url,
+            "provider_ip": state.provider_ip,
             "token": state.credential,
             "position": state.position,
             "days": state.lookback_days,
@@ -218,8 +227,6 @@ class Worker(MethodView):
                     state.error = "One feed record exceeds the transfer size limit. Increase the request limit before retrying."
                 case "import":
                     state.error = "Local import failed. Check Core and proxy availability."
-                case "destination":
-                    state.error = "Provider destination is not approved. Check the connector worker configuration."
                 case _:
                     state.error = "Unable to read the provider feed. Check the URL, credential, TLS and provider status."
             db.session.commit()
@@ -229,7 +236,8 @@ class Worker(MethodView):
             if state.position and str(page.position.provider) != state.position["provider"]:
                 raise ValueError
             apply_page(page)
-            state.position = page.position.model_dump(mode="json")
+            position = page.position.model_dump(mode="json")
+            state.position = position
             state.error = None
             if page.caught_up:
                 state.last_success = state.last_run
@@ -251,7 +259,7 @@ class Worker(MethodView):
         if page.records:
             invalidate_frontend_cache_on_success(200, full=True)
             realtime_publisher.assess_changed()
-        return {"caught_up": page.caught_up, "position": page.position.model_dump(mode="json")}
+        return {"caught_up": page.caught_up, "position": position}
 
 
 def initialize(app: Flask):

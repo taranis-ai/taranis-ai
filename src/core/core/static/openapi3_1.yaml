@@ -66,10 +66,10 @@ paths:
       - UserAuth: []
       responses:
         '200':
-          description: Connector settings, available publishing groups and any warning for the selected group
+          description: Connector settings with the current generation after first save, available publishing groups and any warning for the selected group
           content:
             application/json:
-              schema: {type: object}
+              schema: {$ref: '#/components/schemas/ConnectorStatus'}
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -108,8 +108,15 @@ paths:
                   source_group_id: {type: string}
               properties:
                 mode: {type: string, enum: ["off", provider, subscriber]}
+                generation: {type: [string, "null"], format: uuid, description: Omit on first save. For updates send the generation returned by GET or the preceding save.}
                 source_group_id: {type: [string, "null"], format: uuid, description: Non-default OSINT source group required in provider mode.}
                 provider_url: {type: string, description: HTTPS base URL without credentials or query or fragment. Fixed after the first pull.}
+                provider_ip:
+                  description: Approved address required for a provider hostname. For a literal IP URL, omit or supply the same address.
+                  oneOf:
+                  - {type: string, format: ipv4}
+                  - {type: string, format: ipv6}
+                  - {type: "null"}
                 token: {type: string, writeOnly: true, description: Required on first subscriber setup or a provider URL change. Omit to reuse the saved credential for the same provider.}
                 lookback_days: {type: [integer, "null"], minimum: 0, maximum: 365000}
                 interval_minutes: {type: integer, minimum: 1, maximum: 525600, default: 5}
@@ -118,21 +125,21 @@ paths:
           description: Saved settings and any MISP or Request Tracker warning for the selected publishing group
           content:
             application/json:
-              schema: {type: object}
+              schema: {$ref: '#/components/schemas/ConnectorStatus'}
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '400':
-          description: Correct the settings, source group, provider URL or credential.
+          description: Correct the settings, source group, provider URL, approved IP address or credential.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ConnectorError'}
         '403':
-          description: Admin Operations permission required.
+          description: Admin Operations required. Setting or changing the destination also requires Config connector update.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ConnectorError'}
         '409':
-          description: Keep the original provider and lookback after the first pull.
+          description: Reload stale settings. Keep the original provider and lookback after the first pull.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ConnectorError'}
@@ -297,6 +304,11 @@ paths:
                   enabled: {type: boolean}
                   generation: {type: string, format: uuid}
                   url: {type: string, format: uri}
+                  provider_ip:
+                    description: Connect directly to this approved address while verifying TLS against the URL.
+                    oneOf:
+                    - {type: string, format: ipv4}
+                    - {type: string, format: ipv6}
                   token: {type: string}
                   max_bytes: {type: integer, minimum: 1}
                   days: {type: [integer, "null"]}
@@ -308,11 +320,11 @@ paths:
                   properties:
                     enabled: {const: true}
                 then:
-                  required: [generation, url, token, max_bytes, days, position]
+                  required: [generation, url, provider_ip, token, max_bytes, days, position]
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '409':
-          description: Configure a subscriber credential.
+          description: Approve the provider destination and configure a subscriber credential.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ConnectorError'}
@@ -337,7 +349,7 @@ paths:
                   - {$ref: '#/components/schemas/ConnectorPosition'}
                   - {type: "null"}
                 page: {$ref: '#/components/schemas/ConnectorFeedPage'}
-                failed: {enum: [true, too_large, import, destination]}
+                failed: {enum: [true, too_large, import]}
               oneOf:
               - required: [page]
               - required: [failed]
@@ -10996,6 +11008,37 @@ paths:
           $ref: '#/components/responses/404NotFound'
 components:
   schemas:
+    ConnectorStatus:
+      type: object
+      required: [mode, source_groups, interval_minutes]
+      properties:
+        mode: {type: string, enum: ["off", provider, subscriber]}
+        generation: {type: string, format: uuid, description: Current settings revision. Absent before first save.}
+        provider_url: {type: string}
+        provider_ip: {type: [string, "null"]}
+        source_group_id: {type: [string, "null"], format: uuid}
+        source_groups:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: string, format: uuid}
+              name: {type: string}
+              has_integrations: {type: boolean}
+        interval_minutes: {type: integer}
+        lookback_days: {type: [integer, "null"]}
+        initialized: {type: boolean}
+        warning: {type: [string, "null"]}
+        provider_id: {type: [string, "null"], format: uuid}
+        last_success: {type: [string, "null"]}
+        sync_error: {type: [string, "null"]}
+        subscribers:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: string, format: uuid}
+              name: {type: string}
     ConnectorArticle:
       properties:
         id:
