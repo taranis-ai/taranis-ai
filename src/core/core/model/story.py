@@ -680,12 +680,11 @@ class Story(BaseModel):
         }
 
     @classmethod
-    def add(cls, data, user: User | None = None, actor: str | None = None, commit: bool = True) -> "tuple[dict[str, Any], int]":
+    def add(cls, data, user: User | None = None, actor: str | None = None) -> "tuple[dict[str, Any], int]":
         try:
             story = cls.new_story(data, user, actor)
             result = story.save_new(user)
-            if commit:
-                db.session.commit()
+            db.session.commit()
             logger.info(f"Story added successfully: {story.id}")
             return result, 200
         except TRANSACTION_ERRORS:
@@ -701,7 +700,7 @@ class Story(BaseModel):
             return {"error": "Failed to add story"}, 400
 
     @classmethod
-    def add_from_news_item(cls, news_item: AssessNewsItem, user: User | None = None, commit: bool = True) -> "tuple[dict, int]":
+    def add_from_news_item(cls, news_item: AssessNewsItem, user: User | None = None) -> "tuple[dict, int]":
         if news_item_obj := NewsItem.get_by_payload_identity(news_item):
             logger.warning("Identical news item found. Skipping...")
             return {
@@ -715,7 +714,7 @@ class Story(BaseModel):
             "news_items": [news_item.to_core_dict()],
         }
 
-        return cls.add(data, user=user, commit=commit)
+        return cls.add(data, user=user)
 
     @classmethod
     def check_news_item_data(cls, news_item: dict[str, Any]) -> tuple[AssessNewsItem | None, dict[str, str] | None]:

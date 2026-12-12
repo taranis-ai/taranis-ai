@@ -149,9 +149,9 @@ def resolve_story_conflict(story_id: str, resolution: dict, expected_version: st
     data["id"] = story.id
     db.session.delete(conflict)
     if any(item.story_id != story.id for item in articles.matches.values()):
-        if not NewsItemConflict.save(story_id, incoming_story=data, replace_membership=conflict.replace_membership, reviewed=True):
+        if not NewsItemConflict.save(story.id, incoming_story=data, replace_membership=conflict.replace_membership, reviewed=True):
             return {"error": "Conflict retention is disabled"}, 409
-        return {"message": "Review the matching articles.", "incoming_story_id": story_id}, 202
+        return {"message": "Review the matching articles.", "incoming_story_id": story.id}, 202
     response, code = apply_import(story, data, articles, user=user, replace=conflict.replace_membership)
     if code != 200:
         db.session.rollback()
@@ -231,7 +231,8 @@ class NewsItemConflictService:
         added = []
         if not discard:
             for item in articles.fresh:
-                result, code = Story.add_from_news_item(item, user=user, commit=False)
+                payload = {"title": item.title, "created": item.published, "news_items": [item.to_core_dict()]}
+                result, code = create_imported_story(payload, user, commit=False)
                 if code != 200:
                     db.session.rollback()
                     return {"error": "Could not add the selected articles"}, code

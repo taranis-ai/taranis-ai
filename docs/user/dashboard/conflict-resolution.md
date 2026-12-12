@@ -20,7 +20,7 @@ The example below shows an incoming Story with a removed News Item and changes t
 
 ## News Item conflicts
 
-News Item conflicts occur when incoming and local Stories contain divergent News Items and local changes prevent an automatic update. Conflicts are grouped by incoming Story.
+A News Item conflict occurs when another local Story owns an incoming article. Taranis checks article hashes first. If no hash matches, it checks the exact link when one is available. Conflicts are grouped by incoming Story.
 
 Expand a card to compare the incoming News Items with the existing local Stories. Local Story links open their details for inspection. Choose one of the following resolutions:
 

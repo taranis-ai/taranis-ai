@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import datetime
 
 from models.assess import NewsItem as AssessNewsItem
 from pydantic import ValidationError
@@ -26,7 +27,7 @@ from core.service.report_story_sync import ReportStorySyncService
 
 @dataclass
 class ImportArticles:
-    """Map incoming positions to local rows. Producer IDs can differ for the same article."""
+    """Keep the incoming order for the conflict editor."""
 
     items: list[AssessNewsItem]
     matches: dict[int, NewsItem]
@@ -86,61 +87,42 @@ class ImportArticles:
         return cls(items, matches)
 
 
+def import_hash(item: NewsItem | AssessNewsItem, source: OSINTSource | None) -> str:
+    title, link, content = item.title or "", item.link or "", item.content or ""
+    if source and source.key != "manual":
+        return NewsItem.collection_hash(source.id, link, title, content)
+    return NewsItem.get_hash(title, link, content)
+
+
 def find_candidates(items: list[AssessNewsItem]) -> list[set[NewsItem]]:
-    """Check indexed IDs and both hashes independently. Only hash misses need legacy fields."""
+    """Use the same hash as the write path. Only look up links for hash misses."""
     if not items:
         return []
     sources = {key: OSINTSource.get(key) for key in {item.osint_source_id for item in items}}
-    ids = {item.id for item in items if item.id}
     hashes = defaultdict(list)
     for index, item in enumerate(items):
-        hashes[item.hash].append(index)
-        source = sources[item.osint_source_id]
-        if source and source.key != "manual":
-            hashes[NewsItem.collection_hash(source.id, item.link, item.title, item.content)].append(index)
+        digest = import_hash(item, sources[item.osint_source_id])
+        hashes[digest].append(index)
+        # Older linked articles may use the manual hash. Without a link it can be title-only.
+        if item.link and item.hash and item.hash != digest:
+            hashes[item.hash].append(index)
 
-    candidates: list[set[NewsItem]] = [set() for _ in items]
+    matches: list[set[NewsItem]] = [set() for _ in items]
     query = select(NewsItem).options(load_only(NewsItem.id, NewsItem.story_id, NewsItem.hash))
     for row in db.session.scalars(query.where(NewsItem.hash.in_(hashes.keys()))):
         for index in hashes[row.hash]:
-            candidates[index].add(row)
+            matches[index].add(row)
 
-    # Batch the fallback too, so counting drafts never scans the article table once per input.
-    by_link = defaultdict(list)
-    by_title = defaultdict(list)
-    by_content = defaultdict(list)
+    links = defaultdict(list)
     for index, item in enumerate(items):
-        if candidates[index]:
-            continue
-        if item.link:
-            by_link[item.link].append(index)
-        elif item.title:
-            by_title[item.title].append(index)
-        else:
-            by_content[item.content].append(index)
-
-    if by_link:
-        links = select(NewsItem).options(load_only(NewsItem.id, NewsItem.story_id, NewsItem.link, NewsItem.title, NewsItem.osint_source_id))
-        for row in db.session.scalars(links.where(NewsItem.link.in_(by_link.keys()))):
-            for index in by_link[row.link]:
-                item = items[index]
-                source = sources[item.osint_source_id]
-                same_source = source and source.key != "manual" and row.osint_source_id == source.id
-                if same_source or not item.title or row.title == item.title:
-                    candidates[index].add(row)
-    for column, values in ((NewsItem.title, by_title), (NewsItem.content, by_content)):
-        if values:
-            blank = select(NewsItem, column).options(load_only(NewsItem.id, NewsItem.story_id))
-            for row, value in db.session.execute(blank.where(NewsItem.link == "", column.in_(values.keys()))):
-                for index in values[value]:
-                    candidates[index].add(row)
-
-    if ids:
-        by_id = {row.id: row for row in db.session.scalars(query.where(NewsItem.id.in_(ids)))}
-        for index, item in enumerate(items):
-            if item.id and item.id in by_id:
-                candidates[index].add(by_id[item.id])
-    return candidates
+        if not matches[index] and item.link:
+            links[item.link].append(index)
+    if links:
+        query = select(NewsItem).options(load_only(NewsItem.id, NewsItem.story_id, NewsItem.link))
+        for row in db.session.scalars(query.where(NewsItem.link.in_(links.keys()))):
+            for index in links[row.link]:
+                matches[index].add(row)
+    return matches
 
 
 def import_story(data: dict) -> tuple[dict, int]:
@@ -164,8 +146,6 @@ def source_changes(item: NewsItem, payload: AssessNewsItem) -> dict[str, str]:
 
 
 def requires_review(item: NewsItem, payload: AssessNewsItem) -> bool:
-    if payload.link and payload.link != item.link:
-        return True
     if not source_changes(item, payload):
         return False
     source = OSINTSource.get(payload.osint_source_id)
@@ -209,13 +189,14 @@ def reconcile_story(story: Story | None, data: dict, replace_membership: bool = 
     return apply_import(story, data, articles, replace=replace_membership)
 
 
-def create_imported_story(data: dict, user: User | None = None) -> tuple[dict, int]:
+def create_imported_story(data: dict, user: User | None = None, commit: bool = True) -> tuple[dict, int]:
     try:
         story = Story.new_story(data, user)
         for item in story.news_items:
-            set_import_hash(item)
+            item.hash = import_hash(item, item.osint_source)
         result = story.save_new(user)
-        db.session.commit()
+        if commit:
+            db.session.commit()
         return result, 200
     except IntegrityError:
         db.session.rollback()
@@ -225,19 +206,13 @@ def create_imported_story(data: dict, user: User | None = None) -> tuple[dict, i
         return {"error": "Invalid story data"}, 400
 
 
-def set_import_hash(item: NewsItem) -> None:
-    source = item.osint_source
-    if source and source.key != "manual":
-        item.hash = item.collection_hash(source.id, item.link, item.title, item.content)
-    else:
-        item.hash = item.get_hash(item.title, item.link, item.content)
-
-
-def check_import_version(item: NewsItem) -> None:
+def check_import_version(item: NewsItem, published: datetime | None = None) -> None:
     # Collection can advance published without a story revision. Check it in the write.
     change = db.update(NewsItem).where(
         NewsItem.id == item.id, NewsItem.story_id == item.story_id, NewsItem.published == item.published, NewsItem.updated == item.updated
     )
+    if published is not None:
+        change = change.values(published=published)
     if db.session.scalar(change.values(updated=item.updated).returning(NewsItem.id)) is None:
         raise StaleDataError("Article changed during import")
 
@@ -249,7 +224,7 @@ def apply_resolution(item: NewsItem, payload: AssessNewsItem, user: User) -> tup
         if name in fields:
             setattr(item, name, getattr(payload, name) or "")
     item.osint_source = OSINTSource.get(payload.osint_source_id) or OSINTSource.get_manual()
-    set_import_hash(item)
+    item.hash = import_hash(item, item.osint_source)
     item.fuzzy_hash = item.get_fuzzy_hash(item.content)
     item.last_change = Story.last_change_for_user(user) or "internal"
     if payload.published:
@@ -303,13 +278,19 @@ def apply_import(story: Story, data: dict, articles: ImportArticles, user: User 
                     setattr(local, name, value)
                 local.published = payload.published or local.published
                 local.fuzzy_hash = NewsItem.get_fuzzy_hash(local.content)
-                set_import_hash(local)
+                local.hash = import_hash(local, local.osint_source)
                 changed = True
+            elif (
+                payload.published
+                and (not local.published or payload.published > local.published)
+                and OSINTSource.get(payload.osint_source_id) == local.osint_source
+            ):
+                check_import_version(local, payload.published)
         if fresh or removed:
             with db.session.no_autoflush:
                 added = [NewsItem.from_payload(item) for item in fresh]
                 for item in added:
-                    set_import_hash(item)
+                    item.hash = import_hash(item, item.osint_source)
                     item.last_change = Story.article_actor(item)
                 story.news_items.extend(added)
             story.news_item_order = [item_id for item_id in current if item_id not in removed] + [item.id for item in added]

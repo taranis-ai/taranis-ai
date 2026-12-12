@@ -816,13 +816,14 @@ class TestWorkerApi:
         deletion["news_items_to_delete"] = [Story.get(stories[1]).news_items[0].id]
         assert client.post(f"{self.base_uri}/stories", json=deletion, headers=api_header).status_code == 409
 
-    def test_story_import_updates_source_fields_and_rejects_conflicting_ids(self, client, api_header, session):
+    def test_story_import_matches_by_hash_and_preserves_newer_source_changes(self, client, api_header, session):
         from core.model.news_item import NewsItem
         from core.model.story import Story
         from tests.application.support.builders import build_news_item_payload, create_osint_source
 
         source = create_osint_source(rank=0)
-        first, second = build_news_item_payload(source.id), build_news_item_payload(source.id)
+        first = build_news_item_payload(source.id)
+        second = build_news_item_payload(source.id) | {"link": ""}
         incoming = {"id": str(uuid.uuid4()), "title": "Source story", "news_items": [first, second]}
         endpoint = f"{self.base_uri}/stories"
         assert client.post(endpoint, json=incoming, headers=api_header).status_code == 200
@@ -833,16 +834,22 @@ class TestWorkerApi:
         session.commit()
 
         corrected = first | {"id": second["id"], "title": "Correction", "content": "Updated text"}
-        update = {"id": story.id, "revision": revision, "news_items": [corrected]}
-        assert client.post(endpoint, json=update, headers=api_header).status_code == 409
-        assert story.revision == revision
-        assert article.title == first["title"]
-
-        corrected["id"] = str(uuid.uuid4())
+        distinct = second | {"id": str(uuid.uuid4()), "content": "Another article with the same headline"}
+        update = {"id": story.id, "revision": revision, "news_items": [corrected, distinct]}
         assert client.post(endpoint, json=update, headers=api_header).status_code == 200
         assert story.revision == revision + 1
-        assert {item.id for item in story.news_items} == {first["id"], second["id"]}
+        assert {item.id for item in story.news_items} == {first["id"], second["id"], distinct["id"]}
+        assert NewsItem.get(second["id"]).content == second["content"]
         assert (article.title, article.content, article.review) == ("Correction", "Updated text", "Keep this review")
+
+        latest = article.published + timedelta(hours=2)
+        update = {"id": story.id, "news_items": [corrected | {"published": latest.isoformat()}]}
+        assert client.post(endpoint, json=update, headers=api_header).status_code == 200
+        assert article.published == latest
+        update["news_items"] = [first | {"published": (latest - timedelta(hours=1)).isoformat()}]
+        response = client.post(endpoint, json=update, headers=api_header)
+        assert response.status_code == 409
+        assert response.json["error"] == "A newer article is already stored."
 
     def test_worker_story_update_including_existing_news_items(
         self, client, stories, cleanup_news_item_2, cleanup_story_update_data, api_header

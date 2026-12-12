@@ -46,7 +46,7 @@ def test_add_selected_items_clears_resolved_conflict_and_reevaluates_the_rest(cl
 def test_inbound_resolution_only_cancels_deleted_candidates(client, auth_header, conflict_store, monkeypatch, session):
     item = build_news_item_payload()
     siblings = [{**build_news_item_payload(), "tags": [{"name": "retained", "tag_type": "misc"}]} for _ in range(2)]
-    replaced = {**item, "id": str(uuid.uuid4()), "tags": [{"name": "obsolete", "tag_type": "misc"}]}
+    replaced = {**item, "id": str(uuid.uuid4()), "title": "Old headline at the same link", "tags": [{"name": "obsolete", "tag_type": "misc"}]}
     local_id = create_story(news_items=[replaced, *siblings]).id
     retained = build_news_item_payload()
     destination_id = create_story(news_items=[retained]).id
