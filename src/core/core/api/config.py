@@ -53,8 +53,8 @@ from core.service.template_service import (
     product_type_compatibility_warnings,
     validate_template_content,
 )
-from core.service.worker_parameters import BotEndpointError, reveal_parameter
 from core.service.token_usage import get_token_usage_summary
+from core.service.worker_parameters import BotEndpointError, reveal_parameter
 
 
 def handle_integrity_error(error: IntegrityError):
@@ -959,7 +959,7 @@ class CuratedOSINTSourceLists(MethodView):
     def get(self):
         try:
             return {"items": osint_source.OSINTSource.get_curated_list_summaries()}
-        except (OSError, ValueError, ValidationError):
+        except (OSError, ValueError):
             logger.exception("Invalid curated OSINT source catalog")
             return {"error": "Curated OSINT source catalog is unavailable"}, 500
 

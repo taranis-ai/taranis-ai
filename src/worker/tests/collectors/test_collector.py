@@ -1,6 +1,7 @@
 import asyncio
 import errno
 from unittest.mock import Mock
+from urllib.parse import urljoin
 
 import niquests as requests
 import pytest
@@ -191,12 +192,10 @@ def test_rss_last_modified_published_fallback_applies_across_content_modes(rss_c
     assert item.published == datetime.datetime(2026, 8, 11, 9, 7, 3)
 
 
-def test_rss_publish_error_propagates(rss_collector, requests_mock, monkeypatch):
-
+def test_rss_publish_error_propagates(rss_collector, requests_mock):
     from models.assess import NewsItem
-    from rq.timeouts import JobTimeoutException
 
-    from worker.collectors.base_collector import CollectedArticle, CollectionPublishError
+    from worker.collectors.base_collector import CollectionPublishError
 
     requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", status_code=500, text="failed")
 
@@ -212,19 +211,6 @@ def test_rss_publish_error_propagates(rss_collector, requests_mock, monkeypatch)
         rss_collector.publish([NewsItem(osint_source_id="source-1", title="Item")], {"id": "source-1", "parameters": {}})
     assert rss_collector.affected_story_ids == {"committed-story"}
     assert failure.value.story_ids == ["committed-story"]
-
-    rss_collector.affected_story_ids.clear()
-    saved = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"story_ids": ["first-story"]})
-    requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items/prepare", json={"needs_images": [0]})
-    monkeypatch.setattr(rss_collector, "fetch_image", Mock(side_effect=JobTimeoutException()))
-    items = [
-        NewsItem(osint_source_id="source-1", title="First"),
-        CollectedArticle(osint_source_id="source-1", title="Second", select_images=lambda: ({"https://example.com/image.png": None}, {})),
-    ]
-    with pytest.raises(CollectionPublishError) as failure:
-        rss_collector.publish(items, {"id": "source-1", "parameters": {"COLLECT_IMAGES": True}})
-    assert saved.call_count == 1
-    assert failure.value.story_ids == ["first-story"]
 
 
 def test_primary_http_validator_lifecycle(base_web_collector, requests_mock):
@@ -505,16 +491,28 @@ def test_simple_web_collector_collect(simple_web_collector_mock, simple_web_coll
     result_item = simple_web_collector.news_item_from_article(web_collector_url)
 
     assert result_item.title == web_collector_result_title
-    # assert result_item.author == "John Doe"
     assert result_item.content.startswith(web_collector_result_content)
 
+    # Image-only gallery with a hidden slide and repeated thumbnails.
     requests_mock.get(
-        web_collector_url, text='<nav><img src="/logo"></nav><article>' + '<img src=" ">' * 8 + '<img src="/chart.png" alt="Chart"></article>'
+        web_collector_url,
+        text='<nav><img src="/logo"></nav><article>'
+        + '<img src=" ">' * 8
+        + """
+          <img src="/cover-crop.jpg">
+          <a data-src="/lead.jpg"><img src="/cover-crop.jpg" srcset="/cover-large.jpg 960w" alt="Cover photo"></a>
+          <div aria-hidden="true" data-thumb-src="/small.jpg" data-src="/lead.jpg"><img src="/small.jpg"></div>
+          <div data-thumb-src="/second-small.jpg" data-src="/second.jpg"><img src="/second-small.jpg"></div>
+          <button><img src="/small.jpg"></button>
+        </article>""",
     )
     simple_web_collector.collect_images = True
     item = simple_web_collector.news_item_from_article(web_collector_url)
     assert item.title == web_collector_url
-    assert list(item.select_images()[0].values()) == ["Chart"]
+    assert item.select_images()[0] == {
+        urljoin(web_collector_url, "/lead.jpg"): "Cover photo",
+        urljoin(web_collector_url, "/second.jpg"): None,
+    }
 
 
 def test_simple_web_collector_digest_splitting(simple_web_collector_mock, simple_web_collector):
@@ -736,7 +734,7 @@ def test_article_capture_follows_selected_content(rss_collector, requests_mock):
     from io import BytesIO
 
     import feedparser
-    from PIL import Image, ImageDraw
+    from PIL import Image
 
     url = "https://feed.example/articles/1"
     entry = feedparser.FeedParserDict(
@@ -764,14 +762,10 @@ def test_article_capture_follows_selected_content(rss_collector, requests_mock):
     assert item.title == cover_url
     assert not item.content
 
-    picture = Image.linear_gradient("L").resize((500, 334)).convert("RGB")
-    ImageDraw.Draw(picture).ellipse((50, 75, 310, 210), fill="navy")
-    thumbnail = picture.resize((154, 87), Image.Resampling.LANCZOS, box=(0, 0, 500, 282))
-
     files = {}
-    for image_url, image, quality in ((cover_url, picture, 88), (chart_url, thumbnail, 50)):
+    for image_url, color in ((cover_url, "navy"), (chart_url, "red")):
         buffer = BytesIO()
-        image.save(buffer, format="JPEG", quality=quality)
+        Image.new("RGB", (2, 3), color).save(buffer, "JPEG")
         files[image_url] = buffer.getvalue()
         requests_mock.get(image_url, content=files[image_url])
     endpoint = f"{Config.TARANIS_CORE_URL}/worker/news-items"
@@ -793,7 +787,7 @@ def test_article_capture_follows_selected_content(rss_collector, requests_mock):
         item.select_images = Mock(side_effect=AssertionError("Selected images for an unchanged article"))
         assert rss_collector.publish_articles([item], source)["news_item_ids"] == []
         assert repeat.call_count == 1
-        assert published.call_count == 1
+        assert duplicate.call_count == 1
         assert "captured_images" not in repeat.last_request.json()[0]
 
     source["parameters"]["USE_FEED_CONTENT"] = False
@@ -840,23 +834,6 @@ def test_article_selects_declared_renditions_before_downloading(simple_web_colle
         "https://news.example/_next/image?url=%2Fphoto.jpg&w=960&q=75": None,
         "https://news.example/original.png": None,
     }
-
-
-def test_article_gallery_keeps_each_photo_once(simple_web_collector, requests_mock):
-    page = "https://news.example/gallery"
-    requests_mock.get(
-        page,
-        text="""<main><article><h1>Photo essay</h1>
-          <img src="/cover-crop.jpg">
-          <a data-src="/lead.jpg"><img src="/cover-crop.jpg" srcset="/cover-large.jpg 960w" alt="Cover photo"></a>
-          <div aria-hidden="true" data-thumb-src="/small.jpg" data-src="/lead.jpg"><img src="/small.jpg"></div>
-          <div data-thumb-src="/second-small.jpg" data-src="/second.jpg"><img src="/second-small.jpg"></div>
-          <button><img src="/small.jpg"></button>
-        </article></main>""",
-    )
-    simple_web_collector.collect_images = True
-    item = simple_web_collector.news_item_from_article(page)
-    assert item.select_images()[0] == {"https://news.example/lead.jpg": "Cover photo", "https://news.example/second.jpg": None}
 
 
 def test_rss_thumbnail_and_article_photo_share_a_versioned_asset(rss_collector, requests_mock):

@@ -84,16 +84,6 @@ class CollectionService:
             "news_item_ids": list(dict.fromkeys(item_ids)),
         }, status
 
-    @staticmethod
-    def _read_images(payload: CollectedNewsItem) -> tuple[list[NewsItemImage], int]:
-        images = []
-        for capture in payload.captured_images:
-            try:
-                images.append(NewsItemImage.from_capture(CapturedImage.model_validate(capture)))
-            except (ValueError, OSError, EOFError, SyntaxError, IndexError, Image.DecompressionBombError):
-                continue
-        return images, len(payload.captured_images) - len(images)
-
     @classmethod
     def ingest_item(cls, payload: CollectedNewsItem, defer_images: bool) -> tuple[dict, int]:
         """Resolve collection identity while holding the source lock until the caller commits."""
@@ -114,10 +104,7 @@ class CollectionService:
                 return {"action": "unchanged"}, 200
             return {"action": "needs_images"}, 200
 
-        images, skipped = cls._read_images(payload)
-        images, captions, at_capacity = cls._distinct_images(images, [])
-        for image, caption in captions.items():
-            image.description = caption
+        images, skipped, at_capacity = cls._collect_images(payload)
         if source.key == "manual":
             result, status = Story.add_from_news_item(payload, captured_images=images)
             if status == 409:
@@ -128,27 +115,31 @@ class CollectionService:
         return {**result, "images_at_capacity": at_capacity, "skipped_images": skipped}, status
 
     @staticmethod
-    def _distinct_images(
-        captures: list[NewsItemImage], existing: list[NewsItemImage]
-    ) -> tuple[list[NewsItemImage], dict[NewsItemImage, str], int]:
-        if not captures:
-            return [], {}, 0
+    def _collect_images(payload: CollectedNewsItem, item: NewsItem | None = None) -> tuple[list[NewsItemImage], int, int]:
+        """Fill missing captions in place and return new images, invalid captures and overflow counts."""
+        if not payload.captured_images:
+            return [], 0, 0
         limit = Settings.get_settings().get("news_item_image_limit", MAX_RETAINED_IMAGES)
+        by_digest = {image.digest: image for image in item.images} if item else {}
         new_images = []
+        skipped = 0
         at_capacity = 0
-        by_digest = {image.digest: image for image in existing}
-        captions = {}
-        for image in captures:
+        for capture in payload.captured_images:
+            try:
+                image = NewsItemImage.from_capture(CapturedImage.model_validate(capture))
+            except (ValueError, OSError, EOFError, SyntaxError, IndexError, Image.DecompressionBombError):
+                skipped += 1
+                continue
             match = by_digest.get(image.digest)
-            if match is None:
-                if len(by_digest) >= limit:
-                    at_capacity += 1
-                    continue
+            if match is not None:
+                if not match.description and image.description:
+                    match.description = image.description
+            elif len(by_digest) >= limit:
+                at_capacity += 1
+            else:
                 new_images.append(image)
                 by_digest[image.digest] = image
-            elif not match.description and image.description:
-                captions.setdefault(match, image.description)
-        return new_images, captions, at_capacity
+        return new_images, skipped, at_capacity
 
     @staticmethod
     def _collection_hash(payload: AssessNewsItem) -> str:
@@ -201,15 +192,12 @@ class CollectionService:
             return {"error": "Collected article belongs to a story that cannot be updated"}, 409
         if defer_images:
             return {"action": "needs_images"}, 200
-        images, skipped = cls._read_images(payload)
-        new_images, descriptions, at_capacity = cls._distinct_images(images, item.images if images else [])
 
         # Preserve the actual pre-change state, including items moved into this story.
         story.record_revision(note="before_collection_update")
+        new_images, skipped, at_capacity = cls._collect_images(payload, item)
         if new_images:
             item.images.extend(new_images)
-        for stored, description in descriptions.items():
-            stored.description = description
         for field, value in incoming.items():
             setattr(item, field, value)
         item.fuzzy_hash = NewsItem.get_fuzzy_hash(item.content)

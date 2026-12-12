@@ -518,11 +518,12 @@ def test_image_collection_keeps_progress_when_publication_stops(current_job, req
     if from_url:
         parameters |= {"WEB_URL": url, "DIGEST_SPLITTING": True, "XPATH": "//main"}
         requests_mock.get(url, text='<main><a href="/first">First</a><a href="/second">Second</a></main>')
-        for title in ("First", "Second"):
+        for title, image in (("First", ""), ("Second", '<img src="/chart.png">')):
             requests_mock.get(
                 f"https://example.com/{title.lower()}",
-                text=f"<html><head><title>{title}</title></head><body><article><p>Article body for {title}.</p></article></body></html>",
+                text=f"<html><head><title>{title}</title></head><body><article><p>Article body for {title}.</p>{image}</article></body></html>",
             )
+        interrupted = requests_mock.get("https://example.com/chart.png", exc=JobTimeoutException)
     else:
         parameters |= {"FEED_URL": url, "USE_FEED_CONTENT": True}
         source = {
@@ -547,6 +548,7 @@ def test_image_collection_keeps_progress_when_publication_stops(current_job, req
 
     if from_url:
         result = collector_tasks.fetch_single_news_item({"id": "manual", "type": "simple_web_collector", "parameters": parameters})
+        assert interrupted.called and published.call_count == 1
         assert "before all articles were saved" in result["warning"]
         assert "bot scheduling" in result["warning"]
         assert tasks.last_request.json()["status"] == "WARNING"
@@ -558,10 +560,10 @@ def test_image_collection_keeps_progress_when_publication_stops(current_job, req
         result = task["result"]["data"]
         assert result["http_validators"] == {"url": url, "etag": None, "last_modified": None}
         assert feed_request.last_request.headers["If-None-Match"] == '"accepted"'
+        assert published.call_count == 2
 
     assert result["story_ids"] == ["first-story"]
     assert result["news_item_ids"] == ["first-item"]
-    assert published.call_count == 2
     assert bots.call_count == 1
     assert bots.last_request.json()["story_ids"] == ["first-story"]
     if not from_url:
