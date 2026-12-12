@@ -20,7 +20,7 @@ The example below shows an incoming Story with a removed News Item and changes t
 
 ## News Item conflicts
 
-A News Item conflict occurs when another local Story owns an incoming article. Taranis checks article hashes first. If no hash matches, it checks the exact link when one is available. Conflicts are grouped by incoming Story.
+A News Item conflict occurs when another local Story owns an incoming article. MISP identifies each article by its original hash, even if the headline or text changes. Keep this hash unchanged in the merge editor. Other imports can also match by exact link when the hash differs. Conflicts are grouped by incoming Story.
 
 Expand a card to compare the incoming News Items with the existing local Stories. Local Story links open their details for inspection. Choose one of the following resolutions:
 

@@ -4,6 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 
+from models.assess import MispNewsItem
 from models.assess import NewsItem as AssessNewsItem
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -37,25 +38,26 @@ class ImportArticles:
         return [item for index, item in enumerate(self.items) if index not in self.matches]
 
     @staticmethod
-    def parse(raw_items: list) -> list[AssessNewsItem]:
-        items = [AssessNewsItem.from_input(raw) for raw in raw_items]
+    def parse(raw_items: list, misp: bool) -> list[AssessNewsItem]:
+        model = MispNewsItem if misp else AssessNewsItem
+        items = [model.from_input(raw) for raw in raw_items]
         for item in items:
             if item.id:
                 item.id = NewsItem.normalize_uuid_id(item.id)
         return items
 
     @classmethod
-    def lookup(cls, raw_items: list) -> "ImportArticles":
-        items = cls.parse(raw_items)
+    def lookup(cls, raw_items: list, misp: bool) -> "ImportArticles":
+        items = cls.parse(raw_items, misp)
         return cls.from_candidates(items, find_candidates(items))
 
     @classmethod
-    def owners_by_draft(cls, drafts: dict[str, list]) -> dict[str, set[str]]:
+    def owners_by_draft(cls, drafts: dict[str, tuple[list, bool]]) -> dict[str, set[str]]:
         """Resolve all pending reviews together. Skip ambiguous drafts just like the editor."""
         groups = {}
-        for story_id, raw_items in drafts.items():
+        for story_id, (raw_items, misp) in drafts.items():
             try:
-                groups[story_id] = cls.parse(raw_items)
+                groups[story_id] = cls.parse(raw_items, misp)
             except ValueError:
                 continue
         candidates = find_candidates([item for items in groups.values() for item in items])
@@ -87,7 +89,10 @@ class ImportArticles:
         return cls(items, matches)
 
 
-def import_hash(item: NewsItem | AssessNewsItem, source: OSINTSource | None) -> str:
+def import_hash(payload: AssessNewsItem, source: OSINTSource | None, local: NewsItem | None = None) -> str:
+    if isinstance(payload, MispNewsItem):
+        return payload.hash
+    item = local or payload
     title, link, content = item.title or "", item.link or "", item.content or ""
     if source and source.key != "manual":
         return NewsItem.collection_hash(source.id, link, title, content)
@@ -95,13 +100,13 @@ def import_hash(item: NewsItem | AssessNewsItem, source: OSINTSource | None) -> 
 
 
 def find_candidates(items: list[AssessNewsItem]) -> list[set[NewsItem]]:
-    """Use the same hash as the write path. Only look up links for hash misses."""
+    """MISP identifies articles by producer hash alone. Other workers can also match by link."""
     if not items:
         return []
-    sources = {key: OSINTSource.get(key) for key in {item.osint_source_id for item in items}}
+    sources = {key: OSINTSource.get(key) for key in {item.osint_source_id for item in items if not isinstance(item, MispNewsItem)}}
     hashes = defaultdict(list)
     for index, item in enumerate(items):
-        digest = import_hash(item, sources[item.osint_source_id])
+        digest = import_hash(item, sources.get(item.osint_source_id))
         hashes[digest].append(index)
         # Older linked articles may use the manual hash. Without a link it can be title-only.
         if item.link and item.hash and item.hash != digest:
@@ -115,7 +120,7 @@ def find_candidates(items: list[AssessNewsItem]) -> list[set[NewsItem]]:
 
     links = defaultdict(list)
     for index, item in enumerate(items):
-        if not matches[index] and item.link:
+        if not matches[index] and item.link and not isinstance(item, MispNewsItem):
             links[item.link].append(index)
     if links:
         query = select(NewsItem).options(load_only(NewsItem.id, NewsItem.story_id, NewsItem.link))
@@ -156,7 +161,7 @@ def reconcile_story(story: Story | None, data: dict, replace_membership: bool = 
     if not isinstance(data.get("news_items", []), list):
         return {"error": "Invalid story data"}, 400
     try:
-        articles = ImportArticles.lookup(data.get("news_items", []))
+        articles = ImportArticles.lookup(data.get("news_items", []), misp=replace_membership)
     except ValidationError as exc:
         return AssessNewsItem.validation_error_response(exc, prefix="Invalid news item data"), 400
     except ValueError:
@@ -185,15 +190,15 @@ def reconcile_story(story: Story | None, data: dict, replace_membership: bool = 
     if story is None:
         if not articles.items:
             return {"error": "A new story requires at least one article"}, 400
-        return create_imported_story(data)
+        return create_imported_story(data, articles.items)
     return apply_import(story, data, articles, replace=replace_membership)
 
 
-def create_imported_story(data: dict, user: User | None = None, commit: bool = True) -> tuple[dict, int]:
+def create_imported_story(data: dict, items: list[AssessNewsItem], user: User | None = None, commit: bool = True) -> tuple[dict, int]:
     try:
         story = Story.new_story(data, user)
-        for item in story.news_items:
-            item.hash = import_hash(item, item.osint_source)
+        for item, payload in zip(story.news_items, items, strict=True):
+            item.hash = import_hash(payload, item.osint_source, item)
         result = story.save_new(user)
         if commit:
             db.session.commit()
@@ -224,7 +229,7 @@ def apply_resolution(item: NewsItem, payload: AssessNewsItem, user: User) -> tup
         if name in fields:
             setattr(item, name, getattr(payload, name) or "")
     item.osint_source = OSINTSource.get(payload.osint_source_id) or OSINTSource.get_manual()
-    item.hash = import_hash(item, item.osint_source)
+    item.hash = import_hash(payload, item.osint_source, item)
     item.fuzzy_hash = item.get_fuzzy_hash(item.content)
     item.last_change = Story.last_change_for_user(user) or "internal"
     if payload.published:
@@ -278,7 +283,7 @@ def apply_import(story: Story, data: dict, articles: ImportArticles, user: User 
                     setattr(local, name, value)
                 local.published = payload.published or local.published
                 local.fuzzy_hash = NewsItem.get_fuzzy_hash(local.content)
-                local.hash = import_hash(local, local.osint_source)
+                local.hash = import_hash(payload, local.osint_source, local)
                 changed = True
             elif (
                 payload.published
@@ -289,8 +294,8 @@ def apply_import(story: Story, data: dict, articles: ImportArticles, user: User 
         if fresh or removed:
             with db.session.no_autoflush:
                 added = [NewsItem.from_payload(item) for item in fresh]
-                for item in added:
-                    item.hash = import_hash(item, item.osint_source)
+                for item, payload in zip(added, fresh, strict=True):
+                    item.hash = import_hash(payload, item.osint_source, item)
                     item.last_change = Story.article_actor(item)
                 story.news_items.extend(added)
             story.news_item_order = [item_id for item_id in current if item_id not in removed] + [item.id for item in added]

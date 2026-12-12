@@ -61,17 +61,17 @@ def visible_conflict_counts(user: User | None) -> tuple[int, int]:
     """Count readable drafts without creating editor documents or review versions."""
     if user is None:
         return StoryConflict.get_count(), NewsItemConflict.get_count()
-    drafts = select(StoryConflict.id, StoryConflict.incoming_story, literal(False)).union_all(
-        select(NewsItemConflict.id, NewsItemConflict.incoming_story, literal(True))
+    drafts = select(StoryConflict.id, StoryConflict.incoming_story, literal(False), StoryConflict.replace_membership).union_all(
+        select(NewsItemConflict.id, NewsItemConflict.incoming_story, literal(True), NewsItemConflict.replace_membership)
     )
     source_access = {}
     story_ids = set()
     article_drafts = {}
-    for story_id, incoming, is_article in db.session.execute(drafts):
+    for story_id, incoming, is_article, replace_membership in db.session.execute(drafts):
         if not can_access_incoming(incoming, user, source_access=source_access):
             continue
         if is_article:
-            article_drafts[story_id] = incoming["news_items"]
+            article_drafts[story_id] = (incoming["news_items"], replace_membership)
         else:
             story_ids.add(story_id)
     if not story_ids and not article_drafts:
@@ -141,7 +141,7 @@ def resolve_story_conflict(story_id: str, resolution: dict, expected_version: st
     if not can_access_incoming(data, user, write=True):
         return {"error": "User is not allowed to import this content"}, 403
     try:
-        articles = ImportArticles.lookup(data.get("news_items", []))
+        articles = ImportArticles.lookup(data.get("news_items", []), misp=conflict.replace_membership)
     except ValueError:
         return {"error": "Invalid or ambiguous article data"}, 400
     if articles.fresh and "ASSESS_CREATE" not in user.get_permissions():
@@ -161,7 +161,7 @@ def resolve_story_conflict(story_id: str, resolution: dict, expected_version: st
 class NewsItemConflictService:
     @staticmethod
     def review(draft: NewsItemConflict, user: User, write: bool = False):
-        articles = ImportArticles.lookup(draft.incoming_story["news_items"])
+        articles = ImportArticles.lookup(draft.incoming_story["news_items"], misp=draft.replace_membership)
         owners = {item.story_id for item in articles.matches.values() if item.story_id}
         stories = Story.get_bulk([*owners, draft.id])
         if not owners.issubset({story.id for story in stories}):
@@ -232,7 +232,7 @@ class NewsItemConflictService:
         if not discard:
             for item in articles.fresh:
                 payload = {"title": item.title, "created": item.published, "news_items": [item.to_core_dict()]}
-                result, code = create_imported_story(payload, user, commit=False)
+                result, code = create_imported_story(payload, [item], user, commit=False)
                 if code != 200:
                     db.session.rollback()
                     return {"error": "Could not add the selected articles"}, code
@@ -266,4 +266,4 @@ class NewsItemConflictService:
         if destination:
             retained = {i: item for i, item in articles.matches.items() if item.story_id == destination.id}
             return apply_import(destination, payload, ImportArticles(articles.items, retained), user, draft.replace_membership)
-        return create_imported_story(payload, user)
+        return create_imported_story(payload, articles.items, user)

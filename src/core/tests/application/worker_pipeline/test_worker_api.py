@@ -962,12 +962,14 @@ class TestWorkerApi:
         assert len(story.get("attributes", {})) == len(full_story[0].get("attributes", [])) + 1  # TLP is automatically added
 
     def test_worker_post_to_misp_endpoint(self, client, full_story: list[dict], api_header):
-        """Test if MISP endpoint handles updates without conflicts correctly"""
+        """MISP retains the producer hash even when a linkless article changes."""
         story_id = full_story[0].get("id")
+        first = full_story[0]["news_items"][0] | {"link": ""}
+        event = full_story[0] | {"news_items": [first]}
 
         response = client.post(
             f"{self.base_uri}/misp/stories",
-            json=[full_story[0]],
+            json=[event],
             headers=api_header,
         )
 
@@ -975,6 +977,14 @@ class TestWorkerApi:
         result = response.get_json()
         assert result.get("message") == "Stories added or updated successfully"
         assert result.get("details").get("story_ids")[0] == story_id
+
+        second = first | {"id": str(uuid.uuid4()), "hash": "b" * 64, "content": "Another article"}
+        event["news_items"] = [first | {"content": "Correction"}, second]
+        endpoint = f"{self.base_uri}/misp/stories"
+        assert client.post(endpoint, json=[event], headers=api_header).status_code == 200
+        assert client.post(endpoint, json=[event], headers=api_header).status_code == 200
+        invalid = event | {"news_items": [first | {"hash": "invalid"}]}
+        assert client.post(endpoint, json=[invalid], headers=api_header).status_code == 400
 
         response = client.get(
             f"{self.base_uri}/stories",
@@ -985,11 +995,12 @@ class TestWorkerApi:
         story = response.get_json()[0]
         assert story.get("id") == story_id
         assert story.get("title") == full_story[0].get("title")
-        assert len(story.get("news_items", [])) == len(full_story[0].get("news_items", []))
-        assert _tag_names(story.get("tags", [])) == _expected_story_tag_names(full_story[0])
-        for news_item in story.get("news_items", []):
-            expected_item = next(item for item in full_story[0].get("news_items", []) if item["id"] == news_item["id"])
-            assert _tag_names(news_item.get("tags", [])) == _tag_names(expected_item.get("tags", []))
+        assert _tag_names(story.get("tags", [])) == _expected_story_tag_names(event)
+        assert {item["id"]: (item["hash"], item["content"]) for item in story["news_items"]} == {
+            item["id"]: (item["hash"], item["content"]) for item in event["news_items"]
+        }
+        for news_item in story["news_items"]:
+            assert _tag_names(news_item["tags"]) == _tag_names(first["tags"])
         assert len(story.get("attributes", {})) == len(full_story[0].get("attributes", [])) + 1
 
     def test_worker_put_tags(self, client, stories, api_header, monkeypatch):

@@ -21,7 +21,7 @@ class StoryConflict(PendingConflict):
     has_proposals: Mapped[str | None] = db.Column(db.String)
 
     def editor_form(self, local: dict, version: str) -> dict[str, Any]:
-        existing, incoming = self.normalize_data(local, self.incoming_story)
+        existing, incoming = self.normalize_data(local, self.incoming_story, misp=self.replace_membership)
         return StoryConflictModel(
             story_id=self.id,
             version=version,
@@ -39,13 +39,15 @@ class StoryConflict(PendingConflict):
         return json.dumps(obj, sort_keys=True, indent=indent, ensure_ascii=False)
 
     @classmethod
-    def normalize_data(cls, current_data: dict[str, Any], new_data: dict[str, Any]) -> tuple[str, str]:
+    def normalize_data(cls, current_data: dict[str, Any], new_data: dict[str, Any], misp: bool = False) -> tuple[str, str]:
+        article_fields = EDITABLE_ARTICLE_FIELDS | {"hash"} if misp else EDITABLE_ARTICLE_FIELDS
+
         def editor_document(story: dict[str, Any]) -> str:
             data = {key: value for key, value in story.items() if key in EDITABLE_STORY_FIELDS or key == "id"}
             items = data.get("news_items")
             if isinstance(items, list) and all(isinstance(item, dict) for item in items):
                 data["news_items"] = [
-                    {key: value for key, value in item.items() if key in EDITABLE_ARTICLE_FIELDS}
+                    {key: value for key, value in item.items() if key in article_fields}
                     for item in sorted(items, key=lambda item: item.get("id") or "")
                 ]
             return cls.stable_stringify(data)

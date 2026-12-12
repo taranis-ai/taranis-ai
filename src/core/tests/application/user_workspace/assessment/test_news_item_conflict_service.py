@@ -116,7 +116,7 @@ def test_misp_replacement_invalidates_linked_report_render(client, auth_header, 
     session.commit()
     revision = report.revision
 
-    incoming = {"id": story.id, "conflict": True, "news_items": [kept]}
+    incoming = {"id": story.id, "conflict": True, "news_items": [NewsItem.get(kept["id"]).to_dict()]}
     assert client.post("/api/worker/misp/stories", json=[incoming], headers=api_header).status_code == 409
     endpoint = f"/api/connectors/conflicts/stories/{story.id}"
     version = client.get(endpoint, headers=auth_header).json["version"]

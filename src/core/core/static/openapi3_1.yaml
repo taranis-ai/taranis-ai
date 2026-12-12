@@ -10278,14 +10278,32 @@ paths:
     post:
       security:
       - APIKey: []
-      description: handle misp stories
+      description: Import MISP stories. Each article must carry its original SHA-256 hash. An explicit article list replaces story membership.
       operationId: worker.misp_stories_worker.post
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
+              type: array
+              items:
+                type: object
+                required: [id]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  news_items:
+                    type: array
+                    items:
+                      type: object
+                      required: [osint_source_id, hash]
+                      properties:
+                        osint_source_id:
+                          type: string
+                        hash:
+                          type: string
+                          pattern: '^(content:)?[0-9a-f]{64}$'
       responses:
         '200':
           description: success

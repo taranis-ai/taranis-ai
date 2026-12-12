@@ -99,6 +99,9 @@ class TestStoryAssessWorkerUpdates:
         assert json.loads(current["existing_story"])["title"] == edit["title"]
         resolved = copy.deepcopy(story_conflict_resolution_1)
         article = resolved["resolution"]["news_items"][0]
+        reviewed = json.loads(current["incoming_story"])["news_items"]
+        producer_hash = next(item["hash"] for item in reviewed if item["id"] == article["id"])
+        assert article["hash"] == producer_hash
         article.update(title="Revised article", content="Approved content", review="Reviewed", tags=[{"name": "approved"}])
         response = client.put(endpoint, json={**resolved, "version": current["version"]}, headers=auth_header)
         assert response.status_code == 200, "Conflict resolution should succeed"
@@ -124,6 +127,7 @@ class TestStoryAssessWorkerUpdates:
             "The worker story attributes should be updated correctly + TLP attribute"
         )
         saved = next(item for item in response_data["news_items"] if item["id"] == article["id"])
+        assert saved["hash"] == producer_hash
         assert (saved["title"], saved["content"], saved["review"]) == ("Revised article", "Approved content", "Reviewed")
         assert [tag["name"] for tag in saved["tags"]] == ["approved"]
         assert response_data["last_change"].startswith("user_")
@@ -229,7 +233,8 @@ class TestNewsItemConflictStoreUpdates:
         self._flush_conflict_stores()
 
         misp_story_id, misp_story_data_original = misp_story_from_news_items_id
-        full_story_id, full_story_data_original = full_story_with_multiple_items_id
+        full_story_id, _ = full_story_with_multiple_items_id
+        full_story_data_original = client.get(f"{self.base_uri_assess}/story/{full_story_id}", headers=auth_header).get_json()
 
         context = {
             "misp_story_id": misp_story_id,

@@ -2,7 +2,7 @@ import contextlib
 import hashlib
 import re
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any, Literal, Self, get_origin
+from typing import Annotated, Any, ClassVar, Literal, Self, get_origin
 from urllib.parse import quote, unquote
 
 import language_tags
@@ -186,10 +186,11 @@ class NewsItem(TaranisBaseModel):
     _core_endpoint = "/assess/news-items"
     _model_name = "news_item"
     _pretty_name = "News Item"
+    _preserve_hash: ClassVar[bool] = False
 
     osint_source_id: str
     id: str | None = None
-    hash: str | None = None
+    hash: str = ""
     title: str | None = None
     author: str | None = None
     review: str | None = None
@@ -215,7 +216,8 @@ class NewsItem(TaranisBaseModel):
 
         normalized = dict(data)
         normalized.pop("updated", None)
-        normalized.pop("hash", None)
+        if not cls._preserve_hash:
+            normalized.pop("hash", None)
         if normalized.get("language") in ("", None):
             normalized.pop("language", None)
         return normalized
@@ -272,6 +274,13 @@ class NewsItem(TaranisBaseModel):
 
     def to_core_dict(self) -> dict[str, Any]:
         return _dump_core_fields(self, NEWS_ITEM_IMPORT_FIELDS)
+
+
+class MispNewsItem(NewsItem):
+    """The producer's article identity survives edits and round trips through MISP."""
+
+    _preserve_hash = True
+    hash: str = Field(pattern=r"^(content:)?[0-9a-f]{64}$")
 
 
 class StoryTag(TaranisBaseModel):
