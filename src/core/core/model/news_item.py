@@ -1,10 +1,7 @@
 import hashlib
-import json
 import unicodedata
-from collections import defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from datetime import datetime, timedelta
-from itertools import batched
 from typing import TYPE_CHECKING, Any, cast
 
 import fuzzbite
@@ -12,11 +9,10 @@ from models.assess import NewsItem as AssessNewsItem
 from models.assess import Story as AssessStory
 from models.assess import validate_bcp47
 from pydantic import ValidationError
-from sqlalchemy import select, tuple_
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.orm import Mapped, joinedload, relationship, selectinload
-from sqlalchemy.orm.exc import StaleDataError
+from sqlalchemy.orm import Mapped, relationship
 from sqlalchemy.sql import Select
 
 from core.log import logger
@@ -129,14 +125,17 @@ class NewsItem(BaseModel):
         self.content = payload.content or ""
         self.fuzzy_hash = self.get_fuzzy_hash(self.content)
         with db.session.no_autoflush:
-            source_row = OSINTSource.get(payload.osint_source_id) or OSINTSource.get_manual()
-            self.osint_source = source_row
+            if osint_source := OSINTSource.get(payload.osint_source_id):
+                self.osint_source = osint_source
+            else:
+                logger.warning(f"OSINT Source {payload.osint_source_id} not found. Setting osint_source_id to manual.")
+                self.osint_source = OSINTSource.get_manual()
         self.source = payload.source or ""
         self.link = payload.link or ""
         self.author = payload.author or ""
         self.language = payload.language or ""
         self.last_change = payload.last_change or last_change
-        self.hash = self.get_hash(self.title, self.link, self.content, "manual" if source_row.key == "manual" else source_row.id)
+        self.hash = payload.hash or self.get_hash(title=self.title, link=self.link, content=self.content)
         self.collected = payload.collected or normalized_collected
         self.published = payload.published or normalized_published
         self.story_id = payload.story_id or story_id
@@ -162,11 +161,7 @@ class NewsItem(BaseModel):
         return AssessNewsItem.normalize_datetime(date_field, default_to_now=True) or BaseModel.utcnow()
 
     @classmethod
-    def get_hash(cls, title: str = "", link: str = "", content: str = "", source_id: str = "manual") -> str:
-        # Collection and story imports must use the same unique key even on first insert.
-        if source_id != "manual":
-            identity = [source_id, link] if link else [source_id, title, content]
-            return hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
+    def get_hash(cls, title: str = "", link: str = "", content: str = "") -> str:
         if not title and not link and not content:
             raise ValueError("At least one of the following parameters must be provided: title, link, content")
         combined_str = f"{title}{link}" or content
@@ -230,50 +225,13 @@ class NewsItem(BaseModel):
 
     @classmethod
     def get_by_payload_identity(cls, payload: AssessNewsItem) -> "NewsItem | None":
-        _, match, _ = next(cls.match_imports([payload]))
-        return match
-
-    @staticmethod
-    def text_keys(item: "NewsItem | AssessNewsItem") -> list[tuple[str, ...]]:
-        """A titleless submission can also match a titled article by URL or linkless body."""
-        fallback = ("url", item.link) if item.link else ("body", item.content or "")
-        return [("title", item.title, item.link or ""), fallback] if item.title else [fallback]
-
-    @classmethod
-    def match_imports(
-        cls, items: Sequence[AssessNewsItem], load_clearance: bool = False
-    ) -> Iterator[tuple["NewsItem | None", "NewsItem | None", bool]]:
-        """Look up IDs separately from article matches so a reused ID cannot replace another article."""
-        for batch in batched(items, 200):
-            hashes = [cls.get_hash(item.title or "", item.link or "", item.content or "", item.osint_source_id) for item in batch]
-            # Older imports and copies collected from other sources can have a different stored hash.
-            query = select(cls).where(
-                db.or_(
-                    cls.id.in_({item.import_id for item in batch if item.id}),
-                    cls.hash.in_(hashes),
-                    tuple_(cls.title, cls.link).in_({(item.title, item.link or "") for item in batch if item.title}),
-                    cls.link.in_({item.link for item in batch if not item.title and item.link}),
-                    db.and_(cls.link == "", cls.content.in_({item.content for item in batch if not item.title and not item.link})),
-                )
-            )
-            if load_clearance:
-                query = query.options(joinedload(cls.osint_source), selectinload(cls.attributes), selectinload(cls.tags))
-            by_id = {}
-            by_hash = {}
-            by_text: dict[tuple[str, ...], list[NewsItem]] = defaultdict(list)
-            for row in db.session.scalars(query.order_by(cls.id)):
-                by_id[row.id] = by_hash[row.hash] = row
-                for key in cls.text_keys(row):
-                    by_text[key].append(row)
-
-            for item, digest in zip(batch, hashes, strict=True):
-                existing = by_id.get(item_id) if (item_id := item.import_id) else None
-                candidates = by_text[cls.text_keys(item)[0]]
-                exact = by_hash.get(digest)
-                if exact and exact not in candidates:
-                    candidates = [exact, *candidates]
-                match = existing if existing in candidates else next(iter(candidates), None)
-                yield existing, match, len(candidates) > 1
+        # Collection hashes are source-scoped, so explicit submissions also match by fields.
+        query = db.select(cls).where(cls.link == (payload.link or ""))
+        if payload.title:
+            query = query.where(cls.title == payload.title)
+        elif not payload.link:
+            query = query.where(cls.content == (payload.content or ""))
+        return cls.get_by_hash(payload.hash) or cls.get_first(query)
 
     @classmethod
     def get_source_distribution(cls, total: int, user: User | None = None) -> list[dict[str, Any]]:
@@ -407,16 +365,11 @@ class NewsItem(BaseModel):
         if news_item is None:
             return {"error": "Invalid news item id"}, 400
         try:
-            language = cls._normalize_language(lang)
+            news_item.language = cls._normalize_language(lang)
         except (TypeError, ValueError):
             return {"error": "Invalid news item data: Invalid BCP 47 language tag"}, 400
-        story = news_item.story
-        change = db.update(cls).where(cls.id == news_item.id, cls.story_id == news_item.story_id, cls.updated == news_item.updated)
-        if db.session.scalar(change.values(language=language).returning(cls.id)) is None:
-            db.session.rollback()
-            return {"error": "Article changed. Retry the language update."}, 409
         news_item._update_status(actor or "internal")
-        if story:
+        if story := news_item.story:
             story.record_revision(note="update_news_item_lang")
         db.session.commit()
         return {"message": "Language updated"}, 200
@@ -451,12 +404,6 @@ class NewsItem(BaseModel):
 
     def find_attribute_by_key(self, key: str) -> NewsItemAttribute | None:
         return next((attribute for attribute in self.attributes if attribute.key == key), None)
-
-    def replace_attribute_values(self, attributes: list) -> None:
-        incoming = NewsItemAttribute.parse_attributes(attributes)
-        self.attributes[:] = [attribute for attribute in self.attributes if attribute.key in incoming]
-        for attribute in incoming.values():
-            self.upsert_attribute(attribute)
 
     def upsert_attribute(self, attribute: NewsItemAttribute) -> None:
         if existing_attribute := self.find_attribute_by_key(attribute.key):
@@ -577,43 +524,6 @@ class NewsItem(BaseModel):
         overrides = [attr.tlp_level for attr in self.attributes if attr.key == "TLP" and attr.value]
         return TLPLevel.get_most_restrictive_tlp(overrides) if overrides else source_tlp
 
-    def update_published(self, published: datetime) -> None:
-        # A collection date can advance without a story revision. Compare it in the write.
-        if self.published == published:
-            return
-        change = db.update(NewsItem).where(
-            NewsItem.id == self.id,
-            NewsItem.story_id == self.story_id,
-            NewsItem.published == self.published,
-            NewsItem.updated == self.updated,
-            NewsItem.hash == self.hash,
-        )
-        if db.session.scalar(change.values(published=published, updated=self.updated).returning(NewsItem.id)) is None:
-            raise StaleDataError("Article changed during publication date update")
-
-    def apply_resolution(self, payload: AssessNewsItem) -> tuple[dict, int]:
-        if payload.published:
-            self.update_published(payload.published)
-        fields = payload.model_fields_set
-        previous_link = self.link
-        for name in ("title", "review", "author", "link", "content", "language", "source"):
-            if name in fields:
-                setattr(self, name, getattr(payload, name) or "")
-        source = OSINTSource.get(payload.osint_source_id) or OSINTSource.get_manual()
-        # A display edit alone must preserve the collector's original lookup key.
-        if self.osint_source_id != source.id or self.link != previous_link or source.key == "manual":
-            self.hash = self.get_hash(self.title, self.link, self.content, "manual" if source.key == "manual" else source.id)
-        self.osint_source = source
-        if "content" in fields:
-            self.fuzzy_hash = self.get_fuzzy_hash(self.content)
-        if payload.collected:
-            self.collected = payload.collected
-        if "attributes" in fields:
-            self.replace_attribute_values(payload.attributes or [])
-        if "tags" in fields:
-            return self._update_tags(payload.tags or [], update_story=False, commit=False)
-        return {"id": self.id}, 200
-
     def update_item(self, data, actor: str | None = None) -> tuple[dict, int]:
         if not self.osint_source or self.osint_source.key != "manual":
             return {"error": "Only manual news items can be updated"}, 400
@@ -641,7 +551,7 @@ class NewsItem(BaseModel):
         self.hash = payload.hash or self.hash
 
         if "attributes" in data:
-            self.replace_attribute_values(payload.attributes or [])
+            self.attributes = list(NewsItemAttribute.parse_attributes(payload.attributes or []).values())
         self._update_status(actor or "internal")
 
         self.updated = self.utcnow()
@@ -717,17 +627,6 @@ class NewsItem(BaseModel):
         query = cls.get_filter_query(filter_args)
         rbac = RBACQuery(user=user, resource_type=ItemType.OSINT_SOURCE)
         return RoleBasedAccessService.filter_query_with_acl(query, rbac)
-
-    @classmethod
-    def delete_imported_items(cls, items: Sequence["NewsItem"]) -> None:
-        keys = {key for item in items for key in item.get_tag_summary_keys()}
-        for item in items:
-            item.delete_item()
-        db.session.flush()
-        if keys:
-            from core.model.news_item_tag import NewsItemTagCluster
-
-            NewsItemTagCluster.refresh_for_keys(keys)
 
     def delete_item(self):
         db.session.delete(self)

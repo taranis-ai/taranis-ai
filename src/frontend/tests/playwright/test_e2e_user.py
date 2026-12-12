@@ -261,10 +261,9 @@ class TestEndToEndUser(BaseE2ETest):
             all_rows = cluster_table.locator("tbody tr")
             expect(all_rows.first).to_be_visible()
             expect(all_rows.first).to_contain_text("USA")
-            # Two fixture titles refer to the same source URL and count once.
-            expect(all_rows.first).to_contain_text("5")
+            expect(all_rows.first).to_contain_text("6")
             expect(all_rows).to_have_count(20)
-            expect(all_rows.nth(19)).to_contain_text("Bahamas")
+            expect(all_rows.nth(19)).to_contain_text("Ambulanz")
             expect(all_rows.nth(19)).to_contain_text("1")
             footer = cluster_table.locator("tfoot")
             expect(footer).to_contain_text("Page 1 of 7")
@@ -1010,46 +1009,6 @@ class TestEndToEndUser(BaseE2ETest):
             expect(page.locator("#news-item-order [data-order-item]")).to_have_count(2)
         finally:
             core_request_client.delete(f"/assess/stories/{story_id}", raise_for_status=False)
-
-    def test_concurrent_import_and_collection(self, core_request_client, api_header, fake_source):
-        allow_requests_passthru()
-        client = core_request_client
-        marker = uuid.uuid4().hex
-        article = {
-            "osint_source_id": fake_source,
-            "title": f"Concurrent import {marker}",
-            "content": marker,
-            "link": f"https://example.invalid/{marker}",
-        }
-        # The same source URL can arrive under different IDs.
-        story_id = str(uuid.uuid4())
-        incoming = {"id": story_id, "title": article["title"], "news_items": [{**article, "id": str(uuid.uuid4())}]}
-        start = Barrier(2)
-
-        def submit(path, payload):
-            start.wait(timeout=10)
-            return client.post(path, json_data=payload, headers=api_header, authenticated=False, raise_for_status=False)
-
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            imported = pool.submit(submit, "/worker/stories", incoming)
-            collected = pool.submit(submit, "/worker/news-items", [{**article, "id": str(uuid.uuid4())}])
-            statuses = sorted([imported.result().status_code, collected.result().status_code])
-        stories = client.json_request("GET", "/assess/stories", params={"search": marker})["items"]
-        try:
-            # A serial replay may also succeed if the collector sees the imported article.
-            assert statuses in ([200, 409], [200, 200])
-            assert len(stories) == 1
-            story = client.json_request("GET", f"/assess/stories/{stories[0]['id']}")
-            assert [item["link"] for item in story["news_items"]] == [article["link"]]
-        finally:
-            endpoint = "/connectors/conflicts/news-items"
-            for form in client.json_request("GET", endpoint)["items"]:
-                if form["incoming_story_id"] == story_id:
-                    client.post(
-                        f"{endpoint}/resolve", json_data={"incoming_story_id": story_id, "version": form["version"], "action": "keep_local"}
-                    )
-            for story in stories:
-                client.delete(f"/assess/stories/{story['id']}", raise_for_status=False)
 
     def test_concurrent_grouping(self, core_request_client):
         allow_requests_passthru()

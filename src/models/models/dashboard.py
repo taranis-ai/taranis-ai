@@ -132,17 +132,9 @@ class StoryConflict(TaranisBaseModel):
     _pretty_name = "Story Conflicts"
 
     story_id: str
-    version: str
     existing_story: str
     incoming_story: str
     has_proposals: str | None = None
-
-
-class NewsItemConflictResolution(TaranisBaseModel, extra="forbid"):
-    incoming_story_id: str
-    version: str
-    action: Literal["keep_local", "take_incoming"]
-    news_item_indices: set[int] = Field(default_factory=set)
 
 
 class NewsItemConflict(TaranisBaseModel):
@@ -152,8 +144,7 @@ class NewsItemConflict(TaranisBaseModel):
     _pretty_name = "News Item Conflicts"
 
     incoming_story_id: str
-    version: str
+    news_item_id: str
+    existing_story_id: str
     incoming_story: dict[str, Any]
-    local_story_ids: list[str]
-    unique_news_item_indices: list[int]
-    destination_deleted: bool = False
+    misp_address: str | None = None

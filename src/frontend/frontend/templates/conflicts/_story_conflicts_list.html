@@ -39,14 +39,12 @@
         <form hx-post="{{ url_for('base.story_conflict_resolve', story_id=sc.story_id) }}"
               hx-trigger="submit"
               hx-target="#story-conflicts-wrapper"
-              hx-status:400="target:#notification-bar swap:outerHTML"
-              hx-status:4xx="target:#notification-bar swap:outerHTML"
-              hx-status:5xx="target:#notification-bar swap:outerHTML"
               hx-swap="outerHTML"
               data-editor-id="mergeEditor{{ loop.index }}"
+              data-editor-container-id="merge-editor-{{ loop.index }}"
               onsubmit="prepareStoryConflictForm(this);">
-          <input type="hidden" name="version" value="{{ sc.version }}">
           <input type="hidden" id="resolved-{{ loop.index }}" name="resolved_story">
+          <input type="hidden" id="incoming-original-{{ loop.index }}" name="incoming_original">
 
           <button class="btn btn-primary">Submit Resolution</button>
         </form>

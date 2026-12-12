@@ -51,6 +51,7 @@
 
           const existingDoc = normalizeDoc(existingRaw);
           const incomingDoc = normalizeDoc(incomingRaw);
+          element.dataset.incomingSerialized = incomingDoc;
           element.dataset.mergeEditorInitialized = "1";
           const randomId =
             (window.crypto && typeof window.crypto.randomUUID === "function"
@@ -73,11 +74,19 @@
 
       window.prepareStoryConflictForm = function (formElement) {
         const editorId = formElement.dataset.editorId;
+        const containerId = formElement.dataset.editorContainerId;
         const resolvedField = formElement.querySelector('[name="resolved_story"]');
+        const incomingField = formElement.querySelector('[name="incoming_original"]');
 
         const editor = editorId ? window[editorId] : null;
         if (editor && resolvedField) {
           resolvedField.value = editor.state.doc.toString();
+        }
+
+        const container = containerId ? document.getElementById(containerId) : null;
+        const serializedIncoming = container ? container.dataset.incomingSerialized : "";
+        if (incomingField) {
+          incomingField.value = serializedIncoming || "";
         }
       };
 

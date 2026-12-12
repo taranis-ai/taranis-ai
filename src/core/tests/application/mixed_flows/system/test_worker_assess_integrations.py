@@ -1,4 +1,5 @@
 import copy
+from collections import defaultdict
 
 from flask import json
 
@@ -83,21 +84,15 @@ class TestStoryAssessWorkerUpdates:
         assert response.status_code == 200
         assert response.get_json().get("id") == misp_story_id, "The worker story should remain unchanged after grouping"
         assert len(response.get_json().get("news_items")) == len(expected_ids), "The worker story should have the same number of news items"
-        assert all(item["story_id"] == misp_story_id for item in response.json["news_items"])
+        assert response.get_json().get("news_items")[0].get("story_id") == misp_story_id, "The worker story should have the correct story_id"
+        assert response.get_json().get("news_items")[1].get("story_id") == misp_story_id, "The worker story should have the correct story_id"
+        assert response.get_json().get("news_items")[2].get("story_id") == misp_story_id, "The worker story should have the correct story_id"
+        assert response.get_json().get("news_items")[3].get("story_id") == misp_story_id, "The worker story should have the correct story_id"
 
-        endpoint = f"{self.base_uri_connectors}/conflicts/stories/{misp_story_id}"
-        first_version = client.get(endpoint, headers=auth_header).json["version"]
-        newer = {**story_data, "summary": "New connector revision"}
-        assert client.post(f"{self.base_uri_worker}/misp/stories", json=[newer], headers=api_header).status_code == 409
-        response = client.put(f"{endpoint}/resolve", json={**story_conflict_resolution_1, "version": first_version}, headers=auth_header)
-        assert response.status_code == 409
-
-        current = client.get(endpoint, headers=auth_header).json
-        assert json.loads(current["incoming_story"])["summary"] == newer["summary"]
-        selected = copy.deepcopy(story_conflict_resolution_1["resolution"])
-        reviewed = next(article for article in selected["news_items"] if article["id"] in expected_ids)
-        reviewed["language"] = "fr"
-        response = client.put(f"{endpoint}/resolve", json={"resolution": selected, "version": current["version"]}, headers=auth_header)
+        # Resolve the conflict successfully
+        response = client.put(
+            f"{self.base_uri_connectors}/conflicts/stories/{misp_story_id}", json=story_conflict_resolution_1, headers=auth_header
+        )
         assert response.status_code == 200, "Conflict resolution should succeed"
 
         # Check if story is resolved correctly
@@ -105,62 +100,263 @@ class TestStoryAssessWorkerUpdates:
         response_data = response.get_json()
         assert response.status_code == 200
         assert response_data.get("id") == misp_story_id, "The worker story should remain unchanged after grouping"
-        assert next(item for item in response_data["news_items"] if item["id"] == reviewed["id"])["language"] == "fr"
-        resolved_ids = {item["id"] for item in selected["news_items"]}
+        resolved_ids = {item["id"] for item in story_conflict_resolution_1["resolution"]["news_items"]}
         expected_resolved_order = [item_id for item_id in expected_ids if item_id in resolved_ids] + sorted(resolved_ids - set(expected_ids))
         assert [item["id"] for item in response_data["news_items"]] == expected_resolved_order
-        for key in ("title", "description", "summary"):
-            assert response_data[key] == selected[key]
-        assert len(response_data["attributes"]) == len(selected["attributes"]) + 1  # TLP
-        assert {item["content"] for item in response_data["news_items"]} == {
-            "TEST CONTENT ZZZZ",
-            "TEST CONTENT YYYY",
-            "CVE-2020-1234 - Test Story 1",
+        assert response_data.get("title") == story_conflict_resolution_1.get("resolution").get("title"), (
+            "The worker story title should be updated correctly"
+        )
+        assert response_data.get("description") == story_conflict_resolution_1.get("resolution").get("description"), (
+            "The worker story description should be updated correctly"
+        )
+        assert response_data.get("summary") == story_conflict_resolution_1.get("resolution").get("summary"), (
+            "The worker story summary should be updated correctly"
+        )
+        assert len(response_data.get("attributes")) == len(story_conflict_resolution_1.get("resolution").get("attributes")) + 1, (
+            "The worker story attributes should be updated correctly + TLP attribute"
+        )
+        assert response_data.get("news_items")[0].get("content") in ["TEST CONTENT ZZZZ", "TEST CONTENT YYYY", "CVE-2020-1234 - Test Story 1"]
+        assert response_data.get("news_items")[1].get("content") in ["TEST CONTENT ZZZZ", "TEST CONTENT YYYY", "CVE-2020-1234 - Test Story 1"]
+        assert response_data.get("news_items")[2].get("content") in ["TEST CONTENT ZZZZ", "TEST CONTENT YYYY", "CVE-2020-1234 - Test Story 1"]
+
+
+class TestStoryConflictStoreUpdates:
+    base_uri_assess = "/api/assess"
+    base_uri_worker = "/api/worker"
+    base_uri_connectors = "/api/connectors"
+
+    def test_story_conflict_store_update(
+        self, client, misp_story_from_news_items_id, full_story_with_multiple_items_id, story_conflict_resolution_1, api_header, auth_header
+    ):
+        misp_story_id, misp_story_data = misp_story_from_news_items_id
+        full_story_id, full_story_data = full_story_with_multiple_items_id
+        # Make an internal change to the misp story (simulate pressing submit with the same data)
+        response = client.put(
+            f"{self.base_uri_assess}/story/{misp_story_id}",
+            json=misp_story_data,
+            headers=auth_header,
+        )
+        assert response.status_code == 200, "MISP story should be updated successfully"
+        # make internal change to story with multiple items (simulate pressing submit with the same data)
+        response = client.put(
+            f"{self.base_uri_assess}/story/{full_story_id}",
+            json=full_story_data,
+            headers=auth_header,
+        )
+
+        assert response.status_code == 200, "Full story should be updated successfully"
+        # try to update stories -> create conflicts for story conflict data class
+        misp_story_data["title"] = "Updated MISP Story Title"
+        full_story_data["title"] = "Updated Full Story Title"
+        response = client.post(
+            f"{self.base_uri_worker}/misp/stories",
+            json=[misp_story_data, full_story_data],
+            headers=api_header,
+        )
+
+        assert response.status_code == 409, "Conflict should be created when trying to update stories"
+        response = client.get(f"{self.base_uri_connectors}/conflicts/stories", headers=auth_header)
+        assert response.status_code == 200
+        assert len(response.get_json().get("conflicts")) == 2, "There should be 2 conflicts in the store"
+        assert response.get_json().get("conflicts")[0].get("story_id") == misp_story_id
+        assert response.get_json().get("conflicts")[1].get("story_id") == full_story_id
+        misp_story_1_original_data = json.loads(response.get_json().get("conflicts")[0].get("existing_story"))
+        misp_story_1_updated_data = json.loads(response.get_json().get("conflicts")[0].get("incoming_story"))
+        full_story_2_original_data = json.loads(response.get_json().get("conflicts")[1].get("existing_story"))
+        full_story_2_updated_data = json.loads(response.get_json().get("conflicts")[1].get("incoming_story"))
+
+        assert misp_story_1_original_data.get("title") == "Test title"
+        assert misp_story_1_updated_data.get("title") == "Updated MISP Story Title"
+        assert full_story_2_original_data.get("title") == "Test Story: Two News Items"
+        assert full_story_2_updated_data.get("title") == "Updated Full Story Title"
+
+        # Simulate worker sending updates to the two stories
+        # Story conflict data class should update the conflict store
+        misp_story_data["title"] = "Second update to MISP Story Title"
+        full_story_data["title"] = "Second update to Full Story Title"
+        response = client.post(
+            f"{self.base_uri_worker}/misp/stories",
+            json=[misp_story_data, full_story_data],
+            headers=api_header,
+        )
+        assert response.status_code == 409, (
+            "Conflict should be created wtest_news_item_conflict_store_updatehen trying to update stories again"
+        )
+        response = client.get(f"{self.base_uri_connectors}/conflicts/stories", headers=auth_header)
+        assert response.status_code == 200
+        assert len(response.get_json().get("conflicts")) == 2, "There should be 2 conflicts in the store"
+        assert response.get_json().get("conflicts")[0].get("story_id") == misp_story_id
+        assert response.get_json().get("conflicts")[1].get("story_id") == full_story_id
+        misp_story_1_original_data = json.loads(response.get_json().get("conflicts")[0].get("existing_story"))
+        misp_story_1_updated_data = json.loads(response.get_json().get("conflicts")[0].get("incoming_story"))
+        full_story_2_original_data = json.loads(response.get_json().get("conflicts")[1].get("existing_story"))
+        full_story_2_updated_data = json.loads(response.get_json().get("conflicts")[1].get("incoming_story"))
+
+        assert misp_story_1_original_data.get("title") == "Test title"
+        assert misp_story_1_updated_data.get("title") == "Second update to MISP Story Title"
+        assert full_story_2_original_data.get("title") == "Test Story: Two News Items"
+        assert full_story_2_updated_data.get("title") == "Second update to Full Story Title"
+
+
+class TestNewsItemConflictStoreUpdates:
+    base_uri_assess = "/api/assess"
+    base_uri_worker = "/api/worker"
+    base_uri_connectors = "/api/connectors"
+
+    def test_news_item_conflict_store_update(
+        self,
+        client,
+        misp_story_from_news_items_id,
+        full_story_with_multiple_items_id,
+        story_conflict_resolution_1,
+        api_header,
+        auth_header,
+    ):
+        self._flush_conflict_stores()
+
+        misp_story_id, misp_story_data_original = misp_story_from_news_items_id
+        full_story_id, full_story_data_original = full_story_with_multiple_items_id
+
+        context = {
+            "misp_story_id": misp_story_id,
+            "full_story_id": full_story_id,
+            "misp_story_data": copy.deepcopy(misp_story_data_original),
+            "full_story_data": copy.deepcopy(full_story_data_original),
+            "misp_conflict_ids": set(),
+            "full_conflict_ids": set(),
+            "pairs_first": set(),
+            "pairs_second": set(),
+            "removed_news_item_id": None,
         }
 
+        self._step_01_ungroup_and_assert_five_items(client, auth_header, context)
+        self._step_02_first_update_creates_conflicts(client, api_header, auth_header, context)
+        self._step_03_second_update_refreshes_snapshots_without_new_pairs(client, api_header, auth_header, context)
+        self._step_04_remove_one_conflicting_item_and_verify_counts(client, api_header, auth_header, context)
 
-def test_story_conflict_store_update(client, misp_story_from_news_items_id, full_story_with_multiple_items_id, api_header, auth_header):
-    stories = [misp_story_from_news_items_id, full_story_with_multiple_items_id]
-    for story_id, original in stories:
-        assert client.put(f"/api/assess/story/{story_id}", json=original, headers=auth_header).status_code == 200
+    # ---------- helpers (no test_ prefix) ----------
 
-    for update in ("First", "Second"):
-        incoming = [{**original, "title": f"{update} update to {original['title']}"} for _, original in stories]
-        assert client.post("/api/worker/misp/stories", json=incoming, headers=api_header).status_code == 409
-        drafts = client.get("/api/connectors/conflicts/stories", headers=auth_header).json["conflicts"]
-        for draft, (story_id, original), latest in zip(drafts, stories, incoming, strict=True):
-            assert draft["story_id"] == story_id
-            assert json.loads(draft["existing_story"])["title"] == original["title"]
-            assert json.loads(draft["incoming_story"])["title"] == latest["title"]
+    def _flush_conflict_stores(self) -> None:
+        from core.model.news_item_conflict import NewsItemConflict
+        from core.model.story_conflict import StoryConflict
 
+        NewsItemConflict.flush_store()
+        StoryConflict.flush_store()
 
-def test_news_item_conflict_store_update(
-    client, db, misp_story_from_news_items_id, full_story_with_multiple_items_id, api_header, auth_header
-):
-    from core.model.news_item_conflict import NewsItemConflict
-    from core.model.story_conflict import StoryConflict
+    def _step_01_ungroup_and_assert_five_items(self, client, auth_header, context: dict) -> None:
+        misp_story_id = context["misp_story_id"]
+        full_story_id = context["full_story_id"]
 
-    db.session.execute(db.delete(NewsItemConflict))
-    db.session.execute(db.delete(StoryConflict))
-    db.session.commit()
-    misp_id, misp = misp_story_from_news_items_id
-    full_id, full = full_story_with_multiple_items_id
-    selection = reviewed_stories(client, auth_header, misp_id, full_id)
-    assert client.put("/api/assess/stories/ungroup", json=selection, headers=auth_header).status_code == 200
-    stories = client.get("/api/assess/stories", headers=auth_header).json
-    assert stories["counts"]["total_count"] == len(stories["items"]) == 5
+        response = client.put(
+            f"{self.base_uri_assess}/stories/ungroup",
+            json=reviewed_stories(client, auth_header, misp_story_id, full_story_id),
+            headers=auth_header,
+        )
+        assert response.status_code == 200, "Ungrouping stories should succeed"
 
-    # Replays replace each draft. Dropping one MISP article must leave the other draft intact.
-    for update in ("First", "Second", "Third"):
-        incoming = [
-            {**misp, "title": f"{update} MISP", "news_items": misp["news_items"][1:] if update == "Third" else misp["news_items"]},
-            {**full, "title": "First full" if update == "First" else "Second full"},
+        response = client.get(f"{self.base_uri_assess}/stories", headers=auth_header)
+        assert response.status_code == 200
+        payload = response.get_json()
+        assert payload.get("counts", {}).get("total_count") == 5
+        assert len(payload.get("items", [])) == 5
+
+    def _step_02_first_update_creates_conflicts(self, client, api_header, auth_header, context: dict) -> None:
+        context["misp_story_data"]["title"] = "Second update to MISP Story Title"
+        context["full_story_data"]["title"] = "Second update to Full Story Title"
+
+        response = client.post(
+            f"{self.base_uri_worker}/misp/stories",
+            json=[context["misp_story_data"], context["full_story_data"]],
+            headers=api_header,
+        )
+        assert response.status_code == 409, "Posting updates should create conflicts"
+
+        conflicts = self._fetch_news_item_conflicts(client, auth_header)
+        assert isinstance(conflicts, list)
+        assert len(conflicts) == 5
+
+        conflicts_by_story = self._group_conflicts_by_story(conflicts)
+        assert set(conflicts_by_story.keys()) == {context["misp_story_id"], context["full_story_id"]}
+
+        misp_count = len(conflicts_by_story[context["misp_story_id"]])
+        full_count = len(conflicts_by_story[context["full_story_id"]])
+        assert misp_count >= 1 and full_count >= 1 and misp_count + full_count == 5
+
+        assert conflicts_by_story[context["misp_story_id"]][0]["incoming_story"]["title"] == "Second update to MISP Story Title"
+        assert conflicts_by_story[context["full_story_id"]][0]["incoming_story"]["title"] == "Second update to Full Story Title"
+
+        context["pairs_first"] = {(conflict["incoming_story_id"], conflict["news_item_id"]) for conflict in conflicts}
+
+    def _step_03_second_update_refreshes_snapshots_without_new_pairs(self, client, api_header, auth_header, context: dict) -> None:
+        context["misp_story_data"]["title"] = "Third update to MISP Story Title"
+        context["full_story_data"]["title"] = "Third update to Full Story Title"
+
+        response = client.post(
+            f"{self.base_uri_worker}/misp/stories",
+            json=[context["misp_story_data"], context["full_story_data"]],
+            headers=api_header,
+        )
+        assert response.status_code == 409
+
+        conflicts_second = self._fetch_news_item_conflicts(client, auth_header)
+        assert len(conflicts_second) == 5
+
+        context["pairs_second"] = {(conflict["incoming_story_id"], conflict["news_item_id"]) for conflict in conflicts_second}
+        assert context["pairs_second"] == context["pairs_first"], "Second update must not add new conflict pairs"
+
+        conflicts_by_story = self._group_conflicts_by_story(conflicts_second)
+        assert conflicts_by_story[context["misp_story_id"]][0]["incoming_story"]["title"] == "Third update to MISP Story Title"
+        assert conflicts_by_story[context["full_story_id"]][0]["incoming_story"]["title"] == "Third update to Full Story Title"
+
+        context["misp_conflict_ids"] = {conflict["news_item_id"] for conflict in conflicts_by_story[context["misp_story_id"]]}
+        context["full_conflict_ids"] = {conflict["news_item_id"] for conflict in conflicts_by_story[context["full_story_id"]]}
+
+    def _step_04_remove_one_conflicting_item_and_verify_counts(self, client, api_header, auth_header, context: dict) -> None:
+        # choose one conflicting item from MISP story and remove it from payload
+        news_item_id_to_remove = next(iter(context["misp_conflict_ids"]))
+        context["removed_news_item_id"] = news_item_id_to_remove
+
+        original_length = len(context["misp_story_data"]["news_items"])
+        context["misp_story_data"]["news_items"] = [
+            item for item in context["misp_story_data"]["news_items"] if item.get("id") != news_item_id_to_remove
         ]
-        assert client.post("/api/worker/misp/stories", json=incoming, headers=api_header).status_code == 409
-        drafts = client.get("/api/connectors/conflicts/news-items", headers=auth_header).json["items"]
-        assert len(drafts) == 2
-        by_id = {draft["incoming_story_id"]: draft for draft in drafts}
-        for story in incoming:
-            draft = by_id[story["id"]]
-            assert draft["incoming_story"]["title"] == story["title"]
-            assert sorted(m["news_item_id"] for m in draft["matches"]) == sorted(item["id"] for item in story["news_items"])
+        assert len(context["misp_story_data"]["news_items"]) == original_length - 1, "Specific item should be removed"
+
+        # bump title again and post
+        context["misp_story_data"]["title"] = "Fourth update to MISP Story Title"
+        response = client.post(
+            f"{self.base_uri_worker}/misp/stories",
+            json=[context["misp_story_data"], context["full_story_data"]],
+            headers=api_header,
+        )
+        assert response.status_code in (200, 409)
+
+        conflicts_after = self._fetch_news_item_conflicts(client, auth_header)
+        conflict_pairs_after = {(conflict["incoming_story_id"], conflict["news_item_id"]) for conflict in conflicts_after}
+        assert (context["misp_story_id"], news_item_id_to_remove) not in conflict_pairs_after
+        assert len(conflict_pairs_after) == len(context["pairs_second"]) - 1
+
+        conflicts_by_story_after = self._group_conflicts_by_story(conflicts_after)
+        assert {c["news_item_id"] for c in conflicts_by_story_after.get(context["full_story_id"], [])} == context["full_conflict_ids"]
+
+        if conflicts_by_story_after.get(context["misp_story_id"]):
+            assert conflicts_by_story_after[context["misp_story_id"]][0]["incoming_story"]["title"] == "Fourth update to MISP Story Title"
+        if conflicts_by_story_after.get(context["full_story_id"]):
+            assert conflicts_by_story_after[context["full_story_id"]][0]["incoming_story"]["title"] == "Third update to Full Story Title"
+
+    # ---------- tiny utilities ----------
+
+    def _fetch_news_item_conflicts(self, client, auth_header) -> list[dict]:
+        response = client.get(f"{self.base_uri_connectors}/conflicts/news-items", headers=auth_header)
+
+        assert response.status_code == 200
+        body = response.get_json()
+        assert "items" in body
+        assert "conflicts" not in body
+        return body.get("items", [])
+
+    def _group_conflicts_by_story(self, conflicts: list[dict]) -> dict[str, list[dict]]:
+        conflicts_by_story = defaultdict(list)
+        for conflict in conflicts:
+            conflicts_by_story[conflict["incoming_story_id"]].append(conflict)
+        return conflicts_by_story

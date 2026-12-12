@@ -170,6 +170,7 @@ class StoryOperationsService:
         stories: Mapping[str, Story],
         user: User | None = None,
     ) -> list[Story]:
+        from core.model.news_item import NewsItem
         from core.model.news_item_attribute import NewsItemAttribute
         from core.model.role import TLPLevel
 
@@ -203,24 +204,16 @@ class StoryOperationsService:
             target_story.upsert_attribute(NewsItemAttribute("tlp_override", TLPLevel.get_most_restrictive_tlp(levels).value))
 
         target_story.news_item_order = [*(item.id for item in target_story.ordered_news_items), *moved]
-        cls.assign_news_items(target_story, moved.values(), expected_owners)
-        for story in sources:
-            db.session.expire(story, ["news_items"])
-        return sources
-
-    @classmethod
-    def assign_news_items(cls, target_story: Story, items: Iterable[NewsItem], expected_owners: Mapping[str, str | None]) -> None:
-        """Check ownership in the write. The caller advances and records the story revision once per operation."""
-        from core.model.news_item import NewsItem
-
         update = db.update(NewsItem).where(cls._expected_owners(expected_owners)).values(story_id=target_story.id).returning(NewsItem.id)
         updated = db.session.scalars(update)
-        if len(updated.all()) != len(expected_owners):
+        if len(updated.all()) != len(moved):
             raise NewsItemOwnershipChanged("News item ownership changed during transfer")
         # Bulk DML synchronizes columns, but loaded relationships still describe the old graph.
-        db.session.expire(target_story, ["news_items"])
-        for item in items:
+        for story in [target_story, *sources]:
+            db.session.expire(story, ["news_items"])
+        for item in moved.values():
             db.session.expire(item, ["story"])
+        return sources
 
     @classmethod
     def finalize_story_merge(

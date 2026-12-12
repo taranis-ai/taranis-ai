@@ -1,156 +1,75 @@
 from collections.abc import Iterable
 
-from models.dashboard import NewsItemConflictResolution
-from pydantic import ValidationError
-from sqlalchemy import select
-
 from core.log import logger
-from core.managers.db_manager import db
-from core.model.news_item import NewsItem
-from core.model.news_item_conflict import AMBIGUOUS_ARTICLE_IDENTITY, LiveArticleMatches, NewsItemConflict
-from core.model.pending_conflict import ConflictAccess
-from core.model.revision import StoryRevision
+from core.model.news_item_conflict import NewsItemConflict
 from core.model.story import Story
 from core.model.user import User
 from core.service.misp_auto_update import cancel_misp_auto_update_jobs
-from core.service.story_operations import StoryOperationsService
 
 
 class NewsItemConflictService:
     @staticmethod
     def reevaluate_conflicts(story_ids: Iterable[str] | None = None, story_to_skip: str = "") -> None:
-        # The analyst's decision is already committed. Each retry has its own transaction.
-        query = select(NewsItemConflict.id, NewsItemConflict.version).where(
-            NewsItemConflict.id != story_to_skip, NewsItemConflict.requires_analyst_decision.is_(False)
-        )
-        if story_ids is not None:
-            query = query.where(NewsItemConflict.id.in_(list(story_ids)))
-        try:
-            pending = db.session.execute(query.order_by(NewsItemConflict.created, NewsItemConflict.id)).all()
-        except Exception:
-            db.session.rollback()
-            logger.exception("Could not load pending article conflicts for reevaluation")
-            return
-        for story_id, version in pending:
-            try:
-                NewsItemConflictService._retry_conflict(story_id, version)
-            except Exception:
-                db.session.rollback()
-                logger.exception(f"Could not reevaluate article conflict for story {story_id}")
+        target_ids = list(NewsItemConflict.story_index if story_ids is None else story_ids)
+        if story_to_skip:
+            target_ids = [story_id for story_id in target_ids if story_id != story_to_skip]
 
-    @staticmethod
-    def _retry_conflict(story_id: str, version: str) -> None:
-        conflict = NewsItemConflict.reviewed(story_id, version)
-        destination = Story.get(story_id)
-        if conflict is None or conflict.requires_analyst_decision:
-            db.session.rollback()
-            return
-        if conflict.hold_for_analyst(destination):
-            db.session.commit()
-            return
-        result, status = Story.import_story(
-            conflict.incoming_story,
-            replace_membership=conflict.replace_membership,
-            create_only=destination is None,
-        )
-        if status == 200 or "conflict" in result:
-            db.session.delete(conflict)
-        elif not (isinstance(result.get("error"), dict) and result["error"].get("conflicts_number")):
-            db.session.rollback()
-            return
-        db.session.commit()
+        logger.debug(f"Reevaluate {len(target_ids)} stories (skip='{story_to_skip or '-'}').")
+        for story_id in target_ids:
+            snapshot = NewsItemConflict.story_index.get(story_id)
+            if not snapshot:
+                logger.debug(f"No snapshot for story {story_id}; skipping.")
+                continue
+
+            NewsItemConflict.clear_story_conflicts(story_id)
+            logger.debug(f"Re-adding story {story_id} for conflict detection")
+            Story.add_or_update(snapshot)
+
+        logger.info("Reevaluation of News Item conflicts ended")
 
     @classmethod
-    def resolve(cls, data: dict, user: User) -> tuple[dict, int]:
-        try:
-            decision = NewsItemConflictResolution.model_validate(data)
-        except ValidationError as exc:
-            return NewsItemConflictResolution.validation_error_response(exc, prefix="Invalid conflict selection"), 400
+    def ingest_incoming_ungroup_internal_clear_store(cls, data: dict, user: User) -> tuple[dict, int]:
+        _ = data.pop("remaining_stories", [])
+        incoming_story = data.get("incoming_story") or {}
+        incoming_story_id = incoming_story.get("id", "")
 
-        story_id = decision.incoming_story_id
-        stale = {"error": "The conflict changed. Reload before resolving it."}
-        conflict = NewsItemConflict.reviewed(story_id, decision.version.partition(":")[0])
-        if conflict is None:
-            return stale, 409
-        review = next(NewsItemConflict.visible_reviews(ConflictAccess(user), [conflict]), None)
-        if review is None:
-            return {"error": "User is not allowed to resolve this conflict"}, 403
-        _, matches, stories = review
-        if conflict.form_version(StoryRevision.review_versions(stories.values()), matches) != decision.version:
-            return stale, 409
-
-        replace = decision.action == "take_incoming"
-        indices = decision.news_item_indices
-        if indices and (replace or not indices.issubset(matches.unique_indices())):
-            return {"error": "Invalid selection of incoming articles"}, 400
-        if any(not story.allowed_to_update(user) for sid, story in stories.items() if not indices or sid == story_id):
-            return {"error": "User is not allowed to update story"}, 403
-
-        selected = [conflict.incoming_story["news_items"][index] for index in sorted(indices)]
-        discard = not replace and not selected and not stories
-        if discard and not conflict.destination_deleted(stories):
-            return {"error": "No local story to keep"}, 409
-        access = ConflictAccess(user, write=True)
-        if replace or discard:
-            if not access.permits(conflict.incoming_story) or any(not access.permits_unowned(item) for _, item in matches.unowned):
-                return {"error": "User is not allowed to import these articles"}, 403
-        elif selected and ("ASSESS_CREATE" not in user.get_permissions() or not access.permits({"news_items": selected})):
-            return {"error": "User is not allowed to create articles"}, 403
-
-        if replace:
-            response, code = cls._take_incoming(conflict, matches, stories, user)
-            if code != 200:
-                db.session.rollback()
-                if isinstance(response.get("error"), dict) and response["error"].get("conflicts_number"):
-                    return stale, 409
-                return response, code
+        if not data:
+            response, code = {"error": "Missing story_ids or news_item_ids"}, 400
         else:
-            added_ids = []
-            for item in selected:
-                result, status = Story.add_single_news_item(item, user=user, commit=False)
-                if status != 200:
-                    db.session.rollback()
-                    return {"error": result["error"]}, status
-                added_ids.extend(result["news_item_ids"])
-            response = {"message": "Incoming story discarded" if discard else "News items added successfully", "added_ids": added_ids}
+            story_ids: list[str] = data.get("existing_story_ids", [])
+            news_item_ids: list[str] = data.get("incoming_news_item_ids", [])
+            if not story_ids or not news_item_ids or not incoming_story:
+                response, code = {"error": "Missing story_ids or news_item_ids or incoming story"}, 400
+            else:
+                Story.delete_news_items(news_item_ids)
+                Story.ungroup_multiple_stories(story_ids, user)
+                response, code = Story.add(incoming_story)
+                cancel_misp_auto_update_jobs(story_id for story_id in story_ids if Story.get(story_id) is None)
 
-        db.session.delete(conflict)
-        db.session.commit()
-        if replace:
-            try:
-                cancel_misp_auto_update_jobs(sid for sid in stories if sid != story_id and Story.get(sid) is None)
-            except Exception:
-                db.session.rollback()
-                logger.exception("Could not cancel MISP jobs for the replaced stories")
-        cls.reevaluate_conflicts(story_to_skip=story_id)
-        return response, 200
+        removed_count = NewsItemConflict.remove_story(incoming_story_id)
+        logger.debug(f"Cleared {removed_count} conflicts and snapshot for story {incoming_story_id}")
+        cls.reevaluate_conflicts(story_to_skip=incoming_story_id)
+        return response, code
 
-    @staticmethod
-    def _take_incoming(conflict: NewsItemConflict, matches: LiveArticleMatches, stories: dict[str, Story], user: User) -> tuple[dict, int]:
-        if matches.ambiguous:
-            return {"error": AMBIGUOUS_ARTICLE_IDENTITY}, 409
-        replaced = [m for m in matches.owned if m["existing_story_id"] != conflict.id]
-        owners = {m["news_item_id"]: m["existing_story_id"] for m in replaced}
-        if owners:
-            NewsItem.delete_imported_items(StoryOperationsService.selected_news_items(owners))
-            for story_id in sorted(set(owners.values())):
-                db.session.expire(stories[story_id], ["news_items"])
-                response, code = Story.ungroup_story(story_id, user, commit=False)
-                if code != 200:
-                    return response, code
-            db.session.flush()
+    @classmethod
+    def add_news_items_and_clear_from_store(cls, data_json: dict) -> tuple[dict, int]:
+        incoming_story_id = data_json.get("incoming_story_id") or data_json.get("story_id", "")
+        if not incoming_story_id:
+            return {"error": "Missing incoming_story_id/story_id"}, 400
 
-        # An import cannot issue user-specific actions on behalf of the reviewer.
-        payload = {
-            key: value
-            for key, value in conflict.incoming_story.items()
-            if key not in {"conflict", "news_items_to_delete", "revision", "vote", "misp_auto_update"}
-        }
-        return Story.import_story(
-            payload,
-            replace_membership=conflict.replace_membership,
-            edit_articles=True,
-            user=user,
-            create_only=conflict.id not in stories,
-            replaced_positions=frozenset(m["incoming_index"] for m in replaced),
-        )
+        added_ids: list[str] = []
+        errors: list[dict] = []
+        for news_item_payload in data_json.get("news_items", []):
+            result, status = Story.add_single_news_item(news_item_payload)
+            if status == 200:
+                added_ids.extend(result.get("news_item_ids", []))
+            else:
+                logger.error(f"Error ingesting unique news item from conflicts view: {result}")
+                errors.append(result)
+
+        NewsItemConflict.remove_story(incoming_story_id)
+        cls.reevaluate_conflicts(story_to_skip=incoming_story_id)
+
+        if errors:
+            return {"message": "Some news items could not be added", "added_ids": added_ids, "errors": errors}, 207
+        return {"message": "News items added successfully", "added_ids": added_ids}, 200

@@ -1,14 +1,15 @@
 """Source-scoped URL identity and non-destructive collection updates."""
 
+import hashlib
+import json
 from datetime import datetime
 from typing import Literal
 
 from models.assess import NewsItem as AssessNewsItem
 from pydantic import ValidationError
-from sqlalchemy.exc import IntegrityError
 
 from core.log import logger
-from core.managers.db_manager import TRANSACTION_ERRORS, begin_sqlite_snapshot, db, handle_database_error, handle_import_integrity_error
+from core.managers.db_manager import db
 from core.model.news_item import NewsItem
 from core.model.osint_source import OSINTSource
 from core.model.story import Story
@@ -43,10 +44,6 @@ class CollectionService:
                     story_ids.append(result["story_id"])
                     item_ids.extend(result["news_item_ids"])
                     refresh_misp_auto_update_jobs([result["story_id"]])
-        except TRANSACTION_ERRORS as exc:
-            error, status = handle_database_error(exc)
-        except IntegrityError as exc:
-            error, status = handle_import_integrity_error(exc)
         except Exception:
             db.session.rollback()
             logger.exception("Failed to ingest collected news items")
@@ -68,40 +65,41 @@ class CollectionService:
 
     @classmethod
     def ingest_item(cls, payload: AssessNewsItem) -> tuple[dict, int]:
-        begin_sqlite_snapshot()
-        source = OSINTSource.get(payload.osint_source_id)
+        """Resolve collection identity while holding the source lock until the caller commits."""
+        source = db.session.execute(
+            db.select(OSINTSource).where(OSINTSource.id == payload.osint_source_id).with_for_update()
+        ).scalar_one_or_none()
         if source is None:
             return {"error": "OSINT source not found"}, 400
         if source.key == "manual":
             result, status = Story.add_from_news_item(payload)
-            if status == 409 and "skipped_news_item_id" in result:
+            if status == 409:
                 return {"action": "unchanged"}, 200
             return {**result, "action": "created"}, status
 
         now = NewsItem.utcnow()
         payload.published = payload.published or now
-        if item := cls._find_existing_item(payload):
+        # Keep the legacy title/URL hash contract outside this ingestion boundary.
+        identity = [source.id, payload.link] if payload.link else [source.id, payload.title, payload.content]
+        collection_hash = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
+        if item := cls._find_existing_item(payload, collection_hash):
             return cls._update_item(item, payload, now)
-        return cls._create_item(payload)
+        return cls._create_item(payload, collection_hash)
 
-    @classmethod
-    def _find_existing_item(cls, payload: AssessNewsItem) -> NewsItem | None:
-        digest = NewsItem.get_hash(payload.title or "", payload.link or "", payload.content or "", payload.osint_source_id)
-        if item := NewsItem.get_by_hash(digest):
+    @staticmethod
+    def _find_existing_item(payload: AssessNewsItem, collection_hash: str) -> NewsItem | None:
+        item = NewsItem.get_by_hash(collection_hash)
+        if item is not None or not payload.link:
             return item
-        # Older imports used a title hash. Keep the newest matching row without rewriting history.
-        query = db.select(NewsItem).where(NewsItem.osint_source_id == payload.osint_source_id, NewsItem.link == (payload.link or ""))
-        if not payload.link:
-            query = query.where(NewsItem.content == (payload.content or ""))
-            if payload.title:
-                query = query.where(NewsItem.title == payload.title)
-            else:
-                query = query.where(NewsItem.title.in_(["", cls._fallback_title(payload.content or "")]))
-        return db.session.scalar(query.order_by(NewsItem.collected.desc(), NewsItem.id.desc()).limit(1))
+        return db.session.execute(
+            db.select(NewsItem)
+            .where(NewsItem.osint_source_id == payload.osint_source_id, NewsItem.link == payload.link)
+            .order_by(NewsItem.collected.desc(), NewsItem.id.desc())
+            .limit(1)
+        ).scalar_one_or_none()
 
     @classmethod
     def _update_item(cls, item: NewsItem, payload: AssessNewsItem, now: datetime) -> tuple[dict, int]:
-        story = item.story
         published = payload.published or now
         if item.published and published < item.published:
             return {"action": "stale"}, 200
@@ -115,31 +113,34 @@ class CollectionService:
             NewsItem.normalized_content(getattr(item, field)) != NewsItem.normalized_content(value) for field, value in incoming.items()
         )
         if not changed:
-            item.update_published(published)
+            if published != item.published:
+                db.session.execute(db.update(NewsItem).where(NewsItem.id == item.id).values(published=published, updated=item.updated))
             return {"action": "unchanged"}, 200
 
+        story = db.session.execute(db.select(Story).where(Story.id == item.story_id).with_for_update()).scalar_one_or_none()
         if story is None or any(attribute.key == "rt_id" for attribute in story.attributes):
             return {"error": "Collected article belongs to a story that cannot be updated"}, 409
         # Preserve the actual pre-change state, including items moved into this story.
         story.record_revision(note="before_collection_update")
-        item.update_published(published)
         for field, value in incoming.items():
             setattr(item, field, value)
         item.fuzzy_hash = NewsItem.get_fuzzy_hash(item.content)
+        item.published = published
         item.updated = now
         return cls._record_change(item, story, "updated")
 
     @classmethod
-    def _create_item(cls, payload: AssessNewsItem) -> tuple[dict, int]:
+    def _create_item(cls, payload: AssessNewsItem, collection_hash: str) -> tuple[dict, int]:
         match = NewsItem.find_collection_match(payload)
         story = None
         if match:
-            story = Story.get(match[1])
+            story = db.session.execute(db.select(Story).where(Story.id == match[1]).with_for_update()).scalar_one_or_none()
             if story and any(attribute.key == "rt_id" for attribute in story.attributes):
                 story = None
 
         order = [entry.id for entry in story.ordered_news_items] if story else []
         item = NewsItem.from_payload(payload)
+        item.hash = collection_hash
         if not item.title:
             item.title = cls._fallback_title(item.content)
         if story:
