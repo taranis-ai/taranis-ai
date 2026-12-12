@@ -530,44 +530,6 @@ def test_collector_preview_persists_failure_on_exception(current_job, requests_m
         name = "RSS Collector"
 
         def preview_collector(self, source_data):
-            return []
-
-    monkeypatch.setattr(collector_tasks.Collector, "get_source", lambda self, osint_source_id: source)
-    monkeypatch.setattr(collector_tasks.Collector, "get_collector", lambda self, source_data: FakeCollector())
-    requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
-
-    result = collector_tasks.collector_preview("source-1")
-
-    assert result == []
-
-    post_calls = [req for req in requests_mock.request_history if req.method == "POST" and req.url.endswith("/tasks")]
-    assert len(post_calls) == 1
-    assert post_calls[0].json() == {
-        "id": "test-job-123",
-        "task": "collector_preview",
-        "worker_id": "source-1",
-        "result": {
-            "message": "Preview for source source-1 collected",
-            "reason": None,
-            "retryable": False,
-            "data": [],
-        },
-        "status": "PREVIEW",
-    }
-
-
-def test_collector_preview_persists_failure_on_exception(current_job, requests_mock, monkeypatch):
-    source = {
-        "id": "source-1",
-        "name": "Source 1",
-        "type": "rss_collector",
-        "parameters": {"FEED_URL": "https://example.test/feed"},
-    }
-
-    class FakeCollector:
-        name = "RSS Collector"
-
-        def preview_collector(self, source_data):
             raise ValueError("connection refused")
 
     monkeypatch.setattr(collector_tasks.Collector, "get_source", lambda self, osint_source_id: source)
