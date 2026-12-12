@@ -158,6 +158,20 @@ function omniSearch(searchUrl) {
   };
 }
 
+function chart(config) {
+  // Kept outside Alpine's reactive state: proxying a Chart instance breaks its updates.
+  let instance = null;
+  return {
+    init() {
+      instance = new Chart(this.$refs.canvas, config);
+    },
+    destroy() {
+      instance?.destroy();
+      instance = null;
+    },
+  };
+}
+
 function syncSelectedStoryCardState(storyList, selectedItems) {
   if (!(storyList instanceof Element)) {
     return;

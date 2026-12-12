@@ -16,6 +16,8 @@ The source query caps its SQL limit at the total news-item count, so even config
 
 `token_usage` stores one row per LLM provider call (feature from `LLM_FEATURES`, endpoint ID/name and model as copies, no foreign keys). Cached input is part of input and reasoning part of output; unreported values stay NULL, never 0. `GET /api/config/token-usage` (`ADMIN_OPERATIONS`) returns daily UTC buckets by feature, endpoint, or model; `calls_without_usage` counts calls without a usage report. Normalizer and aggregation: `src/core/core/service/token_usage.py`.
 
+The **Token usage** admin page (`admin.token_usage`, under Overview) is separate from the Admin Dashboard. The page requires `ADMIN_OPERATIONS`; like Notifications, its sidebar entry is shown to all admins. It fetches the default 30 days with `group_by=feature`, stacks daily uncached input (input minus cached), cached input, and output, and lists features with reported values only (`–` for NULL). Chart.js is bundled in `src/frontend/vendor.js`; the generic Alpine `chart(config)` component receives JSON-only configuration built in `src/frontend/frontend/views/admin_views/token_usage_views.py`.
+
 ## Code and Tests
 
 `src/core/core/service/dashboard.py`, `src/models/models/dashboard.py`, `src/frontend/frontend/templates/dashboard/user_item_cards.html`.

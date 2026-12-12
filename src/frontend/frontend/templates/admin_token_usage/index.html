@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block content %}
+  <div class="p-4" id="admin-token-usage" data-testid="admin-token-usage-page">
+    <section class="bg-base-100 border p-4 space-y-4" aria-labelledby="token-usage-heading">
+      <div class="flex items-baseline justify-between gap-4">
+        <h1 class="text-3xl font-bold" id="token-usage-heading">Token usage</h1>
+        <span class="text-sm text-base-content/60">Last 30 days, UTC</span>
+      </div>
+
+      {% if unavailable %}
+        <p class="py-10 text-center text-base-content/60" role="status">Token usage is currently unavailable.</p>
+      {% elif not chart_config %}
+        <p class="py-10 text-center text-base-content/60">No token usage in the last 30 days.</p>
+      {% else %}
+        <div class="relative h-80" x-data='chart({{ chart_config | tojson }})'>
+          <canvas x-ref="canvas" role="img" aria-label="Daily token usage, stacked by uncached input, cached input, and output"></canvas>
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="table" data-testid="token-usage-table">
+            <thead>
+              <tr>
+                <th>Feature</th>
+                <th class="text-right">Uncached input</th>
+                <th class="text-right">Cached input</th>
+                <th class="text-right">Output</th>
+                <th class="text-right">thereof reasoning</th>
+                <th class="text-right">Calls</th>
+                <th class="text-right">Reported cost<sup>1</sup></th>
+              </tr>
+            </thead>
+            <tbody class="tabular-nums">
+              {% for row in rows %}
+                <tr>
+                  <td>{{ row.feature }}</td>
+                  <td class="text-right">{{ row.uncached_input }}</td>
+                  <td class="text-right">{{ row.cached_input }}</td>
+                  <td class="text-right">{{ row.output }}</td>
+                  <td class="text-right">{{ row.reasoning }}</td>
+                  <td class="text-right">{{ row.calls }}</td>
+                  <td class="text-right">{{ row.reported_cost }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+
+        <p class="text-sm text-base-content/60">
+          <sup>1</sup> as reported by the provider
+          {% if calls_without_usage %}· {{ "{:,}".format(calls_without_usage) }} {{ "call" if calls_without_usage == 1 else "calls" }} without usage data{% endif %}
+        </p>
+      {% endif %}
+    </section>
+  </div>
+{% endblock content %}
