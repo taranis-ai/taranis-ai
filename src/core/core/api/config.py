@@ -10,6 +10,7 @@ from flask_jwt_extended import current_user
 from models.admin import BotCreate, BotUpdate, CuratedOSINTSourceSelection, OSINTSourceGroupOptions
 from models.admin import OSINTSource as OSINTSourceModel
 from models.base import TaranisBaseModel
+from models.dashboard import TokenUsageFilter
 from models.types import COLLECTOR_TYPES
 from psycopg.errors import NotNullViolation, UniqueViolation
 from pydantic import ValidationError
@@ -52,6 +53,7 @@ from core.service.template_service import (
     product_type_compatibility_warnings,
     validate_template_content,
 )
+from core.service.token_usage import get_token_usage_summary
 from core.service.worker_parameters import reveal_parameter
 
 
@@ -683,6 +685,12 @@ class WorkerStats(MethodView):
         return queue_manager.queue_manager.get_worker_stats()
 
 
+class TokenUsageSummary(MethodView):
+    @auth_required("ADMIN_OPERATIONS")
+    def get(self):
+        return get_token_usage_summary(TokenUsageFilter.model_validate(request.args.to_dict())), 200
+
+
 class AdminMenuBadges(MethodView):
     @auth_required("CONFIG_ACCESS")
     def get(self):
@@ -1312,6 +1320,7 @@ def build_config_blueprint(name: str) -> Blueprint:
     config_bp.add_url_rule("/workers/active", view_func=ActiveJobs.as_view(f"{name}_active_jobs"))
     config_bp.add_url_rule("/workers/failed", view_func=FailedJobs.as_view(f"{name}_failed_jobs"))
     config_bp.add_url_rule("/workers/stats", view_func=WorkerStats.as_view(f"{name}_worker_stats"))
+    config_bp.add_url_rule("/token-usage", view_func=TokenUsageSummary.as_view(f"{name}_token_usage"))
     config_bp.add_url_rule("/admin-menu-badges", view_func=AdminMenuBadges.as_view(f"{name}_admin_menu_badges"))
     config_bp.add_url_rule(
         "/osint-source-groups/options", view_func=OSINTSourceGroupOptionsView.as_view(f"{name}_osint_source_group_options")

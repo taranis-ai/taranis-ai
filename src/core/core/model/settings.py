@@ -211,11 +211,15 @@ class Settings(BaseModel):
         return False
 
     @classmethod
+    def get_llm_endpoint_id(cls, feature: str, settings: dict) -> str | None:
+        return settings.get(f"llm_{feature}_endpoint") or settings.get("llm_default_endpoint") or None
+
+    @classmethod
     def get_llm_endpoint(cls, feature: str, settings: dict | None = None) -> dict | None:
         if feature not in LLM_FEATURES:
             return None
         values = settings if settings is not None else cls.get_settings()
-        endpoint_id = values.get(f"llm_{feature}_endpoint") or values.get("llm_default_endpoint")
+        endpoint_id = cls.get_llm_endpoint_id(feature, values)
         endpoint = values.get("llm_endpoints", {}).get(endpoint_id)
         return LLMProvider.model_validate(endpoint).for_feature(feature) if endpoint and endpoint.get("enabled", True) else None
 
