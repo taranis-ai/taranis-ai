@@ -41,7 +41,7 @@ from tests.playwright.e2e_harness import (
 from tests.playwright.fixtures.test_news_item_list import news_items_list  # noqa: F401
 from tests.playwright.fixtures.test_story_list_enriched import story_list_enriched  # noqa: F401
 from tests.playwright.htmx_helpers import install_htmx_support
-from tests.playwright.story_seed_payloads import load_playwright_story_fixtures, normalize_playwright_story_payload
+from tests.playwright.story_seed_payloads import load_playwright_story_fixtures, normalize_playwright_story_payload, reviewed_stories
 
 
 FRONTEND_E2E_COMPOSE_FILE = Path(__file__).parent / "compose.e2e.yml"
@@ -780,9 +780,7 @@ def stories(core_request_client, api_header, fake_source):
     ]
 
     for group in story_groups:
-        group_ids = list(group)
-        r = core_request_client.put("/assess/stories/group", json_data=group_ids)
-        print(f"Grouped stories {group_ids} -> {r.status_code}")
+        core_request_client.put("/assess/stories/group", json_data={"stories": reviewed_stories(core_request_client, group)})
 
     result_stories = core_request_client.json_request("GET", "/worker/stories", headers=api_header, authenticated=False)
     return result_stories, request_responses

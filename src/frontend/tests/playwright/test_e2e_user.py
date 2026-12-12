@@ -15,13 +15,10 @@ from playwright.sync_api import Error, Page, expect
 
 from tests.external_e2e import allow_requests_passthru
 from tests.playwright.notification_helpers import dismiss_notifications
+from tests.playwright.story_seed_payloads import reviewed_stories
 
 
 ASSESS_STORY_PAGE_SIZE = 20
-
-
-def reviewed_stories(client, story_ids):
-    return [{"id": sid, "revision": client.json_request("GET", f"/assess/stories/{sid}")["revision"]} for sid in story_ids]
 
 
 @pytest.fixture(scope="session")
