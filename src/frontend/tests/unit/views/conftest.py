@@ -70,6 +70,8 @@ def core_payloads():
 
         if view_name == "Notifications":
             expect_object = "client-1"
+        elif view_name == "Token usage":
+            expect_object = "Story clustering"
         elif view_name in ["Dashboard", "Admin Dashboard"]:
             expect_object = str(items[0].get("total_news_items"))
         elif view_name == "Settings":
@@ -195,6 +197,17 @@ def mock_core_get_endpoints(responses_mock, core_payloads):
             "osint_sources": [{"id": "source-option", "name": "Source option"}],
             "word_lists": [{"id": "word-list-option", "name": "Word list option"}],
         },
+    )
+    responses_mock.get(
+        f"{Config.TARANIS_CORE_URL}/config/token-usage",
+        json={
+            "start": "2026-11-13",
+            "end": "2026-12-12",
+            "group_by": "feature",
+            "buckets": [{"day": "2026-12-01", "key": "clustering", "input_tokens": 100, "output_tokens": 20, "calls": 1}],
+        },
+        status=200,
+        content_type="application/json",
     )
     responses_mock.get(
         f"{Config.TARANIS_CORE_URL}/realtime/clients",

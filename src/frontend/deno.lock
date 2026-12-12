@@ -10,6 +10,8 @@
     "npm:@tailwindcss/cli@4.3.0": "4.3.0",
     "npm:alpinejs@*": "3.17.5",
     "npm:alpinejs@^3.17.5": "3.17.5",
+    "npm:chart.js@*": "4.6.2",
+    "npm:chart.js@^4.6.2": "4.6.2",
     "npm:choices.js@*": "11.2.4",
     "npm:choices.js@^11.2.4": "11.2.4",
     "npm:codemirror@^6.0.2": "6.0.2",
@@ -135,6 +137,9 @@
         "@jridgewell/resolve-uri",
         "@jridgewell/sourcemap-codec"
       ]
+    },
+    "@kurkle/color@0.6.6": {
+      "integrity": "sha512-Bd1NjGyoe27ExXRIBu13YymFP6k/wFxpUkX97Z3RlofLFV43nECB2G8vETZzcZzz2Ct2oRzwYElX65lxyi5UNg=="
     },
     "@lezer/common@1.5.2": {
       "integrity": "sha512-sxQE460fPZyU3sdc8lafxiPwJHBzZRy/udNFynGQky1SePYBdhkBl1kOagA9uT3pxR8K09bOrmTUqA9wb/PjSQ=="
@@ -354,6 +359,12 @@
         "@vue/reactivity"
       ]
     },
+    "chart.js@4.6.2": {
+      "integrity": "sha512-xachB+pPHjp0syJi7llUBA1w3kMYl6NF3o7eVrvjnWCT+IB2zMaF2pX5UYDiwbbfsioFEIRnAjreNOMsGj5TIA==",
+      "dependencies": [
+        "@kurkle/color"
+      ]
+    },
     "choices.js@11.2.4": {
       "integrity": "sha512-3ESJ42LC1cFPIK2sRxa+Y1zEM5vpeOL/FrZHh6dqqqTHf23FStbjKhxP+eMC0F3O0xRUkhQmOOtUxIi83RxhTg==",
       "dependencies": [
@@ -541,6 +552,7 @@
       "npm:@codemirror/view@^6.43.15",
       "npm:@tailwindcss/cli@4.3.0",
       "npm:alpinejs@^3.17.5",
+      "npm:chart.js@^4.6.2",
       "npm:choices.js@^11.2.4",
       "npm:codemirror@^6.0.2",
       "npm:daisyui@^5.8.0",
