@@ -59,7 +59,7 @@ from rq.exceptions import InvalidJobOperation, NoSuchJobError
 from rq.job import Dependency, Job, JobStatus
 from rq.registry import ScheduledJobRegistry, StartedJobRegistry
 from rq.utils import as_text, utcparse
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 
 from core.config import Config
 from core.log import logger
@@ -1348,14 +1348,21 @@ class QueueManager:
         if not story_ids:
             return {"message": "No changed stories found"}, 200
 
+        pending = db.session.execute(
+            select(PendingEnrichment.id, PendingEnrichment.generation)
+            .join(NewsItem, NewsItem.id == PendingEnrichment.id)
+            .where(NewsItem.story_id.in_(story_ids))
+        ).all()
         post_collection_bots, _ = Bot.get_collector_run_graph()
-        pending_items = PendingEnrichment.id.in_(db.select(NewsItem.id).where(NewsItem.story_id.in_(story_ids)))
         if not post_collection_bots:
-            db.session.execute(db.delete(PendingEnrichment).where(pending_items))
-            db.session.commit()
+            if pending:
+                db.session.execute(
+                    db.delete(PendingEnrichment).where(tuple_(PendingEnrichment.id, PendingEnrichment.generation).in_(pending))
+                )
+                db.session.commit()
             return {"message": "No post collection bots found"}, 200
 
-        generations = list(db.session.scalars(db.select(PendingEnrichment.generation).where(pending_items)))
+        generations = [generation for _, generation in pending]
         if not self._enqueue_bot_graph(
             post_collection_bots,
             filter={

@@ -699,6 +699,7 @@ class Story(BaseModel):
         cls.group_stories(story_ids)
         # Bot completion also takes the story lock before touching its markers.
         if pending_enrichment and (story := db.session.get(cls, data["id"], with_for_update=True, populate_existing=True)):
+            story.clear_bot_execution_attributes()
             PendingEnrichment.mark([item.id for item in story.news_items])
         return cls.update(data["id"], data, external=True)
 

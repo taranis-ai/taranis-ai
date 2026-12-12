@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from models.assess import TAG_MAX_LENGTH
 from sqlalchemy import Index, func, literal_column, or_, select, tuple_
 from sqlalchemy.orm import Mapped, relationship
 
@@ -22,8 +23,8 @@ class NewsItemTag(BaseModel):
     )
 
     id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), primary_key=True, default=BaseModel.uuid7_str)
-    name: Mapped[str] = db.Column(db.String(255))
-    tag_type: Mapped[str] = db.Column(db.String(255))
+    name: Mapped[str] = db.Column(db.String(TAG_MAX_LENGTH))
+    tag_type: Mapped[str] = db.Column(db.String(TAG_MAX_LENGTH))
     news_item_id: Mapped[str] = db.Column(
         db.String(UUID_STR_LENGTH), db.ForeignKey("news_item.id", ondelete="CASCADE"), nullable=False, index=True
     )
@@ -36,6 +37,8 @@ class NewsItemTag(BaseModel):
         self.name = name
         if not isinstance(tag_type, str):
             raise TypeError(f"Tag type must be a string, got {type(tag_type)}")
+        if len(name) > TAG_MAX_LENGTH or len(tag_type) > TAG_MAX_LENGTH:
+            raise ValueError("Tag exceeds storage limit")
         self.tag_type = tag_type
 
     @classmethod

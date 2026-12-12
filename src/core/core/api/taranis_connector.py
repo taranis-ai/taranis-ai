@@ -8,6 +8,7 @@ from flask_jwt_extended import current_user
 from models.taranis_connector import INTEGRATION_WARNING, SETTINGS_ERROR, ConnectorSettings, FeedPage, FeedQuery, Position, SubscriberCreate
 from psycopg.errors import SerializationFailure
 from pydantic import ValidationError
+from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, OperationalError
 
@@ -111,8 +112,8 @@ class Settings(MethodView):
             started = previous == state.mode or queue.enqueue_task("connectors", PULL_TASK)
             if not scheduled or not started:
                 return {"error": "Settings saved. The pull queue is unavailable. Restore the queue and use Sync now."}, 503
-        elif previous == "subscriber":
-            queue.unregister_cron_job(PULL_TASK)
+        elif state.provider_url and not queue.unregister_cron_job(PULL_TASK):
+            return {"error": "Settings saved. Could not remove the pull schedule. Restore the queue and save again."}, 503
         return _status(state)
 
 
@@ -227,12 +228,14 @@ class Worker(MethodView):
                     state.error = "One feed record exceeds the transfer size limit. Increase the request limit before retrying."
                 case "import":
                     state.error = "Local import failed. Check Core and proxy availability."
+                case "database_busy":
+                    state.error = "The local database was busy. The next pull will retry this page."
                 case _:
                     state.error = "Unable to read the provider feed. Check the URL, credential, TLS and provider status."
             db.session.commit()
             return {}, 200
         try:
-            page = FeedPage.model_validate(data["page"], context={"importing": True})
+            page = FeedPage.model_validate(data["page"])
             if state.position and str(page.position.provider) != state.position["provider"]:
                 raise ValueError
             apply_page(page)
@@ -257,7 +260,10 @@ class Worker(MethodView):
             logger.warning("Taranis feed page rejected (%s)", type(exc).__name__)
             return {"error": message}, 409
         if page.records:
-            invalidate_frontend_cache_on_success(200, full=True)
+            try:
+                invalidate_frontend_cache_on_success(200, full=True)
+            except RedisError:
+                logger.exception("Could not invalidate the frontend cache after a committed Taranis import")
             realtime_publisher.assess_changed()
         return {"caught_up": page.caught_up, "position": position}
 

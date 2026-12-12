@@ -85,6 +85,9 @@ def pull():
                             position = result["position"]
                             continue
                         if applied.status_code == 409:
+                            if applied.json().get("code") == "database_busy":
+                                core.api_post(endpoint, {**request_state, "failed": "database_busy"})
+                                raise RuntimeError("Local database busy. Retry the pull.")
                             raise RuntimeError("Pull interrupted. See connector status.")
                         if applied.status_code != 413:
                             raise ValueError

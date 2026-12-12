@@ -1,10 +1,16 @@
-from flask import Blueprint, Flask, render_template, request
+from secrets import token_urlsafe
+
+from flask import Blueprint, Flask, redirect, render_template, request, session, url_for
 from flask.views import MethodView
+from flask_jwt_extended import current_user
 from models.taranis_connector import INTEGRATION_WARNING, SETTINGS_ERROR, ConnectorSettings
 from pydantic import ValidationError
+from redis.exceptions import RedisError
 
 from frontend.auth import admin_required
+from frontend.cache import cache
 from frontend.core_api import CoreApi
+from frontend.log import logger
 from frontend.utils.router_helpers import is_htmx_request
 from frontend.views import (
     ACLView,
@@ -143,7 +149,24 @@ class TaranisConnectorView(MethodView):
 
     @admin_required()
     def get(self):
-        return self.render()
+        message = session.pop("connector_message", None)
+        handle = session.pop("connector_receipt", None)
+        if not handle:
+            return self.render(message=message)
+        state = CoreApi().api_get(f"{self.endpoint}/settings")
+        token = None
+        if state and cache.client is not None:
+            try:
+                token = cache.client.getdel(self.receipt_key(handle))
+            except RedisError:
+                logger.exception("Could not retrieve the one-time subscriber credential")
+        if not token:
+            return self.render(error="Credential unavailable. Revoke the issued credential before trying again.", state=state)
+        return self.render(token=token, state=state)
+
+    @staticmethod
+    def receipt_key(handle):
+        return f"taranis:connector-receipt:{current_user.id}:{handle}"
 
     def render(self, error=None, message=None, token=None, submitted=None, state=None):
         if state is None:
@@ -185,6 +208,8 @@ class TaranisConnectorView(MethodView):
                     payload["token"] = form["token"]
                 response = api.api_put(f"{self.endpoint}/settings", payload)
             case "issue":
+                if not is_htmx_request() and not cache.enabled:
+                    return self.render(error="Enable JavaScript or restore the frontend cache to issue a credential."), 503
                 response = api.api_post(f"{self.endpoint}/subscribers", {"name": form.get("name")})
             case "revoke":
                 from uuid import UUID
@@ -203,6 +228,20 @@ class TaranisConnectorView(MethodView):
             return self.render(
                 error=payload.get("error", "Connector request failed."), submitted=submitted if response.status_code == 400 else None
             ), response.status_code
+        if not is_htmx_request():
+            if token := payload.get("token"):
+                # Only a random handle enters the signed browser session. GETDEL consumes the result once.
+                handle = token_urlsafe(32)
+                assert cache.client is not None
+                try:
+                    cache.client.set(self.receipt_key(handle), token, ex=60)
+                    session["connector_receipt"] = handle
+                except RedisError:
+                    logger.exception("Could not save the one-time subscriber credential")
+                    session["connector_message"] = "Could not display the credential. Revoke it before trying again."
+            else:
+                session["connector_message"] = payload.get("message", "Saved.")
+            return redirect(url_for("admin.taranis_connector"), code=303)
         if form.get("action") == "save":
             return self.render(message="Saved.", state=payload)
         return self.render(message=payload.get("message", "Saved."), token=payload.get("token"))

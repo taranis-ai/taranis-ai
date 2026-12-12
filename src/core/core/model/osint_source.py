@@ -26,6 +26,7 @@ from core.model.base_model import DB_INTEGER_MAX, UUID_STR_LENGTH, BaseModel
 from core.model.role import TLPLevel
 from core.model.role_based_access import ItemType, RoleBasedAccess
 from core.model.settings import Settings
+from core.model.taranis_connector import MirroredObject
 from core.model.task import Task as TaskModel
 from core.model.word_list import WordList
 from core.service.role_based_access import RBACQuery, RoleBasedAccessService
@@ -783,6 +784,10 @@ class OSINTSource(BaseModel):
         sources = list(sources_by_id.values())
         if any(source.key == "manual" for source in sources):
             return {"error": "The manual source cannot be deleted"}, 400
+        if db.session.scalar(
+            select(MirroredObject.remote_id).where(MirroredObject.kind == "source", MirroredObject.local_id.in_(source_ids))
+        ):
+            return {"error": "Sources used by a Taranis AI subscription cannot be deleted."}, 409
         if not force and NewsItemService.has_related_news_items(source_ids):
             return {
                 "error": "The OSINT source could not be deleted because related news items exist. Enable force deletion to delete the source and its related data."

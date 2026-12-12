@@ -149,7 +149,7 @@ paths:
             text/html:
               schema: {type: string}
         '503':
-          description: Settings are already saved. Restore the queue and use Sync now.
+          description: Settings are saved. Restore the queue, then use Sync now for Subscriber or save again to remove the schedule.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ConnectorError'}
@@ -349,7 +349,7 @@ paths:
                   - {$ref: '#/components/schemas/ConnectorPosition'}
                   - {type: "null"}
                 page: {$ref: '#/components/schemas/ConnectorFeedPage'}
-                failed: {enum: [true, too_large, import]}
+                failed: {enum: [true, too_large, import, database_busy]}
               oneOf:
               - required: [page]
               - required: [failed]
@@ -369,7 +369,7 @@ paths:
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '409':
-          description: Reload changed settings or cursor. Resolve any local import conflict before retrying.
+          description: Retry database_busy on the next pull. Otherwise reload changed settings or cursor, or resolve the local import conflict.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ConnectorError'}
@@ -11367,8 +11367,10 @@ components:
     ConnectorTag:
       properties:
         name:
+          maxLength: 255
           type: string
         tag_type:
+          maxLength: 255
           type: string
       required:
       - name
@@ -11410,6 +11412,8 @@ components:
       properties:
         error:
           type: string
+        code:
+          const: database_busy
     BulkGatherError:
       type: object
       required: [error]

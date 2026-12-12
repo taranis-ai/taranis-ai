@@ -944,6 +944,12 @@ class TestWorkerApi:
             assert _tag_names(news_item.get("tags", [])) == _tag_names(expected_item.get("tags", []))
         assert len(story.get("attributes", {})) == len(full_story[0].get("attributes", [])) + 1
 
+        updated = {"id": story_id, "attributes": [{"key": "SUMMARY_BOT", "value": "completed"}]}
+        assert client.post(f"{self.base_uri}/stories", json=updated, headers=api_header).status_code == 200
+        response = client.post(f"{self.base_uri}/stories", json={"id": story_id, "title": "Changed"}, headers=api_header)
+        assert response.status_code == 200
+        assert all(attr["key"] != "SUMMARY_BOT" for attr in response.json["story"]["attributes"])
+
     def test_worker_put_tags(self, client, stories, api_header, monkeypatch):
         story_1_id = stories[0]
         tags = ["tag3", "tag4"]
@@ -990,6 +996,10 @@ class TestWorkerApi:
         response = client.put(f"{self.base_uri}/tags", json={news_item_id: "notalist"}, headers=api_header)
         assert response.status_code == 207
         assert "message" in response.get_json()
+
+        response = client.put(f"{self.base_uri}/tags", json={news_item_id: ["x" * 256]}, headers=api_header)
+        assert response.status_code == 207
+        assert "errors" in response.get_json()
 
         # Missing news item id
         response = client.put(f"{self.base_uri}/tags", json={"not_a_news_item_id": ["tag1"]}, headers=api_header)

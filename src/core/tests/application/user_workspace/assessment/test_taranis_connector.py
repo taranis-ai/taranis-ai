@@ -1,7 +1,9 @@
 from datetime import timedelta
+from unittest.mock import Mock
 from uuid import uuid4
 
 from models.taranis_connector import FeedPage
+from redis.exceptions import RedisError
 from sqlalchemy import select
 
 from core.managers import queue_manager
@@ -54,11 +56,14 @@ def test_provider_window_publication_and_independent_subscribers(client, session
         ]
         tag = NewsItemTag("Untyped")
         items[0].tags.append(tag)
+        legacy = NewsItemTag("Legacy")
+        items[0].tags.append(legacy)
         story = Story(title="Enriched", news_items=items[:2], summary="Summary", created=old)
         earlier = Story(title="Outside window", news_items=items[2:])
         session.add_all([story, earlier])
     session.commit()
     session.execute(NewsItemTag.__table__.update().where(NewsItemTag.id == tag.id).values(tag_type=None))
+    session.execute(NewsItemTag.__table__.update().where(NewsItemTag.id == legacy.id).values(name="x" * 256))
     session.commit()
     assert client.put(ROOT + "/settings", json={"mode": "provider", "source_group_id": group.id}, headers=auth_header).status_code == 200
     tokens = [client.post(ROOT + "/subscribers", json={"name": name}, headers=auth_header).json["token"] for name in (" One ", "Two")]
@@ -108,6 +113,9 @@ def test_provider_window_publication_and_independent_subscribers(client, session
     assert len(page.records) == 1
     assert str(page.records[0].id) != story.id
     assert [str(item.id) for item in page.records[0].articles] == [added.id]
+    session.commit()
+    history, _ = _pull_history(client, tokens[1], 7)
+    assert {str(article.id) for row in history if row.kind == "story" for article in row.articles} == {item.id for item in [*items, added]}
     assert client.delete(f"/api/assess/stories/{story.id}", headers=auth_header).status_code == 200
     assert feed_page(state, page.position, None).records == []
 
@@ -323,7 +331,12 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     conflict.name = "Local newsroom"
     session.commit()
     raw = {key: value for key, value in pos.items() if key != "scope"}
-    assert receive({**page, "position": raw}, None).json["position"] == pos
+    with monkeypatch.context() as cache:
+        cache.setattr("core.service.cache_invalidation.cache_invalidation_service.invalidate_all", Mock(side_effect=RedisError))
+        changed = Mock()
+        cache.setattr("core.api.taranis_connector.realtime_publisher.assess_changed", changed)
+        assert receive({**page, "position": raw}, None).json["position"] == pos
+        changed.assert_called_once()
     assert TaranisConnector.current().last_run == TaranisConnector.current().last_success
     assert receive(page, None).status_code == 409
     mirrored = Story.get(story)
@@ -362,6 +375,7 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     assert receive({**page, "records": [recreated], "position": {**pos, "after": 6}}, {**pos, "after": 5}).status_code == 200
     assert OSINTSource.get(source).name == "Provider Newsroom"
     assert OSINTSource.get(new_source).name == f"Provider Newsroom ({new_source})"
+    assert client.delete(f"/api/config/osint-sources/{new_source}?force=true", headers=auth_header).status_code == 409
     manual_id, manual_story_id = str(uuid4()), str(uuid4())
     manual_source = {**page["records"][0], "id": manual_id, "manual": True, "name": "Manual", "key": "manual"}
     manual_item = {**article, "id": str(uuid4()), "hash": "manual-provider-hash", "osint_source_id": manual_id}
@@ -370,3 +384,11 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
         receive({**page, "records": [manual_source, manual_story], "position": {**pos, "after": 8}}, {**pos, "after": 6}).status_code == 200
     )
     assert Story.get(manual_story_id).news_items[0].source == "manual"
+    off = {"mode": "off", "generation": settings["generation"]}
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(queue_manager.queue_manager, "unregister_cron_job", lambda job_id: False)
+        assert client.put(ROOT + "/settings", json=off, headers=auth_header).status_code == 503
+    assert redis_client.hexists(queue_manager.CRON_DEFS_KEY, PULL_TASK)
+    off["generation"] = client.get(ROOT + "/settings", headers=auth_header).json["generation"]
+    assert client.put(ROOT + "/settings", json=off, headers=auth_header).status_code == 200
+    assert not redis_client.hexists(queue_manager.CRON_DEFS_KEY, PULL_TASK)

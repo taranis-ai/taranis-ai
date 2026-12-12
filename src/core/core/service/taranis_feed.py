@@ -4,6 +4,7 @@ from base64 import b64encode
 from datetime import timedelta
 from hashlib import sha256
 
+from models.assess import TAG_MAX_LENGTH
 from models.cti import normalize_ioc_type, normalize_ioc_value
 from models.taranis_connector import Article, Attribute, FeedPage, Group, Position, PublishedStory, Source
 from models.types import COLLECTOR_TYPES
@@ -45,7 +46,11 @@ def _story_payload(story: Story, items: list[NewsItem], publication_id: str) -> 
         tags = [
             {"name": tag.name, "tag_type": tag.tag_type or "misc"}
             for tag in item.tags
-            if not (tag.tag_type or "").lower().startswith("report_")
+            # SQLite may contain older tags that cannot fit in a subscriber's columns.
+            if tag.name
+            and len(tag.name) <= TAG_MAX_LENGTH
+            and len(tag.tag_type or "") <= TAG_MAX_LENGTH
+            and not (tag.tag_type or "").lower().startswith("report_")
         ]
         for tag in tags:
             if kind := normalize_ioc_type(tag["tag_type"]):
@@ -235,7 +240,19 @@ def feed_page(state: TaranisConnector, position: Position | None, days: int | No
     if position.skip_history or position.cutoff:
         included = or_(FeedRecord.seq > position.baseline, FeedRecord.kind != "story")
         if position.cutoff:
-            included = or_(included, FeedRecord.collected >= position.cutoff)
+            # A story can span several immutable publications. Only articles in the
+            # initial backlog can bring their earlier companions into the window.
+            recent_stories = (
+                db.select(NewsItem.story_id)
+                .join(PublishedArticle, PublishedArticle.id == NewsItem.id)
+                .where(PublishedArticle.publication_seq <= position.baseline, NewsItem.collected >= position.cutoff)
+            )
+            related = (
+                db.select(PublishedArticle.publication_seq)
+                .join(NewsItem, NewsItem.id == PublishedArticle.id)
+                .where(NewsItem.story_id.in_(recent_stories))
+            )
+            included = or_(included, FeedRecord.collected >= position.cutoff, FeedRecord.seq.in_(related))
         query = query.where(included)
     rows = list(db.session.scalars(query.order_by(FeedRecord.delivery_seq).limit(limit)))
     end = len(rows) < limit or rows[-1].delivery_seq == state.head

@@ -52,7 +52,7 @@ def handle_database_error(error: OperationalError | StaleDataError):
         return {"error": "This item changed during the save. Open the latest version and reapply your changes."}, 409
     sqlite_code = getattr(error.orig, "sqlite_errorcode", 0) & 0xFF
     if isinstance(error.orig, (DeadlockDetected, LockNotAvailable, SerializationFailure)) or sqlite_code in (SQLITE_BUSY, SQLITE_LOCKED):
-        return {"error": "Another edit is in progress. Retry the save."}, 409
+        return {"error": "Another edit is in progress. Retry the save.", "code": "database_busy"}, 409
     logger.exception("Database operation failed")
     return {"error": "Database operation failed."}, 500
 

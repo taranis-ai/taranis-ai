@@ -24,6 +24,7 @@ def validate_attribute(value: Any) -> Any:
 
 
 Attribute = Annotated[dict[str, Any], BeforeValidator(validate_attribute)]
+TAG_MAX_LENGTH = 255
 
 
 NEWS_ITEM_IMPORT_FIELDS = frozenset(

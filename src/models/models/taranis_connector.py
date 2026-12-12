@@ -5,8 +5,9 @@ from ipaddress import ip_address
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, SecretStr, ValidationInfo, field_validator, model_validator
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
+from models.assess import TAG_MAX_LENGTH
 from models.cti import CTIEnrichment
 from models.types import COLLECTOR_TYPES, TLPLevel
 
@@ -108,15 +109,8 @@ class Group(BaseModel):
 
 
 class Tag(BaseModel):
-    name: str
-    tag_type: str
-
-    @field_validator("name", "tag_type")
-    @classmethod
-    def check_storage_length(cls, value: str, info: ValidationInfo) -> str:
-        if info.context and info.context.get("importing") and len(value) > 255:
-            raise ValueError("Tag exceeds subscriber storage limit")
-        return value
+    name: str = Field(max_length=TAG_MAX_LENGTH)
+    tag_type: str = Field(max_length=TAG_MAX_LENGTH)
 
 
 class Article(BaseModel):
