@@ -2629,7 +2629,7 @@ paths:
     post:
       security:
       - APIKey: []
-      description: create stories
+      description: Create or update one story atomically. An optional revision guards updates.
       operationId: worker.stories_worker.post
       requestBody:
         required: true
@@ -2650,6 +2650,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          description: The story or conflict changed. Reload before retrying.
         '400':
           description: invalid request
         '401':
@@ -8904,7 +8906,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: handle conflicts news items
+      description: Add unique articles using incoming_story_id and version from the conflict list.
       operationId: connectors.news_item_conflicts.post
       requestBody:
         required: true
@@ -8925,6 +8927,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          description: The story or conflict changed. Reload before retrying.
         '400':
           description: invalid request
         '401':
@@ -8938,7 +8942,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: update conflicts news items
+      description: Replace reviewed stories using incoming_story_id and version from the conflict list.
       operationId: connectors.news_item_conflicts.put
       requestBody:
         required: true
@@ -8953,6 +8957,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          description: The story or conflict changed. Reload before retrying.
         '400':
           description: invalid request
         '401':
@@ -9042,7 +9048,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: update conflicts stories
+      description: Submit resolution and version from the reviewed conflict.
       operationId: connectors.story_conflict.put
       requestBody:
         required: true
@@ -9057,6 +9063,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          description: The story or conflict changed. Reload before retrying.
         '400':
           description: invalid request
         '401':

@@ -6,7 +6,7 @@ weight: 20
 
 Conflict resolution is an experimental feature for reviewing incoming MISP changes that cannot be applied automatically because the local content has also changed.
 
-Select **Connectors** from the Dashboard or Admin Dashboard to open **Conflict Overview**, then choose **Story Conflicts** or **News Item Conflicts**. Resolving conflicts requires Assess update permission. For connector setup and sharing, see [Connectors](../admin/connectors.md).
+Select **Connectors** from the Dashboard or Admin Dashboard to open **Conflict Overview**, then choose **Story Conflicts** or **News Item Conflicts**. Both sides must be readable. Resolving requires Assess update and write access to the affected sources. If either side changes, reload and review it again. For connector setup and sharing, see [Connectors](../admin/connectors.md).
 
 ## Story conflicts
 

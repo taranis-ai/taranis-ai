@@ -1,75 +1,135 @@
-from collections.abc import Iterable
+import json
+from hashlib import sha256
 
-from core.log import logger
+from core.managers.db_manager import db
+from core.model.news_item import NewsItem
 from core.model.news_item_conflict import NewsItemConflict
+from core.model.osint_source import OSINTSource
+from core.model.revision import StoryRevision
+from core.model.role_based_access import ItemType
 from core.model.story import Story
 from core.model.user import User
 from core.service.misp_auto_update import cancel_misp_auto_update_jobs
+from core.service.role_based_access import RBACQuery, RoleBasedAccessService
+
+
+def can_access_incoming(incoming: dict, user: User, write: bool = False) -> bool:
+    levels = user.get_highest_tlp().get_accessible_levels()
+
+    def permitted(document: dict) -> bool:
+        if document.get("tlp_level") and document["tlp_level"] not in levels:
+            return False
+        attributes = document.get("attributes") or []
+        if isinstance(attributes, dict):
+            attributes = [{"key": k, **v} if isinstance(v, dict) else {"key": k, "value": v} for k, v in attributes.items()]
+        return isinstance(attributes, list) and all(
+            attr.get("value") in levels
+            for attr in attributes
+            if isinstance(attr, dict) and attr.get("key") in ("TLP", "tlp_override") and attr.get("value")
+        )
+
+    if not permitted(incoming) or not isinstance(incoming.get("news_items", []), list):
+        return False
+    for item in incoming.get("news_items", []):
+        if not isinstance(item, dict) or not permitted(item):
+            return False
+        source = OSINTSource.get(item.get("osint_source_id")) or OSINTSource.get_by_key("manual")
+        if not source or source.tlp_level.value not in levels:
+            return False
+        if not RoleBasedAccessService.user_has_access_to_resource(RBACQuery(user, ItemType.OSINT_SOURCE, source.id, write)):
+            return False
+    return True
+
+
+def review_version(incoming: dict, stories: list[Story], user: User, write: bool = False) -> str | None:
+    """Bind the form to both sides of an accessible comparison."""
+    levels = user.get_highest_tlp().get_accessible_levels()
+    revisions = {}
+    for story in stories:
+        if not (story.allowed_to_update(user) if write else story.allowed_to_read(user)):
+            return None
+        if any(item.tlp_level.value not in levels for item in story.news_items):
+            return None
+        # A recreated story can reuse both the external ID and the revision number.
+        snapshot = db.select(StoryRevision.id).where(StoryRevision.story_id == story.id, StoryRevision.revision == story.revision)
+        revisions[story.id] = (story.revision, db.session.scalar(snapshot))
+    if not can_access_incoming(incoming, user, write):
+        return None
+    return sha256(json.dumps([incoming, revisions], sort_keys=True).encode()).hexdigest()
 
 
 class NewsItemConflictService:
     @staticmethod
-    def reevaluate_conflicts(story_ids: Iterable[str] | None = None, story_to_skip: str = "") -> None:
-        target_ids = list(NewsItemConflict.story_index if story_ids is None else story_ids)
-        if story_to_skip:
-            target_ids = [story_id for story_id in target_ids if story_id != story_to_skip]
+    def matches(incoming: dict) -> tuple[list[NewsItem], list[Story]]:
+        ids = [item["id"] for item in incoming["news_items"] if item.get("id")]
+        items = NewsItem.get_bulk(ids)
+        owners = {item.story_id for item in items if item.story_id}
+        return items, Story.get_bulk([*owners, incoming["id"]])
 
-        logger.debug(f"Reevaluate {len(target_ids)} stories (skip='{story_to_skip or '-'}').")
-        for story_id in target_ids:
-            snapshot = NewsItemConflict.story_index.get(story_id)
-            if not snapshot:
-                logger.debug(f"No snapshot for story {story_id}; skipping.")
+    @classmethod
+    def visible(cls, user: User) -> list[dict]:
+        result = []
+        for incoming in list(NewsItemConflict.story_index.values()):
+            items, stories = cls.matches(incoming)
+            if any(not item.story_id for item in items) or not (version := review_version(incoming, stories, user)):
                 continue
-
-            NewsItemConflict.clear_story_conflicts(story_id)
-            logger.debug(f"Re-adding story {story_id} for conflict detection")
-            Story.add_or_update(snapshot)
-
-        logger.info("Reevaluation of News Item conflicts ended")
+            for item in items:
+                conflict = NewsItemConflict(incoming["id"], item.id, item.story_id, incoming)
+                result.append({**conflict.to_dict(), "version": version})
+        return result
 
     @classmethod
-    def ingest_incoming_ungroup_internal_clear_store(cls, data: dict, user: User) -> tuple[dict, int]:
-        _ = data.pop("remaining_stories", [])
-        incoming_story = data.get("incoming_story") or {}
-        incoming_story_id = incoming_story.get("id", "")
+    def resolve(cls, data: dict, user: User, replace: bool) -> tuple[dict, int]:
+        story_id = data.get("incoming_story_id")
+        stale = {"error": "Conflict changed. Reload before resolving."}
+        if not isinstance(story_id, str) or not (incoming := NewsItemConflict.story_index.get(story_id)):
+            return stale, 409
+        items, stories = cls.matches(incoming)
+        version = review_version(incoming, stories, user, write=True)
+        if not version:
+            return {"error": "User is not allowed to resolve this conflict"}, 403
+        if data.get("version") != version or not items or any(not item.story_id for item in items):
+            return stale, 409
 
-        if not data:
-            response, code = {"error": "Missing story_ids or news_item_ids"}, 400
+        matched = {item.id for item in items}
+        unique = [item for item in incoming["news_items"] if item.get("id") not in matched]
+        if unique and "ASSESS_CREATE" not in user.get_permissions():
+            return {"error": "Creating articles is not allowed"}, 403
+        if replace:
+            owners = {item.story_id for item in items}
+            if any(story.id not in owners for story in stories):
+                return {"error": "Destination story already exists"}, 409
+            for item in items:
+                db.session.delete(item)
+            db.session.flush()
+            for story in stories:
+                db.session.expire(story, ["news_items"])
+                response, code = Story.ungroup_story(story.id, user, commit=False)
+                if code != 200:
+                    db.session.rollback()
+                    return response, code
+            db.session.flush()
+            response, code = Story.add(dict(incoming), user=user)
+            if code != 200:
+                return response, code
+            cancel_misp_auto_update_jobs(sid for sid in owners if sid != story_id)
         else:
-            story_ids: list[str] = data.get("existing_story_ids", [])
-            news_item_ids: list[str] = data.get("incoming_news_item_ids", [])
-            if not story_ids or not news_item_ids or not incoming_story:
-                response, code = {"error": "Missing story_ids or news_item_ids or incoming story"}, 400
-            else:
-                Story.delete_news_items(news_item_ids)
-                Story.ungroup_multiple_stories(story_ids, user)
-                response, code = Story.add(incoming_story)
-                cancel_misp_auto_update_jobs(story_id for story_id in story_ids if Story.get(story_id) is None)
+            if not unique:
+                return {"error": "No unique articles to add"}, 400
+            added = []
+            for item in unique:
+                payload, error = Story.check_news_item_data(item)
+                if payload is None:
+                    db.session.rollback()
+                    return error or {"error": "Invalid article"}, 400
+                result, code = Story.add_from_news_item(payload, user=user, commit=False)
+                if code != 200:
+                    db.session.rollback()
+                    return {"error": "Could not add the selected articles"}, code
+                added.extend(result["news_item_ids"])
+            db.session.commit()
+            response = {"message": "News items added successfully", "added_ids": added}
 
-        removed_count = NewsItemConflict.remove_story(incoming_story_id)
-        logger.debug(f"Cleared {removed_count} conflicts and snapshot for story {incoming_story_id}")
-        cls.reevaluate_conflicts(story_to_skip=incoming_story_id)
-        return response, code
-
-    @classmethod
-    def add_news_items_and_clear_from_store(cls, data_json: dict) -> tuple[dict, int]:
-        incoming_story_id = data_json.get("incoming_story_id") or data_json.get("story_id", "")
-        if not incoming_story_id:
-            return {"error": "Missing incoming_story_id/story_id"}, 400
-
-        added_ids: list[str] = []
-        errors: list[dict] = []
-        for news_item_payload in data_json.get("news_items", []):
-            result, status = Story.add_single_news_item(news_item_payload)
-            if status == 200:
-                added_ids.extend(result.get("news_item_ids", []))
-            else:
-                logger.error(f"Error ingesting unique news item from conflicts view: {result}")
-                errors.append(result)
-
-        NewsItemConflict.remove_story(incoming_story_id)
-        cls.reevaluate_conflicts(story_to_skip=incoming_story_id)
-
-        if errors:
-            return {"message": "Some news items could not be added", "added_ids": added_ids, "errors": errors}, 207
-        return {"message": "News items added successfully", "added_ids": added_ids}, 200
+        if NewsItemConflict.story_index.get(story_id) is incoming:
+            NewsItemConflict.remove_story(story_id)
+        return response, 200

@@ -5,9 +5,7 @@ from typing import Any, ClassVar
 from models.dashboard import StoryConflict as StoryConflictModel
 
 from core.log import logger
-from core.model.news_item_conflict import NewsItemConflict
 from core.model.settings import Settings
-from core.model.user import User
 
 
 STORY_CONFLICT_ALLOWED_KEYS: frozenset[str] = frozenset(
@@ -25,6 +23,7 @@ STORY_CONFLICT_ALLOWED_KEYS: frozenset[str] = frozenset(
         "link",
         "review",
         "source",
+        "osint_source_id",
     }
 )
 
@@ -32,47 +31,19 @@ STORY_CONFLICT_ALLOWED_KEYS: frozenset[str] = frozenset(
 @dataclass
 class StoryConflict:
     story_id: str
-    existing_story: str
-    incoming_story: str
+    incoming_story: dict[str, Any]
     has_proposals: str | None = None
     conflict_store: ClassVar[dict[str, "StoryConflict"]] = {}
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, local: dict, version: str) -> dict[str, Any]:
+        existing, incoming = self.normalize_data(local, self.incoming_story)
         return StoryConflictModel(
             story_id=self.story_id,
-            existing_story=self.existing_story,
-            incoming_story=self.incoming_story,
+            version=version,
+            existing_story=existing,
+            incoming_story=incoming,
             has_proposals=self.has_proposals,
         ).model_dump()
-
-    def resolve(self, resolution: dict[str, Any], user: User) -> tuple[dict[str, Any], int]:
-        from core.model.story import Story
-
-        try:
-            updated_data: dict[str, Any] = json.loads(self.incoming_story)
-        except json.JSONDecodeError as e:
-            logger.error(f"Failed to parse updated data for story {self.story_id}: {e}")
-            return {"error": "Updated data is not valid JSON", "id": self.story_id}, 400
-
-        # @param: resolution - comes without certain Story keys (e.g. story ID), it needs to be merged back
-        updated_data |= resolution
-
-        story = Story.get(self.story_id)
-        if not story:
-            logger.error(f"Story with id {self.story_id} not found for resolution.")
-            return {"error": "Story not found", "id": self.story_id}, 404
-
-        response, code = story.add_or_update_for_misp([updated_data], force=True)
-
-        if code == 200:
-            StoryConflict.conflict_store.pop(self.story_id, None)
-            logger.debug(f"Removed conflict for story {self.story_id} after successful update.")
-        elif code == 409:
-            StoryConflict.conflict_store.pop(self.story_id, None)
-            NewsItemConflict.enforce_quota()
-            logger.warning(f"Conflict resolution for story {self.story_id}.")
-
-        return response, code
 
     @classmethod
     def flush_store(cls) -> None:

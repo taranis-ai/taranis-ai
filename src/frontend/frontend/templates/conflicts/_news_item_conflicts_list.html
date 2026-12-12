@@ -24,10 +24,8 @@
 
           <div class="space-y-6">
             {% set internal_story_ids = conflict_group.internal_story_ids or [] %}
-            {% set has_internal = conflict_group.has_internal %}
-            {% set aggregated_existing_ids = conflict_group.aggregated_existing_news_item_ids or [] %}
-            {% set unique_news_item_ids = conflict_group.unique_news_item_ids or [] %}
-            {% set unique_news_items = conflict_group.unique_news_items or [] %}
+            {% set has_internal = internal_story_ids | length > 0 %}
+            {% set count = conflict_group.unique_count %}
 
             <div class="space-y-4">
               {% if has_internal %}
@@ -65,38 +63,30 @@
             <form class="space-y-4"
                   hx-post="{{ url_for('base.news_item_conflicts') }}"
                   hx-target="#newsitem-conflicts-wrapper"
+                  hx-status:400="target:#notification-bar swap:outerHTML"
+                  hx-status:4xx="target:#notification-bar swap:outerHTML"
+                  hx-status:5xx="target:#notification-bar swap:outerHTML"
                   hx-swap="outerHTML">
               <input type="hidden" name="incoming_story_id" value="{{ incoming_story_id }}">
-              {% for story in remaining_stories %}<input type="hidden" name="remaining_stories[]" value="{{ story.id }}">{% endfor %}
-              {% for existing_id in aggregated_existing_ids %}
-                <input type="hidden" name="existing_story_news_item_ids[]" value="{{ existing_id }}">
-              {% endfor %}
-              <input type="hidden" name="news_items" value='{{ unique_news_items | tojson | forceescape }}'>
-              <input type="hidden" name="unique_news_item_ids" value='{{ unique_news_item_ids | tojson | forceescape }}'>
-
+              <input type="hidden" name="version" value="{{ conflict_group.version }}">
               <div class="flex flex-wrap gap-4">
-                <button type="submit"
-                        class="btn btn-primary"
-                        {% if not has_internal or not unique_news_items %}disabled aria-disabled="true"{% endif %}>
-                  Keep Local Stories + Add Unique Items ({{ unique_news_items | length }})
+                <button type="submit" class="btn btn-primary" {% if not has_internal or not count %}disabled aria-disabled="true"{% endif %}>
+                  Keep Local Stories + Add Unique Items ({{ count }})
                 </button>
               </div>
 
-              {% if not unique_news_items %}<p class="text-sm text-warning">No unique news items available for this conflict.</p>{% endif %}
+              {% if not count %}<p class="text-sm text-warning">No unique news items available for this conflict.</p>{% endif %}
             </form>
 
             <form class="flex flex-wrap gap-4"
                   hx-put="{{ url_for('base.news_item_conflicts') }}"
                   hx-target="#newsitem-conflicts-wrapper"
+                  hx-status:400="target:#notification-bar swap:outerHTML"
+                  hx-status:4xx="target:#notification-bar swap:outerHTML"
+                  hx-status:5xx="target:#notification-bar swap:outerHTML"
                   hx-swap="outerHTML">
               <input type="hidden" name="incoming_story_id" value="{{ incoming_story_id }}">
-              <input type="hidden" name="resolving_story_id" value="{{ incoming_story_id }}">
-              <input type="hidden" name="incoming_story" value='{{ conflict_group.incoming_story | tojson | forceescape }}'>
-              {% for story_id in internal_story_ids %}<input type="hidden" name="existing_story_ids[]" value="{{ story_id }}">{% endfor %}
-              {% for news_id in incoming_ids[incoming_story_id] %}
-                <input type="hidden" name="incoming_news_item_ids[]" value="{{ news_id }}">
-              {% endfor %}
-              {% for story in remaining_stories %}<input type="hidden" name="remaining_stories[]" value="{{ story.id }}">{% endfor %}
+              <input type="hidden" name="version" value="{{ conflict_group.version }}">
               <button type="submit" class="btn btn-error">Take Incoming Story (Replace Local)</button>
             </form>
           </div>

@@ -132,6 +132,7 @@ class StoryConflict(TaranisBaseModel):
     _pretty_name = "Story Conflicts"
 
     story_id: str
+    version: str
     existing_story: str
     incoming_story: str
     has_proposals: str | None = None
@@ -143,6 +144,7 @@ class NewsItemConflict(TaranisBaseModel):
     _model_name = "news_item_conflict"
     _pretty_name = "News Item Conflicts"
 
+    version: str
     incoming_story_id: str
     news_item_id: str
     existing_story_id: str

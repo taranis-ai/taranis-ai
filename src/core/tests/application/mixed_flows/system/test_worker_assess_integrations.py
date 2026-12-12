@@ -89,10 +89,15 @@ class TestStoryAssessWorkerUpdates:
         assert response.get_json().get("news_items")[2].get("story_id") == misp_story_id, "The worker story should have the correct story_id"
         assert response.get_json().get("news_items")[3].get("story_id") == misp_story_id, "The worker story should have the correct story_id"
 
-        # Resolve the conflict successfully
-        response = client.put(
-            f"{self.base_uri_connectors}/conflicts/stories/{misp_story_id}", json=story_conflict_resolution_1, headers=auth_header
-        )
+        endpoint = f"{self.base_uri_connectors}/conflicts/stories/{misp_story_id}"
+        version = client.get(endpoint, headers=auth_header).json["version"]
+        edit = {"title": "New analyst decision", "revision": grouped_resp.json["revision"]}
+        assert client.put(f"{self.base_uri_assess}/story/{misp_story_id}", json=edit, headers=auth_header).status_code == 200
+        response = client.put(endpoint, json={**story_conflict_resolution_1, "version": version}, headers=auth_header)
+        assert response.status_code == 409
+        current = client.get(endpoint, headers=auth_header).json
+        assert json.loads(current["existing_story"])["title"] == edit["title"]
+        response = client.put(endpoint, json={**story_conflict_resolution_1, "version": current["version"]}, headers=auth_header)
         assert response.status_code == 200, "Conflict resolution should succeed"
 
         # Check if story is resolved correctly
@@ -170,6 +175,7 @@ class TestStoryConflictStoreUpdates:
         assert full_story_2_original_data.get("title") == "Test Story: Two News Items"
         assert full_story_2_updated_data.get("title") == "Updated Full Story Title"
 
+        version = response.json["conflicts"][0]["version"]
         # Simulate worker sending updates to the two stories
         # Story conflict data class should update the conflict store
         misp_story_data["title"] = "Second update to MISP Story Title"
@@ -179,9 +185,9 @@ class TestStoryConflictStoreUpdates:
             json=[misp_story_data, full_story_data],
             headers=api_header,
         )
-        assert response.status_code == 409, (
-            "Conflict should be created wtest_news_item_conflict_store_updatehen trying to update stories again"
-        )
+        assert response.status_code == 409
+        endpoint = f"{self.base_uri_connectors}/conflicts/stories/{misp_story_id}"
+        assert client.put(endpoint, json={**story_conflict_resolution_1, "version": version}, headers=auth_header).status_code == 409
         response = client.get(f"{self.base_uri_connectors}/conflicts/stories", headers=auth_header)
         assert response.status_code == 200
         assert len(response.get_json().get("conflicts")) == 2, "There should be 2 conflicts in the store"

@@ -3,8 +3,6 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
-from models.dashboard import NewsItemConflict as NewsItemConflictModel
-
 from core.log import logger
 from core.model.settings import Settings
 
@@ -48,13 +46,7 @@ class NewsItemConflict:
             )
             cls.conflict_store[key] = conflict
             logger.debug(f"Registered conflict {key}")
-        return NewsItemConflictModel(
-            incoming_story_id=conflict.incoming_story_id,
-            news_item_id=conflict.news_item_id,
-            existing_story_id=conflict.existing_story_id,
-            incoming_story=conflict.incoming_story,
-            misp_address=conflict.misp_address or None,
-        ).model_dump()
+        return conflict.to_dict()
 
     @classmethod
     def set_for_story(cls, incoming_story_id: str, entries: Iterable[dict[str, Any]]) -> int:
@@ -131,4 +123,7 @@ class NewsItemConflict:
             oldest_keys = list(cls.conflict_store.keys())[:excess]
             for k in oldest_keys:
                 cls.conflict_store.pop(k, None)
+            retained = {c.incoming_story_id for c in cls.conflict_store.values()}
+            for story_id in cls.story_index.keys() - retained:
+                cls.story_index.pop(story_id, None)
             logger.info(f"Trimmed {excess} oldest conflicts from News Item conflicts store")

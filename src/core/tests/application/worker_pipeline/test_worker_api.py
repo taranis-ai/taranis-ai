@@ -747,6 +747,9 @@ class TestWorkerApi:
         by including new news items and adding an extra attribute.
         It verifies that the total number of news_items in the story increases as expected.
         """
+        from core.model.news_item import NewsItem
+        from core.model.story import Story
+
         story_1_id = stories[0]
 
         # Get the current state of the story to know the original number of news items.
@@ -767,6 +770,14 @@ class TestWorkerApi:
         update_data["news_items"] = [{**cleanup_news_item, "tags": expected_tags}]
         update_data["attributes"].append({"key": "status", "value": "updated"})
 
+        revision = original_story["revision"]
+        for invalid, status in (({"revision": revision - 1}, 409), ({"misp_auto_update": True}, 403)):
+            response = client.post(f"{self.base_uri}/stories", json=update_data | invalid, headers=api_header)
+            assert response.status_code == status
+            assert NewsItem.get(cleanup_news_item["id"]) is None
+            assert Story.get(story_1_id).revision == revision
+
+        update_data["revision"] = revision
         response = client.post(
             f"{self.base_uri}/stories",
             json=update_data,
@@ -839,7 +850,7 @@ class TestWorkerApi:
         assert len(response.get_json()[0].get("news_items", [])) == len(update_data["news_items"])
         assert _tag_names(response.get_json()[0].get("tags", {})) == _tag_names(expected_tags)
 
-    def test_worker_story_update_with_conflict(self, client, stories, cleanup_news_item_2, cleanup_story_update_data, api_header):
+    def test_worker_story_update_with_conflict(self, client, stories, news_items, cleanup_story_update_data, api_header):
         story_2_id = stories[1]
 
         response = client.get(
@@ -852,7 +863,7 @@ class TestWorkerApi:
         original_news_items = original_story.get("news_items", [])
 
         updated_news_items = original_news_items.copy()
-        updated_news_items.append(cleanup_news_item_2)
+        updated_news_items.append(news_items[0])
 
         update_data = cleanup_story_update_data.copy()
         update_data["id"] = story_2_id
