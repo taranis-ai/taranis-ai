@@ -2310,93 +2310,76 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: Group News Items to an Story
+      description: Merge the selected stories into the first story in the submitted order.
       operationId: assess.group_action.put
       requestBody:
+        required: true
         content:
           application/json:
             schema:
-              type: array
-              minItems: 2
-              items:
-                type: string
+              $ref: '#/components/schemas/StoryGrouping'
       responses:
         '200':
-          description: successfully grouped news items to an story
-          content:
-            application/json:
-              schema:
-                items:
-                  type: string
+          description: Stories grouped
         '400':
-          description: no newsitem_ids provided
+          description: Invalid selection
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Write access required for all selected stories
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: A reviewed story changed or disappeared
     post:
       security:
       - UserAuth: []
       tags:
       - assess
-      description: handle stories group
+      description: Merge the selected stories into the first story in the submitted order.
       operationId: assess.group_action.post
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
+              $ref: '#/components/schemas/StoryGrouping'
       responses:
         '200':
-          description: success
-          content:
-            application/json:
-              schema:
-                type: object
-        '201':
-          description: created
-          content:
-            application/json:
-              schema:
-                type: object
+          description: Stories grouped
         '400':
-          description: invalid request
+          description: Invalid selection
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
-          description: forbidden
+          description: Write access required for all selected stories
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: A reviewed story changed or disappeared
   /assess/stories/ungroup:
     put:
       security:
       - UserAuth: []
       tags:
       - assess
-      description: Remove News Items from an story
+      description: Split the reviewed stories into individual articles in one transaction.
       operationId: assess.ungroup_stories.put
       requestBody:
+        required: true
         content:
           application/json:
             schema:
-              type: array
-              items:
-                type: integer
+              $ref: '#/components/schemas/StorySelection'
       responses:
         '200':
-          description: successfully removed news items from an story
-          content:
-            application/json:
-              schema:
-                items:
-                  type: string
+          description: Stories ungrouped
         '400':
-          description: no newsitem_ids provided
+          description: Invalid selection or story assigned to a report
         '401':
           $ref: '#/components/responses/401Unauthorized'
-        '404':
-          $ref: '#/components/responses/404NotFound'
+        '409':
+          description: A reviewed story changed or disappeared
   /asset-groups:
     get:
       security:
@@ -6544,7 +6527,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: update news items ungroup
+      description: Ungroup selected articles from their reviewed parent stories.
       operationId: assess.ungroup_news_items.put
       parameters:
       - name: confirm
@@ -6558,7 +6541,17 @@ paths:
         content:
           application/json:
             schema:
-              type: object
+              allOf:
+              - $ref: '#/components/schemas/StorySelection'
+              - type: object
+                required: [expected_owners]
+                properties:
+                  expected_owners:
+                    type: object
+                    minProperties: 1
+                    description: Selected news item IDs mapped to their reviewed parent story IDs.
+                    additionalProperties:
+                      type: string
       responses:
         '200':
           description: success
@@ -6910,8 +6903,12 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [news_item_ids, expected_news_item_ids]
+              required: [revision, news_item_ids, expected_news_item_ids]
               properties:
+                revision:
+                  type: integer
+                  minimum: 0
+                  description: Story revision shown when editing began.
                 news_item_ids:
                   type: array
                   uniqueItems: true
@@ -6935,7 +6932,7 @@ paths:
         '404':
           $ref: '#/components/responses/404NotFound'
         '409':
-          description: Item membership or order changed; reload before saving
+          description: The story revision, membership, or order changed
   /assess/stories/{story_id}/cti:
     parameters:
     - name: story_id
@@ -10678,6 +10675,34 @@ paths:
           $ref: '#/components/responses/404NotFound'
 components:
   schemas:
+    ReviewedStory:
+      type: object
+      required: [id, revision]
+      properties:
+        id:
+          type: string
+          minLength: 1
+        revision:
+          type: integer
+          minimum: 0
+    StoryGrouping:
+      type: object
+      required: [stories]
+      properties:
+        stories:
+          type: array
+          minItems: 2
+          items:
+            $ref: '#/components/schemas/ReviewedStory'
+    StorySelection:
+      type: object
+      required: [stories]
+      properties:
+        stories:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ReviewedStory'
     BulkGatherError:
       type: object
       required: [error]

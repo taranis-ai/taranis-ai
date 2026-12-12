@@ -148,3 +148,15 @@ def delete_user_by_username(app, username: str) -> None:
 
         if user := User.find_by_name(username):
             User.delete(user.id)
+
+
+def reviewed_stories(client, headers, *story_ids, item_ids=()):
+    stories = []
+    for sid in story_ids:
+        response = client.get(f"/api/assess/stories/{sid}", headers=headers)
+        assert response.status_code == 200
+        stories.append({"id": sid, "revision": response.json["revision"]})
+    payload = {"stories": stories}
+    if item_ids:
+        payload["expected_owners"] = dict.fromkeys(item_ids, story_ids[0])
+    return payload

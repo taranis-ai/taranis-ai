@@ -45,6 +45,20 @@ def _report_revision_notes(report_id: str) -> list[str | None]:
     return list(db.session.execute(query).scalars())
 
 
+def test_failed_bot_batch_restores_earlier_groups(stories, client, api_header):
+    target_id, source_id = stories[:2]
+    source_items = [item.id for item in Story.get(source_id).ordered_news_items]
+    target_revision = Story.get(target_id).revision
+
+    # The first group absorbs the story named as the second group's destination.
+    response = client.put("/api/bots/stories/group-multiple", headers=api_header, json=[[target_id, source_id], [source_id, target_id]])
+
+    assert response.status_code == 404
+    db.session.remove()
+    assert [item.id for item in Story.get(source_id).ordered_news_items] == source_items
+    assert Story.get(target_id).revision == target_revision
+
+
 @pytest.mark.usefixtures("app")
 def test_absorbed_report_story_is_replaced_by_surviving_story(
     session,
@@ -101,7 +115,11 @@ def test_grouping_endpoints_invalidate_report_views(
 
     response = getattr(client, method)(
         path,
-        json=[story_ids] if multiple else story_ids,
+        json={"stories": [{"id": s.id, "revision": s.revision} for s in (other_story, report_story)]}
+        if header_fixture == "auth_header"
+        else [story_ids]
+        if multiple
+        else story_ids,
         headers=request.getfixturevalue(header_fixture),
     )
 
@@ -220,8 +238,20 @@ def test_partial_move_keeps_report_story_and_records_revision(
     target_story = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Target story")
     report = _report_with_stories(story_relevance_report_payload_factory, [report_story])
     moved_item_id = report_story.news_items[0].id
+    revisions = {target_story.id: target_story.revision, report_story.id: report_story.revision}
+    assert (
+        Story.move_items_to_story(
+            target_story.id, {moved_item_id: report_story.id}, {**revisions, target_story.id: target_story.revision + 1}, user=_admin()
+        )[1]
+        == 409
+    )
 
-    response, status = Story.move_items_to_story(target_story.id, [moved_item_id], user=_admin())
+    response, status = Story.move_items_to_story(
+        target_story.id,
+        {moved_item_id: report_story.id},
+        revisions,
+        user=_admin(),
+    )
     assert status == 200, response
 
     reloaded = _reload_report(report.id)

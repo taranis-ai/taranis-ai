@@ -219,7 +219,7 @@ def test_partial_ungroup_replaces_story_title_when_primary_news_item_is_removed(
     admin = User.find_by_name("admin")
     assert admin is not None
 
-    primary_news_item_id = story.news_items[0].id
+    primary_news_item_id = next(item.id for item in story.news_items if item.title == primary_title)
     response, status = Story.ungroup_news_items_from_story([primary_news_item_id], user=admin)
     assert status == 200, response
 

@@ -1771,7 +1771,7 @@ def test_story_dialog_actions_return_core_failure_status(authenticated_client_ba
     cluster_response = authenticated_client_basic.post(
         url_for("assess.submit_cluster_story"),
         headers=htmx_header,
-        data=MultiDict([("story_ids", "story-1"), ("story_ids", "story-2")]),
+        data=MultiDict([("story_ids", "story-1"), ("story_ids", "story-2"), ("revision-story-1", "3"), ("revision-story-2", "7")]),
     )
 
     assert report_response.status_code == 422
@@ -1920,7 +1920,7 @@ def test_ungroup_news_item_conflict_opens_confirmation_dialog(authenticated_clie
     )
 
     response = authenticated_client.post(
-        url_for("assess.ungroup", story_id="story-1"), headers=htmx_header, data={"news_item_ids[]": ["news-1"]}
+        url_for("assess.ungroup", story_id="story-1"), headers=htmx_header, data={"revision": 3, "news_item_ids[]": ["news-1"]}
     )
 
     assert response.status_code == 200
@@ -1930,7 +1930,7 @@ def test_ungroup_news_item_conflict_opens_confirmation_dialog(authenticated_clie
     dialog = html.fromstring(response.text).xpath('//dialog[@id="ungroup_confirm_dialog"]')[0]
     assert dialog.xpath('.//*[@data-test-id="affected-reports"]//li')[0].text_content().strip() == "Weekly <CERT> report"
     confirm_button = dialog.xpath('.//*[@data-test-id="ungroup-confirm"]')[0]
-    assert json.loads(confirm_button.get("hx-vals")) == {"news_item_ids[]": ["news-1"], "confirm": "true"}
+    assert json.loads(confirm_button.get("hx-vals")) == {"revision": 3, "news_item_ids[]": ["news-1"], "confirm": "true"}
 
 
 def test_confirmed_ungroup_news_item_error_only_returns_notification(authenticated_client, responses_mock, htmx_header):
@@ -1943,7 +1943,7 @@ def test_confirmed_ungroup_news_item_error_only_returns_notification(authenticat
     response = authenticated_client.post(
         url_for("assess.ungroup", story_id="story-1"),
         headers=htmx_header,
-        data={"news_item_ids[]": ["news-1"], "confirm": "true"},
+        data={"revision": 3, "news_item_ids[]": ["news-1"], "confirm": "true"},
     )
 
     assert response.status_code == 403
@@ -1963,7 +1963,7 @@ def test_confirmed_ungroup_news_item_connection_error_returns_server_error(authe
     response = authenticated_client.post(
         url_for("assess.ungroup", story_id="story-1"),
         headers=htmx_header,
-        data={"news_item_ids[]": ["news-1"], "confirm": "true"},
+        data={"revision": 3, "news_item_ids[]": ["news-1"], "confirm": "true"},
     )
 
     # A non-2xx status routes the error to the notification bar instead of being swapped as a success.

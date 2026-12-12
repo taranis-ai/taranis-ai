@@ -1,18 +1,32 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from models.assess import NewsItem as AssessNewsItem
+from sqlalchemy import ColumnElement, select, tuple_
+from sqlalchemy.orm.exc import StaleDataError
 
 from core.managers.db_manager import db
 from core.model.osint_source import OSINTSource
+from core.model.revision import advance_revisions
+from core.model.role_based_access import ItemType
+from core.service.role_based_access import RBACQuery, RoleBasedAccessService
 
 
 if TYPE_CHECKING:
     from core.model.news_item import NewsItem
     from core.model.story import Story
     from core.model.user import User
+
+
+class NewsItemOwnershipChanged(StaleDataError):
+    """An article or its expected owner changed before the transfer completed."""
+
+
+class StoryWriteAccessDenied(Exception):
+    """The analyst lacks write access to a story or parentless article in a transfer."""
 
 
 class StoryOperationsService:
@@ -128,30 +142,78 @@ class StoryOperationsService:
         return len(result.scalars().all())
 
     @staticmethod
-    def transfer_news_item_to_story(
+    def _expected_owners(owners: Mapping[str, str | None]) -> ColumnElement[bool]:
+        from core.model.news_item import NewsItem
+
+        condition = tuple_(NewsItem.id, NewsItem.story_id).in_([(item_id, owner) for item_id, owner in owners.items() if owner is not None])
+        if unowned := [item_id for item_id, owner in owners.items() if owner is None]:
+            condition |= NewsItem.story_id.is_(None) & NewsItem.id.in_(unowned)
+        return condition
+
+    @classmethod
+    def selected_news_items(cls, expected_owners: Mapping[str, str | None]) -> list[NewsItem]:
+        from core.model.news_item import NewsItem
+
+        if not expected_owners:
+            return []
+        query = select(NewsItem).where(cls._expected_owners(expected_owners)).order_by(NewsItem.id)
+        items = list(db.session.scalars(query.execution_options(populate_existing=True)))
+        if len(items) != len(expected_owners):
+            raise NewsItemOwnershipChanged("News item ownership changed")
+        return items
+
+    @classmethod
+    def transfer_news_items_to_story(
+        cls,
         target_story: Story,
-        news_item: NewsItem | None,
-        source_stories_by_id: dict[str, Story],
+        news_items: Iterable[NewsItem],
+        stories: Mapping[str, Story],
         user: User | None = None,
-    ) -> None:
-        story_cls = type(target_story)
-        if not news_item or (user is not None and not news_item.allowed_with_acl(user, True)) or news_item.story_id == target_story.id:
-            return
+    ) -> list[Story]:
+        from core.model.news_item import NewsItem
+        from core.model.news_item_attribute import NewsItemAttribute
+        from core.model.role import TLPLevel
 
-        if source_story := story_cls.get(news_item.story_id):
-            source_stories_by_id[source_story.id] = source_story
-            from core.model.news_item_attribute import NewsItemAttribute
-            from core.model.role import TLPLevel
+        moved = {item.id: item for item in news_items if item.story_id != target_story.id}
+        expected_owners = {item_id: item.story_id for item_id, item in moved.items()}
+        source_ids = list(dict.fromkeys(owner for owner in expected_owners.values() if owner is not None))
+        if target_story.id not in stories or any(source_id not in stories for source_id in source_ids):
+            raise NewsItemOwnershipChanged("A story disappeared during transfer")
+        sources = [stories[source_id] for source_id in source_ids]
+        if user is not None:
+            unowned_items = [item for item in moved.values() if item.story_id is None]
+            osint_source_ids = {item.osint_source_id for story in stories.values() for item in story.news_items}
+            osint_source_ids.update(item.osint_source_id for item in unowned_items)
+            access = RBACQuery(user, ItemType.OSINT_SOURCE, require_write_access=True)
+            query = select(OSINTSource.id).where(OSINTSource.id.in_(osint_source_ids))
+            writable: set[str | None] = set(db.session.scalars(RoleBasedAccessService.filter_query_with_acl(query, access)))
+            if None in osint_source_ids and RoleBasedAccessService.user_has_access_to_resource(access):
+                writable.add(None)
+            if any(not story.allowed_to_update(user, writable) for story in stories.values()):
+                raise StoryWriteAccessDenied
+            accessible_tlps = user.get_highest_tlp().get_accessible_levels()
+            if any(item.osint_source_id not in writable or item.tlp_level.value not in accessible_tlps for item in unowned_items):
+                raise StoryWriteAccessDenied
+        # Versioned UPDATEs must succeed before the bulk article write and its search triggers.
+        advance_revisions(stories.values())
+        if not moved:
+            return []
 
-            overrides = [story.find_attribute_by_key("tlp_override") for story in (target_story, source_story)]
-            if levels := [attribute.tlp_level for attribute in overrides if attribute and attribute.value]:
-                target_story.upsert_attribute(NewsItemAttribute("tlp_override", TLPLevel.get_most_restrictive_tlp(levels).value))
-            if news_item in source_story.news_items:
-                source_story.news_items.remove(news_item)
+        overrides = [story.find_attribute_by_key("tlp_override") for story in [target_story, *sources]]
+        if levels := [attribute.tlp_level for attribute in overrides if attribute and attribute.value]:
+            target_story.upsert_attribute(NewsItemAttribute("tlp_override", TLPLevel.get_most_restrictive_tlp(levels).value))
 
-        target_order = [item.id for item in target_story.ordered_news_items]
-        target_story.news_items.append(news_item)
-        target_story.news_item_order = [*target_order, news_item.id]
+        target_story.news_item_order = [*(item.id for item in target_story.ordered_news_items), *moved]
+        update = db.update(NewsItem).where(cls._expected_owners(expected_owners)).values(story_id=target_story.id).returning(NewsItem.id)
+        updated = db.session.scalars(update)
+        if len(updated.all()) != len(moved):
+            raise NewsItemOwnershipChanged("News item ownership changed during transfer")
+        # Bulk DML synchronizes columns, but loaded relationships still describe the old graph.
+        for story in [target_story, *sources]:
+            db.session.expire(story, ["news_items"])
+        for item in moved.values():
+            db.session.expire(item, ["story"])
+        return sources
 
     @classmethod
     def finalize_story_merge(

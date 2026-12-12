@@ -3,6 +3,8 @@ from collections import defaultdict
 
 from flask import json
 
+from tests.application.support.builders import reviewed_stories
+
 
 class TestStoryAssessWorkerUpdates:
     base_uri_assess = "/api/assess"
@@ -33,20 +35,28 @@ class TestStoryAssessWorkerUpdates:
             response = client.put(
                 f"{self.base_uri_assess}/stories/{story_id}/news-item-order",
                 headers=auth_header,
-                json={"news_item_ids": list(reversed(original_ids)), "expected_news_item_ids": original_ids},
+                json={
+                    "news_item_ids": list(reversed(original_ids)),
+                    "expected_news_item_ids": original_ids,
+                    "revision": reviewed_stories(client, auth_header, story_id)["stories"][0]["revision"],
+                },
             )
             assert response.status_code == 200
         full_story_news_items_ids.reverse()
 
         # 3. Ungroup the specified news item from the full story
-        ungroup_item_id = "04129597-592d-45cb-9a80-3218108b29a1"  # News item ID to ungroup
-        ungroup_resp = client.put(f"{self.base_uri_assess}/news-items/ungroup", json=[ungroup_item_id], headers=auth_header)
+        ungroup_item_id = full_story_news_items_ids[0]
+        ungroup_resp = client.put(
+            f"{self.base_uri_assess}/news-items/ungroup",
+            json=reviewed_stories(client, auth_header, full_story_id, item_ids=[ungroup_item_id]),
+            headers=auth_header,
+        )
         assert ungroup_resp.status_code == 200
         new_story_id = ungroup_resp.get_json().get("new_stories_ids")[0]
         assert new_story_id, "Ungrouping should create a new story"
 
         # 4. Now group the worker story with the full story
-        group_payload = [misp_story_id, full_story_id]
+        group_payload = reviewed_stories(client, auth_header, misp_story_id, full_story_id)
         group_resp = client.put(f"{self.base_uri_assess}/stories/group", json=group_payload, headers=auth_header)
         assert group_resp.status_code == 200
         clustered_id = group_resp.get_json()["id"]
@@ -239,7 +249,7 @@ class TestNewsItemConflictStoreUpdates:
 
         response = client.put(
             f"{self.base_uri_assess}/stories/ungroup",
-            json=[misp_story_id, full_story_id],
+            json=reviewed_stories(client, auth_header, misp_story_id, full_story_id),
             headers=auth_header,
         )
         assert response.status_code == 200, "Ungrouping stories should succeed"

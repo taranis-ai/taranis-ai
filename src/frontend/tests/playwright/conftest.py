@@ -41,7 +41,7 @@ from tests.playwright.e2e_harness import (
 from tests.playwright.fixtures.test_news_item_list import news_items_list  # noqa: F401
 from tests.playwright.fixtures.test_story_list_enriched import story_list_enriched  # noqa: F401
 from tests.playwright.htmx_helpers import install_htmx_support
-from tests.playwright.story_seed_payloads import load_playwright_story_fixtures, normalize_playwright_story_payload
+from tests.playwright.story_seed_payloads import load_playwright_story_fixtures, normalize_playwright_story_payload, reviewed_stories
 
 
 FRONTEND_E2E_COMPOSE_FILE = Path(__file__).parent / "compose.e2e.yml"
@@ -148,9 +148,16 @@ def e2e_stack(request) -> str:
 
 
 @pytest.fixture(scope="session")
-def docker_compose_command(e2e_stack: str) -> str:
+def docker_compose_command(e2e_stack: str, pytestconfig):
     command = require_docker_compose_command()
-    return f"{command} --profile rq" if e2e_stack == "full" else command
+    if e2e_stack == "full":
+        command += " --profile rq"
+    with pytest.MonkeyPatch.context() as env:
+        env.delenv("TARANIS_E2E_DATABASE_URI", raising=False)
+        if pytestconfig.getoption("--e2e-ci") == "full":
+            command += " --profile postgres"
+            env.setenv("TARANIS_E2E_DATABASE_URI", "postgresql+psycopg://core_test:core_test@postgres/core_test")
+        yield command
 
 
 @pytest.fixture(scope="session")
@@ -640,9 +647,9 @@ def forward_console_and_page_errors_non_admin(request, non_admin_logged_in_page)
             ]
         )
     if request.node.name == "test_ungroup_last_news_item_of_report_story_requires_confirmation":
-        # The workflow deliberately rejects one confirmation to verify that the dialog stays open.
+        # The workflow checks stale membership and a rejected confirmation.
         allow_patterns.append(
-            r"(?i)\[console\.error\].*/ungroup/[^/]+:0:0 :: Failed to load resource: the server responded with a status of 403 \(forbidden\)$"
+            r"(?i)\[console\.error\].*/ungroup/[^/]+:0:0 :: Failed to load resource: the server responded with a status of (?:403 \(forbidden\)|409 \(conflict\))$"
         )
     yield from _forward_console_and_page_errors(request, non_admin_logged_in_page, extra_allow_patterns=allow_patterns)
 
@@ -773,9 +780,7 @@ def stories(core_request_client, api_header, fake_source):
     ]
 
     for group in story_groups:
-        group_ids = list(group)
-        r = core_request_client.put("/assess/stories/group", json_data=group_ids)
-        print(f"Grouped stories {group_ids} -> {r.status_code}")
+        core_request_client.put("/assess/stories/group", json_data={"stories": reviewed_stories(core_request_client, group)})
 
     result_stories = core_request_client.json_request("GET", "/worker/stories", headers=api_header, authenticated=False)
     return result_stories, request_responses

@@ -431,11 +431,40 @@ class StoryBookmark(StoryBookmarkBase):
     stories: list[Story] = Field(default_factory=list)
 
 
+class ReviewedStory(TaranisBaseModel):
+    id: str = Field(min_length=1)
+    revision: int = Field(ge=0, strict=True)
+
+
+class StorySelection(TaranisBaseModel):
+    stories: list[ReviewedStory] = Field(min_length=1)
+
+    @field_validator("stories")
+    @classmethod
+    def distinct_stories(cls, stories: list[ReviewedStory]) -> list[ReviewedStory]:
+        if len({story.id for story in stories}) != len(stories):
+            raise ValueError("Select each story once.")
+        return stories
+
+    @property
+    def revisions(self) -> dict[str, int]:
+        return {story.id: story.revision for story in self.stories}
+
+
+class StoryGroupPayload(StorySelection):
+    stories: list[ReviewedStory] = Field(min_length=2)
+
+
+class NewsItemUngroupPayload(StorySelection):
+    expected_owners: dict[str, str] = Field(min_length=1)
+
+
 class StoryNewsItemOrderPayload(TaranisBaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     news_item_ids: list[str]
     expected_news_item_ids: list[str]
+    revision: int = Field(ge=0)
 
 
 class StoryUpdatePayload(TaranisBaseModel):
