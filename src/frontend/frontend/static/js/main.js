@@ -356,7 +356,13 @@ function showChoicesValidation(select) {
     }
     message.textContent = select.validationMessage;
     container.style.outline = "2px solid #dc2626";
-    container.scrollIntoView({ block: "nearest" });
+    if (select.form?.querySelector(":invalid") === select) {
+      const target = container.querySelector("input:not([type=hidden])") || container;
+      if (!target.hasAttribute("tabindex") && target === container) {
+        target.setAttribute("tabindex", "-1");
+      }
+      target.focus();
+    }
   });
 
   select.addEventListener("change", () => {
