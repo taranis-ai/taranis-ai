@@ -869,10 +869,7 @@ class StoryView(BaseView):
     @classmethod
     @auth_required()
     def submit_search_dialog(cls) -> ResponseReturnValue:
-        story_ids = request.form.getlist("story_ids")
-        logger.debug(f"Submitting cluster dialog for stories {story_ids}")
-        response = CoreApi().api_post("/assess/stories/group", json_data=story_ids)
-        return cls.rerender_list(notification=cls.get_notification_from_response(response))
+        return cls.submit_cluster_dialog()
 
     @classmethod
     @auth_required()
@@ -1688,11 +1685,12 @@ class StoryView(BaseView):
     @classmethod
     @auth_required()
     def ungroup(cls, story_id: str):
+        selection = {"stories": [{"id": story_id, "revision": request.form.get("revision", type=int)}]}
         if news_item_ids := request.form.getlist("news_item_ids[]"):
             confirm = request.form.get("confirm") == "true"
             try:
                 endpoint = "/assess/news-items/ungroup?confirm=true" if confirm else "/assess/news-items/ungroup"
-                response = CoreApi().api_put(endpoint, json_data=news_item_ids)
+                response = CoreApi().api_put(endpoint, json_data={**selection, "expected_owners": dict.fromkeys(news_item_ids, story_id)})
                 if response.status_code == 409 and (reports := (cls._response_payload(response) or {}).get("reports")):
                     return cls._ungroup_confirm_dialog(story_id, news_item_ids, reports)
                 if not response.ok:
@@ -1711,7 +1709,7 @@ class StoryView(BaseView):
                 return cls.render_response_notification({"error": "Failed to ungroup news item."}), 500
         else:
             try:
-                core_response = CoreApi().api_put("/assess/stories/ungroup", json_data=[story_id])
+                core_response = CoreApi().api_put("/assess/stories/ungroup", json_data=selection)
                 if not core_response.ok:
                     return cls.get_notification_from_response(core_response, oob=False), core_response.status_code
                 return cls._after_story_removed(core_response)
@@ -1737,6 +1735,7 @@ class StoryView(BaseView):
             "assess/ungroup_confirm_dialog.html",
             story_id=story_id,
             news_item_ids=news_item_ids,
+            revision=request.form.get("revision", type=int),
             reports=reports,
         )
         response = make_response(dialog, 200)

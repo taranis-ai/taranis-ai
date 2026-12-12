@@ -77,7 +77,7 @@ class NewsItemConflictService:
             if conflict is None or conflict.incoming_story != selection.incoming_story:
                 db.session.rollback()
                 return stale, 409
-            stories = Story.by_ids(story_ids | {incoming_story_id})
+            stories = {story.id: story for story in Story.get_bulk(list(story_ids | {incoming_story_id}))}
             matches = conflict.current_matches()
             unowned_state = matches.unowned_review_state(matches.unowned)
             if conflict.form_version(StoryRevision.review_versions(stories.values()), matches, unowned_state) != selection.version:

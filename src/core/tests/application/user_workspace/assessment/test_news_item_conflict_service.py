@@ -467,3 +467,21 @@ def test_inbound_resolution_only_cancels_deleted_candidates(
     assert cancelled == [deleted_id]
     assert refreshed == []
     assert NewsItemConflict.get(surviving_id) is None
+
+
+def test_stale_review_cannot_delete_a_newer_draft(app, db):
+    from sqlalchemy.orm.exc import StaleDataError
+
+    from core.model.story_conflict import StoryConflict
+
+    story_id = create_story(news_items=[build_news_item_payload()]).id
+    payload = {"id": story_id, "conflict": True, "title": "First"}
+    assert Story.add_or_update(payload)[1] == 409
+    draft = StoryConflict.get(story_id)
+    with app.app_context():
+        assert Story.add_or_update({**payload, "title": "Second"})[1] == 409
+    db.session.delete(draft)
+    with pytest.raises(StaleDataError):
+        db.session.commit()
+    db.session.rollback()
+    assert StoryConflict.get(story_id).incoming_story["title"] == "Second"

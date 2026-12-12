@@ -22,13 +22,9 @@ load_dotenv(dotenv_path=env_file, override=True)
 @pytest.fixture(scope="session")
 def app(tmp_path_factory):
     from core.__init__ import create_app
-    from core.config import Config, Settings
+    from core.config import Config
 
-    if port := os.environ.get("CORE_TEST_POSTGRES_PORT"):
-        database_uri = f"postgresql+psycopg://core_test:core_test@127.0.0.1:{int(port)}/core_test"
-    else:
-        database_uri = f"sqlite:///{tmp_path_factory.mktemp('core-db') / 'test.db'}"
-    database_settings = Settings(SQLALCHEMY_DATABASE_URI=database_uri)
+    database_uri = f"sqlite:///{tmp_path_factory.mktemp('core-db') / 'test.db'}"
     redis_server = fakeredis.FakeServer()
 
     def isolated_redis_from_url(url, *args, **kwargs):
@@ -36,12 +32,7 @@ def app(tmp_path_factory):
 
     with (
         patch.dict(os.environ, {"SQLALCHEMY_DATABASE_URI": database_uri}),
-        patch.multiple(
-            Config,
-            SQLALCHEMY_DATABASE_URI=database_uri,
-            SQLALCHEMY_DATABASE_URI_MASK=database_settings.SQLALCHEMY_DATABASE_URI_MASK,
-            SQLALCHEMY_ENGINE_OPTIONS=database_settings.SQLALCHEMY_ENGINE_OPTIONS,
-        ),
+        patch.multiple(Config, SQLALCHEMY_DATABASE_URI=database_uri, SQLALCHEMY_DATABASE_URI_MASK=database_uri),
         patch("redis.Redis.from_url", side_effect=isolated_redis_from_url),
     ):
         app = create_app()

@@ -22,7 +22,7 @@
               data-test-id="ungroup-confirm"
               hx-disable="this"
               hx-post="{{ url_for('assess.ungroup', story_id=story_id) }}"
-              hx-vals='{{ {"news_item_ids[]": news_item_ids, "confirm": "true"} | tojson }}'
+              hx-vals='{{ {"news_item_ids[]": news_item_ids, "confirm": "true", "revision": revision} | tojson }}'
               hx-target="#story-{{ story_id }}"
               hx-select="#story-{{ story_id }}"
               hx-status:400="target:#notification-bar swap:outerHTML select:#notification-bar"

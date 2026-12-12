@@ -1020,8 +1020,9 @@ class TestWorkerApi:
             assert response.json["news_item_ids"] == expected
         query = select(StoryRevision).where(StoryRevision.story_id == story_id, StoryRevision.revision > prior_revision)
         revisions = session.scalars(query).all()
-        assert revisions
-        assert all([item["id"] for item in revision.data["news_items"]] == expected for revision in revisions)
+        assert saved.revision == prior_revision + 1
+        (revision,) = revisions
+        assert [item["id"] for item in revision.data["news_items"]] == expected
 
     def test_worker_replays_deletions_and_rejects_moved_articles(self, session, client, api_header):
         from core.model.story import Story
@@ -1037,7 +1038,8 @@ class TestWorkerApi:
         assert client.post(endpoint, headers=api_header, json=deletion).status_code == 200
         assert {item.id for item in target.news_items} == {retained["id"], moved["id"]}
 
-        assert Story.move_items_to_story(destination.id, [moved["id"]])[1] == 200
+        revisions = {story.id: story.revision for story in (target, destination)}
+        assert Story.move_items_to_story(destination.id, {moved["id"]: target.id}, revisions)[1] == 200
         stale = {**deletion, "news_items_to_delete": [retained["id"], moved["id"]]}
         assert client.post(endpoint, headers=api_header, json=stale).status_code == 409
         assert [item.id for item in target.news_items] == [retained["id"]]

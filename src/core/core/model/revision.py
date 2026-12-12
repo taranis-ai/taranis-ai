@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from copy import deepcopy
 from datetime import datetime
 from hashlib import sha256
@@ -32,10 +32,15 @@ def check_edit_revision(item: Story | ReportItem, data: dict) -> tuple[dict, int
     return None
 
 
-def advance_revision(item: Story | ReportItem) -> int:
-    # SQLAlchemy compares the previous revision in the UPDATE and raises StaleDataError on a concurrent edit.
-    item.revision += 1
+def advance_revisions(items: Iterable[Story | ReportItem]) -> None:
+    # SQLAlchemy compares the previous revision on each UPDATE. A stale row aborts the transaction.
+    for item in items:
+        item.revision += 1
     db.session.flush()
+
+
+def advance_revision(item: Story | ReportItem) -> int:
+    advance_revisions([item])
     return item.revision
 
 

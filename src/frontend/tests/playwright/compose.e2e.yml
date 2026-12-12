@@ -1,4 +1,18 @@
 services:
+  postgres:
+    profiles: ["postgres"]
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: core_test
+      POSTGRES_PASSWORD: core_test
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "core_test"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+
   core:
     image: ghcr.io/astral-sh/uv:python3.14-trixie-slim
     working_dir: /app/core
@@ -11,7 +25,7 @@ services:
       JWT_SECRET_KEY: test_key_for_tests_only_do_not_use
       FLASK_DEBUG: "1"
       DEBUG: "true"
-      SQLALCHEMY_DATABASE_URI: sqlite:////tmp/taranis_ai_test.db
+      SQLALCHEMY_DATABASE_URI: ${TARANIS_E2E_DATABASE_URI:-sqlite:////tmp/taranis_ai_test.db}
       REDIS_URL: redis://redis:6379/0
       REDIS_PASSWORD: ""
       PRE_SEED_PASSWORD_ADMIN: admin
@@ -35,6 +49,9 @@ services:
     ports:
       - "8080"
     depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
       redis:
         condition: service_healthy
       demo-llm:

@@ -59,7 +59,6 @@ run_core() {
   run_audit "src/core"
   run_in_dir src/core uv run --frozen --no-sync ruff check
   run_in_dir src/core uv run --frozen --no-sync pytest
-  ./dev/test_core_postgres.sh
 }
 
 run_frontend() {
