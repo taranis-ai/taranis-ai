@@ -261,9 +261,10 @@ class TestEndToEndUser(BaseE2ETest):
             all_rows = cluster_table.locator("tbody tr")
             expect(all_rows.first).to_be_visible()
             expect(all_rows.first).to_contain_text("USA")
-            expect(all_rows.first).to_contain_text("6")
+            # Two fixture titles refer to the same source URL and count once.
+            expect(all_rows.first).to_contain_text("5")
             expect(all_rows).to_have_count(20)
-            expect(all_rows.nth(19)).to_contain_text("Ambulanz")
+            expect(all_rows.nth(19)).to_contain_text("Bahamas")
             expect(all_rows.nth(19)).to_contain_text("1")
             footer = cluster_table.locator("tfoot")
             expect(footer).to_contain_text("Page 1 of 7")
