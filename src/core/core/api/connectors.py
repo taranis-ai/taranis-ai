@@ -1,11 +1,12 @@
 from flask import Blueprint, Flask, request
 from flask.views import MethodView
 from flask_jwt_extended import current_user
+from sqlalchemy.exc import IntegrityError
 
 from core.config import Config
 from core.log import logger
 from core.managers.auth_manager import auth_required
-from core.managers.db_manager import db
+from core.managers.db_manager import db, handle_import_integrity_error
 from core.managers.decorators import validate_json
 from core.managers.realtime_publisher import realtime_publisher
 from core.model.news_item_conflict import NewsItemConflict
@@ -98,7 +99,6 @@ class StoryInfo(MethodView):
 class ConflictStore(MethodView):
     @auth_required("ADMIN_OPERATIONS")
     def post(self):
-        StoryConflict.lock_store()
         db.session.execute(db.delete(StoryConflict))
         db.session.execute(db.delete(NewsItemConflict))
         db.session.commit()
@@ -109,6 +109,7 @@ class ConflictStore(MethodView):
 def initialize(app: Flask):
     conflicts_bp = Blueprint("connectors", __name__, url_prefix=f"{Config.APPLICATION_ROOT}api/connectors")
 
+    conflicts_bp.register_error_handler(IntegrityError, handle_import_integrity_error)
     conflicts_bp.add_url_rule("/conflicts/stories", view_func=StoryConflicts.as_view("story_conflicts"), methods=["GET"])
     conflicts_bp.add_url_rule("/conflicts/stories/<string:story_id>", view_func=StoryConflicts.as_view("story_conflict"), methods=["GET"])
     conflicts_bp.add_url_rule(

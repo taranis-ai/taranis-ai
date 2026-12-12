@@ -150,13 +150,13 @@ class StoryOperationsService:
         return condition
 
     @classmethod
-    def lock_selected_news_items(cls, expected_owners: Mapping[str, str | None]) -> list[NewsItem]:
-        """Refresh selected articles after locking their expected parent stories."""
+    def selected_news_items(cls, expected_owners: Mapping[str, str | None]) -> list[NewsItem]:
+        """Refresh selected articles for the expected parent stories."""
         from core.model.news_item import NewsItem
 
         if not expected_owners:
             return []
-        query = select(NewsItem).where(cls._expected_owners(expected_owners)).order_by(NewsItem.id).with_for_update()
+        query = select(NewsItem).where(cls._expected_owners(expected_owners)).order_by(NewsItem.id)
         items = list(db.session.scalars(query.execution_options(populate_existing=True)))
         if len(items) != len(expected_owners):
             raise NewsItemOwnershipChanged("News item ownership changed")
@@ -168,7 +168,7 @@ class StoryOperationsService:
         target_story: Story,
         news_items: Iterable[NewsItem],
         user: User | None = None,
-        locked_stories: dict[str, Story] | None = None,
+        loaded_stories: dict[str, Story] | None = None,
     ) -> list[Story]:
         from core.model.news_item import NewsItem
         from core.model.news_item_attribute import NewsItemAttribute
@@ -177,23 +177,23 @@ class StoryOperationsService:
         moved = {item.id: item for item in news_items if item.story_id != target_story.id}
         expected_owners = {item_id: item.story_id for item_id, item in moved.items()}
         source_ids = list(dict.fromkeys(owner for owner in expected_owners.values() if owner is not None))
-        locked = locked_stories if locked_stories is not None else type(target_story).lock_for_update([target_story.id, *source_ids])
-        if target_story.id not in locked or any(source_id not in locked for source_id in source_ids):
+        parents = loaded_stories if loaded_stories is not None else type(target_story).by_ids([target_story.id, *source_ids])
+        if target_story.id not in parents or any(source_id not in parents for source_id in source_ids):
             raise NewsItemOwnershipChanged("A story disappeared during transfer")
-        sources = [locked[source_id] for source_id in source_ids]
+        sources = [parents[source_id] for source_id in source_ids]
         if user is not None:
-            # Explicit selections precede the parent locks. Refresh their owners, sources and TLP before authorizing the move.
-            if locked_stories is None:
-                cls.lock_selected_news_items(expected_owners)
+            # Explicit selections precede the parent query. Refresh their owners, sources and TLP before authorizing the move.
+            if loaded_stories is None:
+                cls.selected_news_items(expected_owners)
             unowned_items = [item for item in moved.values() if item.story_id is None]
-            osint_source_ids = {item.osint_source_id for story in locked.values() for item in story.news_items}
+            osint_source_ids = {item.osint_source_id for story in parents.values() for item in story.news_items}
             osint_source_ids.update(item.osint_source_id for item in unowned_items)
             access = RBACQuery(user, ItemType.OSINT_SOURCE, require_write_access=True)
             query = select(OSINTSource.id).where(OSINTSource.id.in_(osint_source_ids))
             writable: set[str | None] = set(db.session.scalars(RoleBasedAccessService.filter_query_with_acl(query, access)))
             if None in osint_source_ids and RoleBasedAccessService.user_has_access_to_resource(access):
                 writable.add(None)
-            if any(not story.allowed_to_update(user, writable) for story in locked.values()):
+            if any(not story.allowed_to_update(user, writable) for story in parents.values()):
                 raise StoryWriteAccessDenied
             accessible_tlps = user.get_highest_tlp().get_accessible_levels()
             if any(item.osint_source_id not in writable or item.tlp_level.value not in accessible_tlps for item in unowned_items):

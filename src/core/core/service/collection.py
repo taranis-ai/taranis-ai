@@ -6,10 +6,10 @@ from typing import Literal
 from models.assess import NewsItem as AssessNewsItem
 from pydantic import ValidationError
 from sqlalchemy import ColumnElement
+from sqlalchemy.exc import IntegrityError
 
 from core.log import logger
-from core.managers.db_manager import db
-from core.model.import_locks import reserve_article_identities
+from core.managers.db_manager import TRANSACTION_ERRORS, begin_sqlite_snapshot, db, handle_database_error, handle_import_integrity_error
 from core.model.news_item import NewsItem
 from core.model.osint_source import OSINTSource
 from core.model.story import Story
@@ -44,6 +44,10 @@ class CollectionService:
                     story_ids.append(result["story_id"])
                     item_ids.extend(result["news_item_ids"])
                     refresh_misp_auto_update_jobs([result["story_id"]])
+        except TRANSACTION_ERRORS as exc:
+            error, status = handle_database_error(exc)
+        except IntegrityError as exc:
+            error, status = handle_import_integrity_error(exc)
         except Exception:
             db.session.rollback()
             logger.exception("Failed to ingest collected news items")
@@ -65,16 +69,13 @@ class CollectionService:
 
     @classmethod
     def ingest_item(cls, payload: AssessNewsItem) -> tuple[dict, int]:
-        """Resolve collection identity while holding the source lock until the caller commits."""
-        # FOR NO KEY UPDATE serializes collectors while allowing imports to reference the source.
-        source = db.session.execute(
-            db.select(OSINTSource).where(OSINTSource.id == payload.osint_source_id).with_for_update(key_share=True)
-        ).scalar_one_or_none()
+        begin_sqlite_snapshot()
+        source = OSINTSource.get(payload.osint_source_id)
         if source is None:
             return {"error": "OSINT source not found"}, 400
         if source.key == "manual":
             result, status = Story.add_from_news_item(payload)
-            if status == 409:
+            if status == 409 and "skipped_news_item_id" in result:
                 return {"action": "unchanged"}, 200
             return {**result, "action": "created"}, status
 
@@ -82,7 +83,6 @@ class CollectionService:
         if not payload.link and not payload.title:
             display_title = cls._fallback_title(payload.content or "")
             fallback_hash = NewsItem.get_hash(title=display_title, content=payload.content or "")
-        reserve_article_identities([payload], additional_hash=fallback_hash)
         now = NewsItem.utcnow()
         payload.published = payload.published or now
         # Keep the legacy title/URL hash contract outside this ingestion boundary.
@@ -114,16 +114,7 @@ class CollectionService:
 
     @classmethod
     def _update_item(cls, item: NewsItem, payload: AssessNewsItem, identity: ColumnElement[bool], now: datetime) -> tuple[dict, int]:
-        # A move or conflict decision may have changed the article while we waited for its original parent.
-        owner_id = item.story_id
-        story = Story.lock_for_update([owner_id]).get(owner_id) if owner_id else None
-        query = db.select(NewsItem).where(
-            NewsItem.id == item.id, NewsItem.story_id == owner_id, NewsItem.osint_source_id == payload.osint_source_id, identity
-        )
-        current = db.session.scalar(query.with_for_update().execution_options(populate_existing=True))
-        if current is None or (owner_id and story is None):
-            return {"error": "Collected article changed. Retry collection."}, 409
-        item = current
+        story = item.story
         published = payload.published or now
         if item.published and published < item.published:
             return {"action": "stale"}, 200
@@ -138,7 +129,16 @@ class CollectionService:
         )
         if not changed:
             if published != item.published:
-                db.session.execute(db.update(NewsItem).where(NewsItem.id == item.id).values(published=published, updated=item.updated))
+                change = db.update(NewsItem).where(
+                    NewsItem.id == item.id,
+                    NewsItem.story_id == item.story_id,
+                    NewsItem.published == item.published,
+                    NewsItem.updated == item.updated,
+                    NewsItem.osint_source_id == payload.osint_source_id,
+                    identity,
+                )
+                if db.session.scalar(change.values(published=published, updated=item.updated).returning(NewsItem.id)) is None:
+                    return {"error": "Collected article changed. Retry collection."}, 409
             return {"action": "unchanged"}, 200
 
         if story is None or any(attribute.key == "rt_id" for attribute in story.attributes):
@@ -157,7 +157,7 @@ class CollectionService:
         match = NewsItem.find_collection_match(payload)
         story = None
         if match:
-            story = db.session.execute(db.select(Story).where(Story.id == match[1]).with_for_update()).scalar_one_or_none()
+            story = Story.get(match[1])
             if story and any(attribute.key == "rt_id" for attribute in story.attributes):
                 story = None
 

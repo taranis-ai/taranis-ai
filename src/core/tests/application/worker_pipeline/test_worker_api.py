@@ -316,8 +316,9 @@ class TestWorkerApi:
         assert response.status_code == 200
         assert response.json["counts"]["created"] == 1
 
-    def test_collection_fills_missing_title_and_preserves_partial_refreshes(self, client, api_header, auth_header, session):
+    def test_collection_fills_missing_title_and_preserves_partial_refreshes(self, client, api_header, auth_header, session, admin_user):
         from core.model.news_item import NewsItem
+        from core.model.revision import StoryRevision
         from tests.application.support.builders import build_news_item_payload, create_osint_source
 
         source = create_osint_source(rank=0)
@@ -362,7 +363,17 @@ class TestWorkerApi:
         version = client.get(conflict_url, headers=auth_header).json["version"]
         edited_article = unlinked_item.to_dict() | {"title": "Analyst headline"}
         resolution = {"version": version, "resolution": {"news_items": [edited_article]}}
+        updated_date = unlinked_item.published + timedelta(days=1)
+        without_url["published"] = updated_date.isoformat()
+        assert client.post(endpoint, json=[without_url], headers=api_header).json["counts"]["unchanged"] == 1
+        assert client.put(f"{conflict_url}/resolve", json=resolution, headers=auth_header).status_code == 409
+        assert unlinked_item.published == updated_date
+        resolution["version"] = client.get(conflict_url, headers=auth_header).json["version"]
+        edited_article["published"] = updated_date.isoformat()
         assert client.put(f"{conflict_url}/resolve", json=resolution, headers=auth_header).status_code == 200
+        latest = session.scalar(select(StoryRevision).filter_by(story_id=unlinked_item.story_id, revision=unlinked_item.story.revision))
+        assert latest.created_by_id == admin_user.id
+        assert unlinked_item.story.last_change.startswith("user_")
 
         assert unlinked_item.title == "Analyst headline"
         recollected = {**without_url, "id": str(uuid.uuid4())}

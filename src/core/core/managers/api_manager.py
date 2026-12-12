@@ -1,12 +1,34 @@
-from flask import jsonify, request
+from flask import has_request_context, jsonify, request
 from flask_cors import CORS
+from sqlalchemy import event
+from sqlalchemy.engine import Connection
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
 import core.api as core_api
 from core.audit import init_app as init_audit
 from core.log import logger
 from core.managers.db_manager import handle_database_error
+
+
+@event.listens_for(Session, "after_begin")
+def import_snapshot(session, transaction, connection: Connection):
+    # Identity matches can span different hashes, including rows that do not exist yet.
+    # Check those predicates optimistically on each import transaction, including each item in a batch.
+    if transaction.parent is not None or isinstance(session.bind, Connection) or not has_request_context():
+        return
+    if request.method not in {"POST", "PUT"} or request.endpoint not in {
+        "worker.news_items_worker",
+        "worker.stories_worker",
+        "worker.misp_stories_worker",
+        "connectors.resolve_story_conflict",
+        "connectors.resolve_news_item_conflict",
+        "assess.news_items",
+    }:
+        return
+    if connection.dialect.name == "postgresql":
+        connection.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
 
 
 def initialize(app):

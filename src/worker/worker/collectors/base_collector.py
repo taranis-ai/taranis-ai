@@ -157,9 +157,13 @@ class BaseCollector:
 
             for existing_story in existing_stories:
                 existing_attributes = existing_story.get("attributes", [])
+                if isinstance(existing_attributes, dict):
+                    existing_attributes = existing_attributes.values()
                 for existing_attr in existing_attributes:
                     if existing_attr.get("key") == story_attribute_key and story_attr_value == existing_attr.get("value"):
                         story["id"] = existing_story.get("id")
+                        if "revision" in existing_story:
+                            story["revision"] = existing_story["revision"]
                         break
                 if "id" in story:
                     break

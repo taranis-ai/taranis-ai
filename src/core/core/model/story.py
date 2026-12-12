@@ -1,5 +1,4 @@
 import re
-import sqlite3
 from collections import Counter
 from collections.abc import Collection, Sequence
 from datetime import datetime
@@ -10,7 +9,6 @@ from models.assess import Story as StoryPayload
 from models.assess import assess_range_bounds
 from models.classification import story_classification
 from models.types import BOT_TYPES
-from psycopg.errors import UniqueViolation
 from pydantic import ValidationError
 from sqlalchemy import func, inspect, or_, select
 from sqlalchemy.dialects.postgresql import TSVECTOR
@@ -21,9 +19,15 @@ from sqlalchemy.sql import Select
 from sqlalchemy.sql.expression import false, true
 
 from core.log import logger
-from core.managers.db_manager import TRANSACTION_ERRORS, db, handle_database_error
+from core.managers.db_manager import (
+    TRANSACTION_ERRORS,
+    begin_sqlite_snapshot,
+    db,
+    handle_database_error,
+    handle_import_integrity_error,
+    is_unique_violation,
+)
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
-from core.model.import_locks import reserve_article_identities, reserve_import_destination
 from core.model.news_item import ImportIdentityIndex, NewsItem
 from core.model.news_item_attribute import NewsItemAttribute
 from core.model.news_item_conflict import AMBIGUOUS_ARTICLE_IDENTITY, NewsItemConflict
@@ -658,7 +662,7 @@ class Story(BaseModel):
     @classmethod
     def delete_news_items_from_story(cls, story_id: str, item_ids: set[str]) -> bool:
         query = select(NewsItem).where(NewsItem.story_id == story_id, NewsItem.id.in_(item_ids))
-        items = db.session.scalars(query.order_by(NewsItem.id).with_for_update()).all()
+        items = db.session.scalars(query.order_by(NewsItem.id)).all()
         if len(items) != len(item_ids):
             # An absent ID was already deleted. A row outside this story belongs to another owner.
             missing = item_ids.difference(item.id for item in items)
@@ -672,22 +676,26 @@ class Story(BaseModel):
         if misp:
             # MISP supplies the complete membership only when news_items is present.
             data = {key: value for key, value in data.items() if key != "news_items_to_delete"}
-        if isinstance(story_id := data.get("id"), str) and story_id:
+        story_id = data.get("id")
+        if story_id is not None and not isinstance(story_id, str):
+            return {"error": "Story ID must be a string"}, 400
+        if story_id:
             try:
                 data = {**data, "id": cls.normalize_uuid_id(story_id)}
             except ValueError:
                 return {"error": "Story ID must be a UUID"}, 400
         try:
+            begin_sqlite_snapshot()
+            article_draft = NewsItemConflict.get(data.get("id"))
             result, status = cls.import_story(data, replace_membership=misp, check_internal=misp)
-            if story_id := data.get("id"):
-                if status == 200 or "conflict" in result or "matching_story_ids" in result:
-                    db.session.execute(db.delete(NewsItemConflict).where(NewsItemConflict.id == story_id))
-                if status == 200 or isinstance(result.get("error"), dict) and result["error"].get("conflicts_number"):
-                    db.session.execute(db.delete(StoryConflict).where(StoryConflict.id == story_id))
+            if article_draft and (status == 200 or "conflict" in result or "matching_story_ids" in result):
+                db.session.delete(article_draft)
             db.session.commit()
             return result, status
         except TRANSACTION_ERRORS:
             raise
+        except IntegrityError as exc:
+            return handle_import_integrity_error(exc)
         except Exception:
             db.session.rollback()
             logger.exception("Importing story failed")
@@ -724,25 +732,22 @@ class Story(BaseModel):
                 return error or {"error": "Invalid news item data"}, 400
             items.append(item)
 
-        reserve_import_destination(story_id)
-        reserve_article_identities(items)
-        if db.engine.dialect.name == "sqlite":
-            # SQLite can release an outermost SAVEPOINT as a commit when no physical transaction has begun.
-            connection = db.session.connection()
-            driver = connection.connection.driver_connection
-            if driver is not None and not driver.in_transaction:
-                connection.exec_driver_sql("BEGIN IMMEDIATE")
-        story = cls.lock_for_update([story_id]).get(story_id) if story_id else None
+        begin_sqlite_snapshot()
+        story = cls.get(story_id) if story_id else None
         if user is None and story_id:
-            pending = db.session.get(NewsItemConflict, story_id, populate_existing=True)
+            pending = NewsItemConflict.get(story_id)
             if pending is not None and pending.hold_for_analyst(story):
                 return {"error": "An analyst must resolve the pending article review."}, 409
+            # Repeated deliveries must also preserve a review already handed off to the story editor.
+            if story and (StoryConflict.get(story_id) or pending and pending.destination_revision != story.review_version()):
+                return cls.update_with_conflicts(story, data, replace_membership)
         if create_only and story is not None:
             return {"error": "The destination story was created. Reload before resolving it."}, 409
         if story is None and not items:
             return {"error": "A new story requires at least one article"}, 400
         if story:
-            if data.get("conflict") or check_internal and cls.check_internal_changes(story.last_change):
+            unreviewed_edit = user is None and "revision" not in data and (story.last_change or "").startswith("user_")
+            if data.get("conflict") or unreviewed_edit or check_internal and cls.check_internal_changes(story.last_change):
                 return cls.update_with_conflicts(story, data, replace_membership)
             if conflict := check_edit_revision(story, data):
                 return conflict
@@ -801,7 +806,7 @@ class Story(BaseModel):
                 matches=matches,
                 replace_membership=replace_membership,
                 requires_analyst_decision=user is not None or edit_articles,
-                destination_revision=story.revision if story else None,
+                destination_revision=story.review_version() if story else None,
             )
             if not retained:
                 return {"error": "Article conflict could not be retained. Check the conflict retention setting."}, 409
@@ -816,13 +821,17 @@ class Story(BaseModel):
 
         with db.session.begin_nested() as changes:
             if story:
-                result, status = cls._apply_import(story, data, articles, submitted_order, replace_membership, edit_articles)
+                result, status = cls._apply_import(story, data, articles, submitted_order, replace_membership, edit_articles, user)
             else:
                 if matches:
                     return {"error": "An existing article already belongs to another story."}, 409
                 adopted = [(local, item if edit_articles else None) for item, local in articles if local is not None]
                 result, status = cls.add(
-                    {**data, "news_items": list(fresh_by_position.values())}, commit=False, adopted=adopted, news_item_order=submitted_order
+                    {**data, "news_items": list(fresh_by_position.values())},
+                    user=user,
+                    commit=False,
+                    adopted=adopted,
+                    news_item_order=submitted_order,
                 )
             if status != 200:
                 changes.rollback()
@@ -839,13 +848,14 @@ class Story(BaseModel):
         submitted_order: list[str],
         replace_membership: bool,
         edit_articles: bool,
+        user: User | None,
     ) -> tuple[dict, int]:
         existing_order = [item.id for item in story.ordered_news_items]
         removed = set(existing_order) if replace_membership else set(data.get("news_items_to_delete") or [])
         unowned = [local for _, local in articles if local is not None and local.story_id is None]
         if unowned:
             try:
-                StoryOperationsService.transfer_news_items_to_story(story, unowned, locked_stories={story.id: story})
+                StoryOperationsService.transfer_news_items_to_story(story, unowned, loaded_stories={story.id: story})
                 cls.refresh_tag_summaries_for_news_items(unowned)
             except NewsItemOwnershipChanged:
                 return {"error": "Article ownership changed. Retry the import."}, 409
@@ -872,7 +882,7 @@ class Story(BaseModel):
             cls.refresh_tag_summaries_for_news_items(added)
         retained = [item_id for item_id in existing_order if item_id not in removed]
         story.news_item_order = list(dict.fromkeys([*retained, *submitted_order]))
-        result, status = cls.apply_update(story, data, external=True)
+        result, status = cls.apply_update(story, data, user=user, external=True)
         return ({**result, "story": story.to_detail_dict()} if status == 200 else result), status
 
     @classmethod
@@ -910,7 +920,7 @@ class Story(BaseModel):
             db.session.add(story)
             db.session.flush()
             if adopted:
-                StoryOperationsService.transfer_news_items_to_story(story, unowned, locked_stories={story.id: story})
+                StoryOperationsService.transfer_news_items_to_story(story, unowned, loaded_stories={story.id: story})
                 for item, edits in adopted:
                     if edits is not None:
                         result, status = item.apply_resolution(edits)
@@ -924,7 +934,7 @@ class Story(BaseModel):
                 story.news_item_order = news_item_ids
             cls.refresh_tag_summaries_for_news_items(story.news_items)
             story.update_status(change=resolved_actor, refresh_timestamps=False)
-            story.record_revision(note="created")
+            story.record_revision(user, note="created")
             if commit:
                 db.session.commit()
 
@@ -941,10 +951,9 @@ class Story(BaseModel):
         except TRANSACTION_ERRORS:
             raise
         except IntegrityError as exc:
-            if not commit and (
-                isinstance(exc.orig, UniqueViolation)
-                or getattr(exc.orig, "sqlite_errorcode", None) in (sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY, sqlite3.SQLITE_CONSTRAINT_UNIQUE)
-            ):
+            if is_unique_violation(exc):
+                if commit:
+                    db.session.rollback()
                 return {"error": "A story or article with an incoming identity already exists. Reload before retrying."}, 409
             logger.exception()
             if commit:
@@ -959,8 +968,6 @@ class Story(BaseModel):
 
     @classmethod
     def add_from_news_item(cls, news_item: AssessNewsItem, user: User | None = None, commit: bool = True) -> "tuple[dict, int]":
-        if commit:
-            reserve_article_identities([news_item])
         if news_item_obj := NewsItem.get_by_payload_identity(news_item):
             logger.warning("Identical news item found. Skipping...")
             return {
@@ -1018,6 +1025,8 @@ class Story(BaseModel):
             return {"error": "Invalid news item data"}, 400
         try:
             return cls.add_from_news_item(normalized_news_item, user=user, commit=commit)
+        except TRANSACTION_ERRORS:
+            raise
         except Exception:
             logger.exception("Failed to add news items")
             return {"error": "Failed to add news items"}, 400
@@ -1043,8 +1052,6 @@ class Story(BaseModel):
                     skipped_count += 1
                     continue
                 message, status = cls.add_from_news_item(normalized_news_item, user=user)
-                # Release a skipped item's source lock before processing another source.
-                db.session.commit()
                 if status > 299:
                     skipped_count += 1
                     continue
@@ -1096,13 +1103,8 @@ class Story(BaseModel):
         return stories, missing
 
     @classmethod
-    def lock_for_update(cls, story_ids: Collection[str]) -> dict[str, "Story"]:
-        if db.engine.dialect.name == "sqlite":
-            # SQLite ignores FOR UPDATE. Reserve the writer before reading memberships and order.
-            query = db.update(cls).where(cls.id.in_(story_ids)).values(news_item_order=cls.news_item_order).returning(cls)
-        else:
-            query = select(cls).where(cls.id.in_(story_ids)).order_by(cls.id).with_for_update()
-        return {story.id: story for story in db.session.scalars(query.execution_options(populate_existing=True))}
+    def by_ids(cls, story_ids: Collection[str]) -> dict[str, "Story"]:
+        return {story.id: story for story in cls.get_bulk(list(story_ids))}
 
     def allowed_to_update(self, user: User, writable_sources: set[str | None] | None = None) -> bool:
         accessible_tlps = user.get_highest_tlp().get_accessible_levels()
@@ -1367,11 +1369,10 @@ class Story(BaseModel):
         actor: str | None = None,
     ):
         try:
-            # Hold all existing story locks in ID order across the entire batch, preserving each group's target.
             candidates = {sid for group in story_mappings if isinstance(group, list) for sid in group if isinstance(sid, str)}
-            locked = cls.lock_for_update(candidates)
+            parents = cls.by_ids(candidates)
             for story_ids in story_mappings:
-                response, status = cls.group_stories(story_ids, user=user, actor=actor, commit=False, locked_stories=locked)
+                response, status = cls.group_stories(story_ids, user=user, actor=actor, commit=False, loaded_stories=parents)
                 if status != 200:
                     db.session.rollback()
                     return response, status
@@ -1432,7 +1433,7 @@ class Story(BaseModel):
         user: User | None = None,
         actor: str | None = None,
         commit: bool = True,
-        locked_stories: dict[str, "Story"] | None = None,
+        loaded_stories: dict[str, "Story"] | None = None,
         expected_revisions: dict[str, int] | None = None,
     ):
         actor = cls.resolve_actor(user=user, actor=actor)
@@ -1444,9 +1445,9 @@ class Story(BaseModel):
                 return {"error": "at least two valid Story ids needed"}, 404
 
             stories = (
-                cls.lock_for_update(story_ids)
-                if locked_stories is None
-                else {sid: locked_stories[sid] for sid in story_ids if sid in locked_stories and not inspect(locked_stories[sid]).deleted}
+                cls.by_ids(story_ids)
+                if loaded_stories is None
+                else {sid: loaded_stories[sid] for sid in story_ids if sid in loaded_stories and not inspect(loaded_stories[sid]).deleted}
             )
             if expected_revisions is not None and any(
                 sid not in stories or stories[sid].revision != revision for sid, revision in expected_revisions.items()
@@ -1461,7 +1462,7 @@ class Story(BaseModel):
                 return {"error": "Story not found"}, 404
             source_stories = [stories[sid] for sid in dict.fromkeys(story_ids[1:]) if sid in stories and sid != first_story.id]
             items = (item for source in source_stories for item in source.ordered_news_items)
-            sources = StoryOperationsService.transfer_news_items_to_story(first_story, items, user, locked_stories=stories)
+            sources = StoryOperationsService.transfer_news_items_to_story(first_story, items, user, loaded_stories=stories)
 
             processed_stories = StoryOperationsService.finalize_story_merge(
                 first_story,
@@ -1505,7 +1506,7 @@ class Story(BaseModel):
     def ungroup_story(cls, story_id: str, user: User | None = None, actor: str | None = None, commit: bool = True):
         actor = cls.resolve_actor(user=user, actor=actor)
         try:
-            story = cls.lock_for_update([story_id]).get(story_id)
+            story = cls.get(story_id)
             if ReportItemStory.is_assigned(story_id):
                 if commit:
                     db.session.rollback()
@@ -1515,7 +1516,7 @@ class Story(BaseModel):
                     db.session.rollback()
                 return {"error": "Story not found"}, 404
             new_story_ids: list[str] = []
-            query = select(NewsItem).where(NewsItem.story_id == story_id).order_by(NewsItem.id).with_for_update()
+            query = select(NewsItem).where(NewsItem.story_id == story_id).order_by(NewsItem.id)
             for news_item in db.session.scalars(query.execution_options(populate_existing=True)).all():
                 if (user is None or news_item.allowed_with_acl(user, True)) and (
                     new_story_id := cls.create_from_item(news_item, commit=False, actor=actor)
@@ -1552,12 +1553,12 @@ class Story(BaseModel):
             owner_query = select(NewsItem.id, NewsItem.story_id).where(NewsItem.id.in_(newsitem_ids), NewsItem.story_id.is_not(None))
             expected_owners = {item_id: owner for item_id, owner in db.session.execute(owner_query)}
             parent_ids = set(expected_owners.values())
-            locked = cls.lock_for_update(parent_ids)
-            if locked.keys() != parent_ids:
+            parents = cls.by_ids(parent_ids)
+            if parents.keys() != parent_ids:
                 raise NewsItemOwnershipChanged("A story disappeared during ungrouping")
             removable_items = {
-                item.id: (item, locked[expected_owners[item.id]])
-                for item in StoryOperationsService.lock_selected_news_items(expected_owners)
+                item.id: (item, parents[expected_owners[item.id]])
+                for item in StoryOperationsService.selected_news_items(expected_owners)
                 if user and item.allowed_with_acl(user, True)
             }
 
@@ -1797,6 +1798,9 @@ class Story(BaseModel):
         revision.data = self.to_detail_dict()
         db.session.add(revision)
         return revision
+
+    def review_version(self) -> str:
+        return StoryRevision.review_versions([self])[self.id]
 
     def get_revision_count(self) -> int:
         """Get the number of revisions for this story"""

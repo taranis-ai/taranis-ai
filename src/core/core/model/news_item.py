@@ -398,8 +398,6 @@ class NewsItem(BaseModel):
 
     @classmethod
     def update_news_item_lang(cls, news_item_id, lang, actor: str | None = None):
-        from core.model.story import Story
-
         news_item = cls.get(news_item_id)
         if news_item is None:
             return {"error": "Invalid news item id"}, 400
@@ -407,17 +405,13 @@ class NewsItem(BaseModel):
             language = cls._normalize_language(lang)
         except (TypeError, ValueError):
             return {"error": "Invalid news item data: Invalid BCP 47 language tag"}, 400
-        owner_id = news_item.story_id
-        if owner_id:
-            Story.lock_for_update([owner_id])
-        query = select(cls).where(cls.id == news_item_id, cls.story_id == owner_id).with_for_update()
-        news_item = db.session.scalar(query.execution_options(populate_existing=True))
-        if news_item is None:
+        story = news_item.story
+        change = db.update(cls).where(cls.id == news_item.id, cls.story_id == news_item.story_id, cls.updated == news_item.updated)
+        if db.session.scalar(change.values(language=language).returning(cls.id)) is None:
             db.session.rollback()
-            return {"error": "Article ownership changed. Retry the language update."}, 409
-        news_item.language = language
+            return {"error": "Article changed. Retry the language update."}, 409
         news_item._update_status(actor or "internal")
-        if story := news_item.story:
+        if story:
             story.record_revision(note="update_news_item_lang")
         db.session.commit()
         return {"message": "Language updated"}, 200

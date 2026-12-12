@@ -3,13 +3,14 @@ from collections.abc import Iterable
 from models.dashboard import NewsItemConflictResolution
 from pydantic import ValidationError
 from sqlalchemy import select, tuple_
+from sqlalchemy.exc import IntegrityError
 
 from core.log import logger
 from core.managers.db_manager import TRANSACTION_ERRORS, db
-from core.model.import_locks import reserve_article_identities, reserve_import_destination
 from core.model.news_item import NewsItem
 from core.model.news_item_conflict import AMBIGUOUS_ARTICLE_IDENTITY, NewsItemConflict
 from core.model.pending_conflict import ConflictAccess
+from core.model.revision import StoryRevision
 from core.model.story import Story
 from core.model.user import User
 from core.service.misp_auto_update import cancel_misp_auto_update_jobs
@@ -39,35 +40,24 @@ class NewsItemConflictService:
 
     @staticmethod
     def _retry_conflict(story_id: str, version: str) -> None:
-        reserve_import_destination(story_id)
-        pending = db.session.get(NewsItemConflict, story_id, populate_existing=True)
-        if pending:
-            reserve_article_identities(pending.incoming_story.get("news_items") or [])
-        destination = Story.lock_for_update([story_id]).get(story_id)
-        conflict = NewsItemConflict.lock_version(story_id, version)
+        conflict = NewsItemConflict.reviewed(story_id, version)
+        destination = Story.get(story_id)
         if conflict is None or conflict.requires_analyst_decision:
             db.session.rollback()
             return
         if conflict.hold_for_analyst(destination):
             db.session.commit()
             return
-        if destination is not None and conflict.destination_revision != destination.revision:
-            result, _ = Story.update_with_conflicts(destination, conflict.incoming_story, conflict.replace_membership)
-            if "conflict" not in result:
-                db.session.rollback()
-                return
+        result, status = Story.import_story(
+            conflict.incoming_story,
+            replace_membership=conflict.replace_membership,
+            create_only=destination is None,
+        )
+        if status == 200 or "conflict" in result:
             db.session.delete(conflict)
-        else:
-            result, status = Story.import_story(
-                conflict.incoming_story,
-                replace_membership=conflict.replace_membership,
-                create_only=destination is None,
-            )
-            if status == 200:
-                db.session.delete(conflict)
-            elif not (isinstance(result.get("error"), dict) and result["error"].get("conflicts_number")):
-                db.session.rollback()
-                return
+        elif not (isinstance(result.get("error"), dict) and result["error"].get("conflicts_number")):
+            db.session.rollback()
+            return
         db.session.commit()
 
     @classmethod
@@ -83,18 +73,14 @@ class NewsItemConflictService:
         stale = {"error": "The conflict changed. Reload before resolving it."}
         story_ids = selection.existing_story_ids
         try:
-            reserve_import_destination(incoming_story_id)
-            submitted = selection.incoming_story.get("news_items")
-            if isinstance(submitted, list):
-                reserve_article_identities(submitted)
-            locked = Story.lock_for_update(story_ids | {incoming_story_id})
-            conflict = NewsItemConflict.lock_version(incoming_story_id, selection.version.partition(":")[0])
+            conflict = NewsItemConflict.reviewed(incoming_story_id, selection.version.partition(":")[0])
             if conflict is None or conflict.incoming_story != selection.incoming_story:
                 db.session.rollback()
                 return stale, 409
+            stories = Story.by_ids(story_ids | {incoming_story_id})
             matches = conflict.current_matches()
-            unowned_state = matches.unowned_review_state(matches.unowned, for_update=True)
-            if conflict.form_version(locked, matches, unowned_state) != selection.version:
+            unowned_state = matches.unowned_review_state(matches.unowned)
+            if conflict.form_version(StoryRevision.review_versions(stories.values()), matches, unowned_state) != selection.version:
                 db.session.rollback()
                 return stale, 409
             snapshot = conflict.incoming_story
@@ -106,38 +92,42 @@ class NewsItemConflictService:
             if not access.permits(snapshot) or any(not access.permits_unowned(item) for _, item in matches.unowned):
                 db.session.rollback()
                 return {"error": "User is not allowed to import these articles"}, 403
-            if not story_ids.issubset(locked):
+            if not story_ids.issubset(stories):
                 db.session.rollback()
                 return stale, 409
-            if any(not story.allowed_to_update(user) or not access.permits_articles(story) for story in locked.values()):
+            if any(not story.allowed_to_update(user) or not access.permits_articles(story) for story in stories.values()):
                 db.session.rollback()
                 return {"error": "User is not allowed to update story"}, 403
             if matches.ambiguous:
                 db.session.rollback()
                 return {"error": AMBIGUOUS_ARTICLE_IDENTITY}, 409
-            # Keep the matched rows locked through ORM deletion, including its attribute and tag cascades.
             query = select(NewsItem).where(tuple_(NewsItem.id, NewsItem.story_id).in_(list(expected_owners.items())))
-            matched = db.session.scalars(query.order_by(NewsItem.id).with_for_update()).all()
+            matched = db.session.scalars(query.order_by(NewsItem.id)).all()
             if len(matched) != len(expected_owners):
                 db.session.rollback()
                 return stale, 409
             NewsItem.delete_imported_items([item for item in matched if item.story_id != incoming_story_id])
             # Deleting item rows does not invalidate previously loaded memberships.
-            db.session.expire_all()
+            for story in stories.values():
+                db.session.expire(story, ["news_items"])
             for story_id in sorted(story_ids - {incoming_story_id}):
                 response, code = Story.ungroup_story(story_id, user, commit=False)
                 if code != 200:
                     db.session.rollback()
                     return response, code
             db.session.flush()
-            # The worker derives deletion and conflict directives itself. A resolution contains story fields only.
-            payload = {key: value for key, value in snapshot.items() if key not in {"conflict", "news_items_to_delete", "revision"}}
+            # Incoming documents cannot issue user-specific actions on behalf of the reviewer.
+            payload = {
+                key: value
+                for key, value in snapshot.items()
+                if key not in {"conflict", "news_items_to_delete", "revision", "vote", "misp_auto_update"}
+            }
             response, code = Story.import_story(
                 payload,
                 replace_membership=conflict.replace_membership,
                 edit_articles=True,
                 user=user,
-                create_only=incoming_story_id not in locked,
+                create_only=incoming_story_id not in stories,
                 replaced_positions=frozenset(m["incoming_index"] for m in matches.owned if m["existing_story_id"] != incoming_story_id),
             )
             if code != 200:
@@ -147,7 +137,7 @@ class NewsItemConflictService:
                 return response, code
             db.session.delete(conflict)
             db.session.commit()
-        except TRANSACTION_ERRORS:
+        except (IntegrityError, *TRANSACTION_ERRORS):
             raise
         except Exception:
             db.session.rollback()
@@ -167,16 +157,7 @@ class NewsItemConflictService:
         story_id = data_json.get("incoming_story_id") or data_json.get("story_id")
         if not isinstance(story_id, str) or not isinstance(data_json.get("version"), str):
             return {"error": "Reload the conflict before resolving it."}, 409
-        reserve_import_destination(story_id)
-        pending = db.session.get(NewsItemConflict, story_id, populate_existing=True)
-        locked = {}
-        if pending:
-            reserve_article_identities(pending.incoming_story.get("news_items") or [])
-            matches = pending.current_matches()
-            locked = Story.lock_for_update(pending.local_story_ids(matches))
-            # Refresh any identities read before waiting for the owner locks.
-            db.session.expire_all()
-        conflict = NewsItemConflict.lock_version(story_id, data_json["version"].partition(":")[0])
+        conflict = NewsItemConflict.reviewed(story_id, data_json["version"].partition(":")[0])
         if conflict is None:
             return {"error": "The conflict changed. Reload before resolving it."}, 409
         review = next(NewsItemConflict.visible_reviews(ConflictAccess(user), [conflict]), None)
@@ -184,9 +165,9 @@ class NewsItemConflictService:
             return {"error": "User is not allowed to resolve this conflict"}, 403
         _, matches, visible = review
         submitted = data_json.get("news_items")
-        discard_deleted = submitted == [] and not locked and conflict.destination_deleted(visible)
-        unowned_state = matches.unowned_review_state(matches.unowned, for_update=discard_deleted)
-        if conflict.form_version(visible, matches, unowned_state) != data_json["version"] or visible.keys() != locked.keys():
+        discard_deleted = submitted == [] and not visible and conflict.destination_deleted(visible)
+        unowned_state = matches.unowned_review_state(matches.unowned)
+        if conflict.form_version(StoryRevision.review_versions(visible.values()), matches, unowned_state) != data_json["version"]:
             return {"error": "The conflict changed. Reload before resolving it."}, 409
         if not isinstance(submitted, list):
             return {"error": "Invalid selection of incoming articles"}, 400
@@ -202,7 +183,7 @@ class NewsItemConflictService:
             return {"error": "Invalid selection of incoming articles"}, 400
         if selected and "ASSESS_CREATE" not in user.get_permissions():
             return {"error": "User is not allowed to create articles"}, 403
-        if not selected and not locked and not discard_deleted:
+        if not selected and not visible and not discard_deleted:
             return {"error": "No local story to keep"}, 409
         access = ConflictAccess(user, write=True)
         if discard_deleted:
@@ -211,7 +192,7 @@ class NewsItemConflictService:
             may_write = access.permits({"news_items": selected})
         if not may_write:
             return {"error": "User is not allowed to import these articles"}, 403
-        if any(not story.allowed_to_update(user) for sid, story in locked.items() if not selected or sid == story_id):
+        if any(not story.allowed_to_update(user) for sid, story in visible.items() if not selected or sid == story_id):
             return {"error": "User is not allowed to resolve this conflict"}, 403
         added_ids = []
         for item in selected:

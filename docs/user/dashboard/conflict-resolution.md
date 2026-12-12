@@ -32,7 +32,7 @@ Expand a card to compare the incoming News Items with the existing local Stories
 
 ![News Item conflict comparison](../images/conflict_news_item_view.png)
 
-Core saves pending conflicts in the database, so you can resume review after a restart. When a local edit or new collection changes a conflict, reload the card to compare the latest versions and see which articles each action would add.
+Core saves pending conflicts in the database, so you can resume review after a restart. If a local edit, a replacement Story or a newer publication date invalidates your review, reload the card and compare the latest versions. The Story history records who resolved the conflict.
 
 When a Story resolution uncovers an article match, the Dashboard opens its **News Item Conflicts** card. An unavailable card may already be resolved. If the review is still pending, ask an analyst with access to the matched Story to review it.
 

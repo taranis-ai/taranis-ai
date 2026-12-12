@@ -7,11 +7,10 @@ from models.assess import Story as StoryPayload
 from models.dashboard import StoryConflict as StoryConflictModel
 from pydantic import ValidationError
 from sqlalchemy import select
-from sqlalchemy.orm import Mapped
+from sqlalchemy.orm import Mapped, load_only
 
 from core.managers.db_manager import db
 from core.model.base_model import UUID_STR_LENGTH
-from core.model.import_locks import reserve_article_identities, reserve_import_destination
 from core.model.pending_conflict import ConflictAccess, PendingConflict
 from core.model.settings import Settings
 from core.model.user import User
@@ -46,7 +45,7 @@ class StoryConflict(PendingConflict):
         existing, incoming = self.normalize_data(story.to_worker_dict(), self.incoming_story)
         return StoryConflictModel(
             story_id=self.id,
-            version=f"{self.version}:{story.revision}",
+            version=f"{self.version}:{story.review_version()}",
             existing_story=existing,
             incoming_story=incoming,
             has_proposals=self.has_proposals,
@@ -58,19 +57,14 @@ class StoryConflict(PendingConflict):
 
         if not isinstance(resolution, dict):
             return {"error": "Invalid story resolution"}, 400
-        reserve_import_destination(story_id)
-        pending = db.session.get(cls, story_id, populate_existing=True)
-        incoming = pending.incoming_story.get("news_items") or [] if pending else []
-        submitted = resolution.get("news_items")
-        reserve_article_identities([*incoming, *submitted] if isinstance(submitted, list) else incoming)
-        story = Story.lock_for_update([story_id]).get(story_id)
+        incoming_version, _, revision = version.partition(":")
+        conflict = cls.reviewed(story_id, incoming_version)
+        story = Story.get(story_id)
         if not story:
             return {"error": "Story not found"}, 404
         if not story.allowed_to_update(user):
             return {"error": "User is not allowed to update story"}, 403
-        incoming_version, _, revision = version.partition(":")
-        conflict = cls.lock_version(story_id, incoming_version)
-        if conflict is None or revision != str(story.revision):
+        if conflict is None or revision != story.review_version():
             return {"error": "The conflict changed. Reload before resolving it."}, 409
         access = ConflictAccess(user, write=True)
         if not access.permits_articles(story) or not access.permits(conflict.incoming_story):
@@ -133,5 +127,6 @@ class StoryConflict(PendingConflict):
         settings = Settings.get_settings()
         max_items = int(settings.get("default_story_conflict_retention", "200"))
 
-        oldest = select(cls.id).order_by(cls.created.desc(), cls.id.desc()).offset(max_items)
-        db.session.execute(db.delete(cls).where(cls.id.in_(oldest)))
+        oldest = select(cls).options(load_only(cls.id, cls.version)).order_by(cls.created.desc(), cls.id.desc()).offset(max_items)
+        for conflict in db.session.scalars(oldest):
+            db.session.delete(conflict)

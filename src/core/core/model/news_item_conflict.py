@@ -8,13 +8,13 @@ from typing import TYPE_CHECKING
 
 from models.assess import NewsItem as IncomingNewsItem
 from sqlalchemy import func, select
-from sqlalchemy.orm import Mapped, joinedload, selectinload
+from sqlalchemy.orm import Mapped, load_only, selectinload
 
 from core.managers.db_manager import db
-from core.model.news_item import ImportIdentityIndex, NewsItem, NewsItemNewsItemAttribute
-from core.model.news_item_attribute import NewsItemAttribute
+from core.model.news_item import ImportIdentityIndex, NewsItem
 from core.model.news_item_tag import NewsItemTag
 from core.model.pending_conflict import ConflictAccess, PendingConflict
+from core.model.revision import StoryRevision
 from core.model.settings import Settings
 
 
@@ -62,50 +62,22 @@ class LiveArticleMatches:
         return matches
 
     @staticmethod
-    def unowned_review_state(unowned: Iterable[tuple[int, NewsItem]], for_update: bool = False) -> dict[str, tuple]:
+    def unowned_review_state(unowned: Iterable[tuple[int, NewsItem]]) -> dict[str, tuple]:
         """Capture parentless articles and their editable child rows for the review token."""
         articles = {item.id: item for _, item in unowned}
-        batches = list(batched(sorted(articles), 500))
-        if for_update:
-            # Holding the referenced parent keys blocks new tags and attribute associations until adoption commits.
-            for ids in batches:
-                db.session.execute(select(NewsItem.id).where(NewsItem.id.in_(ids)).order_by(NewsItem.id).with_for_update()).all()
-
         state = {}
-        for ids in batches:
+        for ids in batched(sorted(articles), 500):
             tag_query = select(NewsItemTag.news_item_id, NewsItemTag.name, NewsItemTag.tag_type).where(NewsItemTag.news_item_id.in_(ids))
-            if for_update:
-                # An existing tag, attribute or association can change without writing its parent.
-                links = NewsItemNewsItemAttribute
-                db.session.execute(
-                    select(links.news_item_id)
-                    .join(NewsItemAttribute, NewsItemAttribute.id == links.news_item_attribute_id)
-                    .where(links.news_item_id.in_(ids))
-                    .order_by(links.news_item_id, links.news_item_attribute_id)
-                    .with_for_update()
-                ).all()
-                tag_query = tag_query.order_by(NewsItemTag.id).with_for_update()
-
             tags = defaultdict(list)
             for article_id, name, tag_type in db.session.execute(tag_query):
                 tags[article_id].append((name, tag_type))
 
-            if for_update:
-                # Use the state after any wait for both the token and the subsequent clearance check.
-                query = (
-                    select(NewsItem)
-                    .where(NewsItem.id.in_(ids))
-                    .options(joinedload(NewsItem.osint_source), selectinload(NewsItem.attributes))
-                    .execution_options(populate_existing=True)
-                )
-                rows = db.session.scalars(query)
-            else:
-                rows = (articles[article_id] for article_id in ids)
-
-            for item in rows:
+            for article_id in ids:
+                item = articles[article_id]
                 attrs = sorted((attr.id, attr.key, attr.value, attr.binary_mime_type) for attr in item.attributes)
                 state[item.id] = (
                     item.story_id,
+                    item.published.isoformat() if item.published else None,
                     item.updated.isoformat() if item.updated else None,
                     attrs,
                     sorted(tags[item.id], key=json.dumps),
@@ -130,7 +102,7 @@ class NewsItemConflict(PendingConflict):
     __tablename__ = "news_item_conflict"
 
     matches: Mapped[list[dict]] = db.Column(db.JSON, nullable=False)
-    destination_revision: Mapped[int | None] = db.Column(db.Integer)
+    destination_revision: Mapped[str | None] = db.Column(db.String(64))
     requires_analyst_decision: Mapped[bool] = db.Column(db.Boolean, nullable=False)
 
     @staticmethod
@@ -150,14 +122,13 @@ class NewsItemConflict(PendingConflict):
         if destination is None and self.destination_revision is not None and not self.requires_analyst_decision:
             # Reusing a deleted destination's ID must not release its pending review.
             self.requires_analyst_decision = True
-            self.version = self.uuid7_str()
         return self.requires_analyst_decision
 
     def destination_deleted(self, stories: dict[str, "Story"]) -> bool:
         return self.destination_revision is not None and self.id not in stories
 
-    def form_version(self, stories: dict[str, "Story"], matches: LiveArticleMatches, unowned_state: dict[str, tuple]) -> str:
-        revisions = sorted((sid, story.revision) for sid, story in stories.items())
+    def form_version(self, versions: dict[str, str], matches: LiveArticleMatches, unowned_state: dict[str, tuple]) -> str:
+        revisions = sorted(versions.items())
         ownership = [(m["incoming_index"], m["news_item_id"], m["existing_story_id"]) for m in matches.owned]
         unowned = [(position, row.id, unowned_state.get(row.id)) for position, row in matches.unowned]
         digest = sha256(json.dumps([revisions, ownership, unowned, matches.ambiguous]).encode()).hexdigest()
@@ -192,10 +163,12 @@ class NewsItemConflict(PendingConflict):
     def visible_forms(cls, access: ConflictAccess, conflicts: Sequence["NewsItemConflict"] | None = None) -> Iterator[dict]:
         reviews = list(cls.visible_reviews(access, cls.pending() if conflicts is None else conflicts))
         unowned_state = LiveArticleMatches.unowned_review_state(chain.from_iterable(matches.unowned for _, matches, _ in reviews))
+        local = {sid: story for _, _, stories in reviews for sid, story in stories.items()}
+        versions = StoryRevision.review_versions(local.values())
         for row, matches, stories in reviews:
             yield {
                 "incoming_story_id": row.id,
-                "version": row.form_version(stories, matches, unowned_state),
+                "version": row.form_version({sid: versions[sid] for sid in stories}, matches, unowned_state),
                 "incoming_story": row.incoming_story,
                 "matches": matches.owned,
                 "local_story_ids": list(stories),
@@ -212,13 +185,14 @@ class NewsItemConflict(PendingConflict):
     @classmethod
     def enforce_quota(cls) -> None:
         limit = int(Settings.get_settings()["default_news_item_conflict_retention"])
-        rows = db.session.execute(select(cls.id, func.json_array_length(cls.matches)).order_by(cls.created.desc(), cls.id.desc()))
+        rows = db.session.execute(
+            select(cls, func.json_array_length(cls.matches))
+            .options(load_only(cls.id, cls.version))
+            .order_by(cls.created.desc(), cls.id.desc())
+        )
         retained = 0
-        expired = []
-        for story_id, count in rows:
+        for conflict, count in rows:
             # Keep a conflict together so every offered replacement includes all expected owners.
             if (retained and retained + count > limit) or limit <= 0:
-                expired.append(story_id)
+                db.session.delete(conflict)
             retained += count
-        if expired:
-            db.session.execute(db.delete(cls).where(cls.id.in_(expired)))

@@ -175,11 +175,12 @@ def test_keep_local_stories_adds_selected_new_articles(client, isolated_commits,
     assert NewsItemConflict.get(incoming["id"]) is None
 
 
-def test_automatic_retry_preserves_analyst_edits(client, session, auth_header, api_header, conflict_store):
+@pytest.mark.parametrize("worker_replay", [False, True])
+def test_automatic_retry_preserves_analyst_edits(client, session, auth_header, api_header, conflict_store, worker_replay):
     from core.model.story_conflict import StoryConflict
 
     item = build_news_item_payload()
-    create_story(news_items=[item])
+    owner = create_story(news_items=[item])
     first, second = [create_story(news_items=[build_news_item_payload()]) for _ in range(2)]
     for target in (first, second):
         assert (
@@ -190,6 +191,14 @@ def test_automatic_retry_preserves_analyst_edits(client, session, auth_header, a
         )
     assert Story.update(second.id, {"title": "Analyst edit"})[1] == 200
     endpoint = "/api/connectors/conflicts/news-items"
+    if worker_replay:
+        assert client.delete(f"/api/assess/stories/{owner.id}", headers=auth_header).status_code == 200
+        replay = {"id": second.id, "title": "Upstream edit", "news_items": [item]}
+        for _ in range(2):
+            assert client.post("/api/worker/stories", headers=api_header, json=replay).status_code == 409
+        assert second.title == "Analyst edit"
+        assert StoryConflict.get(second.id).incoming_story == replay
+        return
     forms = client.get(endpoint, headers=auth_header).json["items"]
     form = next(form for form in forms if form["incoming_story_id"] == first.id)
     assert (
@@ -245,6 +254,16 @@ def test_deleted_worker_destination_waits_for_an_explicit_decision(client, isola
     endpoint = "/api/connectors/conflicts/news-items"
     (before,) = client.get(endpoint, headers=auth_header).json["items"]
 
+    assert client.delete(f"/api/assess/stories/{target_id}", headers=auth_header).status_code == 200
+    replacement = create_story(id=target_id, title="Replacement", news_items=[build_news_item_payload()])
+    decision = {
+        "incoming_story": incoming,
+        "version": before["version"],
+        "existing_story_ids": [owner_id],
+        "incoming_news_item_ids": [item["id"]],
+    }
+    assert client.put(f"{endpoint}/resolve", headers=auth_header, json=decision).status_code == 409
+    assert replacement.title == "Replacement" and NewsItem.get(item["id"]).story_id == owner_id
     assert client.delete(f"/api/assess/stories/{target_id}", headers=auth_header).status_code == 200
     NewsItemConflictService.reevaluate_conflicts([target_id])
     (deleted,) = client.get(endpoint, headers=auth_header).json["items"]

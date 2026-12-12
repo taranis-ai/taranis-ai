@@ -3,13 +3,12 @@ from typing import TYPE_CHECKING, Self
 
 from models.assess import normalize_story_attributes
 from sqlalchemy import inspect, select
-from sqlalchemy.orm import Mapped
+from sqlalchemy.orm import Mapped, declared_attr
 
-from core.managers.db_manager import db
+from core.managers.db_manager import begin_sqlite_snapshot, db
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
 from core.model.osint_source import OSINTSource
 from core.model.role_based_access import ItemType
-from core.model.settings import Settings
 from core.model.user import User
 from core.service.role_based_access import RBACQuery, RoleBasedAccessService
 
@@ -81,18 +80,15 @@ class PendingConflict(BaseModel):
     version: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), nullable=False)
     created: Mapped[datetime] = db.Column(db.DateTime, nullable=False, default=BaseModel.utcnow)
 
-    @staticmethod
-    def lock_store() -> None:
-        # Take the quota lock before any individual conflict lock. Eviction can touch other stories.
-        if db.engine.dialect.name == "postgresql":
-            db.session.execute(select(Settings.id).where(Settings.singleton_key == Settings.SINGLETON_KEY).with_for_update())
+    @declared_attr.directive
+    def __mapper_args__(cls):
+        # SQLAlchemy checks the previously read draft version on both UPDATE and DELETE.
+        return {"version_id_col": cls.version, "version_id_generator": lambda _: cls.uuid7_str()}
 
     @classmethod
     def save(cls, story_id: str, **fields) -> bool:
         """Return whether the staged snapshot survived quota enforcement."""
-        cls.lock_store()
-        query = select(cls).where(cls.id == story_id).with_for_update().execution_options(populate_existing=True)
-        conflict = db.session.scalar(query)
+        conflict = db.session.get(cls, story_id)
         if conflict is None or any(getattr(conflict, field) != value for field, value in fields.items()):
             if conflict is None:
                 conflict = cls()
@@ -100,10 +96,10 @@ class PendingConflict(BaseModel):
                 db.session.add(conflict)
             for field, value in fields.items():
                 setattr(conflict, field, value)
-            conflict.version = cls.uuid7_str()
             conflict.created = cls.utcnow()
             db.session.flush()
         cls.enforce_quota()
+        db.session.flush()
         return not inspect(conflict).deleted
 
     @classmethod
@@ -111,11 +107,10 @@ class PendingConflict(BaseModel):
         raise NotImplementedError
 
     @classmethod
-    def lock_version(cls, story_id: str, version: str) -> Self | None:
-        cls.lock_store()
-        # A conditional write locks the exact reviewed version on both supported databases.
-        statement = db.update(cls).where(cls.id == story_id, cls.version == version).values(version=cls.version).returning(cls)
-        return db.session.scalar(statement.execution_options(populate_existing=True))
+    def reviewed(cls, story_id: str, version: str) -> Self | None:
+        begin_sqlite_snapshot()
+        conflict = db.session.get(cls, story_id)
+        return conflict if conflict and conflict.version == version else None
 
     @classmethod
     def pending(cls):

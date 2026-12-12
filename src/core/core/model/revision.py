@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import json
+from collections.abc import Collection
 from copy import deepcopy
 from datetime import datetime
+from hashlib import sha256
 from typing import TYPE_CHECKING, Any
 
 from models.revision_diff import report_revision_story_ids
-from sqlalchemy import UniqueConstraint
+from sqlalchemy import UniqueConstraint, select, tuple_
 from sqlalchemy.orm import Mapped, relationship
 
 from core.managers.db_manager import db
@@ -49,6 +52,21 @@ class StoryRevision(BaseModel):
     data: Mapped[dict[str, Any]] = db.Column(db.JSON, nullable=False)
 
     __table_args__ = (UniqueConstraint("story_id", "revision", name="uq_story_revision_story_rev"),)
+
+    @classmethod
+    def review_versions(cls, stories: Collection[Story]) -> dict[str, str]:
+        """Bind approval to the actual history row and publication dates that can advance without a content revision."""
+        if not stories:
+            return {}
+        keys = [(story.id, story.revision) for story in stories]
+        query = select(cls.story_id, cls.id).where(tuple_(cls.story_id, cls.revision).in_(keys))
+        snapshots = dict(db.session.execute(query).all())
+        versions = {}
+        for story in stories:
+            dates = sorted((item.id, item.published.isoformat() if item.published else None) for item in story.news_items)
+            state = (story.id, story.revision, snapshots.get(story.id), dates)
+            versions[story.id] = sha256(json.dumps(state).encode()).hexdigest()
+        return versions
 
 
 class ReportRevision(BaseModel):

@@ -1,14 +1,18 @@
 """Exercise overlapping transfers and search refresh against disposable PostgreSQL."""
 
-import time
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from sqlalchemy import text
+import pytest
+from sqlalchemy import select, text
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm.exc import StaleDataError
 
+from core.model.news_item import NewsItem
 from core.model.story import Story
-from tests.application.support.builders import build_news_item_payload, create_story
+from core.model.story_conflict import StoryConflict
+from tests.application.support.builders import build_news_item_payload, create_osint_source, create_story
 
 
 def test_partial_move(app, client, auth_header, db):
@@ -33,28 +37,13 @@ def test_partial_move(app, client, auth_header, db):
     before = [item.id for item in destination.ordered_news_items]
     assert search_stories(term) == {source.id}
 
-    destination_id = destination.id
-    waiting_session = Future()
-
-    def move_both():
-        with app.app_context():
-            waiting_session.set_result(db.session.scalar(text("SELECT pg_backend_pid()")))
-            return Story.move_items_to_story(destination_id, [first["id"], second["id"]])[1]
-
-    # Hold the source until the other transfer has read both owners and is waiting for its story locks.
-    Story.lock_for_update([source.id])
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        move = pool.submit(move_both)
-        try:
-            pid = waiting_session.result(timeout=10)
-            deadline = time.monotonic() + 10
-            while not db.session.scalar(text("SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid))"), {"pid": pid}):
-                assert time.monotonic() < deadline, "The competing move did not reach the source lock"
-                time.sleep(0.02)
-            assert Story.move_items_to_story(competitor.id, [first["id"]])[1] == 200
-        finally:
-            db.session.rollback()
-        assert move.result(timeout=10) == 409
+    # Keep the original ownership snapshot in this session while another transaction moves one item.
+    original = list(source.news_items)
+    competitor_id = competitor.id
+    with app.app_context():
+        assert Story.move_items_to_story(competitor_id, [first["id"]])[1] == 200
+    assert {item.story_id for item in original} == {source.id}
+    assert Story.move_items_to_story(destination.id, [first["id"], second["id"]])[1] == 409
 
     assert search_stories(term) == {competitor.id}
     assert [item.id for item in source.ordered_news_items] == [second["id"]]
@@ -72,11 +61,59 @@ def test_concurrent_batches_preserve_group_order(app, db, api_header):
         with app.test_client() as client:
             start.wait(timeout=10)
             response = client.put("/api/bots/stories/group-multiple", headers=api_header, json=mappings)
-            assert response.status_code == 200
+            return response.status_code
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        list(pool.map(group, [groups, groups[::-1]]))
+        statuses = sorted(pool.map(group, [groups, groups[::-1]]))
+    # A serial replay can succeed. An overlapping batch must roll back on a stale revision.
+    assert statuses in ([200, 409], [200, 200])
 
     for (target, source), articles in zip(groups, expected, strict=True):
         assert [item.id for item in Story.get(target).ordered_news_items] == articles
         assert Story.get(source) is None
+
+
+def test_independent_imports_and_reviews_do_not_block(app, db):
+    # These distinct destination IDs used to collide in the advisory lock table.
+    first, second = [create_story(id=str(UUID(int=i)), news_items=[build_news_item_payload()]).id for i in (12, 40)]
+    for review, status in ((False, 200), (True, 409)):
+        try:
+            assert Story.import_story({"id": first, "title": "First", "conflict": review})[1] == status
+            with app.app_context():
+                db.session.execute(text("SET LOCAL lock_timeout='500ms'"))
+                assert Story.import_story({"id": second, "title": "Second", "conflict": review})[1] == status
+                db.session.commit()
+        finally:
+            db.session.rollback()
+
+
+def test_collection_and_import_cannot_both_create_the_same_article(app, db, api_header):
+    item = build_news_item_payload(create_osint_source(rank=0).id)
+    db.session.remove()
+    # The producer and collector use different IDs and hash schemes for the same source URL.
+    with app.test_request_context("/api/worker/stories", method="POST"):
+        assert Story.import_story({"id": str(uuid4()), "title": "Imported", "news_items": [item]})[1] == 200
+        with app.app_context(), app.test_client() as client:
+            response = client.post("/api/worker/news-items", headers=api_header, json=[{**item, "id": str(uuid4())}])
+        try:
+            db.session.commit()
+            assert response.status_code == 409
+        except OperationalError as error:
+            db.session.rollback()
+            assert error.orig.sqlstate == "40001"
+            assert response.status_code == 200
+        assert len(db.session.scalars(select(NewsItem.id).where(NewsItem.link == item["link"])).all()) == 1
+
+
+def test_stale_review_cannot_delete_a_newer_draft(app, db):
+    story_id = create_story(news_items=[build_news_item_payload()]).id
+    payload = {"id": story_id, "conflict": True, "title": "First"}
+    assert Story.add_or_update(payload)[1] == 409
+    draft = StoryConflict.get(story_id)
+    with app.app_context():
+        assert Story.add_or_update({**payload, "title": "Second"})[1] == 409
+    db.session.delete(draft)
+    with pytest.raises(StaleDataError):
+        db.session.commit()
+    db.session.rollback()
+    assert StoryConflict.get(story_id).incoming_story["title"] == "Second"

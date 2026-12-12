@@ -2,15 +2,15 @@ import time
 from contextlib import contextmanager
 from importlib import import_module
 from pathlib import Path
-from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
+from sqlite3 import SQLITE_BUSY, SQLITE_CONSTRAINT_PRIMARYKEY, SQLITE_CONSTRAINT_UNIQUE, SQLITE_LOCKED
 from sqlite3 import Connection as SQLite3Connection
 
 from flask import Flask
 from flask_sqlalchemy import SQLAlchemy
-from psycopg.errors import DeadlockDetected, LockNotAvailable, SerializationFailure
+from psycopg.errors import DeadlockDetected, LockNotAvailable, SerializationFailure, UniqueViolation
 from sqlalchemy import Column, MetaData, Table, Text, event, inspect, text
 from sqlalchemy.engine import Connection, Engine
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm.exc import StaleDataError
 
 from core.log import logger
@@ -21,6 +21,30 @@ from core.managers.db_seed_manager import pre_seed, pre_seed_update, refresh_int
 db: SQLAlchemy = SQLAlchemy()
 core_bootstrap = Table("core_bootstrap", MetaData(), Column("build", Text, primary_key=True))
 TRANSACTION_ERRORS = (OperationalError, StaleDataError)
+
+
+def begin_sqlite_snapshot() -> None:
+    # sqlite3 legacy mode otherwise skips BEGIN for SELECT and can commit on SAVEPOINT release.
+    if db.engine.dialect.name == "sqlite":
+        connection = db.session.connection()
+        driver = connection.connection.driver_connection
+        if driver is not None and not driver.in_transaction:
+            connection.exec_driver_sql("BEGIN")
+
+
+def is_unique_violation(error: IntegrityError) -> bool:
+    return isinstance(error.orig, UniqueViolation) or getattr(error.orig, "sqlite_errorcode", None) in (
+        SQLITE_CONSTRAINT_PRIMARYKEY,
+        SQLITE_CONSTRAINT_UNIQUE,
+    )
+
+
+def handle_import_integrity_error(error: IntegrityError):
+    db.session.rollback()
+    if is_unique_violation(error):
+        return {"error": "A story, article or draft changed. Reload before retrying."}, 409
+    logger.exception("Import failed a database constraint")
+    return {"error": "Import failed a database constraint."}, 500
 
 
 def handle_database_error(error: OperationalError | StaleDataError):

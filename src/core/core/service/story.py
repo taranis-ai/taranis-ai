@@ -31,7 +31,7 @@ class StoryService:
     def order_news_items(
         story_id: str, news_item_ids: list[str], expected_news_item_ids: list[str], user: User, revision: int | None = None
     ) -> tuple[dict, int]:
-        story = Story.lock_for_update([story_id]).get(story_id)
+        story = Story.get(story_id)
         if story is None:
             return {"error": "Story not found"}, 404
         if not story.allowed_to_update(user):

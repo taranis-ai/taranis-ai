@@ -525,8 +525,11 @@ def test_rt_collector_collect(rt_mock, rt_collector, requests_mock):
 
     source["parameters"].pop("FIELDS_TO_INCLUDE")
     source["parameters"] = effective_parameter_values("RT_COLLECTOR", source["parameters"])
+    existing = {"id": "rt-story-1", "revision": 7, "attributes": {"rt_id": published["attributes"][-1]}}
+    requests_mock.get(rt_testdata.worker_stories_url, json=[existing])
     assert rt_collector.collect(source) is None
     published = requests_mock.request_history[-1].json()
+    assert (published["id"], published["revision"]) == ("rt-story-1", 7)
     assert {attribute["key"] for attribute in published["attributes"]} >= {"Subject", "Status", "Created", "IP", "rt_id"}
 
     requests_mock.get(rt_testdata.rt_attachment_1_url, exc=requests.exceptions.ConnectionError("connection failed"))

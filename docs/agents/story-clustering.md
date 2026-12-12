@@ -16,7 +16,7 @@ Grouping and moving news items (`Story.group_stories`, `Story.move_items_to_stor
 
 In the same transaction, grouping and moving news items reassign comments from fully absorbed stories to the surviving story before deleting the empty stories. Comments on stories that retain news items stay on their original story.
 
-Analyst grouping locks all selected stories, checks the revisions shown in the dialog, and appends each source’s articles in saved order. A stale revision or changed article owner rolls back the request with HTTP 409. Bot batches commit together. PostgreSQL refreshes each affected story’s search vector once per article statement.
+Analyst grouping checks the revisions shown in the dialog, conditionally transfers articles from their expected owners, and appends each source’s articles in saved order. A stale revision or changed article owner rolls back the request with HTTP 409. Bot batches commit together. PostgreSQL refreshes each affected story’s search vector once per article statement.
 
 ## Coverage
 
