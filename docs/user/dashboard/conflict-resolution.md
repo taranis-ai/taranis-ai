@@ -26,9 +26,10 @@ Expand a card to compare the incoming News Items with the existing local Stories
 
 | Action | Result |
 | --- | --- |
-| **Keep Local Stories + Add Unique Items** | Keeps local Stories unchanged and ingests incoming News Items that are not already present separately. The button shows the number of unique items and is disabled if there are none or no local Stories remain. |
-| **Take Incoming Story (Replace Local)** | Ungroups the affected local Stories and ingests the incoming Story as supplied. Review the local grouping and content before selecting this option. |
+| **Discard Incoming Story** | Close this review without changing any local content. This also works when no matching articles remain. |
+| **Keep Local Stories + Add Unique Items** | Keep the local Stories and add each unmatched article as a separate Story. Available when there are local Stories and unique articles. |
+| **Take Incoming Story** | Ungroup other Stories that own matching articles and apply the incoming content to the destination. An explicit MISP article list replaces its membership. If the destination was deleted, this creates it again. |
 
 ![News Item conflict comparison](../images/conflict_news_item_view.png)
 
-Conflicts are held in temporary memory. Run a fresh MISP collection before resolving them so the comparison reflects current incoming data; treat the conflict list as a working queue rather than a permanent history.
+Core stores pending reviews in the database across restarts. The retention limits in Settings count incoming Stories. Reload the comparison if a local Story, article publication date, or incoming document changes.

@@ -146,7 +146,7 @@ class NewsItemConflict(TaranisBaseModel):
 
     version: str
     incoming_story_id: str
-    news_item_id: str
-    existing_story_id: str
     incoming_story: dict[str, Any]
-    misp_address: str | None = None
+    matches: list[dict[str, Any]]
+    local_story_ids: list[str]
+    unique_count: int

@@ -8886,7 +8886,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: get conflicts news items
+      description: One review per incoming story, including reviews with no remaining local matches.
       operationId: connectors.news_item_conflicts.get
       responses:
         '200':
@@ -8895,6 +8895,36 @@ paths:
             application/json:
               schema:
                 type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [incoming_story_id, version, incoming_story, matches, local_story_ids, unique_count]
+                      properties:
+                        incoming_story_id:
+                          type: string
+                        version:
+                          type: string
+                        incoming_story:
+                          type: object
+                        matches:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              incoming_index:
+                                type: integer
+                              news_item_id:
+                                type: string
+                              existing_story_id:
+                                type: string
+                        local_story_ids:
+                          type: array
+                          items:
+                            type: string
+                        unique_count:
+                          type: integer
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -8906,7 +8936,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: Add unique articles using incoming_story_id and version from the conflict list.
+      description: Keep local stories and add unique articles, or discard the incoming story without importing anything.
       operationId: connectors.news_item_conflicts.post
       requestBody:
         required: true
@@ -8914,6 +8944,16 @@ paths:
           application/json:
             schema:
               type: object
+              required: [incoming_story_id, version]
+              properties:
+                incoming_story_id:
+                  type: string
+                version:
+                  type: string
+                action:
+                  type: string
+                  enum: [add_unique, discard]
+                  default: add_unique
       responses:
         '200':
           description: success
@@ -8950,6 +8990,12 @@ paths:
           application/json:
             schema:
               type: object
+              required: [incoming_story_id, version]
+              properties:
+                incoming_story_id:
+                  type: string
+                version:
+                  type: string
       responses:
         '200':
           description: success

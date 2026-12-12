@@ -158,14 +158,13 @@ class DashboardView(BaseView):
             persistence_layer = DataPersistenceLayer()
             conflict_cache_object = persistence_layer.get_objects(NewsItemConflict, use_cache=False)
             conflicts = conflict_cache_object.items
-            internal_story_ids = {conflict.existing_story_id for conflict in conflicts}
+            internal_story_ids = {story_id for conflict in conflicts for story_id in conflict.local_story_ids}
 
             story_summaries = cls._load_internal_story_summaries(persistence_layer, internal_story_ids)
-            grouped_conflicts = cls._group_conflicts_by_incoming_story(conflicts)
             template = "conflicts/_news_item_conflicts_list.html" if is_htmx_request() else "conflicts/news_item_conflicts.html"
             return render_template(
                 template,
-                grouped_conflicts=grouped_conflicts,
+                conflicts=conflicts,
                 story_summaries=story_summaries,
             )
         except HTTPException:
@@ -182,25 +181,6 @@ class DashboardView(BaseView):
             if summary_response := persistence_layer.api.api_get(summary_endpoint):
                 internal_story_summaries[story_id] = summary_response
         return internal_story_summaries
-
-    @staticmethod
-    def _group_conflicts_by_incoming_story(conflicts: list[NewsItemConflict]) -> dict[str, dict]:
-        groups: dict[str, dict] = {}
-        for conflict in conflicts:
-            group = groups.setdefault(
-                conflict.incoming_story_id,
-                {
-                    "incoming_story": conflict.incoming_story,
-                    "version": conflict.version,
-                    "internal_story_ids": set(),
-                    "matched": set(),
-                },
-            )
-            group["internal_story_ids"].add(conflict.existing_story_id)
-            group["matched"].add(conflict.news_item_id)
-        for group in groups.values():
-            group["unique_count"] = sum(1 for item in group["incoming_story"]["news_items"] if item.get("id") not in group["matched"])
-        return groups
 
     @staticmethod
     def _deserialize_story_blob(data: str | dict | None) -> dict:

@@ -97,7 +97,10 @@ class TestStoryAssessWorkerUpdates:
         assert response.status_code == 409
         current = client.get(endpoint, headers=auth_header).json
         assert json.loads(current["existing_story"])["title"] == edit["title"]
-        response = client.put(endpoint, json={**story_conflict_resolution_1, "version": current["version"]}, headers=auth_header)
+        resolved = copy.deepcopy(story_conflict_resolution_1)
+        article = resolved["resolution"]["news_items"][0]
+        article.update(title="Revised article", content="Approved content", review="Reviewed", tags=[{"name": "approved"}])
+        response = client.put(endpoint, json={**resolved, "version": current["version"]}, headers=auth_header)
         assert response.status_code == 200, "Conflict resolution should succeed"
 
         # Check if story is resolved correctly
@@ -120,9 +123,14 @@ class TestStoryAssessWorkerUpdates:
         assert len(response_data.get("attributes")) == len(story_conflict_resolution_1.get("resolution").get("attributes")) + 1, (
             "The worker story attributes should be updated correctly + TLP attribute"
         )
-        assert response_data.get("news_items")[0].get("content") in ["TEST CONTENT ZZZZ", "TEST CONTENT YYYY", "CVE-2020-1234 - Test Story 1"]
-        assert response_data.get("news_items")[1].get("content") in ["TEST CONTENT ZZZZ", "TEST CONTENT YYYY", "CVE-2020-1234 - Test Story 1"]
-        assert response_data.get("news_items")[2].get("content") in ["TEST CONTENT ZZZZ", "TEST CONTENT YYYY", "CVE-2020-1234 - Test Story 1"]
+        saved = next(item for item in response_data["news_items"] if item["id"] == article["id"])
+        assert (saved["title"], saved["content"], saved["review"]) == ("Revised article", "Approved content", "Reviewed")
+        assert [tag["name"] for tag in saved["tags"]] == ["approved"]
+        assert response_data["last_change"].startswith("user_")
+        replay = {"id": misp_story_id, "title": "Delayed worker replay"}
+        assert client.post(f"{self.base_uri_worker}/stories", json=replay, headers=api_header).status_code == 409
+        draft = client.get(endpoint, headers=auth_header).json
+        assert json.loads(draft["existing_story"])["title"] == response_data["title"]
 
 
 class TestStoryConflictStoreUpdates:
@@ -239,6 +247,7 @@ class TestNewsItemConflictStoreUpdates:
         self._step_02_first_update_creates_conflicts(client, api_header, auth_header, context)
         self._step_03_second_update_refreshes_snapshots_without_new_pairs(client, api_header, auth_header, context)
         self._step_04_remove_one_conflicting_item_and_verify_counts(client, api_header, auth_header, context)
+        self._flush_conflict_stores()
 
     # ---------- helpers (no test_ prefix) ----------
 
@@ -246,8 +255,8 @@ class TestNewsItemConflictStoreUpdates:
         from core.model.news_item_conflict import NewsItemConflict
         from core.model.story_conflict import StoryConflict
 
-        NewsItemConflict.flush_store()
-        StoryConflict.flush_store()
+        NewsItemConflict.delete_all()
+        StoryConflict.delete_all()
 
     def _step_01_ungroup_and_assert_five_items(self, client, auth_header, context: dict) -> None:
         misp_story_id = context["misp_story_id"]
@@ -359,7 +368,7 @@ class TestNewsItemConflictStoreUpdates:
         body = response.get_json()
         assert "items" in body
         assert "conflicts" not in body
-        return body.get("items", [])
+        return [{**row, **match} for row in body["items"] for match in row["matches"]]
 
     def _group_conflicts_by_story(self, conflicts: list[dict]) -> dict[str, list[dict]]:
         conflicts_by_story = defaultdict(list)

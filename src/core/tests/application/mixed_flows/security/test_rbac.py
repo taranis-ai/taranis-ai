@@ -78,7 +78,7 @@ class TestRBAC:
         assert form.status_code == 200
         decision = {"version": form.json["version"], "resolution": {"title": "Denied"}}
         assert client.put(detail, headers=auth_header_user_permissions, json=decision).status_code == 403
-        StoryConflict.conflict_store.pop(story.id)
+        StoryConflict.delete(story.id)
         response = client.get(
             endpoint, headers=auth_header_user_permissions, query_string={"story_ids": [other_story.id, story.id, other_story.id]}
         )

@@ -809,6 +809,13 @@ class TestWorkerApi:
         )
         assert _tag_names(updated_story.get("tags", {})) == _tag_names(expected_tags)
 
+        deletion = {"id": story_1_id, "news_items_to_delete": [cleanup_news_item["id"]]}
+        assert client.post(f"{self.base_uri}/stories", json=deletion, headers=api_header).status_code == 200
+        assert NewsItem.get(cleanup_news_item["id"]) is None
+        assert client.post(f"{self.base_uri}/stories", json=deletion, headers=api_header).status_code == 200
+        deletion["news_items_to_delete"] = [Story.get(stories[1]).news_items[0].id]
+        assert client.post(f"{self.base_uri}/stories", json=deletion, headers=api_header).status_code == 409
+
     def test_worker_story_update_including_existing_news_items(
         self, client, stories, cleanup_news_item_2, cleanup_story_update_data, api_header
     ):

@@ -1,4 +1,5 @@
 import hashlib
+import json
 import unicodedata
 from collections.abc import Sequence
 from datetime import datetime, timedelta
@@ -13,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Mapped, relationship
+from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.sql import Select
 
 from core.log import logger
@@ -224,14 +226,18 @@ class NewsItem(BaseModel):
         return cls.get_first(db.select(cls).where(cls.hash == hash))
 
     @classmethod
-    def get_by_payload_identity(cls, payload: AssessNewsItem) -> "NewsItem | None":
+    def payload_identity(cls, payload: AssessNewsItem):
         # Collection hashes are source-scoped, so explicit submissions also match by fields.
-        query = db.select(cls).where(cls.link == (payload.link or ""))
+        fields = cls.link == (payload.link or "")
         if payload.title:
-            query = query.where(cls.title == payload.title)
+            fields &= cls.title == payload.title
         elif not payload.link:
-            query = query.where(cls.content == (payload.content or ""))
-        return cls.get_by_hash(payload.hash) or cls.get_first(query)
+            fields &= cls.content == (payload.content or "")
+        return (cls.hash == payload.hash) | fields
+
+    @classmethod
+    def get_by_payload_identity(cls, payload: AssessNewsItem) -> "NewsItem | None":
+        return cls.get_first(db.select(cls).where(cls.payload_identity(payload)))
 
     @classmethod
     def get_source_distribution(cls, total: int, user: User | None = None) -> list[dict[str, Any]]:
@@ -523,6 +529,51 @@ class NewsItem(BaseModel):
         )
         overrides = [attr.tlp_level for attr in self.attributes if attr.key == "TLP" and attr.value]
         return TLPLevel.get_most_restrictive_tlp(overrides) if overrides else source_tlp
+
+    @staticmethod
+    def collection_hash(source_id: str, link: str | None, title: str | None, content: str | None) -> str:
+        identity = [source_id, link] if link else [source_id, title, content]
+        return hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
+
+    def set_import_hash(self) -> None:
+        source = self.osint_source
+        if source and source.key != "manual":
+            self.hash = self.collection_hash(source.id, self.link, self.title, self.content)
+        else:
+            self.hash = self.get_hash(self.title, self.link, self.content)
+
+    def check_import_version(self) -> None:
+        # Collection can advance published without a story revision. Check it in the write.
+        change = db.update(NewsItem).where(
+            NewsItem.id == self.id, NewsItem.story_id == self.story_id, NewsItem.published == self.published, NewsItem.updated == self.updated
+        )
+        if db.session.scalar(change.values(updated=self.updated).returning(NewsItem.id)) is None:
+            raise StaleDataError("Article changed during import")
+
+    def apply_resolution(self, payload: AssessNewsItem, user: User) -> tuple[dict, int]:
+        from core.model.story import Story
+
+        self.check_import_version()
+        fields = payload.model_fields_set
+        for name in ("title", "review", "author", "link", "content", "language", "source"):
+            if name in fields:
+                setattr(self, name, getattr(payload, name) or "")
+        self.osint_source = OSINTSource.get(payload.osint_source_id) or OSINTSource.get_manual()
+        self.set_import_hash()
+        self.fuzzy_hash = self.get_fuzzy_hash(self.content)
+        self.last_change = Story.last_change_for_user(user) or "internal"
+        if payload.published:
+            self.published = payload.published
+        if payload.collected:
+            self.collected = payload.collected
+        if "attributes" in fields:
+            incoming = NewsItemAttribute.parse_attributes(payload.attributes or [])
+            self.attributes[:] = [attribute for attribute in self.attributes if attribute.key in incoming]
+            for attribute in incoming.values():
+                self.upsert_attribute(attribute)
+        if "tags" in fields:
+            return self._update_tags(payload.tags or [], update_story=False, commit=False)
+        return {"id": self.id}, 200
 
     def update_item(self, data, actor: str | None = None) -> tuple[dict, int]:
         if not self.osint_source or self.osint_source.key != "manual":

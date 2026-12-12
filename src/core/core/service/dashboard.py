@@ -12,6 +12,7 @@ from core.model.story_conflict import StoryConflict
 from core.model.task import Task
 from core.model.user import User
 from core.service.health import get_health_response
+from core.service.news_item_conflict import NewsItemConflictService, visible_story_conflicts
 
 
 class DashboardService:
@@ -30,7 +31,8 @@ class DashboardService:
         report_items_in_progress = ReportItem.count_all(False)
         latest_collected = NewsItem.latest_collected()
         schedule_length = queue_manager.queue_manager.get_scheduled_job_count()
-        conflict_count = len(StoryConflict.conflict_store) + len(NewsItemConflict.conflict_store)
+        story_conflicts = sum(1 for _ in visible_story_conflicts(user)) if user else StoryConflict.get_count()
+        article_conflicts = len(NewsItemConflictService.visible(user)) if user else NewsItemConflict.get_count()
         health_status, _ = get_health_response()
         task_status_totals = Task.get_status_totals()
         top_sources = NewsItem.get_source_distribution(total=total_news_items, user=user)
@@ -41,8 +43,8 @@ class DashboardService:
                     "stories_this_week": stories_this_week,
                     "reports_this_week": reports_this_week,
                     "products_this_week": products_this_week,
-                    "story_conflict_count": len(StoryConflict.conflict_store),
-                    "news_item_conflict_count": len(NewsItemConflict.conflict_store),
+                    "story_conflict_count": story_conflicts,
+                    "news_item_conflict_count": article_conflicts,
                     "total_news_items": total_news_items,
                     "total_story_items": total_story_items,
                     "total_products": total_products,
@@ -50,7 +52,7 @@ class DashboardService:
                     "report_items_in_progress": report_items_in_progress,
                     "latest_collected": latest_collected,
                     "schedule_length": schedule_length,
-                    "conflict_count": conflict_count,
+                    "conflict_count": story_conflicts + article_conflicts,
                     "health_status": health_status,
                     "task_status_totals": task_status_totals,
                     "top_sources": top_sources,

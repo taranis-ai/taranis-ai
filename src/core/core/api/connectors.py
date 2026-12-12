@@ -5,25 +5,22 @@ from flask_jwt_extended import current_user
 from core.config import Config
 from core.log import logger
 from core.managers.auth_manager import auth_required
+from core.managers.db_manager import db
 from core.managers.decorators import validate_json
 from core.managers.realtime_publisher import realtime_publisher
-from core.model.news_item_conflict import NewsItemConflict
+from core.model.news_item_conflict import ImportArticles, NewsItemConflict
 from core.model.story import Story
-from core.model.story_conflict import StoryConflict
+from core.model.story_conflict import EDITABLE_STORY_FIELDS, StoryConflict
 from core.service.cache_invalidation import SCOPE_ASSESS_VIEWS, SCOPE_STORY_REPORT_VIEWS, invalidate_frontend_cache_on_success
-from core.service.news_item_conflict import NewsItemConflictService, can_access_incoming, review_version
+from core.service.news_item_conflict import NewsItemConflictService, can_access_incoming, review_version, visible_story_conflicts
 
 
 class StoryConflicts(MethodView):
     @auth_required("ASSESS_ACCESS")
     def get(self, story_id=None):
-        conflicts = []
-        for conflict in list(StoryConflict.conflict_store.values()):
-            if story_id and conflict.story_id != story_id:
-                continue
-            story = Story.get(conflict.story_id)
-            if story and (version := review_version(conflict.incoming_story, [story], current_user)):
-                conflicts.append(conflict.to_dict(story.to_worker_dict(), version))
+        conflicts = [
+            draft.editor_form(story.to_worker_dict(), version) for draft, story, version in visible_story_conflicts(current_user, story_id)
+        ]
         if story_id:
             return (conflicts[0], 200) if conflicts else ({"error": "No conflict found"}, 404)
         return {"conflicts": conflicts}, 200
@@ -33,23 +30,32 @@ class StoryConflicts(MethodView):
     def put(self, story_id=None):
         if not story_id or not isinstance(request.json, dict) or not isinstance(resolution := request.json.get("resolution"), dict):
             return {"error": "Invalid story resolution"}, 400
-        conflict = StoryConflict.conflict_store.get(story_id)
+        conflict = StoryConflict.get(story_id)
         story = Story.get(story_id)
         if not story or not conflict:
             return {"error": "No conflict found"}, 404
-        version = review_version(conflict.incoming_story, [story], current_user, write=True)
+        version = review_version(conflict, [story], current_user, write=True)
         if not version:
             return {"error": "User is not allowed to resolve this conflict"}, 403
         if request.json.get("version") != version:
             return {"error": "Conflict changed. Reload before resolving."}, 409
 
-        editable = {"title", "description", "summary", "attributes", "news_items"}
-        data = {k: v for k, v in (conflict.incoming_story | resolution).items() if k in editable}
+        data = {k: v for k, v in (conflict.incoming_story | resolution).items() if k in EDITABLE_STORY_FIELDS}
         if not can_access_incoming(data, current_user, write=True):
             return {"error": "User is not allowed to import this content"}, 403
-        response, code = story.apply_import({**data, "id": story.id, "revision": story.revision}, user=current_user, replace=True)
-        if code == 200 and StoryConflict.conflict_store.get(story_id) is conflict:
-            del StoryConflict.conflict_store[story_id]
+        try:
+            articles = ImportArticles.lookup(data.get("news_items", []))
+        except ValueError:
+            return {"error": "Invalid or ambiguous article data"}, 400
+        if articles.fresh and "ASSESS_CREATE" not in current_user.get_permissions():
+            return {"error": "Creating articles is not allowed"}, 403
+        data["id"] = story.id
+        db.session.delete(conflict)
+        if any(item.story_id != story.id for item in articles.matches.values()):
+            return Story.handle_conflicting_news_items(data, articles, conflict.replace_membership, reviewed=True)
+        response, code = story.apply_import(data, articles, user=current_user, replace=conflict.replace_membership)
+        if code != 200:
+            db.session.rollback()
         invalidate_frontend_cache_on_success(code, scopes=(SCOPE_ASSESS_VIEWS, SCOPE_STORY_REPORT_VIEWS), object_ids={"story": story_id})
         return response, code
 
@@ -62,8 +68,6 @@ class NewsItemConflicts(MethodView):
     @auth_required("ASSESS_UPDATE")
     @validate_json
     def post(self):
-        if "ASSESS_CREATE" not in current_user.get_permissions():
-            return {"error": "Creating articles is not allowed"}, 403
         return self.resolve(replace=False)
 
     @auth_required("ASSESS_UPDATE")
@@ -104,8 +108,9 @@ class StoryInfo(MethodView):
 class ConflictStore(MethodView):
     @auth_required("ADMIN_OPERATIONS")
     def post(self):
-        StoryConflict.flush_store()
-        NewsItemConflict.flush_store()
+        db.session.execute(db.delete(StoryConflict))
+        db.session.execute(db.delete(NewsItemConflict))
+        db.session.commit()
         logger.info("Cleared all conflicts from the store.")
         return {"message": "All conflicts cleared"}, 200
 

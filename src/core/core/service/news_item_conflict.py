@@ -2,12 +2,13 @@ import json
 from hashlib import sha256
 
 from core.managers.db_manager import db
-from core.model.news_item import NewsItem
-from core.model.news_item_conflict import NewsItemConflict
+from core.model.news_item_conflict import ImportArticles, NewsItemConflict
 from core.model.osint_source import OSINTSource
+from core.model.pending_conflict import PendingConflict
 from core.model.revision import StoryRevision
 from core.model.role_based_access import ItemType
 from core.model.story import Story
+from core.model.story_conflict import StoryConflict
 from core.model.user import User
 from core.service.misp_auto_update import cancel_misp_auto_update_jobs
 from core.service.role_based_access import RBACQuery, RoleBasedAccessService
@@ -41,7 +42,7 @@ def can_access_incoming(incoming: dict, user: User, write: bool = False) -> bool
     return True
 
 
-def review_version(incoming: dict, stories: list[Story], user: User, write: bool = False) -> str | None:
+def review_version(draft: PendingConflict, stories: list[Story], user: User, write: bool = False) -> str | None:
     """Bind the form to both sides of an accessible comparison."""
     levels = user.get_highest_tlp().get_accessible_levels()
     revisions = {}
@@ -52,84 +53,123 @@ def review_version(incoming: dict, stories: list[Story], user: User, write: bool
             return None
         # A recreated story can reuse both the external ID and the revision number.
         snapshot = db.select(StoryRevision.id).where(StoryRevision.story_id == story.id, StoryRevision.revision == story.revision)
-        revisions[story.id] = (story.revision, db.session.scalar(snapshot))
-    if not can_access_incoming(incoming, user, write):
+        dates = {item.id: item.published.isoformat() if item.published else None for item in story.news_items}
+        revisions[story.id] = (story.revision, db.session.scalar(snapshot), dates)
+    if not can_access_incoming(draft.incoming_story, user, write):
         return None
-    return sha256(json.dumps([incoming, revisions], sort_keys=True).encode()).hexdigest()
+    return sha256(json.dumps([draft.version, revisions], sort_keys=True).encode()).hexdigest()
+
+
+def visible_story_conflicts(user: User, story_id: str | None = None):
+    for draft in StoryConflict.pending(story_id):
+        story = Story.get(draft.id)
+        if story and (version := review_version(draft, [story], user)):
+            yield draft, story, version
 
 
 class NewsItemConflictService:
     @staticmethod
-    def matches(incoming: dict) -> tuple[list[NewsItem], list[Story]]:
-        ids = [item["id"] for item in incoming["news_items"] if item.get("id")]
-        items = NewsItem.get_bulk(ids)
-        owners = {item.story_id for item in items if item.story_id}
-        return items, Story.get_bulk([*owners, incoming["id"]])
+    def review(draft: NewsItemConflict, user: User, write: bool = False):
+        articles = ImportArticles.lookup(draft.incoming_story["news_items"])
+        owners = {item.story_id for item in articles.matches.values() if item.story_id}
+        stories = Story.get_bulk([*owners, draft.id])
+        if not owners.issubset({story.id for story in stories}):
+            return None
+        version = review_version(draft, stories, user, write)
+        if not version:
+            return None
+        return version, articles, stories
 
     @classmethod
     def visible(cls, user: User) -> list[dict]:
         result = []
-        for incoming in list(NewsItemConflict.story_index.values()):
-            items, stories = cls.matches(incoming)
-            if any(not item.story_id for item in items) or not (version := review_version(incoming, stories, user)):
+        for draft in NewsItemConflict.pending():
+            try:
+                review = cls.review(draft, user)
+            except ValueError:
                 continue
-            for item in items:
-                conflict = NewsItemConflict(incoming["id"], item.id, item.story_id, incoming)
-                result.append({**conflict.to_dict(), "version": version})
+            if not review:
+                continue
+            version, articles, stories = review
+            result.append(
+                {
+                    "incoming_story_id": draft.id,
+                    "incoming_story": draft.incoming_story,
+                    "version": version,
+                    "matches": [
+                        {"incoming_index": index, "news_item_id": item.id, "existing_story_id": item.story_id}
+                        for index, item in articles.matches.items()
+                    ],
+                    "local_story_ids": sorted(story.id for story in stories),
+                    "unique_count": len(articles.fresh),
+                }
+            )
         return result
 
     @classmethod
     def resolve(cls, data: dict, user: User, replace: bool) -> tuple[dict, int]:
         story_id = data.get("incoming_story_id")
         stale = {"error": "Conflict changed. Reload before resolving."}
-        if not isinstance(story_id, str) or not (incoming := NewsItemConflict.story_index.get(story_id)):
+        if not isinstance(story_id, str) or not (draft := NewsItemConflict.get(story_id)):
             return stale, 409
-        items, stories = cls.matches(incoming)
-        version = review_version(incoming, stories, user, write=True)
-        if not version:
+        try:
+            review = cls.review(draft, user, write=True)
+        except ValueError:
+            return stale, 409
+        if not review:
             return {"error": "User is not allowed to resolve this conflict"}, 403
-        if data.get("version") != version or not items or any(not item.story_id for item in items):
+        version, articles, stories = review
+        if data.get("version") != version:
             return stale, 409
-
-        matched = {item.id for item in items}
-        unique = [item for item in incoming["news_items"] if item.get("id") not in matched]
-        if unique and "ASSESS_CREATE" not in user.get_permissions():
+        if not replace and data.get("action", "add_unique") not in ("add_unique", "discard"):
+            return {"error": "Invalid conflict action"}, 400
+        discard = not replace and data.get("action") == "discard"
+        if not discard and articles.fresh and "ASSESS_CREATE" not in user.get_permissions():
             return {"error": "Creating articles is not allowed"}, 403
+
+        db.session.delete(draft)
+        db.session.flush()
         if replace:
-            owners = {item.story_id for item in items}
-            if any(story.id not in owners for story in stories):
-                return {"error": "Destination story already exists"}, 409
-            for item in items:
-                db.session.delete(item)
-            db.session.flush()
-            for story in stories:
-                db.session.expire(story, ["news_items"])
-                response, code = Story.ungroup_story(story.id, user, commit=False)
-                if code != 200:
-                    db.session.rollback()
-                    return response, code
-            db.session.flush()
-            response, code = Story.add(dict(incoming), user=user)
+            response, code = cls.take_incoming(draft, articles, stories, user)
             if code != 200:
+                db.session.rollback()
                 return response, code
-            cancel_misp_auto_update_jobs(sid for sid in owners if sid != story_id)
-        else:
-            if not unique:
-                return {"error": "No unique articles to add"}, 400
-            added = []
-            for item in unique:
-                payload, error = Story.check_news_item_data(item)
-                if payload is None:
-                    db.session.rollback()
-                    return error or {"error": "Invalid article"}, 400
-                result, code = Story.add_from_news_item(payload, user=user, commit=False)
+            cancel_misp_auto_update_jobs(story.id for story in stories if story.id != story_id)
+            return response, 200
+
+        added = []
+        if not discard:
+            for item in articles.fresh:
+                result, code = Story.add_from_news_item(item, user=user, commit=False)
                 if code != 200:
                     db.session.rollback()
                     return {"error": "Could not add the selected articles"}, code
                 added.extend(result["news_item_ids"])
-            db.session.commit()
-            response = {"message": "News items added successfully", "added_ids": added}
+        db.session.commit()
+        return {"message": "Conflict resolved", "added_ids": added}, 200
 
-        if NewsItemConflict.story_index.get(story_id) is incoming:
-            NewsItemConflict.remove_story(story_id)
-        return response, 200
+    @staticmethod
+    def take_incoming(draft: NewsItemConflict, articles: ImportArticles, stories: list[Story], user: User) -> tuple[dict, int]:
+        destination = next((story for story in stories if story.id == draft.id), None)
+        replaced = [item for item in articles.matches.values() if item.story_id != draft.id]
+        for item in replaced:
+            item.check_import_version()
+            db.session.delete(item)
+        Story.refresh_tag_summaries_for_news_items(replaced)
+        db.session.flush()
+        for story in stories:
+            if story is destination:
+                continue
+            db.session.expire(story, ["news_items"])
+            response, code = Story.ungroup_story(story.id, user, commit=False)
+            if code != 200:
+                return response, code
+        db.session.flush()
+
+        payload = {
+            key: value for key, value in draft.incoming_story.items() if key not in {"vote", "misp_auto_update", "revision", "conflict"}
+        }
+        if destination:
+            retained = {i: item for i, item in articles.matches.items() if item.story_id == destination.id}
+            return destination.apply_import(payload, ImportArticles(articles.items, retained), user, draft.replace_membership)
+        return Story.add(payload, user=user, imported=True)
