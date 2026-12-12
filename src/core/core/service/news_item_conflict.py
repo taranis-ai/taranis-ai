@@ -1,21 +1,28 @@
 import json
 from hashlib import sha256
 
+from sqlalchemy import literal, select
+from sqlalchemy.orm import joinedload, load_only, selectinload
+
 from core.managers.db_manager import db
-from core.model.news_item_conflict import ImportArticles, NewsItemConflict
+from core.model.news_item import NewsItem
+from core.model.news_item_conflict import NewsItemConflict
 from core.model.news_item_tag import NewsItemTagCluster
 from core.model.osint_source import OSINTSource
 from core.model.pending_conflict import PendingConflict
 from core.model.revision import StoryRevision
 from core.model.role_based_access import ItemType
 from core.model.story import Story
-from core.model.story_conflict import StoryConflict
+from core.model.story_conflict import EDITABLE_STORY_FIELDS, StoryConflict
 from core.model.user import User
 from core.service.misp_auto_update import cancel_misp_auto_update_jobs
 from core.service.role_based_access import RBACQuery, RoleBasedAccessService
+from core.service.story_import import ImportArticles, apply_import, check_import_version, create_imported_story
 
 
-def can_access_incoming(incoming: dict, user: User, write: bool = False) -> bool:
+def can_access_incoming(incoming: dict, user: User, write: bool = False, source_access: dict[str, bool] | None = None) -> bool:
+    if source_access is None:
+        source_access = {}
     levels = user.get_highest_tlp().get_accessible_levels()
 
     def permitted(document: dict) -> bool:
@@ -35,12 +42,63 @@ def can_access_incoming(incoming: dict, user: User, write: bool = False) -> bool
     for item in incoming.get("news_items", []):
         if not isinstance(item, dict) or not permitted(item):
             return False
-        source = OSINTSource.get(item.get("osint_source_id")) or OSINTSource.get_by_key("manual")
-        if not source or source.tlp_level.value not in levels:
+        key = item.get("osint_source_id") or "manual"
+        if not isinstance(key, str):
             return False
-        if not RoleBasedAccessService.user_has_access_to_resource(RBACQuery(user, ItemType.OSINT_SOURCE, source.id, write)):
+        if key not in source_access:
+            source = OSINTSource.get(key) or OSINTSource.get_by_key("manual")
+            source_access[key] = bool(
+                source
+                and source.tlp_level.value in levels
+                and RoleBasedAccessService.user_has_access_to_resource(RBACQuery(user, ItemType.OSINT_SOURCE, source.id, write))
+            )
+        if not source_access[key]:
             return False
     return True
+
+
+def visible_conflict_counts(user: User | None) -> tuple[int, int]:
+    """Count readable drafts without creating editor documents or review versions."""
+    if user is None:
+        return StoryConflict.get_count(), NewsItemConflict.get_count()
+    drafts = select(StoryConflict.id, StoryConflict.incoming_story, literal(False)).union_all(
+        select(NewsItemConflict.id, NewsItemConflict.incoming_story, literal(True))
+    )
+    source_access = {}
+    story_ids = set()
+    article_drafts = {}
+    for story_id, incoming, is_article in db.session.execute(drafts):
+        if not can_access_incoming(incoming, user, source_access=source_access):
+            continue
+        if is_article:
+            article_drafts[story_id] = incoming["news_items"]
+        else:
+            story_ids.add(story_id)
+    if not story_ids and not article_drafts:
+        return 0, 0
+
+    # Article drafts survive destination deletion. A hidden destination still requires access.
+    owners = ImportArticles.owners_by_draft(article_drafts)
+    if owners:
+        for story_id in db.session.scalars(select(Story.id).where(Story.id.in_(owners.keys()))):
+            owners[story_id].add(story_id)
+
+    required = story_ids.union(*owners.values())
+    visible = set()
+    if required:
+        levels = user.get_highest_tlp().get_accessible_levels()
+        query = (
+            Story.visible_query(user)
+            .where(Story.id.in_(required))
+            .options(
+                load_only(Story.id),
+                selectinload(Story.news_items)
+                .load_only(NewsItem.id, NewsItem.osint_source_id)
+                .options(joinedload(NewsItem.osint_source), selectinload(NewsItem.attributes)),
+            )
+        )
+        visible = {story.id for story in db.session.scalars(query) if all(item.tlp_level.value in levels for item in story.news_items)}
+    return len(story_ids & visible), sum(ids <= visible for ids in owners.values())
 
 
 def review_version(draft: PendingConflict, stories: list[Story], user: User, write: bool = False) -> str | None:
@@ -66,6 +124,38 @@ def visible_story_conflicts(user: User, story_id: str | None = None):
         story = Story.get(draft.id)
         if story and (version := review_version(draft, [story], user)):
             yield draft, story, version
+
+
+def resolve_story_conflict(story_id: str, resolution: dict, expected_version: str | None, user: User) -> tuple[dict, int]:
+    conflict = StoryConflict.get(story_id)
+    story = Story.get(story_id)
+    if not story or not conflict:
+        return {"error": "No conflict found"}, 404
+    version = review_version(conflict, [story], user, write=True)
+    if not version:
+        return {"error": "User is not allowed to resolve this conflict"}, 403
+    if expected_version != version:
+        return {"error": "Conflict changed. Reload before resolving."}, 409
+
+    data = {k: v for k, v in (conflict.incoming_story | resolution).items() if k in EDITABLE_STORY_FIELDS}
+    if not can_access_incoming(data, user, write=True):
+        return {"error": "User is not allowed to import this content"}, 403
+    try:
+        articles = ImportArticles.lookup(data.get("news_items", []))
+    except ValueError:
+        return {"error": "Invalid or ambiguous article data"}, 400
+    if articles.fresh and "ASSESS_CREATE" not in user.get_permissions():
+        return {"error": "Creating articles is not allowed"}, 403
+    data["id"] = story.id
+    db.session.delete(conflict)
+    if any(item.story_id != story.id for item in articles.matches.values()):
+        if not NewsItemConflict.save(story_id, incoming_story=data, replace_membership=conflict.replace_membership, reviewed=True):
+            return {"error": "Conflict retention is disabled"}, 409
+        return {"message": "Review the matching articles.", "incoming_story_id": story_id}, 202
+    response, code = apply_import(story, data, articles, user=user, replace=conflict.replace_membership)
+    if code != 200:
+        db.session.rollback()
+    return response, code
 
 
 class NewsItemConflictService:
@@ -156,7 +246,7 @@ class NewsItemConflictService:
         tag_keys = {key for story in stories if story is not destination for item in story.news_items for key in item.get_tag_summary_keys()}
         replaced = [item for item in articles.matches.values() if item.story_id != draft.id]
         for item in replaced:
-            item.check_import_version()
+            check_import_version(item)
             db.session.delete(item)
         db.session.flush()
         for story in stories:
@@ -174,5 +264,5 @@ class NewsItemConflictService:
         }
         if destination:
             retained = {i: item for i, item in articles.matches.items() if item.story_id == destination.id}
-            return destination.apply_import(payload, ImportArticles(articles.items, retained), user, draft.replace_membership)
-        return Story.add(payload, user=user, imported=True)
+            return apply_import(destination, payload, ImportArticles(articles.items, retained), user, draft.replace_membership)
+        return create_imported_story(payload, user)

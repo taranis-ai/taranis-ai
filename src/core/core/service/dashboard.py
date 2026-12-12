@@ -4,15 +4,13 @@ from core.managers import queue_manager
 from core.managers.db_manager import db
 from core.model.base_model import BaseModel
 from core.model.news_item import NewsItem
-from core.model.news_item_conflict import NewsItemConflict
 from core.model.product import Product
 from core.model.report_item import ReportItem
 from core.model.story import Story
-from core.model.story_conflict import StoryConflict
 from core.model.task import Task
 from core.model.user import User
 from core.service.health import get_health_response
-from core.service.news_item_conflict import NewsItemConflictService, visible_story_conflicts
+from core.service.news_item_conflict import visible_conflict_counts
 
 
 class DashboardService:
@@ -31,8 +29,7 @@ class DashboardService:
         report_items_in_progress = ReportItem.count_all(False)
         latest_collected = NewsItem.latest_collected()
         schedule_length = queue_manager.queue_manager.get_scheduled_job_count()
-        story_conflicts = sum(1 for _ in visible_story_conflicts(user)) if user else StoryConflict.get_count()
-        article_conflicts = len(NewsItemConflictService.visible(user)) if user else NewsItemConflict.get_count()
+        story_conflicts, article_conflicts = visible_conflict_counts(user)
         health_status, _ = get_health_response()
         task_status_totals = Task.get_status_totals()
         top_sources = NewsItem.get_source_distribution(total=total_news_items, user=user)

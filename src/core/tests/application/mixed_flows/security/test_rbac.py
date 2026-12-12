@@ -65,6 +65,7 @@ class TestRBAC:
         detail = f"{conflicts}/{story.id}"
         assert client.get(detail, headers=auth_header_user_permissions).status_code == 404
         assert not client.get(conflicts, headers=auth_header_user_permissions).json["conflicts"]
+        assert client.get("/api/dashboard", headers=auth_header_user_permissions).json["items"][0]["story_conflict_count"] == 0
         endpoint = "/api/assess/stories/export"
 
         for ids in ([story.id, "missing"], [story.id, other_story.id]):
@@ -76,6 +77,7 @@ class TestRBAC:
         other_acl = grant_acl(role, ItemType.OSINT_SOURCE, other_source.id, read_only=True)
         form = client.get(detail, headers=auth_header_user_permissions)
         assert form.status_code == 200
+        assert client.get("/api/dashboard", headers=auth_header_user_permissions).json["items"][0]["story_conflict_count"] == 1
         decision = {"version": form.json["version"], "resolution": {"title": "Denied"}}
         assert client.put(detail, headers=auth_header_user_permissions, json=decision).status_code == 403
         StoryConflict.delete(story.id)

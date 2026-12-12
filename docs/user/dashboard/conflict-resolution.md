@@ -12,7 +12,7 @@ Select **Connectors** from the Dashboard or Admin Dashboard to open **Conflict O
 
 A Story conflict occurs when the same Story has changed both locally and in MISP, preventing a clean update.
 
-Expand a Story's card to compare its existing and incoming content in the merge editor. Review the proposed changes, prepare the resolved content, and select **Submit Resolution**. The card also indicates whether MISP proposals are present.
+Expand a Story's card to compare its existing and incoming content in the merge editor. Review the proposed changes, prepare the resolved content, and select **Submit Resolution**. If another Story owns a matching article, Taranis saves your decision and opens **News Item Conflicts** to finish the review. The card also indicates whether MISP proposals are present.
 
 The example below shows an incoming Story with a removed News Item and changes to comments and description.
 
@@ -31,5 +31,7 @@ Expand a card to compare the incoming News Items with the existing local Stories
 | **Take Incoming Story** | Ungroup other Stories that own matching articles and apply the incoming content to the destination. An explicit MISP article list replaces its membership. If the destination was deleted, this creates it again. |
 
 ![News Item conflict comparison](../images/conflict_news_item_view.png)
+
+When an import changes articles in a Story linked to a Report, Taranis records a Report revision and clears the affected Products’ saved renders. Render them again before publishing.
 
 Core stores pending reviews in the database across restarts. The retention limits in Settings count incoming Stories. Reload the comparison if a local Story, article publication date, or incoming document changes.

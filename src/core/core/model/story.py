@@ -23,13 +23,11 @@ from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
 from core.model.news_item import NewsItem
 from core.model.news_item_attribute import NewsItemAttribute
-from core.model.news_item_conflict import ImportArticles, NewsItemConflict
 from core.model.news_item_tag import NewsItemTag
 from core.model.osint_source import OSINTSource, OSINTSourceGroup, OSINTSourceGroupOSINTSource
 from core.model.revision import StoryRevision, advance_revision, advance_revisions, check_edit_revision
 from core.model.role import TLPLevel
 from core.model.role_based_access import ItemType
-from core.model.story_conflict import StoryConflict
 from core.model.user import User
 from core.service.role_based_access import RBACQuery, RoleBasedAccessService
 from core.service.story_operations import NewsItemOwnershipChanged, StoryOperationsService, StoryWriteAccessDenied
@@ -653,135 +651,49 @@ class Story(BaseModel):
         return stories
 
     @classmethod
-    def add_or_update(cls, data: dict, misp: bool = False) -> tuple[dict, int]:
-        if not isinstance(data, dict) or not isinstance(data.get("news_items", []), list):
-            return {"error": "Invalid story data"}, 400
-        try:
-            story_id = cls.normalize_uuid_id(data.get("id"))
-            articles = ImportArticles.lookup(data.get("news_items", []))
-        except ValidationError as exc:
-            return AssessNewsItem.validation_error_response(exc, prefix="Invalid news item data"), 400
-        except ValueError:
-            return {"error": "Invalid or ambiguous story or article identity"}, 409
-
-        data = {**data, "id": story_id}
-        if misp:
-            data.pop("news_items_to_delete", None)
-        story = cls.get(story_id)
-        pending = NewsItemConflict.get(story_id)
-        if pending:
-            if pending.reviewed or not articles.items:
-                return {"error": "An analyst must resolve the pending article review."}, 409
-            return cls.handle_conflicting_news_items(data, articles, misp)
-        if story:
-            analyst_edit = "revision" not in data and (story.last_change or "").startswith("user_")
-            if (
-                data.get("conflict")
-                or analyst_edit
-                or StoryConflict.get(story_id)
-                or (misp and cls.check_internal_changes(story.last_change))
-            ):
-                return cls.update_with_conflicts(story_id, data, misp)
-            if conflict := check_edit_revision(story, data):
-                return conflict
-        if any(item.story_id != story_id for item in articles.matches.values()):
-            return cls.handle_conflicting_news_items(data, articles, misp)
-        if story is None:
-            if not articles.items:
-                return {"error": "A new story requires at least one article"}, 400
-            return cls.add(data, imported=True)
-        return story.apply_import(data, articles, replace=misp)
-
-    def apply_import(self, data: dict, articles: ImportArticles, user: User | None = None, replace: bool = False) -> tuple[dict, int]:
-        """Apply reviewed edits and membership to the destination in one revision."""
-        if conflict := check_edit_revision(self, data):
-            return conflict
-        current = {item.id: item for item in self.ordered_news_items}
-        retained = {item.id for item in articles.matches.values()}
-        if not retained.issubset(current):
-            return {"error": "Article ownership changed. Reload the story."}, 409
-        requested = data.get("news_items_to_delete") or []
-        if not isinstance(requested, list) or not all(isinstance(item_id, str) for item_id in requested):
-            return {"error": "Invalid article deletion list"}, 400
-        removed = set(current) if replace and "news_items" in data else set(requested)
-        removed.difference_update(retained)
-        missing = removed - current.keys()
-        if missing and NewsItem.get_bulk(list(missing)):
-            return {"error": "Article ownership changed. Reload the story."}, 409
-        removed.intersection_update(current)
-        if current and len(removed) == len(current) and not articles.fresh:
-            return {"error": "A story requires at least one article"}, 400
-        try:
-            if user:
-                for index, local in articles.matches.items():
-                    result, status = local.apply_resolution(articles.items[index], user)
-                    if status != 200:
-                        db.session.rollback()
-                        return result, status
-            if articles.fresh or removed:
-                with db.session.no_autoflush:
-                    added = [NewsItem.from_payload(item) for item in articles.fresh]
-                    for item in added:
-                        item.set_import_hash()
-                        item.last_change = self._resolve_actor(source=item.osint_source) or "internal"
-                    self.news_items.extend(added)
-                self.news_item_order = [item_id for item_id in current if item_id not in removed] + [item.id for item in added]
-                deleted = [current[item_id] for item_id in removed]
-                for item in deleted:
-                    item.check_import_version()
-                    db.session.delete(item)
-                self.refresh_tag_summaries_for_news_items(added + deleted)
-                db.session.flush()
-                db.session.expire(self, ["news_items"])
-            result, status = self.apply_update(self, data, user=user, external=True, refresh_articles=True)
-            if status != 200:
-                db.session.rollback()
-                return result, status
-            db.session.commit()
-            return {**result, "story": self.to_detail_dict()}, 200
-        except IntegrityError:
-            db.session.rollback()
-            logger.exception("Could not save imported articles")
-            return {"error": "Article conflict. Reload the story."}, 409
+    def article_actor(cls, item: NewsItem) -> str:
+        return cls._resolve_actor(source=item.osint_source) or "internal"
 
     @classmethod
-    def add(
-        cls, data, user: User | None = None, actor: str | None = None, commit: bool = True, imported: bool = False
-    ) -> "tuple[dict[str, Any], int]":
+    def new_story(cls, data: dict, user: User | None = None, actor: str | None = None) -> "Story":
+        if attributes := data.get("attributes"):
+            data = {**data, "attributes": NewsItemAttribute.unify_attributes_to_old_format(attributes)}
+        source = cls._first_news_item_source(data.get("news_items"))
+        resolved_actor = cls._resolve_actor(user=user, actor=actor, source=source)
+        if resolved_actor is not None:
+            data = {**data, "last_change": resolved_actor}
+        story = cls.from_dict(data)
+        for news_item in story.news_items:
+            news_item.last_change = cls.article_actor(news_item)
+        return story
+
+    def save_new(self, user: User | None = None) -> dict[str, Any]:
+        db.session.add(self)
+        db.session.flush()
+        self.refresh_tag_summaries_for_news_items(self.news_items)
+        self.update_status(refresh_timestamps=False)
+        self.record_revision(user, note="created")
+        return {
+            "message": "Story added successfully",
+            "story_id": self.id,
+            "news_item_ids": [item.id for item in self.news_items],
+        }
+
+    @classmethod
+    def add(cls, data, user: User | None = None, actor: str | None = None, commit: bool = True) -> "tuple[dict[str, Any], int]":
         try:
-            if attributes := data.get("attributes"):
-                data["attributes"] = NewsItemAttribute.unify_attributes_to_old_format(attributes)
-            source = cls._first_news_item_source(data.get("news_items"))
-            resolved_actor = cls._resolve_actor(user=user, actor=actor, source=source)
-            if resolved_actor is None and cls._is_actor_change(data.get("last_change")):
-                resolved_actor = data.get("last_change")
-            if resolved_actor is not None:
-                data = {**data, "last_change": resolved_actor}
-            story = cls.from_dict(data)
-            for news_item in story.news_items:
-                if imported:
-                    news_item.set_import_hash()
-                news_item.last_change = cls._resolve_actor(source=news_item.osint_source) or "internal"
-            db.session.add(story)
-            db.session.flush()
-            cls.refresh_tag_summaries_for_news_items(story.news_items)
-            story.update_status(change=resolved_actor, refresh_timestamps=False)
-            story.record_revision(user, note="created")
+            story = cls.new_story(data, user, actor)
+            result = story.save_new(user)
             if commit:
                 db.session.commit()
-
             logger.info(f"Story added successfully: {story.id}")
-            return {
-                "message": "Story added successfully",
-                "story_id": story.id,
-                "news_item_ids": [news_item.id for news_item in story.news_items],
-            }, 200
+            return result, 200
         except TRANSACTION_ERRORS:
             raise
         except IntegrityError:
             logger.exception("Story already exists")
             db.session.rollback()
-            return {"error": "Story already exists"}, 409 if imported else 400
+            return {"error": "Story already exists"}, 400
 
         except Exception:
             logger.exception("Failed to add story")
@@ -804,27 +716,6 @@ class Story(BaseModel):
         }
 
         return cls.add(data, user=user, commit=commit)
-
-    @classmethod
-    def add_or_update_for_misp(cls, data: list[dict[str, Any]]) -> "tuple[dict[str, Any], int]":
-        if not data:
-            return {"error": "No data provided"}, 400
-        results = []
-        story_ids = []
-        status = 200
-        for story in data:
-            if not isinstance(story, dict) or not isinstance(story.get("id"), str) or not story["id"]:
-                result, code = {"error": "Missing story ID"}, 400
-            else:
-                result, code = cls.add_or_update(story, misp=True)
-            if code != 200:
-                results.append(result)
-                status = max(status, code)
-            else:
-                story_ids.append(story.get("id"))
-        if results:
-            return {"error": "Some stories could not be added", "details": {"errors": results, "story_ids": story_ids}}, status
-        return {"message": "Stories added or updated successfully", "details": {"story_ids": story_ids}}, 200
 
     @classmethod
     def check_news_item_data(cls, news_item: dict[str, Any]) -> tuple[AssessNewsItem | None, dict[str, str] | None]:
@@ -962,7 +853,6 @@ class Story(BaseModel):
         user: User | None = None,
         external: bool = False,
         actor: str | None = None,
-        refresh_articles: bool = False,
     ) -> tuple[dict, int]:
         """Apply an update in the caller's transaction, without committing or publishing side effects."""
         if user is not None and not story.allowed_to_update(user):
@@ -1013,7 +903,7 @@ class Story(BaseModel):
         if actor is not None:
             story.last_change = actor
 
-        if refresh_articles:
+        if external:
             story.update_status_attributes()
         else:
             story.refresh_tlp()
@@ -1021,38 +911,6 @@ class Story(BaseModel):
         story.recompute_relevance()
         story.record_revision(user, note="update", number=number)
         return {"message": "Story updated successfully", "id": story.id}, 200
-
-    @classmethod
-    def update_with_conflicts(cls, story_id: str, upstream_data: dict[str, Any], replace: bool = False) -> tuple[dict[str, Any], int]:
-        current_story = Story.get(story_id)
-        if not current_story:
-            return {
-                "message": f"Conflicts were detected, but the internal story with ID {story_id} was not found. This should not happen, raise an issue"
-            }, 400
-
-        has_proposals_value: str | None = None
-        if attributes_map := upstream_data.get("attributes", {}):
-            attributes_map = NewsItemAttribute.parse_attributes(attributes_map)
-            if proposals_attr := attributes_map.get("has_proposals"):
-                has_proposals_value = proposals_attr.value
-
-        current_full = current_story.to_worker_dict()
-
-        if not StoryConflict.save(story_id, incoming_story=upstream_data, replace_membership=replace, has_proposals=has_proposals_value):
-            return {"error": "Conflict retention is disabled"}, 409
-
-        return {
-            "warning": "Story Conflict detected",
-            "conflict": {"local": current_full, "new": upstream_data},
-        }, 409
-
-    @classmethod
-    def handle_conflicting_news_items(
-        cls, data: dict, articles: ImportArticles, replace: bool = False, reviewed: bool = False
-    ) -> tuple[dict, int]:
-        if not NewsItemConflict.save(data["id"], incoming_story=data, replace_membership=replace, reviewed=reviewed):
-            return {"error": "Conflict retention is disabled"}, 409
-        return {"error": {"conflicts_number": len(articles.matches)}}, 409
 
     def set_attributes(self, attributes: list[dict]):
         """
@@ -1458,14 +1316,6 @@ class Story(BaseModel):
     def update_stories(cls, stories: set["Story"], actor: str | None = None):
         for story in stories:
             story.update_status(change=actor)
-
-    @classmethod
-    def check_internal_changes(cls, last_change: str | None) -> bool:
-        if last_change is None:
-            return False
-        if last_change in {"internal", "external"}:
-            return last_change == "internal"
-        return not last_change.startswith(("collector_", "connector_"))
 
     @classmethod
     def create_from_item(cls, news_item: NewsItem, commit: bool = True, actor: str | None = None) -> str | None:

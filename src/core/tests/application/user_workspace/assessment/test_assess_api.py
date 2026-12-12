@@ -148,6 +148,7 @@ class TestAssessApi(BaseTest):
         assert len(story["news_items"]) == len(input_data["news_items"])
 
         from core.model.story import Story
+        from core.service.story_import import import_story
 
         story = Story.get(story_id)
         original_ids = [item.id for item in story.ordered_news_items]
@@ -162,7 +163,7 @@ class TestAssessApi(BaseTest):
         payload["news_items"].reverse()
         payload["news_item_order"] = original_ids
         payload["summary"] = "Updated upstream"
-        result, status = Story.add_or_update(payload)
+        result, status = import_story(payload)
         assert status == 200, result
         updated = self.assert_get_ok(client, f"/story/{story_id}", auth_header).get_json()
         assert [item["id"] for item in updated["news_items"]] == desired_ids

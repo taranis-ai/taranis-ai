@@ -9109,6 +9109,17 @@ paths:
             application/json:
               schema:
                 type: object
+        '202':
+          description: Resolution saved. Continue with the pending news item review.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  incoming_story_id:
+                    type: string
+                  message:
+                    type: string
         '409':
           description: The story or conflict changed. Reload before retrying.
         '400':

@@ -221,6 +221,8 @@ class DashboardView(BaseView):
         response = CoreApi().resolve_story_conflict(story_id, resolution, request.form.get("version", ""))
         if not response.ok:
             return cls._conflict_error(response.status_code)
+        if response.status_code == 202:
+            return cls.redirect_htmx(url_for("base.news_item_conflicts"))
         return cls.story_conflict_view()
 
     @classmethod

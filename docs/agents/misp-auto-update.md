@@ -1,15 +1,15 @@
 # MISP Auto-Update
 
-Load for: Scheduled MISP pushes, proposal warnings, `has_proposals`, or `StoryMispAutoUpdate`.
+Load for: Worker story imports, conflict review, scheduled MISP pushes, proposal warnings, `has_proposals`, or `StoryMispAutoUpdate`.
 
 ## Contracts
 
 - Configuration stores connector/enabled state under **Actions → MISP auto-update** in the story editor. The collapsed controls still submit with Save changes. Only authenticated users with `CONNECTOR_USER_ACCESS` may change it or request connector choices; others can see status/proposal links. Bot payloads cannot change configuration.
 - Only editable story forms load connector choices. If choices are unavailable or Core denies connector access, the form omits MISP settings so ordinary saves preserve the stored configuration.
 - Approved user/bot content mutations refresh a push scheduled five minutes later. This includes story/news edits, deletion, tags (including tag deletion), attributes, language, grouping, report membership/title, and completed bot results. Only schedule after commit.
-- Inbound MISP/conflict ingestion and outbound sync-result application do not schedule feedback pushes. `NewsItemConflictService` uses model primitives for this boundary; ingestion cancels jobs for deleted stories.
-- Worker imports commit membership and edits together per story. Ordinary imports keep existing membership unless explicitly deleted. A supplied MISP list replaces membership. Unversioned replays after analyst edits require review.
-- Core stores versioned drafts in the database. Article drafts survive destination deletion. Conflict submissions echo a version covering the draft, local revision snapshots and article publication dates. Core checks source access and TLP on read and resolution. A stale decision returns 409.
+- Inbound imports and outbound sync results skip feedback pushes. Article conflict resolution cancels jobs for deleted owners after commit. Ordinary imports never delete owners or scan scheduled jobs.
+- `core/service/misp_import.py` handles event batches, proposals, internal edits and explicit membership replacement. `core/service/story_import.py` reconciles both worker endpoints. Ordinary imports retain membership unless explicitly deleted. Article changes, story revisions, affected report revisions and render invalidation commit together. Unversioned replays after analyst edits require review.
+- Core stores versioned drafts in the database. Article drafts survive destination deletion. Conflict submissions echo a version covering the draft, local revision snapshots and article publication dates. Core checks source access and TLP on read and resolution. A stale decision returns 409. A saved story resolution that needs article review returns 202 and the frontend redirects to News Item Conflicts.
 - Ordinary source collection updates/grouping refresh affected stories after commit through `CollectionService`; unchanged/stale fetches do not schedule pushes. See [Collection Updates](fuzzy-deduplication.md).
 - Story/connector/forced-source cleanup cancels obsolete jobs; surviving mixed-source stories are refreshed after forced source deletion.
 - Automatic updates of unowned events skip; manual runs retain proposal behavior. External proposals leave auto-update enabled and set the event URL in shared `has_proposals`; successful automatic pushes clear it. Proposal lookup errors fail closed.
