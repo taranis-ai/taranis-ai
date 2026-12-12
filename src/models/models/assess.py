@@ -436,8 +436,8 @@ class ReviewedStory(TaranisBaseModel):
     revision: int = Field(ge=0, strict=True)
 
 
-class StoryGroupPayload(TaranisBaseModel):
-    stories: list[ReviewedStory] = Field(min_length=2)
+class StorySelection(TaranisBaseModel):
+    stories: list[ReviewedStory] = Field(min_length=1)
 
     @field_validator("stories")
     @classmethod
@@ -446,13 +446,25 @@ class StoryGroupPayload(TaranisBaseModel):
             raise ValueError("Select each story once.")
         return stories
 
+    @property
+    def revisions(self) -> dict[str, int]:
+        return {story.id: story.revision for story in self.stories}
+
+
+class StoryGroupPayload(StorySelection):
+    stories: list[ReviewedStory] = Field(min_length=2)
+
+
+class NewsItemUngroupPayload(StorySelection):
+    expected_owners: dict[str, str] = Field(min_length=1)
+
 
 class StoryNewsItemOrderPayload(TaranisBaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     news_item_ids: list[str]
     expected_news_item_ids: list[str]
-    revision: int | None = Field(default=None, ge=0)
+    revision: int = Field(ge=0)
 
 
 class StoryUpdatePayload(TaranisBaseModel):

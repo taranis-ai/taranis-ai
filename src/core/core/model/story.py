@@ -1,6 +1,6 @@
 import re
 from collections import Counter
-from collections.abc import Collection, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, ClassVar
 
@@ -26,7 +26,7 @@ from core.model.news_item_attribute import NewsItemAttribute
 from core.model.news_item_conflict import NewsItemConflict
 from core.model.news_item_tag import NewsItemTag
 from core.model.osint_source import OSINTSource, OSINTSourceGroup, OSINTSourceGroupOSINTSource
-from core.model.revision import StoryRevision, advance_revision, check_edit_revision
+from core.model.revision import StoryRevision, advance_revision, advance_revisions, check_edit_revision
 from core.model.role import TLPLevel
 from core.model.role_based_access import ItemType
 from core.model.story_conflict import StoryConflict
@@ -895,15 +895,6 @@ class Story(BaseModel):
         missing = [story_id for story_id in unique_ids if story_id not in stories_by_id]
         return stories, missing
 
-    @classmethod
-    def lock_for_update(cls, story_ids: Collection[str]) -> dict[str, "Story"]:
-        if db.engine.dialect.name == "sqlite":
-            # SQLite ignores FOR UPDATE. Reserve the writer before reading memberships and order.
-            query = db.update(cls).where(cls.id.in_(story_ids)).values(news_item_order=cls.news_item_order).returning(cls)
-        else:
-            query = select(cls).where(cls.id.in_(story_ids)).order_by(cls.id).with_for_update()
-        return {story.id: story for story in db.session.scalars(query.execution_options(populate_existing=True))}
-
     def allowed_to_update(self, user: User, writable_sources: set[str | None] | None = None) -> bool:
         accessible_tlps = user.get_highest_tlp().get_accessible_levels()
         return (
@@ -1210,11 +1201,10 @@ class Story(BaseModel):
         actor: str | None = None,
     ):
         try:
-            # Hold all existing story locks in ID order across the entire batch, preserving each group's target.
             candidates = {sid for group in story_mappings if isinstance(group, list) for sid in group if isinstance(sid, str)}
-            locked = cls.lock_for_update(candidates)
+            stories = {story.id: story for story in cls.get_bulk(list(candidates))}
             for story_ids in story_mappings:
-                response, status = cls.group_stories(story_ids, user=user, actor=actor, commit=False, locked_stories=locked)
+                response, status = cls.group_stories(story_ids, user=user, actor=actor, commit=False, batch_stories=stories)
                 if status != 200:
                     db.session.rollback()
                     return response, status
@@ -1231,18 +1221,21 @@ class Story(BaseModel):
     def move_items_to_story(
         cls,
         story_id: str,
-        news_item_ids: list[str],
+        expected_owners: dict[str, str | None],
+        expected_revisions: dict[str, int],
         user: User | None = None,
         actor: str | None = None,
     ):
         actor = cls.resolve_actor(user=user, actor=actor)
         try:
-            story = cls.get(story_id)
-            if not story:
-                return {"error": "not_found"}, 404
-            items = {item.id: item for item in NewsItem.get_bulk(news_item_ids)}
-            selected_items = (items[item_id] for item_id in news_item_ids if item_id in items)
-            sources = StoryOperationsService.transfer_news_items_to_story(story, selected_items, user)
+            ids = {story_id, *(owner for owner in expected_owners.values() if owner is not None)}
+            stories = {story.id: story for story in cls.get_bulk(list(ids))}
+            if ids != expected_revisions.keys() or {sid: s.revision for sid, s in stories.items()} != expected_revisions:
+                return {"error": "Stories changed. Reload before moving articles."}, 409
+            story = stories[story_id]
+            items = {item.id: item for item in StoryOperationsService.selected_news_items(expected_owners)}
+            selected_items = (items[item_id] for item_id in expected_owners)
+            sources = StoryOperationsService.transfer_news_items_to_story(story, selected_items, stories, user)
             processed_stories = StoryOperationsService.finalize_story_merge(
                 story,
                 sources,
@@ -1251,7 +1244,7 @@ class Story(BaseModel):
                 revision_note="move_items_to_story",
             )
             for processed_story in processed_stories:
-                processed_story.record_revision(user, note="move_items_to_story")
+                processed_story.record_revision(user, note="move_items_to_story", number=processed_story.revision)
             cls.refresh_tag_summaries_for_stories(processed_stories)
             db.session.commit()
             return {"message": "success"}, 200
@@ -1275,7 +1268,7 @@ class Story(BaseModel):
         user: User | None = None,
         actor: str | None = None,
         commit: bool = True,
-        locked_stories: dict[str, "Story"] | None = None,
+        batch_stories: Mapping[str, "Story"] | None = None,
         expected_revisions: dict[str, int] | None = None,
     ):
         actor = cls.resolve_actor(user=user, actor=actor)
@@ -1287,9 +1280,9 @@ class Story(BaseModel):
                 return {"error": "at least two valid Story ids needed"}, 404
 
             stories = (
-                cls.lock_for_update(story_ids)
-                if locked_stories is None
-                else {sid: locked_stories[sid] for sid in story_ids if sid in locked_stories and not inspect(locked_stories[sid]).deleted}
+                {story.id: story for story in cls.get_bulk(list(story_ids))}
+                if batch_stories is None
+                else {sid: batch_stories[sid] for sid in story_ids if sid in batch_stories and not inspect(batch_stories[sid]).deleted}
             )
             if expected_revisions is not None and any(
                 sid not in stories or stories[sid].revision != revision for sid, revision in expected_revisions.items()
@@ -1304,7 +1297,7 @@ class Story(BaseModel):
                 return {"error": "Story not found"}, 404
             source_stories = [stories[sid] for sid in dict.fromkeys(story_ids[1:]) if sid in stories and sid != first_story.id]
             items = (item for source in source_stories for item in source.ordered_news_items)
-            sources = StoryOperationsService.transfer_news_items_to_story(first_story, items, user, locked_stories=stories)
+            sources = StoryOperationsService.transfer_news_items_to_story(first_story, items, stories, user)
 
             processed_stories = StoryOperationsService.finalize_story_merge(
                 first_story,
@@ -1314,7 +1307,7 @@ class Story(BaseModel):
                 revision_note="group_stories",
             )
             for story in processed_stories:
-                story.record_revision(user, note="group_stories")
+                story.record_revision(user, note="group_stories", number=story.revision)
             cls.refresh_tag_summaries_for_stories(processed_stories)
             if commit:
                 db.session.commit()
@@ -1336,19 +1329,24 @@ class Story(BaseModel):
             return {"error": "Grouping Stories Failed"}, 500
 
     @classmethod
-    def ungroup_multiple_stories(cls, story_ids: list[str], user: User | None = None):
-        results = [cls.ungroup_story(story_id, user) for story_id in story_ids]
-        if errors := [res[0].get("error") for res in results if res[1] != 200 and res[0].get("error") is not None]:
-            error_message = "; ".join(filter(None, errors))
-            logger.error(f"Errors ungrouping stories: {error_message}")
-            return {"error": error_message}, 400
+    def ungroup_multiple_stories(cls, story_ids: list[str], user: User | None = None, revisions: dict[str, int] | None = None):
+        for story_id in sorted(set(story_ids)):
+            story = cls.get(story_id)
+            if revisions is not None and (not story or story.revision != revisions[story_id]):
+                db.session.rollback()
+                return {"error": "Stories changed. Reload before ungrouping."}, 409
+            response, status = cls.ungroup_story(story_id, user, commit=False)
+            if status != 200:
+                db.session.rollback()
+                return response, status
+        db.session.commit()
         return {"message": "Ungrouping Stories successful"}, 200
 
     @classmethod
     def ungroup_story(cls, story_id: str, user: User | None = None, actor: str | None = None, commit: bool = True):
         actor = cls.resolve_actor(user=user, actor=actor)
         try:
-            story = cls.lock_for_update([story_id]).get(story_id)
+            story = cls.get(story_id)
             if ReportItemStory.is_assigned(story_id):
                 if commit:
                     db.session.rollback()
@@ -1358,7 +1356,8 @@ class Story(BaseModel):
                     db.session.rollback()
                 return {"error": "Story not found"}, 404
             new_story_ids: list[str] = []
-            query = select(NewsItem).where(NewsItem.story_id == story_id).order_by(NewsItem.id).with_for_update()
+            number = advance_revision(story)
+            query = select(NewsItem).where(NewsItem.story_id == story_id).order_by(NewsItem.id)
             for news_item in db.session.scalars(query.execution_options(populate_existing=True)).all():
                 if (user is None or news_item.allowed_with_acl(user, True)) and (
                     new_story_id := cls.create_from_item(news_item, commit=False, actor=actor)
@@ -1366,7 +1365,7 @@ class Story(BaseModel):
                     new_story_ids.append(new_story_id)
             StoryBookmark.replace_story_after_ungroup(story, new_story_ids)
             story.update_status(change=actor)
-            story.record_revision(user, note="ungroup_story")
+            story.record_revision(user, note="ungroup_story", number=number)
             if commit:
                 db.session.commit()
             return {"message": "Ungrouping Stories successful"}, 200
@@ -1385,6 +1384,8 @@ class Story(BaseModel):
         user: User | None = None,
         actor: str | None = None,
         confirm: bool = False,
+        expected_owners: dict[str, str] | None = None,
+        expected_revisions: dict[str, int] | None = None,
     ):
         # Local imports: core.model.report_item imports this module at module level.
         from core.model.report_item import ReportItem
@@ -1393,14 +1394,15 @@ class Story(BaseModel):
         actor = cls.resolve_actor(user=user, actor=actor)
         try:
             owner_query = select(NewsItem.id, NewsItem.story_id).where(NewsItem.id.in_(newsitem_ids), NewsItem.story_id.is_not(None))
-            expected_owners = {item_id: owner for item_id, owner in db.session.execute(owner_query)}
-            parent_ids = set(expected_owners.values())
-            locked = cls.lock_for_update(parent_ids)
-            if locked.keys() != parent_ids:
-                raise NewsItemOwnershipChanged("A story disappeared during ungrouping")
+            owners = {item_id: owner for item_id, owner in db.session.execute(owner_query)}
+            parents = {story.id: story for story in cls.get_bulk(list(set(owners.values())))}
+            if parents.keys() != set(owners.values()) or (expected_owners is not None and owners != expected_owners):
+                raise NewsItemOwnershipChanged
+            if expected_revisions is not None and {sid: s.revision for sid, s in parents.items()} != expected_revisions:
+                return {"error": "Stories changed. Reload before ungrouping."}, 409
             removable_items = {
-                item.id: (item, locked[expected_owners[item.id]])
-                for item in StoryOperationsService.lock_selected_news_items(expected_owners)
+                item.id: (item, parents[owners[item.id]])
+                for item in StoryOperationsService.selected_news_items(owners)
                 if user and item.allowed_with_acl(user, True)
             }
 
@@ -1422,6 +1424,7 @@ class Story(BaseModel):
                     "reports": [{"id": report.id, "title": report.title} for report in emptied_reports],
                 }, 409
 
+            advance_revisions(affected_stories)
             # An emptied story is deleted, and ON DELETE CASCADE would drop its report links silently,
             # so detach it from its reports explicitly first, clearing its ID from report STORY attributes.
             for report in emptied_reports:
@@ -1442,7 +1445,7 @@ class Story(BaseModel):
                     story.title = story.ordered_news_items[0].title
                 story.update_status(change=actor)
             for story in processed_stories:
-                story.record_revision(user, note="ungroup_news_items")
+                story.record_revision(user, note="ungroup_news_items", number=story.revision)
             ReportStorySyncService.record_report_revisions(reports_to_revise, user, "ungroup_news_items")
             db.session.commit()
             return {"message": f"Successfully ungrouped {len(newsitem_ids)} items from their story", "new_stories_ids": new_stories_ids}, 200

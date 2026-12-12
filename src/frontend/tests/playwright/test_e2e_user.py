@@ -2,7 +2,9 @@ import json
 import re
 import uuid
 from base64 import b64encode
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -16,6 +18,10 @@ from tests.playwright.notification_helpers import dismiss_notifications
 
 
 ASSESS_STORY_PAGE_SIZE = 20
+
+
+def reviewed_stories(client, story_ids):
+    return [{"id": sid, "revision": client.json_request("GET", f"/assess/stories/{sid}")["revision"]} for sid in story_ids]
 
 
 @pytest.fixture(scope="session")
@@ -1007,6 +1013,52 @@ class TestEndToEndUser(BaseE2ETest):
         finally:
             core_request_client.delete(f"/assess/stories/{story_id}", raise_for_status=False)
 
+    def test_concurrent_grouping(self, core_request_client):
+        allow_requests_passthru()
+        client = core_request_client
+        stories = []
+        term = uuid.uuid4().hex
+        try:
+            for index in range(3):
+                result = client.json_request(
+                    "POST",
+                    "/assess/news-items",
+                    json_data={
+                        "title": f"Concurrent grouping {index} {uuid.uuid4()}",
+                        "content": term if index == 2 else uuid.uuid4().hex,
+                        "source": "manual",
+                        "osint_source_id": "manual",
+                        "link": f"https://example.invalid/{uuid.uuid4()}",
+                    },
+                )
+                stories.append(client.json_request("GET", f"/assess/stories/{result['story_id']}"))
+            source = stories[2]
+            start = Barrier(2)
+
+            def group(target):
+                selection = [{"id": s["id"], "revision": s["revision"]} for s in (target, source)]
+                start.wait(timeout=10)
+                return client.post("/assess/stories/group", json_data={"stories": selection}, raise_for_status=False).status_code
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                statuses = list(pool.map(group, stories[:2]))
+            assert sorted(statuses) == [200, 409]
+            winner = stories[statuses.index(200)]
+            for target in stories[:2]:
+                path = f"/assess/stories/{target['id']}"
+                current = client.json_request("GET", path)
+                expected = target["news_items"] + (source["news_items"] if target is winner else [])
+                assert [item["id"] for item in current["news_items"]] == [item["id"] for item in expected]
+                assert current["revision"] == target["revision"] + int(target is winner)
+            snapshot = client.json_request("GET", f"/assess/stories/{winner['id']}/revisions/{winner['revision'] + 1}")
+            assert snapshot["note"] == "group_stories"
+            results = client.json_request("GET", "/assess/stories", params={"search": term})
+            assert [story["id"] for story in results["items"]] == [winner["id"]]
+        finally:
+            for story in stories:
+                for item in story["news_items"]:
+                    client.delete(f"/assess/news-items/{item['id']}", raise_for_status=False)
+
     def test_news_item_order(self, non_admin_logged_in_page, forward_console_and_page_errors_non_admin, core_request_client):
         page = non_admin_logged_in_page
         allow_requests_passthru()
@@ -1026,7 +1078,7 @@ class TestEndToEndUser(BaseE2ETest):
                     },
                 )
                 created_ids.append(result["story_id"])
-            core_request_client.post("/assess/stories/group", json_data=created_ids)
+            core_request_client.post("/assess/stories/group", json_data={"stories": reviewed_stories(core_request_client, created_ids)})
             story_id = created_ids[0]
             page.goto(url_for("assess.story_edit", story_id=story_id, _external=True))
             order_panel = page.locator("#news-item-order")
@@ -1051,7 +1103,11 @@ class TestEndToEndUser(BaseE2ETest):
             allow_requests_passthru()
             core_request_client.put(
                 f"/assess/stories/{story_id}/news-item-order",
-                json_data={"news_item_ids": list(reversed(original_order)), "expected_news_item_ids": original_order},
+                json_data={
+                    "news_item_ids": list(reversed(original_order)),
+                    "expected_news_item_ids": original_order,
+                    "revision": core_request_client.json_request("GET", f"/assess/stories/{story_id}")["revision"],
+                },
             )
             rows.first.get_by_role("button", name="down", exact=False).click()
             with page.expect_response(lambda response: response.url.endswith("/news-item-order") and response.status == 409):
@@ -1114,7 +1170,7 @@ class TestEndToEndUser(BaseE2ETest):
                     },
                 )
                 story_ids.append(result["story_id"])
-            core_request_client.post("/assess/stories/group", json_data=story_ids)
+            core_request_client.post("/assess/stories/group", json_data={"stories": reviewed_stories(core_request_client, story_ids)})
             story_id = story_ids[0]
             news_item_ids = [item["id"] for item in core_request_client.json_request("GET", f"/assess/stories/{story_id}")["news_items"]]
             report_title = f"Ungroup report {marker}"
@@ -1127,8 +1183,17 @@ class TestEndToEndUser(BaseE2ETest):
 
             page.goto(url_for("assess.story", story_id=story_id, _external=True))
             expect(page.get_by_test_id(f"ungroup-newsitem-{news_item_ids[1]}")).to_be_visible()
-            # Another session ungroups the first item, so this page still offers ungrouping the story's last item.
-            core_request_client.put("/assess/news-items/ungroup", json_data=[news_item_ids[0]])
+            selection = reviewed_stories(core_request_client, [story_id])
+            core_request_client.put(
+                "/assess/news-items/ungroup", json_data={"stories": selection, "expected_owners": {news_item_ids[0]: story_id}}
+            )
+            with page.expect_response(lambda response: "/ungroup/" in response.url and response.status == 409):
+                page.get_by_test_id(f"ungroup-newsitem-{news_item_ids[1]}").click()
+            with pytest.raises(AssertionError, match=r"HTMX response error .* returned 409"):
+                wait_for_htmx_settled(page)
+            reset_htmx_state(page)
+            expect(page.locator("#ungroup_confirm_dialog")).to_have_count(0)
+            page.reload()
 
             ungroup_posts = []
             page.on(
@@ -1209,7 +1274,7 @@ class TestEndToEndUser(BaseE2ETest):
                 )["story_id"]
                 for index in range(2)
             ]
-            core_request_client.post("/assess/stories/group", json_data=story_ids)
+            core_request_client.post("/assess/stories/group", json_data={"stories": reviewed_stories(core_request_client, story_ids)})
             story_id = story_ids[0]
             news_item_ids = [item["id"] for item in core_request_client.json_request("GET", f"/assess/stories/{story_id}")["news_items"]]
             page.goto(url_for("assess.story", story_id=story_id, _external=True))

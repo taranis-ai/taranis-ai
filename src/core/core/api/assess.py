@@ -9,6 +9,7 @@ from models.assess import (
     ASSESS_FILTER_MULTI_KEYS,
     AnalystReviewActionPayload,
     AssessSearchFilters,
+    NewsItemUngroupPayload,
     StoryBookmarkCreatePayload,
     StoryBookmarkMembershipPayload,
     StoryBookmarkOrderPayload,
@@ -16,6 +17,7 @@ from models.assess import (
     StoryBookmarkUpdatePayload,
     StoryGroupPayload,
     StoryNewsItemOrderPayload,
+    StorySelection,
     StoryUpdatePayload,
 )
 from pydantic import ValidationError
@@ -364,11 +366,20 @@ class UnGroupNewsItem(MethodView):
     @auth_required("ASSESS_UPDATE")
     @validate_json
     def put(self):
-        if not (newsitem_ids := request.json):
-            return {"error": "No news item ids provided"}, 400
+        try:
+            payload = NewsItemUngroupPayload.model_validate(request.json)
+        except ValidationError as exc:
+            return _validation_error_response(exc)
         actor = story.Story.last_change_for_user(current_user)
         confirm = request.args.get("confirm", "").lower() == "true"
-        response, code = StoryService.ungroup_news_items(newsitem_ids, current_user, actor=actor, confirm=confirm)
+        response, code = StoryService.ungroup_news_items(
+            list(payload.expected_owners),
+            current_user,
+            actor=actor,
+            confirm=confirm,
+            owners=payload.expected_owners,
+            revisions=payload.revisions,
+        )
         if 200 <= code < 300:
             realtime_publisher.assess_changed()
         invalidate_frontend_cache_on_success(code, scopes=(SCOPE_STORY_VIEWS, SCOPE_REPORT_VIEWS))
@@ -379,9 +390,11 @@ class UnGroupStories(MethodView):
     @auth_required("ASSESS_UPDATE")
     @validate_json
     def put(self):
-        if not (story_ids := request.json):
-            return {"error": "No story ids provided"}, 400
-        response, code = StoryService.ungroup_stories(story_ids, current_user)
+        try:
+            selection = StorySelection.model_validate(request.json)
+        except ValidationError as exc:
+            return _validation_error_response(exc)
+        response, code = StoryService.ungroup_stories(selection.revisions, current_user)
         if 200 <= code < 300:
             realtime_publisher.assess_changed()
         invalidate_frontend_cache_on_success(code, scopes=(SCOPE_STORY_VIEWS,))
@@ -392,18 +405,11 @@ class GroupAction(MethodView):
     @auth_required("ASSESS_UPDATE")
     @validate_json
     def post(self):
-        expected_revisions = None
-        if isinstance(request.json, dict):
-            try:
-                reviewed = StoryGroupPayload.model_validate(request.json).stories
-            except ValidationError as exc:
-                return _validation_error_response(exc)
-            expected_revisions = {item.id: item.revision for item in reviewed}
-            story_ids = list(expected_revisions)
-        else:
-            story_ids = request.json
-        if not story_ids:
-            return {"error": "No story ids provided"}, 400
+        try:
+            expected_revisions = StoryGroupPayload.model_validate(request.json).revisions
+        except ValidationError as exc:
+            return _validation_error_response(exc)
+        story_ids = list(expected_revisions)
         actor = story.Story.last_change_for_user(current_user)
         response, code = StoryService.group_stories(story_ids, current_user, actor=actor, expected_revisions=expected_revisions)
         if 200 <= code < 300:

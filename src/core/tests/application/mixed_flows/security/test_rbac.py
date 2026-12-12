@@ -278,7 +278,7 @@ class TestRBAC:
         assert item.tlp_level == TLPLevel.RED
         source.refresh_tlp()
         assert source.tlp_level == TLPLevel.RED
-        StoryOperationsService.transfer_news_items_to_story(target, [item])
+        StoryOperationsService.transfer_news_items_to_story(target, [item], {source.id: source, target.id: target})
         target.refresh_tlp()
         assert target.tlp_level == TLPLevel.RED
         db.session.commit()
@@ -682,13 +682,23 @@ class TestRBACAclBehavior:
 
         assert item.allowed_with_acl(user, require_write_access=False)
         assert not item.allowed_with_acl(user, require_write_access=True)
-        assert Story.move_items_to_story(target.id, [item.id], user=user)[1] == 403
+        assert (
+            Story.move_items_to_story(
+                target.id, {item.id: original.id}, {target.id: target.revision, original.id: original.revision}, user=user
+            )[1]
+            == 403
+        )
         assert item.story_id == original.id
 
         acl.read_only = False
         db.session.commit()
         assert item.allowed_with_acl(user, require_write_access=True)
-        assert Story.move_items_to_story(target.id, [item.id], user=user)[1] == 200
+        assert (
+            Story.move_items_to_story(
+                target.id, {item.id: original.id}, {target.id: target.revision, original.id: original.revision}, user=user
+            )[1]
+            == 200
+        )
         assert item.story_id == target.id
 
     @pytest.mark.parametrize("operation", ["put", "patch", "reorder"])
@@ -708,7 +718,7 @@ class TestRBACAclBehavior:
         endpoint = f"/api/assess/stories/{story.id}{suffix}"
         send = client.patch if operation == "patch" else client.put
         ids = [item.id for item in story.ordered_news_items]
-        payload = {"news_item_ids": list(reversed(ids)), "expected_news_item_ids": ids}
+        payload = {"news_item_ids": list(reversed(ids)), "expected_news_item_ids": ids, "revision": story.revision}
 
         if operation != "reorder":
             payload = {"title": "Updated story"}
@@ -754,7 +764,9 @@ class TestRBACAclBehavior:
         db.session.commit()
         restricted_ids = [item.id for item in restricted.news_items]
         restricted_payload = (
-            {"news_item_ids": restricted_ids, "expected_news_item_ids": restricted_ids} if operation == "reorder" else {"title": "Blocked"}
+            {"news_item_ids": restricted_ids, "expected_news_item_ids": restricted_ids, "revision": restricted.revision}
+            if operation == "reorder"
+            else {"title": "Blocked"}
         )
         response = send(
             f"/api/assess/stories/{restricted.id}{suffix}",

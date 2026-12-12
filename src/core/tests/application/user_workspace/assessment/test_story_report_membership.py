@@ -115,7 +115,11 @@ def test_grouping_endpoints_invalidate_report_views(
 
     response = getattr(client, method)(
         path,
-        json=[story_ids] if multiple else story_ids,
+        json={"stories": [{"id": s.id, "revision": s.revision} for s in (other_story, report_story)]}
+        if header_fixture == "auth_header"
+        else [story_ids]
+        if multiple
+        else story_ids,
         headers=request.getfixturevalue(header_fixture),
     )
 
@@ -234,8 +238,20 @@ def test_partial_move_keeps_report_story_and_records_revision(
     target_story = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Target story")
     report = _report_with_stories(story_relevance_report_payload_factory, [report_story])
     moved_item_id = report_story.news_items[0].id
+    revisions = {target_story.id: target_story.revision, report_story.id: report_story.revision}
+    assert (
+        Story.move_items_to_story(
+            target_story.id, {moved_item_id: report_story.id}, {**revisions, target_story.id: target_story.revision + 1}, user=_admin()
+        )[1]
+        == 409
+    )
 
-    response, status = Story.move_items_to_story(target_story.id, [moved_item_id], user=_admin())
+    response, status = Story.move_items_to_story(
+        target_story.id,
+        {moved_item_id: report_story.id},
+        revisions,
+        user=_admin(),
+    )
     assert status == 200, response
 
     reloaded = _reload_report(report.id)

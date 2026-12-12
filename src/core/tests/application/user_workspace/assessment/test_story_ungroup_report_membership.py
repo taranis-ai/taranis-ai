@@ -67,7 +67,11 @@ def test_ungroup_endpoint_requires_confirmation_then_detaches_report_story(
     item_ids = _news_item_ids(report_story.id)
     notes_before = _report_revision_notes(report.id)
 
-    response = client.put("/api/assess/news-items/ungroup", json=item_ids, headers=auth_header)
+    payload = {
+        "stories": [{"id": report_story.id, "revision": report_story.revision}],
+        "expected_owners": dict.fromkeys(item_ids, report_story.id),
+    }
+    response = client.put("/api/assess/news-items/ungroup", json=payload, headers=auth_header)
 
     assert response.status_code == 409, response.json
     assert response.json == {"error": CONFIRM_ERROR, "reports": [{"id": report.id, "title": report.title}]}
@@ -75,7 +79,7 @@ def test_ungroup_endpoint_requires_confirmation_then_detaches_report_story(
     assert _news_item_ids(report_story.id) == item_ids
     assert _report_revision_notes(report.id) == notes_before
 
-    response = client.put("/api/assess/news-items/ungroup?confirm=true", json=item_ids, headers=auth_header)
+    response = client.put("/api/assess/news-items/ungroup?confirm=true", json=payload, headers=auth_header)
 
     assert response.status_code == 200, response.json
     assert _report_story_ids(report.id) == []
@@ -278,11 +282,15 @@ def test_confirmed_ungroup_clears_detached_story_from_report_story_attributes(
         item_ids = _news_item_ids(story_to_ungroup.id)
         notes_before = _report_revision_notes(report_id)
 
-        response = client.put("/api/assess/news-items/ungroup", json=item_ids, headers=auth_header)
+        payload = {
+            "stories": [{"id": story_to_ungroup.id, "revision": story_to_ungroup.revision}],
+            "expected_owners": dict.fromkeys(item_ids, story_to_ungroup.id),
+        }
+        response = client.put("/api/assess/news-items/ungroup", json=payload, headers=auth_header)
         assert response.status_code == 409
         assert response.json == {"error": CONFIRM_ERROR, "reports": [{"id": report.id, "title": report.title}]}
 
-        response = client.put("/api/assess/news-items/ungroup?confirm=true", json=item_ids, headers=auth_header)
+        response = client.put("/api/assess/news-items/ungroup?confirm=true", json=payload, headers=auth_header)
         assert response.status_code == 200
 
         assert _report_story_ids(report_id) == [story_to_keep.id]

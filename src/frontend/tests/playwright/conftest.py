@@ -148,9 +148,16 @@ def e2e_stack(request) -> str:
 
 
 @pytest.fixture(scope="session")
-def docker_compose_command(e2e_stack: str) -> str:
+def docker_compose_command(e2e_stack: str, pytestconfig):
     command = require_docker_compose_command()
-    return f"{command} --profile rq" if e2e_stack == "full" else command
+    if e2e_stack == "full":
+        command += " --profile rq"
+    with pytest.MonkeyPatch.context() as env:
+        env.delenv("TARANIS_E2E_DATABASE_URI", raising=False)
+        if pytestconfig.getoption("--e2e-ci") == "full":
+            command += " --profile postgres"
+            env.setenv("TARANIS_E2E_DATABASE_URI", "postgresql+psycopg://core_test:core_test@postgres/core_test")
+        yield command
 
 
 @pytest.fixture(scope="session")
@@ -640,9 +647,9 @@ def forward_console_and_page_errors_non_admin(request, non_admin_logged_in_page)
             ]
         )
     if request.node.name == "test_ungroup_last_news_item_of_report_story_requires_confirmation":
-        # The workflow deliberately rejects one confirmation to verify that the dialog stays open.
+        # The workflow checks stale membership and a rejected confirmation.
         allow_patterns.append(
-            r"(?i)\[console\.error\].*/ungroup/[^/]+:0:0 :: Failed to load resource: the server responded with a status of 403 \(forbidden\)$"
+            r"(?i)\[console\.error\].*/ungroup/[^/]+:0:0 :: Failed to load resource: the server responded with a status of (?:403 \(forbidden\)|409 \(conflict\))$"
         )
     yield from _forward_console_and_page_errors(request, non_admin_logged_in_page, extra_allow_patterns=allow_patterns)
 
