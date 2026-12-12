@@ -346,8 +346,8 @@ function showChoicesValidation(select) {
     return;
   }
   let message = null;
-
-  select.addEventListener("invalid", () => {
+  select.addEventListener("invalid", (event) => {
+    event.preventDefault();
     if (!message) {
       message = document.createElement("p");
       message.setAttribute("role", "alert");
