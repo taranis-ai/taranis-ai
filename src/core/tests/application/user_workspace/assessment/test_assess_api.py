@@ -104,6 +104,7 @@ class TestAssessApi(BaseTest):
         assert client.put(endpoint, headers=auth_header, json=stale).status_code == 409
         detail = client.get(f"/api/assess/stories/{story.id}", headers=auth_header).get_json()
         assert [item["id"] for item in detail["news_items"]] == desired_ids
+        assert detail["links"] == [item["link"] for item in detail["news_items"]]
         assert "news_item_order" not in story.to_worker_dict()
 
         assert client.put(endpoint, headers=auth_header, json=payload).status_code == 409

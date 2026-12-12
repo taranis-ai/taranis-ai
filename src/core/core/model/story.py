@@ -254,7 +254,7 @@ class Story(BaseModel):
 
     @property
     def links(self) -> list[str]:
-        return [item.link for item in self.news_items if getattr(item, "link", None)]
+        return [item.link for item in self.ordered_news_items if item.link]
 
     @property
     def tags(self) -> list["NewsItemTag"]:

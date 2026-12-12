@@ -22,7 +22,7 @@ Saved order survives import and conflict resolution. The grouping dialog default
 
 The DOM and form-associated hidden inputs hold the proposed order. HTMX posts to the frontend; core PUT `/assess/stories/<id>/news-item-order` requires `revision`, `news_item_ids` and `expected_news_item_ids`. Core checks the resolved list, validates an exact permutation and advances the revision with a versioned update. A stale revision or changed list returns 409 without overwriting it; the UI retains the proposal and offers explicit reload. Successful saves invalidate existing story/report cache scopes and publish the Assess change notice.
 
-`ordered_news_items` returns saved current IDs followed by unlisted IDs in deterministic ID order. Stale IDs never change membership. Existing stories initially use ID order. The storage field is excluded from external payloads. Conflict normalization sorts news-item copies by ID regardless of display order; it does not sort arbitrary lists or news-item lists containing non-object entries, which remain visible in the conflict.
+`ordered_news_items` returns saved current IDs followed by unlisted IDs in deterministic ID order. Story links follow this order, including the primary link on Analyze cards. Stale IDs never change membership. Existing stories initially use ID order. The storage field is excluded from external payloads. Conflict normalization sorts news-item copies by ID regardless of display order; it does not sort arbitrary lists or news-item lists containing non-object entries, which remain visible in the conflict.
 
 ## Coverage
 
