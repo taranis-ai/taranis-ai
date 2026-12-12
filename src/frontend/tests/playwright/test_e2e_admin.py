@@ -532,8 +532,13 @@ class TestEndToEndAdmin(BaseE2ETest):
             page.get_by_label("Organization").select_option(organization_value)
             roles_select = page.locator('select[name="roles[]"]')
             expect(roles_select).to_have_attribute("required", "")
-            roles_select.select_option(label="User - Basic user role", force=True)
 
+            roles_error = page.locator(".choices:has(select[name='roles[]']) > p[role='alert']")
+            page.locator('input[type="submit"]').click()
+            expect(roles_error).to_be_visible()
+
+            roles_select.select_option(label="User - Basic user role", force=True)
+            expect(roles_error).to_have_count(0)
             self.capture_screenshot(page, "./tests/playwright/screenshots/docs_user_add.png")
             self.highlight_element(page.locator('input[type="submit"]')).click()
             expect(page).to_have_url(url_for("admin.users", _external=True))
@@ -1311,8 +1316,12 @@ class TestEndToEndAdmin(BaseE2ETest):
             template_path_select.select_option("cert_at_daily_report.html")
 
             expect(page.locator('select[name="report_types[]"]')).to_have_attribute("required", "")
+            report_types_error = page.locator(".choices:has(select[name='report_types[]']) > p[role='alert']")
+            page.locator('input[type="submit"]').click()
+            expect(report_types_error).to_be_visible()
             page.get_by_role("searchbox", name="Select report types").click()
             page.get_by_role("option", name="CERT Report").click()
+            expect(report_types_error).to_have_count(0)
 
             self.capture_screenshot(page, "./tests/playwright/screenshots/docs_product_type_add.png")
             page.get_by_role("searchbox", name="Select report types").press("Escape")
