@@ -533,7 +533,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             roles_select = page.locator('select[name="roles[]"]')
             expect(roles_select).to_have_attribute("required", "")
 
-            roles_error = page.locator(".choices:has(select[name='roles[]']) + p[role='alert']")
+            roles_error = page.locator(".choices:has(select[name='roles[]']) > p[role='alert']")
             page.locator('input[type="submit"]').click()
             expect(roles_error).to_be_visible()
 
@@ -1316,7 +1316,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             template_path_select.select_option("cert_at_daily_report.html")
 
             expect(page.locator('select[name="report_types[]"]')).to_have_attribute("required", "")
-            report_types_error = page.locator(".choices:has(select[name='report_types[]']) + p[role='alert']")
+            report_types_error = page.locator(".choices:has(select[name='report_types[]']) > p[role='alert']")
             page.locator('input[type="submit"]').click()
             expect(report_types_error).to_be_visible()
             page.get_by_role("searchbox", name="Select report types").click()

@@ -345,21 +345,51 @@ function showChoicesValidation(select) {
   if (!container) {
     return;
   }
-  let message = null;
+  const input = container.querySelector("input:not([type=hidden])");
+  // A single select is focused on the container, a multi-select on its input.
+  const isSingle = select.type === "select-one";
+  const controls = (isSingle ? [container, input] : [input || container])
+    .filter(Boolean);
+  const message = document.createElement("p");
+  message.id = `${select.id}-error`;
+  message.className = "choices-error";
+  message.setAttribute("role", "alert");
+
+  function setInvalid(invalid) {
+    container.classList.toggle("has-error", invalid);
+    for (const control of controls) {
+      const ids = new Set(
+        (control.getAttribute("aria-describedby") || "")
+          .split(" ")
+          .filter(Boolean),
+      );
+      if (invalid) {
+        ids.add(message.id);
+        control.setAttribute("aria-invalid", "true");
+      } else {
+        ids.delete(message.id);
+        control.removeAttribute("aria-invalid");
+      }
+      if (ids.size) {
+        control.setAttribute("aria-describedby", [...ids].join(" "));
+      } else {
+        control.removeAttribute("aria-describedby");
+      }
+    }
+  }
+
   select.addEventListener("invalid", (event) => {
     event.preventDefault();
-    if (!message) {
-      message = document.createElement("p");
-      message.setAttribute("role", "alert");
-      message.style.color = "#dc2626";
-      container.after(message);
-    }
     message.textContent = select.validationMessage;
-    container.style.outline = "2px solid #dc2626";
+    // Inside the widget, so the dropdown is positioned around the message.
+    if (!message.isConnected) {
+      container.append(message);
+    }
+    setInvalid(true);
     if (select.form?.querySelector(":invalid") === select) {
-      const target = container.querySelector("input:not([type=hidden])") || container;
-      if (!target.hasAttribute("tabindex") && target === container) {
-        target.setAttribute("tabindex", "-1");
+      const target = controls[0];
+      if (target === container && !container.hasAttribute("tabindex")) {
+        container.setAttribute("tabindex", "-1");
       }
       target.focus();
     }
@@ -367,9 +397,8 @@ function showChoicesValidation(select) {
 
   select.addEventListener("change", () => {
     if (select.validity.valid) {
-      message?.remove();
-      message = null;
-      container.style.outline = "";
+      message.remove();
+      setInvalid(false);
     }
   });
 }
