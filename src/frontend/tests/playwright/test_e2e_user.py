@@ -66,6 +66,7 @@ class TestEndToEndUser(BaseE2ETest):
         assert match, f"Unable to parse assess story selection count from: {count_text!r}"
         return int(match.group(1))
 
+    @pytest.mark.e2e_fast
     def test_login(self, taranis_frontend: Page):
         page = taranis_frontend
         page.context.clear_cookies()
@@ -292,6 +293,7 @@ class TestEndToEndUser(BaseE2ETest):
         test_dashboard_edit_settings(page)
         test_dashboard_entity_location_pagination(page)
 
+    @pytest.mark.e2e_fast
     def test_non_admin_direct_admin_attributes_shows_denied_state(
         self,
         non_admin_logged_in_page: Page,
@@ -956,6 +958,7 @@ class TestEndToEndUser(BaseE2ETest):
             expect(page.get_by_test_id(f"story-card-{primary_id}")).to_have_attribute("aria-selected", "true")
             expect(page.get_by_test_id(f"story-card-{secondary_id}")).to_have_count(0)
 
+    @pytest.mark.e2e_fast
     def test_collected_article_updates_and_grouping(
         self, non_admin_logged_in_page, forward_console_and_page_errors_non_admin, core_request_client, api_header, fake_source
     ):
@@ -1251,6 +1254,7 @@ class TestEndToEndUser(BaseE2ETest):
             for news_item_id in news_item_ids:
                 core_request_client.delete(f"/assess/news-items/{news_item_id}", raise_for_status=False)
 
+    @pytest.mark.e2e_fast
     def test_story_export(
         self,
         non_admin_logged_in_page: Page,

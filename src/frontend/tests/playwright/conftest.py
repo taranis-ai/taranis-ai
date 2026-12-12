@@ -163,6 +163,11 @@ def docker_compose_project_name() -> str:
 
 @pytest.fixture(scope="session")
 def docker_setup(docker_compose_command: str, e2e_stack: str):
+    if docker_compose_command.startswith("podman"):
+        volume_create = ["podman", "volume", "create", "--ignore"]
+    else:
+        volume_create = ["docker", "volume", "create"]
+    subprocess.run([*volume_create, "taranis-e2e-uv-cache"], check=True, stdout=subprocess.DEVNULL)
     services = () if e2e_stack == "full" else ("core",)
     return docker_setup_commands(docker_compose_command, *services)
 
@@ -243,7 +248,7 @@ def build_tailwindcss(app):
 
 @pytest.fixture(scope="class")
 def e2e_ci(request):
-    request.cls.ci_run = request.config.getoption("--e2e-ci") == "e2e_ci"
+    request.cls.ci_run = bool(request.config.getoption("--e2e-ci"))
     request.cls.wait_duration = float(request.config.getoption("--highlight-delay"))
 
     if request.cls.ci_run:

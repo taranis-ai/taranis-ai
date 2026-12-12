@@ -9,6 +9,16 @@ def test_otlp_endpoint_is_normalized():
     assert settings.OTEL_EXPORTER_OTLP_ENDPOINT == "http://telemetry:4318"
 
 
+def test_worker_waits_for_ready_core_at_its_configured_base_path(monkeypatch, requests_mock):
+    monkeypatch.setattr(Config, "TARANIS_CORE_URL", "http://core:8080/q/api/")
+    monkeypatch.setattr(core_api.time, "sleep", lambda _: None)
+    ready = requests_mock.get("http://core:8080/q/api/ready", [{"status_code": 503}, {"status_code": 200}])
+
+    CoreApi().wait_until_ready()
+
+    assert ready.call_count == 2
+
+
 def test_core_api_injects_current_trace_context(monkeypatch):
     monkeypatch.setattr(core_api, "inject", lambda carrier: carrier.update({"traceparent": "test-trace"}))
 

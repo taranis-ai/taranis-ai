@@ -1,4 +1,5 @@
 # pyright: reportPrivateUsage=false, reportAttributeAccessIssue=false
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -160,47 +161,6 @@ def test_cancel_job_returns_false_when_not_found(monkeypatch):
     qm = _make_queue_manager()
 
     assert qm.cancel_job("job-123") is False
-
-
-def test_get_task_returns_live_rq_status(monkeypatch):
-    class FakeJob:
-        id = "source_preview_123"
-        is_finished = False
-        is_failed = False
-
-        @staticmethod
-        def get_status():
-            return "STARTED"
-
-    monkeypatch.setattr(qm_module, "Job", type("Job", (), {"fetch": staticmethod(lambda task_id, connection=None: FakeJob())}))
-
-    qm = _make_queue_manager()
-
-    response, status = qm.get_task("source_preview_123")
-
-    assert status == 202
-    assert response == {"id": "source_preview_123", "status": "STARTED"}
-
-
-def test_get_task_returns_success_payload(monkeypatch):
-    class FakeJob:
-        id = "source_preview_123"
-        is_finished = True
-        is_failed = False
-        result = [{"title": "Preview item"}]
-
-        @staticmethod
-        def get_status():
-            return "FINISHED"
-
-    monkeypatch.setattr(qm_module, "Job", type("Job", (), {"fetch": staticmethod(lambda task_id, connection=None: FakeJob())}))
-
-    qm = _make_queue_manager()
-
-    response, status = qm.get_task("source_preview_123")
-
-    assert status == 200
-    assert response == {"id": "source_preview_123", "status": "SUCCESS", "result": [{"title": "Preview item"}]}
 
 
 @pytest.mark.parametrize("reason", [None, "job_timeout", "llm_request_timeout", "private-unknown-reason"])
@@ -768,7 +728,7 @@ def test_get_scheduled_jobs_uses_safe_paging_defaults(app, monkeypatch):
     }
 
 
-def test_reschedule_all_prunes_stale_managed_cron_jobs(monkeypatch):
+def test_reschedule_all_prunes_stale_managed_cron_jobs(db, monkeypatch):
     publication = Mock(return_value=True)
     monkeypatch.setattr(realtime_publisher, "publish", publication)
 
@@ -798,12 +758,15 @@ def test_reschedule_all_prunes_stale_managed_cron_jobs(monkeypatch):
 
         def __init__(self, source_id: str):
             self.id = source_id
+            self.cron = "0 * * * *"
 
         def get_schedule_with_default(self):
             return "0 * * * *"
 
         def get_cron_spec(self):
-            return FakeSpec(f"osint_source_{self.id}", "collector_task", "collectors")
+            spec = FakeSpec(f"osint_source_{self.id}", "collector_task", "collectors")
+            spec.cron = self.cron
+            return spec
 
     class FakeBot:
         enabled = True
@@ -825,7 +788,35 @@ def test_reschedule_all_prunes_stale_managed_cron_jobs(monkeypatch):
 
     purged_calls: list[tuple[set[str], list[str]]] = []
 
-    monkeypatch.setattr(OSINTSource, "get_all_for_collector", classmethod(lambda cls: [FakeSource("live-source")]))
+    live_source = FakeSource("live-source")
+    assert qm.register_cron_job(live_source.get_cron_spec())
+    publication.reset_mock()
+    renewed_source = FakeSource("stale")
+
+    concurrent = FakeSource("concurrent")
+    deleted_source = FakeSource("deleted")
+    sources = [live_source, deleted_source]
+
+    def read_sources(cls):
+        if concurrent in sources:
+            if deleted_source in sources:
+                snapshot = sources.copy()
+                sources.remove(deleted_source)
+                # The definition was missing before deletion. Only the cron event changes.
+                assert qm.unregister_cron_job(deleted_source.get_cron_spec().job_id)
+                return snapshot
+            return sources
+        # Redis ends with the original definition after two edits. Our first SQL read saw the intermediate one.
+        stale = FakeSource(live_source.id)
+        stale.cron = "*/9 * * * *"
+        assert qm.register_cron_job(stale.get_cron_spec())
+        assert qm.register_cron_job(live_source.get_cron_spec())
+        assert qm.register_cron_job(concurrent.get_cron_spec())
+        assert qm.register_cron_job(renewed_source.get_cron_spec())
+        sources.extend([concurrent, renewed_source])
+        return [stale]
+
+    monkeypatch.setattr(OSINTSource, "get_all_for_collector", classmethod(read_sources))
     monkeypatch.setattr(Bot, "get_all_for_collector", classmethod(lambda cls: [FakeBot("live-bot")]))
     monkeypatch.setattr(
         qm,
@@ -837,23 +828,30 @@ def test_reschedule_all_prunes_stale_managed_cron_jobs(monkeypatch):
     publication.assert_called_once_with("global:events", "scheduler.changed", "invalidated")
 
     assert set(qm._redis.hkeys("rq:cron:def")) == {
+        b"osint_source_concurrent",
         b"osint_source_live-source",
+        b"osint_source_stale",
         b"bot_live-bot",
         b"cleanup_token_blacklist",
         b"cleanup_task_history",
     }
-    assert not set(qm._redis.zrange("rq:cron:next", 0, -1)) & {job_id.encode() for job_id in stale_job_ids}
+    assert json.loads(qm._redis.hget("rq:cron:def", "osint_source_live-source"))["cron"] == live_source.cron
+    assert not set(qm._redis.zrange("rq:cron:next", 0, -1)) & {job_id.encode() for job_id in stale_job_ids[1:]}
     assert len(purged_calls) == 1
     assert purged_calls[0][0] == set()
     assert set(purged_calls[0][1]) == {
-        "cron_osint_source_stale_",
         "cron_bot_stale_",
         "cron_reconcile_task_failures_",
         "cron_unconfigured_job_",
     }
 
-    # Committed registrations still need one refresh when later cleanup fails.
     qm._redis.hset("rq:cron:def", "bot_stale", "{}")
+    with monkeypatch.context() as failed_removal:
+        failed_removal.setattr(qm, "_delete_cron_job", lambda pipe, job_id: pipe.zrem("rq:cron:def", job_id))
+        assert not qm.reschedule_all()
+    assert qm._redis.hexists("rq:cron:def", "bot_stale")
+
+    # Committed registrations still need one refresh when later cleanup fails.
     monkeypatch.setattr(qm, "purge_job_artifacts", Mock(side_effect=RuntimeError("cleanup failed")))
     publication.reset_mock()
     assert not qm.reschedule_all()

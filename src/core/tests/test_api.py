@@ -30,12 +30,15 @@ def test_is_alive(client):
 def test_task_enqueue_uses_isolated_functional_redis(client, auth_header, app, redis_client):
     word_list_id = str(uuid.uuid7())
 
-    response = client.post(f"/api/config/word-lists/gather/{word_list_id}", headers=auth_header)
-
-    assert response.status_code == 200
-    queue_manager = app.extensions["rq"]
-    assert isinstance(redis_client, fakeredis.FakeRedis)
+    path = f"/api/config/word-lists/gather/{word_list_id}"
+    queue = app.extensions["rq"].get_queue("misc")
     job_id = f"gather_word_list_{word_list_id}"
+    assert isinstance(redis_client, fakeredis.FakeRedis)
+    redis_client.set(queue.key, "invalid queue type")
+    assert client.post(path, headers=auth_header).status_code == 500
+    assert not redis_client.exists(Job.key_for(job_id))
+    redis_client.delete(queue.key)
+    assert client.post(path, headers=auth_header).status_code == 200
     job = Job.fetch(job_id, connection=redis_client)
     assert job.origin == "misc"
     assert job.func_name == "worker.misc.misc_tasks.gather_word_list"
@@ -43,7 +46,10 @@ def test_task_enqueue_uses_isolated_functional_redis(client, auth_header, app, r
     assert job.meta["task"] == "gather_word_list"
     assert job.meta["worker_id"] == word_list_id
     assert job.meta["worker_type"] == "gather_word_list"
-    assert job_id in queue_manager.get_queue("misc").job_ids
+    assert queue.job_ids == [job_id]
+    assert redis_client.lpop(queue.key) == job_id.encode()
+    assert client.post(path, headers=auth_header).status_code == 409
+    assert queue.count == 0
 
 
 def test_is_alive_fail(client):
