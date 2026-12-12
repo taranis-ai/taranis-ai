@@ -44,6 +44,20 @@ def _format_cost(value: float | None) -> str:
     return f"${value:,.2f}"
 
 
+def _bar_dataset(label: str, data: list[int], color: str, rounded: bool = False) -> dict[str, Any]:
+    return {
+        "label": label,
+        "data": data,
+        "backgroundColor": color,
+        # A transparent top border leaves a small gap between stacked segments.
+        "borderColor": "rgba(0, 0, 0, 0)",
+        "borderWidth": {"top": 2},
+        "borderRadius": {"topLeft": 4, "topRight": 4} if rounded else 0,
+        "borderSkipped": "bottom",
+        "maxBarThickness": 22,
+    }
+
+
 def build_chart_config(summary: TokenUsageSummary) -> dict[str, Any]:
     days = [summary.start + timedelta(days=offset) for offset in range((summary.end - summary.start).days + 1)]
     totals = {day: {"uncached_input": 0, "cached_input": 0, "output": 0} for day in days}
@@ -53,27 +67,14 @@ def build_chart_config(summary: TokenUsageSummary) -> dict[str, Any]:
         day_totals["cached_input"] += bucket.cached_input_tokens or 0
         day_totals["output"] += bucket.output_tokens or 0
 
-    def dataset(key: str, label: str, rounded: bool = False) -> dict[str, Any]:
-        return {
-            "label": label,
-            "data": [totals[day][key] for day in days],
-            "backgroundColor": TOKEN_USAGE_COLORS[key],
-            # A transparent top border leaves a small gap between stacked segments.
-            "borderColor": "rgba(0, 0, 0, 0)",
-            "borderWidth": {"top": 2},
-            "borderRadius": {"topLeft": 4, "topRight": 4} if rounded else 0,
-            "borderSkipped": "bottom",
-            "maxBarThickness": 22,
-        }
-
     return {
         "type": "bar",
         "data": {
             "labels": [f"{day:%b} {day.day}" for day in days],
             "datasets": [
-                dataset("uncached_input", "Uncached input"),
-                dataset("cached_input", "Cached input"),
-                dataset("output", "Output", rounded=True),
+                _bar_dataset("Uncached input", [totals[day]["uncached_input"] for day in days], TOKEN_USAGE_COLORS["uncached_input"]),
+                _bar_dataset("Cached input", [totals[day]["cached_input"] for day in days], TOKEN_USAGE_COLORS["cached_input"]),
+                _bar_dataset("Output", [totals[day]["output"] for day in days], TOKEN_USAGE_COLORS["output"], rounded=True),
             ],
         },
         "options": {
