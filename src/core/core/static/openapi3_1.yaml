@@ -8988,9 +8988,10 @@ paths:
       tags:
       - assess
       description: >-
-        Keep local stories and import selected unique articles. Creating articles requires Assess Create in addition to Assess Update.
-        When destination_deleted is true and no local stories remain, an empty news_items list discards the import.
-        Discarding it requires Assess Update and write access to the incoming sources.
+        Use the reviewed draft to keep local stories or take the incoming story.
+        Requires Assess Update and write access to affected stories. Creating new articles also requires Assess Create.
+        With keep_local, omit indices to discard the incoming changes. Discarding a deleted destination
+        with no local matches requires write access to the incoming sources.
       operationId: connectors.resolve_news_item_conflict.post
       requestBody:
         required: true
@@ -8998,106 +8999,46 @@ paths:
           application/json:
             schema:
               type: object
-              required: [incoming_story_id, version, news_items]
+              additionalProperties: false
+              required: [incoming_story_id, version, action]
               properties:
                 incoming_story_id:
                   type: string
                 version:
                   type: string
-                news_items:
+                action:
+                  type: string
+                  enum: [keep_local, take_incoming]
+                news_item_indices:
+                  description: With keep_local, select zero-based positions from unique_news_item_indices.
                   type: array
                   items:
-                    type: object
+                    type: integer
+                    minimum: 0
       responses:
         '200':
-          description: Selected articles added or the incoming conflict discarded.
+          description: The decision was applied. Keeping local stories returns added_ids for the articles created.
           content:
             application/json:
               schema:
                 type: object
-                required: [message, added_ids]
                 properties:
-                  message:
-                    type: string
                   added_ids:
                     type: array
                     items:
                       type: string
-        '422':
-          description: The JSON body must be a nonempty object.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/error_message'
-        '409':
-          description: Follow the error message. Reload a stale selection before retrying.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/error_message'
         '400':
-          description: invalid request
+          description: Invalid decision or selection.
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
-          description: forbidden
-        '404':
-          $ref: '#/components/responses/404NotFound'
-    put:
-      security:
-      - UserAuth: []
-      tags:
-      - assess
-      description: >-
-        Resolve the reviewed incoming snapshot against the selected local owners.
-        Assess Update and write access to the affected stories are required.
-        Assess Create is also required when the replacement adds a previously unmatched article.
-      operationId: connectors.resolve_news_item_conflict.put
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [incoming_story, version]
-              properties:
-                incoming_story:
-                  type: object
-                version:
-                  type: string
-                existing_story_ids:
-                  description: Distinct local matches[].existing_story_id values from the reviewed form.
-                  default: []
-                  type: array
-                  items:
-                    type: string
-                incoming_news_item_ids:
-                  description: Distinct local matches[].news_item_id values from the reviewed form.
-                  default: []
-                  type: array
-                  items:
-                    type: string
-      responses:
-        '200':
-          description: success
-          content:
-            application/json:
-              schema:
-                type: object
+          description: Forbidden.
         '409':
-          description: Follow the error message. Reload a stale selection before retrying.
+          description: Reload the review before retrying a stale decision.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/error_message'
-        '400':
-          description: invalid request
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
-        '403':
-          description: forbidden
-        '404':
-          $ref: '#/components/responses/404NotFound'
   /connectors/conflicts/stories:
     get:
       security:

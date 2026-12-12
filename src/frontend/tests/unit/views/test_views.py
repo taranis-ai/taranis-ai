@@ -62,9 +62,7 @@ def test_native_delete_rejects_create_id(authenticated_client):
     assert response.status_code == 405
 
 
-def test_conflict_form_uses_local_id_for_replacement_and_offers_only_new_items(
-    app, authenticated_client, auth_user, responses_mock, htmx_header
-):
+def test_conflict_form_submits_only_the_reviewed_decision(app, authenticated_client, auth_user, responses_mock, htmx_header):
     fresh = {"id": "fresh", "title": "New"}
     incoming = {"id": "target", "news_items": [{"id": "upstream", "title": "Duplicate"}, fresh, fresh]}
     conflict = {
@@ -82,18 +80,18 @@ def test_conflict_form_uses_local_id_for_replacement_and_offers_only_new_items(
 
     assert response.status_code == 200
     form = html.fromstring(response.text)
-    assert form.xpath("//form/@hx-post") == ["/conflicts/news-items/resolve"]
-    assert form.xpath("//form/@hx-put") == ["/conflicts/news-items/resolve"]
-    assert form.xpath('//input[@name="incoming_news_item_ids[]"]/@value') == ["local"]
-    assert form.xpath("//form[@hx-put]//button[@disabled]")
-    assert json.loads(form.xpath('//input[@name="news_items"]/@value')[0]) == []
+    keep, replace = form.xpath("//form[@hx-post]")
+    assert dict(replace.fields) == {"incoming_story_id": "target", "version": "reviewed-version", "action": "take_incoming"}
+    assert replace.xpath(".//button[@disabled]")
+    assert "news_item_indices" not in keep.fields
 
     author = auth_user.model_copy(update={"permissions": [*auth_user.permissions, "ASSESS_CREATE"]})
     add_user_to_cache(author.model_dump(mode="json"))
     with app.app_context():
         form = html.fromstring(authenticated_client.get("/conflicts/news-items", headers=htmx_header).text)
-    assert not form.xpath("//form[@hx-put]//button[@disabled]")
-    assert json.loads(form.xpath('//input[@name="news_items"]/@value')[0]) == [fresh]
+    keep, replace = form.xpath("//form[@hx-post]")
+    assert not replace.xpath(".//button[@disabled]")
+    assert keep.fields["news_item_indices"] == "1"
 
 
 def test_discard_deleted_destination_submits_no_articles(app, authenticated_client, auth_user, responses_mock, htmx_header):
@@ -113,13 +111,18 @@ def test_discard_deleted_destination_submits_no_articles(app, authenticated_clie
     post = responses_mock.post(f"{api_url}/resolve", json={"added_ids": []})
     with app.app_context():
         page = html.fromstring(authenticated_client.get("/conflicts/news-items", headers=htmx_header).text)
-        (form,) = page.xpath("//form[@hx-post]")
+        form, replace = page.xpath("//form[@hx-post]")
         (discard,) = form.xpath(".//button[not(@disabled)]")
         assert discard.text_content().strip() == "Discard Incoming Story"
-        assert not page.xpath("//form[@hx-put]//button[@disabled]")
+        assert not replace.xpath(".//button[@disabled]")
         response = authenticated_client.post(form.get("hx-post"), data=dict(form.fields), headers=htmx_header)
     assert response.status_code == 200
-    assert _json_request_body(post.calls[0]) == {"incoming_story_id": "deleted", "news_items": [], "version": "reviewed"}
+    assert _json_request_body(post.calls[0]) == {
+        "incoming_story_id": "deleted",
+        "action": "keep_local",
+        "news_item_indices": [],
+        "version": "reviewed",
+    }
 
 
 @pytest.mark.parametrize("visible_ids", [None, ["target"], ["other"]], ids=["stale", "visible", "other-visible"])

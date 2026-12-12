@@ -138,18 +138,11 @@ class StoryConflict(TaranisBaseModel):
     has_proposals: str | None = None
 
 
-class NewsItemConflictResolution(TaranisBaseModel):
+class NewsItemConflictResolution(TaranisBaseModel, extra="forbid"):
+    incoming_story_id: str
     version: str
-    incoming_story: dict[str, Any]
-    existing_story_ids: set[str] = Field(default_factory=set)
-    incoming_news_item_ids: set[str] = Field(default_factory=set)
-
-
-class NewsItemConflictMatch(TaranisBaseModel):
-    existing_story_id: str
-    news_item_id: str
-    incoming_news_item_id: str | None = None
-    incoming_index: int | None = None
+    action: Literal["keep_local", "take_incoming"]
+    news_item_indices: set[int] = Field(default_factory=set)
 
 
 class NewsItemConflict(TaranisBaseModel):
@@ -161,15 +154,6 @@ class NewsItemConflict(TaranisBaseModel):
     incoming_story_id: str
     version: str
     incoming_story: dict[str, Any]
-    matches: list[NewsItemConflictMatch]
     local_story_ids: list[str]
     unique_news_item_indices: list[int]
     destination_deleted: bool = False
-
-    @property
-    def existing_story_ids(self) -> list[str]:
-        return list(dict.fromkeys(match.existing_story_id for match in self.matches))
-
-    @property
-    def unique_news_items(self) -> list[dict]:
-        return [self.incoming_story["news_items"][index] for index in self.unique_news_item_indices]

@@ -28,11 +28,12 @@ from core.managers.db_manager import (
     is_unique_violation,
 )
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
-from core.model.news_item import ImportIdentityIndex, NewsItem
+from core.model.news_item import NewsItem
 from core.model.news_item_attribute import NewsItemAttribute
-from core.model.news_item_conflict import AMBIGUOUS_ARTICLE_IDENTITY, NewsItemConflict
+from core.model.news_item_conflict import AMBIGUOUS_ARTICLE_IDENTITY, LiveArticleMatches, NewsItemConflict
 from core.model.news_item_tag import NewsItemTag
 from core.model.osint_source import OSINTSource, OSINTSourceGroup, OSINTSourceGroupOSINTSource
+from core.model.pending_conflict import ConflictAccess
 from core.model.revision import StoryRevision, advance_revision, advance_revisions, check_edit_revision
 from core.model.role import TLPLevel
 from core.model.role_based_access import ItemType
@@ -751,83 +752,56 @@ class Story(BaseModel):
                 return cls.update_with_conflicts(story, data, replace_membership)
             if conflict := check_edit_revision(story, data):
                 return conflict
-        articles = []
-        matches = []
-        fresh_by_position = {}
-        submitted_order: list[str] = []
-        incoming_identities = ImportIdentityIndex[AssessNewsItem]()
-        identities = NewsItem.import_identity_matches_bulk(items)
-        multiple_matches = False
-        for index, (item, (by_id, by_content, multiple)) in enumerate(zip(items, identities, strict=True)):
-            multiple_matches |= multiple
-            if by_id and by_content and by_id.id != by_content.id:
-                if user is not None:
-                    return {"error": AMBIGUOUS_ARTICLE_IDENTITY}, 409
-                return {
-                    "error": "Article ID and content match different local articles. Correct the incoming article before retrying.",
-                    "matching_story_ids": [by_id.story_id, by_content.story_id],
-                }, 409
-            local = by_id or by_content
-            if local is None:
-                # Match earlier accepted articles as if each had been inserted in payload order.
-                earlier, _ = incoming_identities.content_match(item)
-                if earlier is not None:
-                    continue
-                item.id = item.import_id or NewsItem.uuid7_str()
-                incoming_identities.add(item)
-                fresh_by_position[index] = {**raw_items[index], "id": item.id}
-                submitted_order.append(item.id)
-            else:
-                submitted_order.append(local.id)
-            if (
-                user
-                and local
-                and local.story_id is None
-                and (
-                    not local.allowed_with_acl(user, require_write_access=True)
-                    or local.tlp_level.value not in user.get_highest_tlp().get_accessible_levels()
-                )
-            ):
+        matches = LiveArticleMatches.from_identities(items, NewsItem.match_imports(items))
+        if matches.conflicting_ids:
+            if user is not None:
+                return {"error": AMBIGUOUS_ARTICLE_IDENTITY}, 409
+            return {
+                "error": "Article ID and content match different local articles. Correct the incoming article before retrying.",
+                "matching_story_ids": matches.conflicting_ids,
+            }, 409
+        if user and matches.unowned:
+            access = ConflictAccess(user, write=True)
+            if any(not access.permits_unowned(item) for _, item in matches.unowned):
                 return {"error": "User is not allowed to import these articles"}, 403
-            if by_id and by_content is None and by_id.story_id == story_id and not edit_articles:
-                if replace_membership and story:
-                    return cls.update_with_conflicts(story, data, replace_membership)
-                return {"error": "The incoming article ID already exists with a different identity."}, 409
-            articles.append((item, local))
-            if local and local.story_id:
-                matches.append(
-                    {"news_item_id": local.id, "existing_story_id": local.story_id, "incoming_news_item_id": item.id, "incoming_index": index}
-                )
-
-        if story_id and matches and (multiple_matches or any(match["existing_story_id"] != story_id for match in matches)):
+        if story_id in matches.changed_owners and not edit_articles:
+            if replace_membership and story:
+                return cls.update_with_conflicts(story, data, replace_membership)
+            return {"error": "The incoming article ID already exists with a different identity."}, 409
+        if story_id and matches.owned and (matches.ambiguous or any(m["existing_story_id"] != story_id for m in matches.owned)):
             retained = NewsItemConflict.save(
                 story_id,
                 incoming_story=data,
-                matches=matches,
+                matches=matches.owned,
                 replace_membership=replace_membership,
                 requires_analyst_decision=user is not None or edit_articles,
                 destination_revision=story.review_version() if story else None,
             )
             if not retained:
                 return {"error": "Article conflict could not be retained. Check the conflict retention setting."}, 409
-            return {"error": {"conflicts_number": len(matches)}}, 409
-        if len({item["id"] for item in fresh_by_position.values()}) != len(fresh_by_position):
-            return {"error": "An incoming article ID identifies more than one article."}, 409
-        if multiple_matches:
+            return {"error": {"conflicts_number": len(matches.owned)}}, 409
+        if matches.ambiguous:
             return {"error": AMBIGUOUS_ARTICLE_IDENTITY}, 409
-
-        if user and fresh_by_position.keys() - replaced_positions and "ASSESS_CREATE" not in user.get_permissions():
+        if user and set(matches.fresh) - replaced_positions and "ASSESS_CREATE" not in user.get_permissions():
             return {"error": "Assess Create is required to add new articles."}, 403
 
+        order = {index: local.id for index, local in matches.local.items()}
+        for index in matches.fresh:
+            item = items[index]
+            item.id = item.import_id or NewsItem.uuid7_str()
+            order[index] = item.id
+        if len({order[i] for i in matches.fresh}) != len(matches.fresh):
+            return {"error": "An incoming article ID identifies more than one article."}, 409
+        submitted_order = [order[index] for index in sorted(order)]
         with db.session.begin_nested() as changes:
             if story:
-                result, status = cls._apply_import(story, data, articles, submitted_order, replace_membership, edit_articles, user)
+                result, status = cls._apply_import(story, data, matches, submitted_order, replace_membership, edit_articles, user)
             else:
-                if matches:
+                if matches.owned:
                     return {"error": "An existing article already belongs to another story."}, 409
-                adopted = [(local, item if edit_articles else None) for item, local in articles if local is not None]
+                adopted = [(local, items[i] if edit_articles else None) for i, local in matches.unowned]
                 result, status = cls.add(
-                    {**data, "news_items": list(fresh_by_position.values())},
+                    {**data, "news_items": [{**raw_items[i], "id": order[i]} for i in matches.fresh]},
                     user=user,
                     commit=False,
                     adopted=adopted,
@@ -844,7 +818,7 @@ class Story(BaseModel):
         cls,
         story: "Story",
         data: dict,
-        articles: list[tuple[AssessNewsItem, NewsItem | None]],
+        matches: LiveArticleMatches,
         submitted_order: list[str],
         replace_membership: bool,
         edit_articles: bool,
@@ -852,30 +826,26 @@ class Story(BaseModel):
     ) -> tuple[dict, int]:
         existing_order = [item.id for item in story.ordered_news_items]
         removed = set(existing_order) if replace_membership else set(data.get("news_items_to_delete") or [])
-        unowned = [local for _, local in articles if local is not None and local.story_id is None]
+        unowned = [local for _, local in matches.unowned]
         if unowned:
             try:
                 StoryOperationsService.assign_news_items(story, unowned, {item.id: None for item in unowned})
                 cls.refresh_tag_summaries_for_news_items(unowned)
             except NewsItemOwnershipChanged:
                 return {"error": "Article ownership changed. Retry the import."}, 409
-        fresh = []
-        for item, local in articles:
-            if local is None:
-                fresh.append(item)
-                continue
-            removed.discard(local.id)
-            if edit_articles and local.story_id == story.id:
-                result, status = local.apply_resolution(item)
+        removed.difference_update(local.id for local in matches.local.values())
+        if edit_articles:
+            for index, local in matches.local.items():
+                result, status = local.apply_resolution(matches.items[index])
                 if status != 200:
                     return result, status
         if removed and not cls.delete_news_items_from_story(story.id, removed):
             return {"error": "Article ownership changed. Retry the import."}, 409
         if removed:
             db.session.expire(story, ["news_items"])
-        if fresh:
+        if matches.fresh:
             with db.session.no_autoflush:
-                added = [NewsItem.from_payload(item) for item in fresh]
+                added = [NewsItem.from_payload(matches.items[i]) for i in matches.fresh]
                 story.news_items.extend(added)
             cls._attribute_articles_to_sources(added)
             db.session.flush()

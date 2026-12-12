@@ -197,23 +197,6 @@ class DashboardView(BaseView):
         return internal_story_summaries
 
     @staticmethod
-    def _load_incoming_story_snapshot(incoming_story_id: str | None) -> dict | None:
-        if not incoming_story_id:
-            return None
-
-        try:
-            persistence_layer = DataPersistenceLayer()
-            conflict_cache_object = persistence_layer.get_objects(NewsItemConflict, use_cache=False)
-            for conflict in conflict_cache_object.items:
-                if conflict.incoming_story_id == incoming_story_id:
-                    return conflict.incoming_story
-        except HTTPException:
-            raise
-        except Exception as exc:
-            logger.exception(f"Failed loading incoming story snapshot for {incoming_story_id}: {exc}")
-        return None
-
-    @staticmethod
     def _deserialize_story_blob(data: str | dict | None) -> dict:
         """
         Convert stored JSON strings into dictionaries for template/HTMX usage.
@@ -236,37 +219,6 @@ class DashboardView(BaseView):
         conflict_data["existing_story"] = cls._deserialize_story_blob(conflict_model.existing_story)
         conflict_data["incoming_story"] = cls._deserialize_story_blob(conflict_model.incoming_story)
         return conflict_data
-
-    @classmethod
-    def _extract_request_payload(cls) -> dict[str, object]:
-        payload = request.get_json(silent=True)
-        if isinstance(payload, dict):
-            return payload
-        return parse_formdata(request.form)
-
-    @staticmethod
-    def _safe_json_load(value: str | None) -> object | None:
-        if not value:
-            return None
-        try:
-            return json.loads(value)
-        except json.JSONDecodeError:
-            logger.error("Invalid JSON payload fragment for news conflict request")
-        return None
-
-    @staticmethod
-    def _normalize_incoming_story(raw_value: object) -> dict | None:
-        if isinstance(raw_value, str):
-            raw_value = raw_value.strip()
-            if not raw_value:
-                return None
-            try:
-                raw_value = json.loads(raw_value)
-            except json.JSONDecodeError:
-                logger.error("incoming_story payload is not valid JSON")
-                return None
-
-        return raw_value if isinstance(raw_value, dict) else None
 
     @staticmethod
     def _conflict_error(message, status):
@@ -302,76 +254,17 @@ class DashboardView(BaseView):
 
     @classmethod
     @auth_required("ASSESS_UPDATE")
-    def resolve_news_item_conflict_post(cls):
-        """
-        Keep local story but ingest unique items.
-        Accepts JSON or standard form submissions.
-        """
-        try:
-            payload = request.get_json(silent=True)
-            if not isinstance(payload, dict):
-                payload = parse_formdata(request.form)
-            if not isinstance(payload, dict):
-                return cls._conflict_error("Invalid payload", 400)
-
-            incoming_story_id = payload.get("incoming_story_id")
-            if not incoming_story_id:
-                return cls._conflict_error("Missing incoming_story_id", 400)
-
-            raw_news_items = payload.get("news_items")
-            if isinstance(raw_news_items, str):
-                raw_news_items = cls._safe_json_load(raw_news_items)
-            if not isinstance(raw_news_items, list):
-                return cls._conflict_error("Missing news_items", 400)
-
-            api_payload = {
-                "incoming_story_id": incoming_story_id,
-                "news_items": raw_news_items,
-                "version": payload.get("version"),
-            }
-
-            response = CoreApi().api_post("/connectors/conflicts/news-items/resolve", json_data=api_payload)
-
-            if not response.ok:
-                logger.error(f"Core API error: {response.status_code} {response.text}")
-                return make_response(cls.get_notification_from_response(response, oob=False), response.status_code)
-
-            return cls.news_item_conflict_view()
-
-        except HTTPException:
-            raise
-        except Exception as exc:
-            logger.exception(f"Failed POST add-unique-items: {exc}")
-            return cls._conflict_error("Internal error adding unique news items", 500)
-
-    @classmethod
-    @auth_required("ASSESS_UPDATE")
-    def resolve_news_item_conflict_put(cls):
-        try:
-            payload = cls._extract_request_payload()
-
-            incoming_story = cls._normalize_incoming_story(payload.get("incoming_story"))
-            if not incoming_story:
-                incoming_story = cls._load_incoming_story_snapshot(str(payload.get("incoming_story_id")))
-            if not incoming_story:
-                logger.error("Unable to resolve conflict without incoming story data")
-                return cls._conflict_error("Unable to load incoming story data", 400)
-
-            payload["incoming_story"] = incoming_story
-
-            api = CoreApi()
-            response = api.api_put("/connectors/conflicts/news-items/resolve", json_data=payload)
-
-            if not response.ok:
-                return make_response(cls.get_notification_from_response(response, oob=False), response.status_code)
-
-            return cls.news_item_conflict_view()
-
-        except HTTPException:
-            raise
-        except Exception as exc:
-            logger.exception(f"Failed PUT news-item conflict resolve: {exc}")
-            return cls._conflict_error("Internal error resolving conflict", 500)
+    def resolve_news_item_conflict(cls):
+        payload = {
+            "incoming_story_id": request.form.get("incoming_story_id"),
+            "version": request.form.get("version"),
+            "action": request.form.get("action"),
+            "news_item_indices": request.form.getlist("news_item_indices"),
+        }
+        response = CoreApi().api_post("/connectors/conflicts/news-items/resolve", json_data=payload)
+        if not response.ok:
+            return make_response(cls.get_notification_from_response(response, oob=False), response.status_code)
+        return cls.news_item_conflict_view()
 
     @classmethod
     def render_country_chart(cls, country_data: list[dict]) -> str:

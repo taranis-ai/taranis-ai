@@ -1,6 +1,5 @@
 import json
-from collections import defaultdict
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from hashlib import sha256
 from itertools import batched, chain, islice
@@ -11,8 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Mapped, load_only, selectinload
 
 from core.managers.db_manager import db
-from core.model.news_item import ImportIdentityIndex, NewsItem
-from core.model.news_item_tag import NewsItemTag
+from core.model.news_item import NewsItem
 from core.model.pending_conflict import ConflictAccess, PendingConflict
 from core.model.revision import StoryRevision
 from core.model.settings import Settings
@@ -27,25 +25,35 @@ AMBIGUOUS_ARTICLE_IDENTITY = "An incoming article matches multiple local article
 
 @dataclass
 class LiveArticleMatches:
+    items: list[IncomingNewsItem]
     owned: list[dict] = field(default_factory=list)
     unowned: list[tuple[int, NewsItem]] = field(default_factory=list)
-    fresh: list[tuple[int, IncomingNewsItem]] = field(default_factory=list)
-    matched_incoming_ids: set[str] = field(default_factory=set)
+    local: dict[int, NewsItem] = field(default_factory=dict)
+    fresh: list[int] = field(default_factory=list)
+    changed_owners: set[str | None] = field(default_factory=set)
+    conflicting_ids: list[str | None] = field(default_factory=list)
     ambiguous: bool = False
 
     @classmethod
     def from_identities(cls, items: list[IncomingNewsItem], identities) -> "LiveArticleMatches":
-        matches = cls()
+        matches = cls(items)
+        seen = set()
         for index, (incoming, (by_id, by_content, multiple)) in enumerate(zip(items, identities, strict=True)):
             matches.ambiguous |= multiple
-            if by_id is None and by_content is None:
-                matches.fresh.append((index, incoming))
+            local = by_id or by_content
+            if local is None:
+                keys = NewsItem.text_keys(incoming)
+                if keys[0] not in seen:
+                    matches.fresh.append(index)
+                    seen.update(keys)
                 continue
-            if item_id := incoming.import_id:
-                matches.matched_incoming_ids.add(item_id)
-            matched_rows = [by_id or by_content]
+            matches.local[index] = local
+            if by_id and not by_content:
+                matches.changed_owners.add(by_id.story_id)
+            matched_rows = [local]
             if by_id and by_content and by_id.id != by_content.id:
                 matches.ambiguous = True
+                matches.conflicting_ids = [by_id.story_id, by_content.story_id]
                 matched_rows.append(by_content)
             for item in matched_rows:
                 if item.story_id is None:
@@ -61,39 +69,14 @@ class LiveArticleMatches:
                     )
         return matches
 
-    @staticmethod
-    def unowned_review_state(unowned: Iterable[tuple[int, NewsItem]]) -> dict[str, tuple]:
-        """Capture parentless articles and their editable child rows for the review token."""
-        articles = {item.id: item for _, item in unowned}
-        state = {}
-        for ids in batched(sorted(articles), 500):
-            tag_query = select(NewsItemTag.news_item_id, NewsItemTag.name, NewsItemTag.tag_type).where(NewsItemTag.news_item_id.in_(ids))
-            tags = defaultdict(list)
-            for article_id, name, tag_type in db.session.execute(tag_query):
-                tags[article_id].append((name, tag_type))
-
-            for article_id in ids:
-                item = articles[article_id]
-                attrs = sorted((attr.id, attr.key, attr.value, attr.binary_mime_type) for attr in item.attributes)
-                state[item.id] = (
-                    item.story_id,
-                    item.published.isoformat() if item.published else None,
-                    item.updated.isoformat() if item.updated else None,
-                    attrs,
-                    sorted(tags[item.id], key=json.dumps),
-                )
-        return state
-
     def unique_indices(self) -> list[int]:
-        # Mirror sequential inserts, including the broader match for an incoming article with only a URL.
-        offered = ImportIdentityIndex[IncomingNewsItem]()
+        ids = {self.items[i].import_id for i in self.local if self.items[i].id}
         indices = []
-        for index, item in self.fresh:
-            item_id = item.import_id
-            by_content, _ = offered.content_match(item)
-            if item_id in self.matched_incoming_ids or item_id in offered.ids or by_content:
-                continue
-            offered.add(item)
+        for index in self.fresh:
+            if item_id := self.items[index].import_id:
+                if item_id in ids:
+                    continue
+                ids.add(item_id)
             indices.append(index)
         return indices
 
@@ -108,12 +91,9 @@ class NewsItemConflict(PendingConflict):
     @staticmethod
     def matching_documents(conflicts: Sequence["NewsItemConflict"]) -> Iterator[tuple["NewsItemConflict", LiveArticleMatches]]:
         articles = [[IncomingNewsItem.from_input(raw) for raw in conflict.incoming_story["news_items"]] for conflict in conflicts]
-        identities = iter(NewsItem.import_identity_matches_bulk(list(chain.from_iterable(articles)), load_clearance=True))
+        identities = NewsItem.match_imports(list(chain.from_iterable(articles)), load_clearance=True)
         for conflict, items in zip(conflicts, articles, strict=True):
             yield conflict, LiveArticleMatches.from_identities(items, islice(identities, len(items)))
-
-    def current_matches(self) -> LiveArticleMatches:
-        return next(self.matching_documents([self]))[1]
 
     def local_story_ids(self, matches: LiveArticleMatches) -> set[str]:
         return {self.id, *(match["existing_story_id"] for match in matches.owned)}
@@ -127,11 +107,21 @@ class NewsItemConflict(PendingConflict):
     def destination_deleted(self, stories: dict[str, "Story"]) -> bool:
         return self.destination_revision is not None and self.id not in stories
 
-    def form_version(self, versions: dict[str, str], matches: LiveArticleMatches, unowned_state: dict[str, tuple]) -> str:
-        revisions = sorted(versions.items())
-        ownership = [(m["incoming_index"], m["news_item_id"], m["existing_story_id"]) for m in matches.owned]
-        unowned = [(position, row.id, unowned_state.get(row.id)) for position, row in matches.unowned]
-        digest = sha256(json.dumps([revisions, ownership, unowned, matches.ambiguous]).encode()).hexdigest()
+    def form_version(self, versions: dict[str, str], matches: LiveArticleMatches) -> str:
+        # Parentless articles have no story history. Include their editable child rows in the review.
+        unowned = [
+            (
+                position,
+                item.id,
+                item.published,
+                item.updated,
+                sorted((a.id, a.key, a.value, a.binary_mime_type) for a in item.attributes),
+                sorted((t.name, t.tag_type) for t in item.tags),
+            )
+            for position, item in matches.unowned
+        ]
+        state = (versions, matches.owned, unowned, matches.ambiguous)
+        digest = sha256(json.dumps(state, sort_keys=True, default=str).encode()).hexdigest()
         return f"{self.version}:{digest}"
 
     @classmethod
@@ -162,13 +152,12 @@ class NewsItemConflict(PendingConflict):
     @classmethod
     def visible_forms(cls, access: ConflictAccess, conflicts: Sequence["NewsItemConflict"] | None = None) -> Iterator[dict]:
         reviews = list(cls.visible_reviews(access, cls.pending() if conflicts is None else conflicts))
-        unowned_state = LiveArticleMatches.unowned_review_state(chain.from_iterable(matches.unowned for _, matches, _ in reviews))
         local = {sid: story for _, _, stories in reviews for sid, story in stories.items()}
         versions = StoryRevision.review_versions(local.values())
         for row, matches, stories in reviews:
             yield {
                 "incoming_story_id": row.id,
-                "version": row.form_version({sid: versions[sid] for sid in stories}, matches, unowned_state),
+                "version": row.form_version({sid: versions[sid] for sid in stories}, matches),
                 "incoming_story": row.incoming_story,
                 "matches": matches.owned,
                 "local_story_ids": list(stories),

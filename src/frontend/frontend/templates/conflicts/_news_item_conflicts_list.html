@@ -26,9 +26,8 @@
           </div>
 
           <div class="space-y-6">
-            {% set internal_story_ids = conflict_group.existing_story_ids %}
             {% set has_internal = conflict_group.local_story_ids | length > 0 %}
-            {% set unique_news_items = conflict_group.unique_news_items %}
+            {% set unique_news_items = conflict_group.unique_news_item_indices %}
             {% set can_create = current_user and "ASSESS_CREATE" in current_user.permissions %}
             {% set can_discard_deleted = conflict_group.destination_deleted and not has_internal and current_user and "ASSESS_UPDATE" in current_user.permissions %}
             {% set keep_items = unique_news_items if can_create and not can_discard_deleted else [] %}
@@ -78,7 +77,8 @@
                   hx-swap="outerHTML">
               <input type="hidden" name="version" value="{{ conflict_group.version }}">
               <input type="hidden" name="incoming_story_id" value="{{ incoming_story_id }}">
-              <input type="hidden" name="news_items" value='{{ keep_items | tojson | forceescape }}'>
+              <input type="hidden" name="action" value="keep_local">
+              {% for index in keep_items %}<input type="hidden" name="news_item_indices" value="{{ index }}">{% endfor %}
 
               <div class="flex flex-wrap gap-4">
                 <button type="submit"
@@ -96,7 +96,7 @@
             </form>
 
             <form class="flex flex-wrap gap-4"
-                  hx-put="{{ url_for('base.resolve_news_item_conflict') }}"
+                  hx-post="{{ url_for('base.resolve_news_item_conflict') }}"
                   hx-target="#newsitem-conflicts-wrapper"
                   hx-status:400="target:#notification-bar swap:outerHTML"
                   hx-status:4xx="target:#notification-bar swap:outerHTML"
@@ -104,11 +104,7 @@
                   hx-swap="outerHTML">
               <input type="hidden" name="version" value="{{ conflict_group.version }}">
               <input type="hidden" name="incoming_story_id" value="{{ incoming_story_id }}">
-              <input type="hidden" name="incoming_story" value='{{ conflict_group.incoming_story | tojson | forceescape }}'>
-              {% for story_id in internal_story_ids %}<input type="hidden" name="existing_story_ids[]" value="{{ story_id }}">{% endfor %}
-              {% for news_id in conflict_group.matches | map(attribute='news_item_id') | unique %}
-                <input type="hidden" name="incoming_news_item_ids[]" value="{{ news_id }}">
-              {% endfor %}
+              <input type="hidden" name="action" value="take_incoming">
               <button type="submit" class="btn btn-error" {% if unique_news_items and not can_create %}disabled{% endif %}>
                 Take Incoming Story (Replace Local)
               </button>

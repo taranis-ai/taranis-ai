@@ -53,28 +53,10 @@ class NewsItemConflicts(MethodView):
     @auth_required("ASSESS_UPDATE")
     @validate_json
     def post(self):
-        data_json = request.json
-        if not isinstance(data_json, dict) or not data_json:
-            return {"error": "No NewsItems in JSON Body"}, 422
-
-        result, code = NewsItemConflictService.add_news_items_and_clear_from_store(data_json, current_user)
-        if code != 200:
-            return result, code
-
-        realtime_publisher.assess_changed()
-        invalidate_frontend_cache_on_success(code, scopes=(SCOPE_ASSESS_VIEWS, SCOPE_STORY_REPORT_VIEWS))
-        return result, 200
-
-    @auth_required("ASSESS_UPDATE")
-    @validate_json
-    def put(self):
-        data = request.json
-        if not data:
-            return {"error": "Missing story_ids or news_item_ids"}, 400
-        result, code = NewsItemConflictService.ingest_incoming_ungroup_internal_clear_store(data, current_user)
-        if 200 <= code < 300:
+        result, code = NewsItemConflictService.resolve(request.json, current_user)
+        if code == 200:
             realtime_publisher.assess_changed()
-        invalidate_frontend_cache_on_success(code, scopes=(SCOPE_ASSESS_VIEWS, SCOPE_STORY_REPORT_VIEWS))
+            invalidate_frontend_cache_on_success(code, scopes=(SCOPE_ASSESS_VIEWS, SCOPE_STORY_REPORT_VIEWS))
         return result, code
 
 
@@ -117,7 +99,7 @@ def initialize(app: Flask):
     )
     conflicts_bp.add_url_rule("/conflicts/news-items", view_func=NewsItemConflicts.as_view("news_item_conflicts"), methods=["GET"])
     conflicts_bp.add_url_rule(
-        "/conflicts/news-items/resolve", view_func=NewsItemConflicts.as_view("resolve_news_item_conflict"), methods=["POST", "PUT"]
+        "/conflicts/news-items/resolve", view_func=NewsItemConflicts.as_view("resolve_news_item_conflict"), methods=["POST"]
     )
     conflicts_bp.add_url_rule("/story-summary/<string:story_id>", view_func=StoryInfo.as_view("story_summary"))
     conflicts_bp.add_url_rule("/conflicts/clear", view_func=ConflictStore.as_view("clear_conflicts"))

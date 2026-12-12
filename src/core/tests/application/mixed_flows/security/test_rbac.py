@@ -83,18 +83,13 @@ class TestRBAC:
         assert client.post("/api/worker/stories", headers=api_header, json=incoming).status_code == 409
         endpoint = "/api/connectors/conflicts/news-items"
         (form,) = client.get(endpoint, headers=auth_header_user_permissions).json["items"]
-        keep = {"incoming_story_id": destination.id, "version": form["version"], "news_items": [fresh]}
+        keep = {"incoming_story_id": destination.id, "version": form["version"], "action": "keep_local", "news_item_indices": [1]}
         assert client.post(f"{endpoint}/resolve", headers=auth_header_user_permissions, json=keep).status_code == 403
 
         owner_acl.read_only, dest_acl.read_only = True, False
         isolated_commits.commit()
-        replace = {
-            "version": form["version"],
-            "incoming_story": incoming,
-            "existing_story_ids": [owner.id],
-            "incoming_news_item_ids": [article.id],
-        }
-        assert client.put(f"{endpoint}/resolve", headers=auth_header_user_permissions, json=replace).status_code == 403
+        replace = {"incoming_story_id": destination.id, "version": form["version"], "action": "take_incoming"}
+        assert client.post(f"{endpoint}/resolve", headers=auth_header_user_permissions, json=replace).status_code == 403
         isolated_commits.expire_all()
         assert article.story_id == owner.id
         assert client.get(endpoint, headers=auth_header_user_permissions).json["items"][0]["version"] == form["version"]
@@ -103,16 +98,19 @@ class TestRBAC:
         role.permissions = [permission for permission in role.permissions if permission.code != "ASSESS_CREATE"]
         isolated_commits.commit()
         assert client.post(f"{endpoint}/resolve", headers=auth_header_user_permissions, json=keep).status_code == 403
-        assert client.put(f"{endpoint}/resolve", headers=auth_header_user_permissions, json=replace).status_code == 403
-        assert client.post(f"{endpoint}/resolve", headers=auth_header_user_permissions, json={**keep, "news_items": []}).status_code == 200
+        assert client.post(f"{endpoint}/resolve", headers=auth_header_user_permissions, json=replace).status_code == 403
+        assert (
+            client.post(f"{endpoint}/resolve", headers=auth_header_user_permissions, json={**keep, "news_item_indices": []}).status_code
+            == 200
+        )
         assert article.story_id == owner.id
 
         # Updating an existing match is allowed when the incoming story adds no articles.
         incoming = {**incoming, "news_items": [article.to_dict()]}
         assert client.post("/api/worker/stories", headers=api_header, json=incoming).status_code == 409
         (form,) = client.get(endpoint, headers=auth_header_user_permissions).json["items"]
-        replace.update(incoming_story=incoming, version=form["version"])
-        assert client.put(f"{endpoint}/resolve", headers=auth_header_user_permissions, json=replace).status_code == 200
+        replace["version"] = form["version"]
+        assert client.post(f"{endpoint}/resolve", headers=auth_header_user_permissions, json=replace).status_code == 200
 
     def test_selected_export_requires_read_access_to_every_item(self, client, session, auth_header_user_permissions):
         from core.model.news_item_attribute import NewsItemAttribute

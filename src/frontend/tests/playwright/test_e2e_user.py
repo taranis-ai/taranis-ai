@@ -1020,7 +1020,7 @@ class TestEndToEndUser(BaseE2ETest):
             "content": marker,
             "link": f"https://example.invalid/{marker}",
         }
-        # The same source URL can arrive under different IDs and hash schemes.
+        # The same source URL can arrive under different IDs.
         story_id = str(uuid.uuid4())
         incoming = {"id": story_id, "title": article["title"], "news_items": [{**article, "id": str(uuid.uuid4())}]}
         start = Barrier(2)
@@ -1044,7 +1044,9 @@ class TestEndToEndUser(BaseE2ETest):
             endpoint = "/connectors/conflicts/news-items"
             for form in client.json_request("GET", endpoint)["items"]:
                 if form["incoming_story_id"] == story_id:
-                    client.post(f"{endpoint}/resolve", json_data={"story_id": story_id, "version": form["version"], "news_items": []})
+                    client.post(
+                        f"{endpoint}/resolve", json_data={"incoming_story_id": story_id, "version": form["version"], "action": "keep_local"}
+                    )
             for story in stories:
                 client.delete(f"/assess/stories/{story['id']}", raise_for_status=False)
 

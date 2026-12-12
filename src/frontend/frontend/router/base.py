@@ -130,11 +130,7 @@ class NewsItemConflictsView(MethodView):
 
     @auth_required("ASSESS_UPDATE")
     def post(self):
-        return DashboardView.resolve_news_item_conflict_post()
-
-    @auth_required("ASSESS_UPDATE")
-    def put(self):
-        return DashboardView.resolve_news_item_conflict_put()
+        return DashboardView.resolve_news_item_conflict()
 
 
 def init(app: Flask):
@@ -156,7 +152,7 @@ def init(app: Flask):
     )
     base_bp.add_url_rule("/conflicts/news-items", view_func=NewsItemConflictsView.as_view("news_item_conflicts"), methods=["GET"])
     base_bp.add_url_rule(
-        "/conflicts/news-items/resolve", view_func=NewsItemConflictsView.as_view("resolve_news_item_conflict"), methods=["POST", "PUT"]
+        "/conflicts/news-items/resolve", view_func=NewsItemConflictsView.as_view("resolve_news_item_conflict"), methods=["POST"]
     )
 
     base_bp.add_url_rule("/cluster/<string:cluster_name>", view_func=DashboardView.get_cluster, methods=["GET"], endpoint="cluster")

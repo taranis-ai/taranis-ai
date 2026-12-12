@@ -17,6 +17,10 @@ def conflict_store(db):
     db.session.commit()
 
 
+def take_incoming(form):
+    return {"incoming_story_id": form["incoming_story_id"], "version": form["version"], "action": "take_incoming"}
+
+
 def test_import_resolves_an_identity_match_under_a_different_id(stories, news_items, client, api_header, auth_header, conflict_store):
     owner_id, target_id = stories[:2]
     target_title = Story.get(target_id).title
@@ -37,37 +41,32 @@ def test_import_resolves_an_identity_match_under_a_different_id(stories, news_it
     assert Story.get(target_id).title == target_title
     assert NewsItem.get(fresh["id"]) is None
 
-    resolution = {"version": conflict["version"], "existing_story_ids": [owner_id], "incoming_news_item_ids": [match["news_item_id"]]}
+    resolution = {"version": conflict["version"], "incoming_story_id": target_id, "action": "take_incoming"}
     endpoint = "/api/connectors/conflicts/news-items"
-    invalid = {**incoming, "news_items": [{}]}
-    assert client.put(f"{endpoint}/resolve", headers=auth_header, json={**resolution, "incoming_story": invalid}).status_code == 409
+    assert client.post(f"{endpoint}/resolve", headers=auth_header, json={**resolution, "incoming_story": incoming}).status_code == 400
     assert NewsItem.get(match["news_item_id"]).story_id == owner_id
     assert NewsItemConflict.get(target_id)
 
     assert Story.update(owner_id, {"title": "Local edit"})[1] == 200
-    assert client.put(f"{endpoint}/resolve", headers=auth_header, json={**resolution, "incoming_story": incoming}).status_code == 409
+    assert client.post(f"{endpoint}/resolve", headers=auth_header, json=resolution).status_code == 409
     assert Story.get(owner_id).title == "Local edit"
 
     # The same incoming document needs fresh approval after a local owner is merged.
     new_owner = create_story(news_items=[build_news_item_payload()])
     assert Story.group_stories([new_owner.id, owner_id])[1] == 200
-    assert client.put(f"{endpoint}/resolve", headers=auth_header, json={**resolution, "incoming_story": incoming}).status_code == 409
+    assert client.post(f"{endpoint}/resolve", headers=auth_header, json=resolution).status_code == 409
     (refreshed,) = client.get(endpoint, headers=auth_header).json["items"]
     assert refreshed["version"] != conflict["version"]
     assert refreshed["matches"][0]["existing_story_id"] == new_owner.id
-    resolution.update(version=refreshed["version"], existing_story_ids=[new_owner.id])
+    resolution["version"] = refreshed["version"]
 
     # The previously unmatched position is collected after the reviewer opens the form.
     fresh_owner = create_story(news_items=[fresh])
-    assert client.put(f"{endpoint}/resolve", headers=auth_header, json={**resolution, "incoming_story": incoming}).status_code == 409
+    assert client.post(f"{endpoint}/resolve", headers=auth_header, json=resolution).status_code == 409
     (refreshed,) = client.get(endpoint, headers=auth_header).json["items"]
     assert {m["existing_story_id"] for m in refreshed["matches"]} == {new_owner.id, fresh_owner.id}
-    resolution.update(
-        version=refreshed["version"],
-        existing_story_ids=[new_owner.id, fresh_owner.id],
-        incoming_news_item_ids=[match["news_item_id"], fresh["id"]],
-    )
-    assert client.put(f"{endpoint}/resolve", headers=auth_header, json={**resolution, "incoming_story": incoming}).status_code == 200
+    resolution["version"] = refreshed["version"]
+    assert client.post(f"{endpoint}/resolve", headers=auth_header, json=resolution).status_code == 200
     assert NewsItem.get(match["news_item_id"]) is None
     assert NewsItem.get(duplicate["id"]).story_id == NewsItem.get(fresh["id"]).story_id == target_id
     assert NewsItem.get(news_items[1]["id"]).story_id == target_id
@@ -101,16 +100,7 @@ def test_multiple_collected_matches_preserve_the_keep_local_decision(
     (form,) = client.get(endpoint, headers=auth_header).json["items"]
     (match,) = form["matches"]
     assert form["local_story_ids"] == [match["existing_story_id"]]
-    response = client.put(
-        f"{endpoint}/resolve",
-        headers=auth_header,
-        json={
-            "version": form["version"],
-            "existing_story_ids": form["local_story_ids"],
-            "incoming_news_item_ids": [match["news_item_id"]],
-            "incoming_story": incoming,
-        },
-    )
+    response = client.post(f"{endpoint}/resolve", headers=auth_header, json=take_incoming(form))
     assert response.status_code == 409
     assert "matches multiple local articles" in response.json["error"]
     assert all(story_id not in response.json["error"] for story_id in owners.values())
@@ -130,7 +120,7 @@ def test_multiple_collected_matches_preserve_the_keep_local_decision(
         client.post(
             f"{endpoint}/resolve",
             headers=auth_header_user_permissions,
-            json={"incoming_story_id": target, "version": form["version"], "news_items": []},
+            json={"incoming_story_id": target, "version": form["version"], "action": "keep_local"},
         ).status_code
         == 200
     )
@@ -160,11 +150,7 @@ def test_keep_local_stories_adds_selected_new_articles(client, isolated_commits,
     response = client.post(
         "/api/connectors/conflicts/news-items/resolve",
         headers=auth_header,
-        json={
-            "incoming_story_id": incoming["id"],
-            "version": conflict["version"],
-            "news_items": [fresh, titleless],
-        },
+        json={"incoming_story_id": incoming["id"], "version": conflict["version"], "action": "keep_local", "news_item_indices": [3, 2]},
     )
     assert response.status_code == 200
     assert NewsItem.get(duplicate["id"]).story_id == local.id
@@ -203,7 +189,9 @@ def test_automatic_retry_preserves_analyst_edits(client, session, auth_header, a
     form = next(form for form in forms if form["incoming_story_id"] == first.id)
     assert (
         client.post(
-            f"{endpoint}/resolve", headers=auth_header, json={"incoming_story_id": first.id, "version": form["version"], "news_items": []}
+            f"{endpoint}/resolve",
+            headers=auth_header,
+            json={"incoming_story_id": first.id, "version": form["version"], "action": "keep_local"},
         ).status_code
         == 200
     )
@@ -235,9 +223,7 @@ def test_analyst_handoff_waits_for_an_explicit_article_decision(client, isolated
     endpoint = "/api/connectors/conflicts/news-items"
     (form,) = client.get(endpoint, headers=auth_header).json["items"]
     assert form["incoming_story"]["title"] == draft["title"] and form["matches"] == []
-    response = client.put(
-        f"{endpoint}/resolve", headers=auth_header, json={"incoming_story": form["incoming_story"], "version": form["version"]}
-    )
+    response = client.post(f"{endpoint}/resolve", headers=auth_header, json=take_incoming(form))
     assert response.status_code == 200
     assert target.title == draft["title"]
     assert NewsItem.get(external["id"]).story_id == target.id
@@ -256,13 +242,7 @@ def test_deleted_worker_destination_waits_for_an_explicit_decision(client, isola
 
     assert client.delete(f"/api/assess/stories/{target_id}", headers=auth_header).status_code == 200
     replacement = create_story(id=target_id, title="Replacement", news_items=[build_news_item_payload()])
-    decision = {
-        "incoming_story": incoming,
-        "version": before["version"],
-        "existing_story_ids": [owner_id],
-        "incoming_news_item_ids": [item["id"]],
-    }
-    assert client.put(f"{endpoint}/resolve", headers=auth_header, json=decision).status_code == 409
+    assert client.post(f"{endpoint}/resolve", headers=auth_header, json=take_incoming(before)).status_code == 409
     assert replacement.title == "Replacement" and NewsItem.get(item["id"]).story_id == owner_id
     assert client.delete(f"/api/assess/stories/{target_id}", headers=auth_header).status_code == 200
     NewsItemConflictService.reevaluate_conflicts([target_id])
@@ -283,7 +263,7 @@ def test_deleted_worker_destination_waits_for_an_explicit_decision(client, isola
     assert reused.title == "Local replacement" and NewsItem.get(item["id"]) is None
     (current,) = client.get(endpoint, headers=auth_header).json["items"]
     assert not current["destination_deleted"]
-    response = client.put(f"{endpoint}/resolve", headers=auth_header, json={"incoming_story": incoming, "version": current["version"]})
+    response = client.post(f"{endpoint}/resolve", headers=auth_header, json=take_incoming(current))
     assert response.status_code == 200
     assert reused.title == incoming["title"] and NewsItem.get(item["id"]).story_id == target_id
 
@@ -318,7 +298,7 @@ def test_discard_deleted_destination_checks_incoming_and_unowned_sources(
     endpoint = "/api/connectors/conflicts/news-items"
     (form,) = client.get(endpoint, headers=auth_header_user_permissions).json["items"]
     assert form["destination_deleted"] and form["local_story_ids"] == []
-    discard = {"incoming_story_id": target_id, "version": form["version"], "news_items": []}
+    discard = {"incoming_story_id": target_id, "version": form["version"], "action": "keep_local"}
     assert client.post(f"{endpoint}/resolve", headers=auth_header_user_permissions, json=discard).status_code == 403
     incoming_acl.read_only, unowned_acl.read_only = False, True
     isolated_commits.commit()
@@ -354,7 +334,7 @@ def test_story_draft_survives_disabled_article_retention(client, isolated_commit
 
 def test_replacement_adopts_an_existing_article_with_its_reviewed_fields(client, isolated_commits, auth_header, api_header, conflict_store):
     matched = build_news_item_payload()
-    owner = create_story(news_items=[matched])
+    create_story(news_items=[matched])
     article = build_news_item_payload()
     unowned = NewsItem.from_dict(
         {
@@ -381,18 +361,17 @@ def test_replacement_adopts_an_existing_article_with_its_reviewed_fields(client,
     assert client.post("/api/worker/stories", headers=api_header, json=incoming).status_code == 409
     endpoint = "/api/connectors/conflicts/news-items"
     (form,) = client.get(endpoint, headers=auth_header).json["items"]
-    decision = {"incoming_story": incoming, "existing_story_ids": [owner.id], "incoming_news_item_ids": [matched["id"]]}
     assert unowned.set_tags([{"name": "indicator", "tag_type": "changed"}])[1] == 200
-    assert client.put(f"{endpoint}/resolve", headers=auth_header, json={**decision, "version": form["version"]}).status_code == 409
+    assert client.post(f"{endpoint}/resolve", headers=auth_header, json=take_incoming(form)).status_code == 409
     assert unowned.tags[0].tag_type == "changed"
 
     (form,) = client.get(endpoint, headers=auth_header).json["items"]
     assert NewsItem.update_attributes(unowned.id, [{"key": "note", "value": "Changed note"}], actor=unowned.last_change)[1] == 200
-    assert client.put(f"{endpoint}/resolve", headers=auth_header, json={**decision, "version": form["version"]}).status_code == 409
+    assert client.post(f"{endpoint}/resolve", headers=auth_header, json=take_incoming(form)).status_code == 409
     assert unowned.find_attribute_by_key("note").value == "Changed note"
 
     (form,) = client.get(endpoint, headers=auth_header).json["items"]
-    response = client.put(f"{endpoint}/resolve", headers=auth_header, json={**decision, "version": form["version"]})
+    response = client.post(f"{endpoint}/resolve", headers=auth_header, json=take_incoming(form))
 
     assert response.status_code == 200
     isolated_commits.expire_all()
@@ -417,16 +396,7 @@ def test_report_membership_survives_rejected_replacement(
     assert client.post("/api/worker/stories", headers=api_header, json=incoming).status_code == 409
     endpoint = "/api/connectors/conflicts/news-items"
     (form,) = client.get(endpoint, headers=auth_header).json["items"]
-    response = client.put(
-        f"{endpoint}/resolve",
-        headers=auth_header,
-        json={
-            "version": form["version"],
-            "incoming_story": incoming,
-            "existing_story_ids": [owner.id],
-            "incoming_news_item_ids": [item["id"]],
-        },
-    )
+    response = client.post(f"{endpoint}/resolve", headers=auth_header, json=take_incoming(form))
     assert response.status_code == 400
     isolated_commits.expire_all()
     assert NewsItem.get(item["id"]).story_id == owner.id
@@ -451,16 +421,9 @@ def test_inbound_resolution_only_cancels_deleted_candidates(
     monkeypatch.setattr("core.service.news_item_conflict.cancel_misp_auto_update_jobs", cancelled.extend)
     monkeypatch.setattr("core.service.story.refresh_misp_auto_update_jobs", refreshed.extend)
 
-    response = client.put(
-        "/api/connectors/conflicts/news-items/resolve",
-        json={
-            "version": client.get("/api/connectors/conflicts/news-items", headers=auth_header).json["items"][0]["version"],
-            "existing_story_ids": [deleted_id],
-            "incoming_news_item_ids": [transferred["id"]],
-            "incoming_story": incoming,
-        },
-        headers=auth_header,
-    )
+    endpoint = "/api/connectors/conflicts/news-items"
+    (form,) = client.get(endpoint, headers=auth_header).json["items"]
+    response = client.post(f"{endpoint}/resolve", headers=auth_header, json=take_incoming(form))
 
     assert response.status_code == 200
     assert NewsItem.get(transferred["id"]).story_id == surviving_id

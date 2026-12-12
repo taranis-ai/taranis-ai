@@ -5,7 +5,6 @@ from typing import Literal
 
 from models.assess import NewsItem as AssessNewsItem
 from pydantic import ValidationError
-from sqlalchemy import ColumnElement
 from sqlalchemy.exc import IntegrityError
 
 from core.log import logger
@@ -79,41 +78,29 @@ class CollectionService:
                 return {"action": "unchanged"}, 200
             return {**result, "action": "created"}, status
 
-        fallback_hash = None
-        if not payload.link and not payload.title:
-            display_title = cls._fallback_title(payload.content or "")
-            fallback_hash = NewsItem.get_hash(title=display_title, content=payload.content or "")
         now = NewsItem.utcnow()
         payload.published = payload.published or now
-        # Keep the legacy title/URL hash contract outside this ingestion boundary.
-        collection_hash = NewsItem.collection_hash(source.id, payload.title, payload.link, payload.content)
-        imported_identity = cls._matches_imported_article(payload, fallback_hash)
-        if item := cls._find_existing_item(source.id, collection_hash, imported_identity):
-            identity = (NewsItem.hash == collection_hash) | imported_identity
-            return cls._update_item(item, payload, identity, now)
-        return cls._create_item(payload, collection_hash)
-
-    @staticmethod
-    def _matches_imported_article(payload: AssessNewsItem, fallback_hash: str | None) -> ColumnElement[bool]:
-        if payload.link:
-            return NewsItem.link == payload.link
-        # A recreated article can carry the hash of its generated display title. The complete linkless body still identifies it.
-        hashes = [payload.hash, fallback_hash] if fallback_hash else [payload.hash]
-        return NewsItem.hash.in_(hashes) & (NewsItem.link == "") & (NewsItem.content == (payload.content or ""))
-
-    @staticmethod
-    def _find_existing_item(source_id: str, collection_hash: str, imported_identity: ColumnElement[bool]) -> NewsItem | None:
-        if item := NewsItem.get_by_hash(collection_hash):
-            return item
-        return db.session.execute(
-            db.select(NewsItem)
-            .where(NewsItem.osint_source_id == source_id, imported_identity)
-            .order_by(NewsItem.collected.desc(), NewsItem.id.desc())
-            .limit(1)
-        ).scalar_one_or_none()
+        if item := cls._find_existing_item(payload):
+            return cls._update_item(item, payload, now)
+        return cls._create_item(payload)
 
     @classmethod
-    def _update_item(cls, item: NewsItem, payload: AssessNewsItem, identity: ColumnElement[bool], now: datetime) -> tuple[dict, int]:
+    def _find_existing_item(cls, payload: AssessNewsItem) -> NewsItem | None:
+        digest = NewsItem.get_hash(payload.title or "", payload.link or "", payload.content or "", payload.osint_source_id)
+        if item := NewsItem.get_by_hash(digest):
+            return item
+        # Older imports used a title hash. Keep the newest matching row without rewriting history.
+        query = db.select(NewsItem).where(NewsItem.osint_source_id == payload.osint_source_id, NewsItem.link == (payload.link or ""))
+        if not payload.link:
+            query = query.where(NewsItem.content == (payload.content or ""))
+            if payload.title:
+                query = query.where(NewsItem.title == payload.title)
+            else:
+                query = query.where(NewsItem.title.in_(["", cls._fallback_title(payload.content or "")]))
+        return db.session.scalar(query.order_by(NewsItem.collected.desc(), NewsItem.id.desc()).limit(1))
+
+    @classmethod
+    def _update_item(cls, item: NewsItem, payload: AssessNewsItem, now: datetime) -> tuple[dict, int]:
         story = item.story
         published = payload.published or now
         if item.published and published < item.published:
@@ -128,32 +115,22 @@ class CollectionService:
             NewsItem.normalized_content(getattr(item, field)) != NewsItem.normalized_content(value) for field, value in incoming.items()
         )
         if not changed:
-            if published != item.published:
-                change = db.update(NewsItem).where(
-                    NewsItem.id == item.id,
-                    NewsItem.story_id == item.story_id,
-                    NewsItem.published == item.published,
-                    NewsItem.updated == item.updated,
-                    NewsItem.osint_source_id == payload.osint_source_id,
-                    identity,
-                )
-                if db.session.scalar(change.values(published=published, updated=item.updated).returning(NewsItem.id)) is None:
-                    return {"error": "Collected article changed. Retry collection."}, 409
+            item.update_published(published)
             return {"action": "unchanged"}, 200
 
         if story is None or any(attribute.key == "rt_id" for attribute in story.attributes):
             return {"error": "Collected article belongs to a story that cannot be updated"}, 409
         # Preserve the actual pre-change state, including items moved into this story.
         story.record_revision(note="before_collection_update")
+        item.update_published(published)
         for field, value in incoming.items():
             setattr(item, field, value)
         item.fuzzy_hash = NewsItem.get_fuzzy_hash(item.content)
-        item.published = published
         item.updated = now
         return cls._record_change(item, story, "updated")
 
     @classmethod
-    def _create_item(cls, payload: AssessNewsItem, collection_hash: str) -> tuple[dict, int]:
+    def _create_item(cls, payload: AssessNewsItem) -> tuple[dict, int]:
         match = NewsItem.find_collection_match(payload)
         story = None
         if match:
@@ -163,7 +140,6 @@ class CollectionService:
 
         order = [entry.id for entry in story.ordered_news_items] if story else []
         item = NewsItem.from_payload(payload)
-        item.hash = collection_hash
         if not item.title:
             item.title = cls._fallback_title(item.content)
         if story:
