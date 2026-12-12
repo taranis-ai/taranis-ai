@@ -8,6 +8,7 @@
     "daisyui": "npm:daisyui@^5.8.0",
     "fuse.js": "npm:fuse.js@^7.5.0",
     "highlight-search-term": "npm:highlight-search-term@^1.0.3",
+    "leaflet": "npm:leaflet@1.9.4",
     "htmx.org": "npm:htmx.org@^4.0.1",
     "sortablejs": "npm:sortablejs@^1.15.7",
     "sweetalert2": "npm:sweetalert2@^11.26.25",
@@ -24,6 +25,7 @@
     "tw:build": "deno run -A npm:@tailwindcss/cli@4.3.0 -i frontend/static/css/input.css -o frontend/static/css/tailwind.css --minify",
     "tw:watch": "deno run -A npm:@tailwindcss/cli@4.3.0 -i frontend/static/css/input.css -o frontend/static/css/tailwind.css --watch",
     "vendor:bundle": "deno bundle --sourcemap=inline --platform=browser --minify --output frontend/static/vendor/vendor.bundle.js vendor.js",
+    "vendor:bundle:geography": "deno bundle --platform=browser --minify --output frontend/static/vendor/leaflet/geography.js geography.js",
     "vendor:bundle:codemirror": "deno bundle --sourcemap=inline --platform=browser --minify --output frontend/static/vendor/codemirror.js vendor_codemirror.js"
   }
 }

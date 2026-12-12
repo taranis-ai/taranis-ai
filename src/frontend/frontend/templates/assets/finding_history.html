@@ -1,0 +1,12 @@
+{% if finding.previous_records %}
+  <details>
+    <summary>Earlier source assessments ({{ finding.previous_records | length }})</summary>
+    {% for record in finding.previous_records %}
+      {% set analysis = record.get('analysis') or {} %}
+      <details>
+        <summary>{{ (record.get("source") or {}).get('name') or 'Source record' }} · {{ analysis.get("lastUpdated") or record.get('updated') }} · {{ analysis.get("state") or analysis.get('detail') or 'Earlier assessment' }}</summary>
+        <pre class="whitespace-pre-wrap">{{ record | tojson(indent=2) }}</pre>
+      </details>
+    {% endfor %}
+  </details>
+{% endif %}

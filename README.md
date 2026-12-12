@@ -33,6 +33,12 @@ For maintainer release steps, see [docs/releasing.md](docs/releasing.md).
 
 For container and Python dependency SBOM scope and attestations, see [docs/sbom.md](docs/sbom.md).
 
+### Importing asset collections
+
+Until API automation is available, import four inputs under the same inventory source in **Assets → Import SBOM**. Import the CycloneDX software inventory, Grype vulnerability findings and ScanMate service observations for each collected host or workload. For each host, also select its Ansible setup JSON file (named for the inventory alias) and choose **Import network facts**. Facts can create a host before its SBOM arrives.
+
+Grype findings can be embedded in the inventory or supplied later as a CycloneDX supplement referencing the original SBOM’s SHA-256. Verify the software inventory, asset CVEs, service observations and network interfaces for the intended asset. In **Tactical**, select a subnet to inspect its members. Report missing inputs when a collection is incomplete. [Collection automation tracking](https://github.com/ait-testbed/triad-glue/issues/11).
+
 ## Services
 
 | Type       | Name      | Description                           |

@@ -221,3 +221,125 @@
 html[data-realtime-connected="true"] [data-realtime-fallback] {
   display: none;
 }
+
+@layer components {
+  :is(.terrain-node, .terrain-pin, .terrain-swatch, .terrain-severity) {
+    --terrain-color: #475569;
+    &[data-severity="critical"] { --terrain-color: #9f1239; }
+    &[data-severity="high"] { --terrain-color: #b32635; }
+    &[data-severity="medium"] { --terrain-color: #c28a08; }
+    &[data-severity="low"] { --terrain-color: #047857; }
+    &[data-severity="none"] { --terrain-color: #277653; }
+    &[data-severity="zero"] { --terrain-color: #277653; }
+    &[data-severity="unknown"] { --terrain-color: #64748b; }
+    &[data-severity="unassessed"] { --terrain-color: #64748b; }
+  }
+
+  .terrain-panel {
+    @apply rounded-box border border-base-300 bg-base-100;
+    box-shadow: 0 2px 6px color-mix(in srgb, var(--color-base-content) 6%, transparent);
+  }
+  .terrain-panel-heading {
+    @apply flex flex-wrap items-center justify-between gap-3 border-b border-base-300 px-4 py-3;
+  }
+  .terrain-heading-icon, .terrain-icon-bg {
+    background: color-mix(in srgb, #299280 16%, var(--color-base-100));
+    fill: color-mix(in srgb, #299280 16%, var(--color-base-100));
+  }
+  .terrain-heading-icon {
+    @apply grid size-11 place-items-center rounded-xl;
+  }
+  .terrain-filters {
+    @apply grid items-end gap-3 rounded-box border border-base-300 bg-base-200/50 p-3 text-sm font-medium sm:grid-cols-2;
+    @media (width >= 70rem) { grid-template-columns: 2fr 1.2fr 1.2fr 1.2fr auto; }
+    :is(input, select) { width: 100%; }
+  }
+  .terrain-graph {
+    background-color: var(--color-base-200);
+    background-image: radial-gradient(color-mix(in srgb, var(--color-base-content) 15%, transparent) 1px, transparent 1px);
+    background-size: 15px 15px;
+  }
+  .terrain-graph > svg { display: block; margin-inline: auto; max-width: max(100%, 55rem); height: auto; }
+  .terrain-card {
+    fill: color-mix(in srgb, var(--terrain-color) 7%, var(--color-base-100));
+    stroke: color-mix(in srgb, var(--terrain-color) 70%, var(--color-base-100));
+  }
+  .terrain-node:is(:hover, :focus, [aria-current]) .terrain-card {
+    stroke: #359a86;
+    stroke-width: 2;
+  }
+  .terrain-node-icon, .terrain-heading-icon {
+    color: color-mix(in srgb, #228572 72%, var(--color-base-content));
+  }
+  .terrain-lane {
+    fill: currentColor;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+  }
+  .terrain-line-key { display: inline-block; width: 1.5rem; border-top: 2px solid #518db9; vertical-align: middle; }
+  .terrain-line-key.terrain-placement { border-color: #8c82bd; border-top-style: dashed; }
+  .terrain-edge { fill: none; stroke: #8c82bd; stroke-width: 2; stroke-dasharray: 6 4; }
+  .terrain-membership { fill: none; stroke: #518db9; stroke-width: 2; }
+  .terrain-subnet rect { fill: color-mix(in srgb, #518db9 12%, var(--color-base-100)); stroke: #518db9; }
+  .terrain-with-inspector { display: grid; align-items: start; gap: 1rem; }
+  .terrain-with-inspector > * { min-width: 0; }
+  @media (width >= 75rem) { .terrain-with-inspector { grid-template-columns: minmax(0, 1fr) minmax(18rem, 24rem); } }
+  .terrain-filters input[type="checkbox"] { width: 1.25rem; }
+
+  .terrain-severity { fill: var(--terrain-color); }
+  .terrain-map.leaflet-container { height: clamp(24rem, 49vh, 37rem); background: light-dark(#eaf0e9, #1d2c35); }
+  .terrain-graph .terrain-path { stroke: light-dark(#08796b, #5eead4); stroke-width: 3; fill: none; }
+  asset-geography { display: block; }
+  asset-geography:fullscreen { display: flex; flex-direction: column; border-radius: 0; overflow: auto; }
+  asset-geography:fullscreen .terrain-map { flex: 1; min-height: 8rem; }
+  .terrain-pin {
+    display: inline-flex;
+    align-items: center;
+    color: #173c36;
+    background: white;
+    border-radius: 16px;
+    box-shadow: 0 1px 5px #163c3850;
+    white-space: nowrap;
+    font: 600 12px/1.2 system-ui, sans-serif;
+  }
+  .terrain-pin b {
+    display: grid;
+    place-items: center;
+    height: 24px;
+    min-width: 24px;
+    padding-inline: 3px;
+    border: 2px solid white;
+    border-radius: 50%;
+    background: var(--terrain-color);
+    color: white;
+  }
+  .terrain-pin[data-severity="medium"] b { color: #211a07; }
+  .terrain-pin[data-marked="true"] b { outline: 2px solid #146356; }
+  .terrain-pin > span { max-width: 9rem; overflow: hidden; text-overflow: ellipsis; padding: 0 8px 0 4px; }
+  [data-compact] .terrain-pin > span { display: none; }
+  @media (width < 40rem) { .terrain-pin > span { display: none; } }
+  .terrain-swatch { display: inline-block; width: .6rem; height: .6rem; border-radius: 50%; background: var(--terrain-color); }
+  .terrain-popup li + li { margin-top: .5rem; }
+  .terrain-popup a { font-weight: 650; overflow-wrap: anywhere; }
+  .terrain-popup small { display: block; color: #475569; }
+}
+
+/* Leaflet ships unlayered tooltip styles. District names belong in the basemap beneath the asset pins. */
+.leaflet-tooltip.terrain-district {
+  display: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: light-dark(#48665c, #c0d0d5);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: .035em;
+  text-shadow: 0 1px 3px light-dark(white, #162930), 0 -1px 3px light-dark(white, #162930);
+}
+[data-city-detail] .leaflet-tooltip.terrain-district { display: block; }
+
+.leaflet-tooltip.terrain-map-segment { background: #193b54; border: 1px solid #80b3d5; border-radius: 4px; padding: 2px 6px; }
+.leaflet-tooltip.terrain-map-segment a { color: white; font: 600 11px/1.3 monospace; }

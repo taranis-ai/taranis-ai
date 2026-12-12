@@ -22,6 +22,7 @@
     "npm:highlight-search-term@^1.0.3": "1.0.3",
     "npm:htmx.org@4": "4.0.1",
     "npm:htmx.org@^4.0.1": "4.0.1",
+    "npm:leaflet@1.9.4": "1.9.4",
     "npm:sortablejs@*": "1.15.7",
     "npm:sortablejs@^1.15.7": "1.15.7",
     "npm:sweetalert2@*": "11.26.25",
@@ -417,6 +418,9 @@
       "integrity": "sha512-AC/7JofJvZGrrneWNaEnJeOLUx+JlGt7tNa0wZiRPT4MY1wmfKjt2+6O2p2uz2+skll8OZZmJMNqeke7kKbNgQ==",
       "bin": true
     },
+    "leaflet@1.9.4": {
+      "integrity": "sha512-nxS1ynzJOmOlHp+iL3FyWqK89GtNL8U8rvlMOsQdTTssxZwCXh8N2NB3GDQOL+YR3XnWyZAxwQixURb+FA74PA=="
+    },
     "lightningcss-android-arm64@1.32.0": {
       "integrity": "sha512-YK7/ClTt4kAK0vo6w3X+Pnm0D2cf2vPHbhOXdoNti1Ga0al1P4TBZhwjATvjNwLEBCnKvjJc2jQgHXH0NEwlAg==",
       "os": ["android"],
@@ -548,6 +552,7 @@
       "npm:fuse.js@^7.5.0",
       "npm:highlight-search-term@^1.0.3",
       "npm:htmx.org@^4.0.1",
+      "npm:leaflet@1.9.4",
       "npm:sortablejs@^1.15.7",
       "npm:sweetalert2@^11.26.25",
       "npm:tailwindcss@4.3.0"

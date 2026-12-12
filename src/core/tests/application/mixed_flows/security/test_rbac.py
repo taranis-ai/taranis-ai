@@ -918,7 +918,7 @@ class TestRBACAclBehavior:
         with monkeypatch.context() as lookup:
             visible_stories = Mock(wraps=Story.get_visible_bulk)
             lookup.setattr(Story, "get_visible_bulk", visible_stories)
-            asset_cti = CTIService._asset_response(asset.id, [asset], User.find_by_name("user"))
+            asset_cti = CTIService._asset_response(asset.id, [asset], User.find_by_name("user"), page=1, search="")
             visible_stories.assert_called_once()
         for cti in (report_cti.json, asset_cti):
             assert [ioc["value"] for ioc in cti["iocs"]] == ["192.0.2.1"]

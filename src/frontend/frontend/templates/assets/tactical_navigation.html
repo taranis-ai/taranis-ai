@@ -1,0 +1,9 @@
+<nav aria-label="Tactical views"
+     class="sticky z-20 flex flex-wrap gap-2 bg-base-100 p-2"
+     style="top: calc(var(--app-header-height) + var(--viewport-warning-height))">
+  {% for endpoint, label in [('tactical', 'Tactical overview'), ('topology', 'Network topology'), ('geography', 'Geographic map')] %}
+    <a class="btn btn-sm {{ 'btn-primary' if request.endpoint == 'assets.' ~ endpoint else 'btn-outline' }}"
+       {% if request.endpoint == 'assets.' ~ endpoint %}aria-current="page"{% endif %}
+       href="{{ url_for('assets.' ~ endpoint, **(query | default({}) if endpoint != 'tactical' else {})) }}">{{ label }}</a>
+  {% endfor %}
+</nav>

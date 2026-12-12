@@ -22,6 +22,8 @@ TRANSACTION_ERRORS = (OperationalError, StaleDataError)
 
 
 def initial_database_setup(engine: Engine, fresh: bool | None = None):
+    import_module("core.model.asset_sbom")
+    import_module("core.model.asset_intelligence")
     import_module("core.model.chat")
     import_module("core.model.ioc")
     import_module("core.model.token_usage")

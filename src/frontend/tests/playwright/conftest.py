@@ -235,6 +235,7 @@ def build_tailwindcss(app):
             or not os.path.isfile("frontend/static/css/tailwind.css")
             or not vendor_bundle.is_file()
             or not vendor_css.is_file()
+            or not Path("frontend/static/vendor/leaflet/geography.js").is_file()
         )
 
     try:
