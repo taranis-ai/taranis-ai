@@ -3,6 +3,7 @@ from hashlib import sha256
 
 from core.managers.db_manager import db
 from core.model.news_item_conflict import ImportArticles, NewsItemConflict
+from core.model.news_item_tag import NewsItemTagCluster
 from core.model.osint_source import OSINTSource
 from core.model.pending_conflict import PendingConflict
 from core.model.revision import StoryRevision
@@ -151,11 +152,12 @@ class NewsItemConflictService:
     @staticmethod
     def take_incoming(draft: NewsItemConflict, articles: ImportArticles, stories: list[Story], user: User) -> tuple[dict, int]:
         destination = next((story for story in stories if story.id == draft.id), None)
+        # Ungrouping moves the unmatched siblings into separate stories too.
+        tag_keys = {key for story in stories if story is not destination for item in story.news_items for key in item.get_tag_summary_keys()}
         replaced = [item for item in articles.matches.values() if item.story_id != draft.id]
         for item in replaced:
             item.check_import_version()
             db.session.delete(item)
-        Story.refresh_tag_summaries_for_news_items(replaced)
         db.session.flush()
         for story in stories:
             if story is destination:
@@ -165,6 +167,7 @@ class NewsItemConflictService:
             if code != 200:
                 return response, code
         db.session.flush()
+        NewsItemTagCluster.refresh_for_keys(tag_keys)
 
         payload = {
             key: value for key, value in draft.incoming_story.items() if key not in {"vote", "misp_auto_update", "revision", "conflict"}

@@ -5,6 +5,7 @@ import pytest
 
 from core.model.news_item import NewsItem
 from core.model.news_item_conflict import NewsItemConflict
+from core.model.news_item_tag import NewsItemTagCluster
 from core.model.story import Story
 from core.model.user import User
 from tests.application.support.builders import build_news_item_payload, create_story
@@ -43,7 +44,9 @@ def test_add_selected_items_clears_resolved_conflict_and_reevaluates_the_rest(cl
 @pytest.mark.usefixtures("session")
 def test_inbound_resolution_only_cancels_deleted_candidates(client, auth_header, conflict_store, monkeypatch, session):
     item = build_news_item_payload()
-    local_id = create_story(news_items=[item]).id
+    siblings = [{**build_news_item_payload(), "tags": [{"name": "retained", "tag_type": "misc"}]} for _ in range(2)]
+    replaced = {**item, "id": str(uuid.uuid4()), "tags": [{"name": "obsolete", "tag_type": "misc"}]}
+    local_id = create_story(news_items=[replaced, *siblings]).id
     retained = build_news_item_payload()
     destination_id = create_story(news_items=[retained]).id
     incoming = {"id": destination_id, "title": "Incoming", "news_items": [item]}
@@ -54,20 +57,22 @@ def test_inbound_resolution_only_cancels_deleted_candidates(client, auth_header,
     monkeypatch.setattr("core.service.story.refresh_misp_auto_update_jobs", refreshed.extend)
     endpoint = "/api/connectors/conflicts/news-items"
     decision = {"incoming_story_id": incoming["id"], "version": client.get(endpoint, headers=auth_header).json["items"][0]["version"]}
-    local_item = NewsItem.get(item["id"])
+    local_item = NewsItem.get(replaced["id"])
     local_item.published += timedelta(hours=1)
     session.commit()
     assert client.put(endpoint, headers=auth_header, json=decision).status_code == 409
     decision["version"] = client.get(endpoint, headers=auth_header).json["items"][0]["version"]
     assert Story.update(local_id, {"title": "Analyst edit"})[1] == 200
     assert client.put(endpoint, headers=auth_header, json=decision).status_code == 409
-    assert NewsItem.get(item["id"]).story_id == local_id
+    assert NewsItem.get(replaced["id"]).story_id == local_id
     decision["version"] = client.get(endpoint, headers=auth_header).json["items"][0]["version"]
     response = client.put(endpoint, headers=auth_header, json=decision)
     assert response.status_code == 200
     assert NewsItem.get(item["id"]).story_id == incoming["id"]
     assert NewsItem.get(retained["id"]).story_id == destination_id
     assert Story.get(destination_id).title == "Incoming"
+    assert session.get(NewsItemTagCluster, ("obsolete", "misc")) is None
+    assert session.get(NewsItemTagCluster, ("retained", "misc")).story_count == 2
     assert cancelled == [local_id]
     assert refreshed == []
     assert not NewsItemConflict.get_count()
