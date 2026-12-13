@@ -319,6 +319,24 @@ def test_story_card_shows_distinct_top_source_icons(authenticated_client, respon
     assert html.fromstring(filtered_list.text).xpath('//*[@data-test-id="story-source-icons"]/*/a/@href') == icons.xpath("./*/a/@href")
 
 
+def test_expanded_story_details_show_news_item_published_dates(authenticated_client, responses_mock):
+    story_payload = story_with_news_item_tags()
+    story_payload["news_items"] = [
+        {**story_payload["news_items"][0], "id": "news-1", "published": "2026-01-03T12:30:00"},
+        {**story_payload["news_items"][0], "id": "news-2", "title": "Second news item", "published": "2026-02-04T08:15:00"},
+    ]
+    mock_story_for_edit(responses_mock, story_payload)
+
+    response = authenticated_client.get(url_for("assess.story_details", story_id=story_payload["id"]))
+
+    assert response.status_code == 200
+    badges = html.fromstring(response.text).xpath('//*[@data-test-id="news-item-published"]')
+    assert [badge.text_content().strip() for badge in badges] == [
+        "Published · 03. January 2026 12:30",
+        "Published · 04. February 2026 08:15",
+    ]
+
+
 def test_source_icons_are_user_scoped_and_revalidated(authenticated_client, responses_mock):
     responses_mock.get(
         f"{Config.TARANIS_CORE_URL}/assess/filter-lists", json={"sources": [{"id": "visible", "name": "Visible", "icon": "aWNvbg=="}]}
