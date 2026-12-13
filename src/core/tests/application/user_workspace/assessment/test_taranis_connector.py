@@ -4,11 +4,12 @@ from uuid import uuid4
 
 from models.taranis_connector import FeedPage
 from redis.exceptions import RedisError
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from core.managers import queue_manager
 from core.model.ioc import IOC
 from core.model.news_item import NewsItem
+from core.model.news_item_attribute import NewsItemAttribute
 from core.model.news_item_tag import NewsItemTag
 from core.model.osint_source import OSINTSource, OSINTSourceGroup
 from core.model.story import Story
@@ -340,6 +341,8 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     conflict.name = "Local newsroom"
     session.commit()
     raw = {key: value for key, value in pos.items() if key != "scope"}
+    tlp_count = select(func.count()).select_from(NewsItemAttribute).where(NewsItemAttribute.key == "TLP")
+    before_import = session.scalar(tlp_count)
     with monkeypatch.context() as cache:
         cache.setattr("core.service.cache_invalidation.cache_invalidation_service.invalidate_all", Mock(side_effect=RedisError))
         changed = Mock()
@@ -349,6 +352,7 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     assert TaranisConnector.current().last_run == TaranisConnector.current().last_success
     assert receive(page, None).status_code == 409
     mirrored = Story.get(story)
+    assert session.scalar(tlp_count) == before_import + 1
     assert (
         client.put(
             endpoint, json={"parameters": {**settings, "PROVIDER_URL": "https://replacement.test", "TOKEN": token}}, headers=auth_header

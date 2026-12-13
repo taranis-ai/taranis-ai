@@ -123,8 +123,8 @@ def _story(record: PublishedStory, tag_keys: set[tuple[str, str]]):
         relevance_override=record.relevance_override,
     )
     story.created, story.updated = _utc(record.created), _utc(record.updated)
-    db.session.add(story)
     story.attributes = _attributes(record.attributes)
+    db.session.add(story)
     for article in record.articles:
         item_id = str(article.id)
         if NewsItem.get(item_id) or NewsItem.get_by_hash(article.hash):
