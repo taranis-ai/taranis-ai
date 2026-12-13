@@ -220,12 +220,10 @@ class StoryOperationsService:
         cls,
         target_story: Story,
         source_stories: list[Story],
-        actor: str | None = None,
-        *,
-        user: User | None = None,
         revision_note: str,
-    ) -> set[Story]:
-        """Keep revision_note required while preserving the existing positional slot for the optional actor."""
+        actor: str | None = None,
+        user: User | None = None,
+    ) -> None:
         # Local import: report_story_sync imports core.model.story, which imports this module.
         from core.service.report_story_sync import ReportStorySyncService
 
@@ -249,4 +247,6 @@ class StoryOperationsService:
         type(target_story).update_stories(processed_stories, actor=actor)
         # Snapshot reports only after update_stories recomputed TLP and other status fields.
         ReportStorySyncService.record_report_revisions(affected_reports, user, revision_note)
-        return processed_stories
+        for story in processed_stories:
+            story.record_revision(user, note=revision_note, number=story.revision)
+        type(target_story).refresh_tag_summaries_for_stories(processed_stories)

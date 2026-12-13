@@ -1033,7 +1033,7 @@ class TestEndToEndUser(BaseE2ETest):
             start = Barrier(2)
 
             def group(target):
-                selection = [{"id": s["id"], "revision": s["revision"]} for s in (target, source)]
+                selection = [{key: s[key] for key in ("id", "revision", "revision_id")} for s in (target, source)]
                 start.wait(timeout=10)
                 return client.post("/assess/stories/group", json_data={"stories": selection}, raise_for_status=False).status_code
 

@@ -22,7 +22,7 @@ Always required:
 
 ## Pending import reviews
 
-Resolve in-memory drafts before restarting older Core processes or replay the affected imports after upgrading. Upgrade Core and frontend together for the grouped conflict list. Core creates the review tables on startup. Older images cannot see pending database reviews, so finish them before rollback.
+Resolve in-memory drafts before restarting older Core processes or replay the affected imports after upgrading. Upgrade Core and frontend together for the grouped conflict list and Story grouping. API clients grouping Stories must include each Story’s `revision_id` from the detail response alongside its `id` and `revision`. Core creates the review tables on startup. Older images cannot see pending database reviews, so finish them before rollback.
 
 **Breaking change for experimental MISP sync.** Upgrade Core and the collector together. Older collectors discarded the original MISP article hash, so there is no automatic migration. If the stored hash differs from the event’s `taranis-news-item` hash, replaying the same article ID can return HTTP 409 without creating a review. Retrying won’t fix the mismatch. Keep affected sources paused until you can reconcile their articles against the original MISP events.
 

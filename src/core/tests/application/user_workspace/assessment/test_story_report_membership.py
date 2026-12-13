@@ -5,7 +5,7 @@ from core.model.report_item import ReportItem
 from core.model.revision import ReportRevision
 from core.model.story import Story
 from core.model.user import User
-from tests.application.support.builders import create_report, create_story
+from tests.application.support.builders import create_report, create_story, reviewed_stories
 
 
 # Issue #1177: clustering or moving news items must not silently drop a story from a report.
@@ -113,15 +113,11 @@ def test_grouping_endpoints_invalidate_report_views(
     monkeypatch.setattr(f"{api_module}.invalidate_frontend_cache_on_success", capture_invalidation)
     story_ids = [other_story.id, report_story.id]
 
-    response = getattr(client, method)(
-        path,
-        json={"stories": [{"id": s.id, "revision": s.revision} for s in (other_story, report_story)]}
-        if header_fixture == "auth_header"
-        else [story_ids]
-        if multiple
-        else story_ids,
-        headers=request.getfixturevalue(header_fixture),
-    )
+    headers = request.getfixturevalue(header_fixture)
+    payload = [story_ids] if multiple else story_ids
+    if header_fixture == "auth_header":
+        payload = reviewed_stories(client, headers, *story_ids)
+    response = getattr(client, method)(path, json=payload, headers=headers)
 
     assert response.status_code == 200, response.get_json()
     assert _report_story_ids(report.id) == [other_story.id]

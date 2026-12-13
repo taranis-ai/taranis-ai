@@ -445,12 +445,12 @@ class ReviewedStory(TaranisBaseModel):
     revision: int = Field(ge=0, strict=True)
 
 
-class StorySelection(TaranisBaseModel):
-    stories: list[ReviewedStory] = Field(min_length=1)
+class StorySelection[T: ReviewedStory](TaranisBaseModel):
+    stories: list[T] = Field(min_length=1)
 
     @field_validator("stories")
     @classmethod
-    def distinct_stories(cls, stories: list[ReviewedStory]) -> list[ReviewedStory]:
+    def distinct_stories(cls, stories: list[T]) -> list[T]:
         if len({story.id for story in stories}) != len(stories):
             raise ValueError("Select each story once.")
         return stories
@@ -460,8 +460,12 @@ class StorySelection(TaranisBaseModel):
         return {story.id: story.revision for story in self.stories}
 
 
-class StoryGroupPayload(StorySelection):
-    stories: list[ReviewedStory] = Field(min_length=2)
+class StoryToGroup(ReviewedStory):
+    revision_id: str = Field(min_length=1)
+
+
+class StoryGroupPayload(StorySelection[StoryToGroup]):
+    stories: list[StoryToGroup] = Field(min_length=2)
 
 
 class NewsItemUngroupPayload(StorySelection):

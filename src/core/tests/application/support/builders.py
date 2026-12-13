@@ -155,7 +155,7 @@ def reviewed_stories(client, headers, *story_ids, item_ids=()):
     for sid in story_ids:
         response = client.get(f"/api/assess/stories/{sid}", headers=headers)
         assert response.status_code == 200
-        stories.append({"id": sid, "revision": response.json["revision"]})
+        stories.append({key: response.json[key] for key in ("id", "revision", "revision_id")})
     payload = {"stories": stories}
     if item_ids:
         payload["expected_owners"] = dict.fromkeys(item_ids, story_ids[0])

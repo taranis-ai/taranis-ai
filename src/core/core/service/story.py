@@ -117,7 +117,11 @@ class StoryService:
 
     @classmethod
     def group_stories(
-        cls, story_ids: list[str], user: User | None = None, actor: str | None = None, expected_revisions: dict[str, int] | None = None
+        cls,
+        story_ids: list[str],
+        user: User | None = None,
+        actor: str | None = None,
+        expected_revisions: dict[str, tuple[int, str]] | None = None,
     ) -> tuple[dict, int]:
         return cls._refresh_auto_update_jobs_on_success(
             Story.group_stories(story_ids, user=user, actor=actor, expected_revisions=expected_revisions), story_ids
@@ -144,17 +148,14 @@ class StoryService:
     @classmethod
     def ungroup_news_items(
         cls,
-        news_item_ids: list[str],
+        selection: list[str] | dict[str, str],
         user: User | None = None,
         actor: str | None = None,
         confirm: bool = False,
-        owners: dict[str, str] | None = None,
         revisions: dict[str, int] | None = None,
     ) -> tuple[dict, int]:
         story_ids = list(revisions or {})
-        result = Story.ungroup_news_items_from_story(
-            news_item_ids, user=user, actor=actor, confirm=confirm, expected_owners=owners, expected_revisions=revisions
-        )
+        result = Story.ungroup_news_items_from_story(selection, user=user, actor=actor, confirm=confirm, expected_revisions=revisions)
         if result[1] == 200 and result[0].get("new_stories_ids"):
             refresh_misp_auto_update_jobs(story_ids)
         return result

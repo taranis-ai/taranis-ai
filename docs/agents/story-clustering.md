@@ -16,7 +16,7 @@ Grouping and moving news items (`Story.group_stories`, `Story.move_items_to_stor
 
 In the same transaction, grouping and moving news items reassign comments from fully absorbed stories to the surviving story before deleting the empty stories. Comments on stories that retain news items stay on their original story.
 
-Analyst grouping and ungrouping require the reviewed `stories` list of IDs and revisions. Article ungrouping also requires `expected_owners` keyed by article ID. Versioned story updates precede transfers, which check ownership and append each source’s articles in saved order. A stale revision or changed article owner rolls back the request with HTTP 409. Bot batches commit together. PostgreSQL refreshes each affected story’s search vector once per article statement.
+Analyst grouping and ungrouping require write access to every affected Story and the reviewed `stories` list of IDs and revisions. Grouping also requires the detail response’s `revision_id` for each Story so a deleted and reimported Story cannot match an old selection. Article ungrouping also requires `expected_owners` keyed by article ID. Versioned story updates precede transfers, which check ownership and append each source’s articles in saved order. A stale revision or changed article owner rolls back the request with HTTP 409. Bot batches commit together. PostgreSQL refreshes each affected story’s search vector once per article statement.
 
 ## Coverage
 

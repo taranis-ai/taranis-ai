@@ -6788,6 +6788,12 @@ paths:
             application/json:
               schema:
                 type: object
+                properties:
+                  revision:
+                    type: integer
+                  revision_id:
+                    type: [string, 'null']
+                    description: ID of the current revision snapshot. Required when grouping stories.
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -10317,7 +10323,7 @@ paths:
     post:
       security:
       - APIKey: []
-      description: Import MISP stories. Each article must carry its original SHA-256 hash. An explicit article list replaces story membership.
+      description: Import MISP stories. Each article must carry its original SHA-256 hash. An explicit article list replaces story membership. Batch responses include committed story IDs in details.story_ids even when another event fails.
       operationId: worker.misp_stories_worker.post
       requestBody:
         required: true
@@ -10364,6 +10370,8 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: One or more events conflicted. Other events may have committed.
     put:
       security:
       - APIKey: []
@@ -10776,7 +10784,15 @@ components:
           type: array
           minItems: 2
           items:
-            $ref: '#/components/schemas/ReviewedStory'
+            allOf:
+            - $ref: '#/components/schemas/ReviewedStory'
+            - type: object
+              required: [revision_id]
+              properties:
+                revision_id:
+                  type: string
+                  minLength: 1
+                  description: Snapshot ID returned by the story detail endpoint.
     StorySelection:
       type: object
       required: [stories]

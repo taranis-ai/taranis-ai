@@ -690,7 +690,10 @@ class StoryView(BaseView):
             return cls.rerender_list(notification=notification_html)
         logger.debug(f"Clustering {story_ids[1:]} into {story_ids[0]}")
         try:
-            reviewed = [{"id": sid, "revision": int(request.form[f"revision-{sid}"])} for sid in story_ids]
+            reviewed = [
+                {"id": sid, "revision": int(request.form[f"revision-{sid}"]), "revision_id": request.form[f"revision-id-{sid}"]}
+                for sid in story_ids
+            ]
         except KeyError, ValueError:
             return cls.render_response_notification({"error": "Reopen the grouping dialog to review the selected stories."}), 400
         response = CoreApi().api_post("/assess/stories/group", json_data={"stories": reviewed})

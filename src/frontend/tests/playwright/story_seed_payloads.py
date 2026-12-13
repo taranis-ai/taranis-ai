@@ -86,4 +86,5 @@ def normalize_playwright_story_payload(
 
 
 def reviewed_stories(client, story_ids):
-    return [{"id": sid, "revision": client.json_request("GET", f"/assess/stories/{sid}")["revision"]} for sid in story_ids]
+    stories = [client.json_request("GET", f"/assess/stories/{sid}") for sid in story_ids]
+    return [{key: story[key] for key in ("id", "revision", "revision_id")} for story in stories]

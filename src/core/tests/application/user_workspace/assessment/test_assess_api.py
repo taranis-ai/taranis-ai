@@ -840,6 +840,23 @@ class TestAssessStories(BaseTest):
 class TestAssessStoriesGrouping(BaseTest):
     base_uri = "/api/assess"
 
+    def test_group_rejects_recreated_story(self, client, auth_header, isolated_commits):
+        from core.model.story import Story
+        from core.model.user import User
+        from tests.application.support.builders import build_news_item_payload, create_story
+
+        target = create_story(news_items=[build_news_item_payload()])
+        source = create_story(news_items=[build_news_item_payload()])
+        source_id = source.id
+        selection = reviewed_stories(client, auth_header, target.id, source_id)
+        assert Story.delete_by_id(source_id, User.find_by_name("admin"))[1] == 200
+        replacement = create_story(id=source_id, news_items=[build_news_item_payload()])
+        assert replacement.revision == selection["stories"][1]["revision"]
+
+        response = client.put("/api/assess/stories/group", json=selection, headers=auth_header)
+        assert response.status_code == 409
+        assert len(target.news_items) == len(replacement.news_items) == 1
+
     def test_group_stories(self, client, stories, auth_header, admin_user, fake_source):
         """
         This test groups the stories authenticated.
@@ -855,7 +872,7 @@ class TestAssessStoriesGrouping(BaseTest):
         assert response_json["last_change"] == f"collector_rss_collector_{fake_source}"
 
         # Check main action
-        reviewed = [{"id": sid, "revision": Story.get(sid).revision} for sid in stories[:2]]
+        reviewed = reviewed_stories(client, auth_header, *stories[:2])["stories"]
         assert client.put("/api/assess/stories/group", json=stories[:2], headers=auth_header).status_code == 400
         reviewed[1]["revision"] += 1
         assert client.put("/api/assess/stories/group", json={"stories": reviewed}, headers=auth_header).status_code == 409
@@ -882,6 +899,18 @@ class TestAssessStoriesGrouping(BaseTest):
 
         response = self.assert_get_ok(client, "stories", auth_header)
         assert response.get_json()["counts"]["total_count"] == 2
+
+    def test_ungroup_rejects_rt_managed_parent(self, client, auth_header, isolated_commits):
+        from tests.application.support.builders import build_news_item_payload, create_story
+
+        story = create_story(news_items=[build_news_item_payload() for _ in range(2)], attributes=[{"key": "rt_id", "value": "123"}])
+        selection = reviewed_stories(client, auth_header, story.id)
+        item_id = story.news_items[0].id
+        assert client.put("/api/assess/stories/ungroup", json=selection, headers=auth_header).status_code == 403
+        selection["expected_owners"] = {item_id: story.id}
+        assert client.put("/api/assess/news-items/ungroup", json=selection, headers=auth_header).status_code == 403
+        assert story.revision == selection["stories"][0]["revision"]
+        assert len(story.news_items) == 2
 
     def test_ungroup_stories(self, client, stories, auth_header, admin_user, fake_source):
         """
