@@ -14,7 +14,11 @@ from frontend.log import logger
 from frontend.utils.router_helpers import is_htmx_request
 
 
-LABELS: dict[DiscussionKind, tuple[str, str]] = {"story": ("Story", "Stories"), "report": ("Report", "Reports"), "product": ("Product", "Products")}
+LABELS: dict[DiscussionKind, tuple[str, str]] = {
+    "story": ("Story", "Stories"),
+    "report": ("Report", "Reports"),
+    "product": ("Product", "Products"),
+}
 PERMISSIONS = list(DISCUSSION_PERMISSIONS.values())
 
 
@@ -59,7 +63,7 @@ def _detail_url(kind: str, parent_id: str) -> str:
     return url_for("publish.product", product_id=parent_id)
 
 
-def _section(kind: str, parent_id: str, *, preview: bool, page: int, scope: str | None) -> tuple[dict[str, Any], int]:
+def _section(kind: str, parent_id: str, preview: bool, page: int, scope: str | None) -> tuple[dict[str, Any], int]:
     params = {"preview": "true"} if preview else {"page": page}
     endpoint = _endpoint(kind, parent_id)
     discussion, status = _load(endpoint, params)

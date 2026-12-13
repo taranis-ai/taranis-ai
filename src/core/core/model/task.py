@@ -65,7 +65,7 @@ class Task(BaseModel):
         self.last_run = self.utcnow()
 
     @classmethod
-    def add_or_update(cls, entry_data, *, commit: bool = True):
+    def add_or_update(cls, entry_data, commit: bool = True):
         if entry := cls.get_by_job_id(entry_data["id"]):
             entry.result = cls._serialize_result(entry_data["result"])
             entry.status = entry_data.get("status")
@@ -104,6 +104,9 @@ class Task(BaseModel):
                 if not isinstance(result, dict):
                     logger.warning("Task %s has a non-object result payload", self.job_id)
                     result = self.DEFAULT_RESULT.copy()
+                else:
+                    # Results stored before renders were dropped on write may still contain them.
+                    result = self._without_render(result)
         return result
 
     def to_dict(self):
@@ -137,7 +140,19 @@ class Task(BaseModel):
             return json.dumps(cls.DEFAULT_RESULT)
         if not isinstance(result, dict):
             result = {"message": "Task result was recorded", "reason": None, "retryable": False, "data": result}
-        return json.dumps(result)
+        return json.dumps(cls._without_render(result))
+
+    @staticmethod
+    def _without_render(result: dict[str, Any]) -> dict[str, Any]:
+        """Drop presenter render bytes from a task result.
+
+        Core applies the render to its Product when the result arrives, and only Product endpoints may serve it:
+        they hide renders of restricted content, while task reads only check task permissions.
+        """
+        data = result.get("data")
+        if not isinstance(data, dict) or "render_result" not in data:
+            return result
+        return {**result, "data": {key: value for key, value in data.items() if key != "render_result"}}
 
     @classmethod
     def get_failed(cls, task_id: str) -> "Task | None":
@@ -174,7 +189,7 @@ class Task(BaseModel):
 
     @classmethod
     def get_completed_runs_for_api(
-        cls, filters: UserTaskFilter, *, user_id: str | None = None, offset: int | None = None
+        cls, filters: UserTaskFilter, user_id: str | None = None, offset: int | None = None
     ) -> tuple[dict[str, Any], int]:
         query = db.select(cls).where(cls.status.in_(cls.USER_TASK_TERMINAL_STATUSES), cls.last_run.is_not(None))
         if user_id is not None:
@@ -254,7 +269,6 @@ class Task(BaseModel):
     @classmethod
     def get_latest_matching(
         cls,
-        *,
         exact_ids: set[str] | None = None,
         prefixes: list[str] | None = None,
         task_name: str | None = None,

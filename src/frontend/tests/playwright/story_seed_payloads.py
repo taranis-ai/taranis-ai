@@ -50,7 +50,6 @@ def load_playwright_story_fixtures() -> list[StoryPayload]:
 def normalize_playwright_story_payload(
     raw_story: StoryPayload,
     source_id: str,
-    *,
     story_id: str | None = None,
     keep_extra_fields: bool = False,
 ) -> StoryPayload:

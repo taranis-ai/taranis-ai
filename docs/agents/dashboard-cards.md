@@ -1,6 +1,6 @@
 # Dashboard Cards
 
-Load for: Dashboard workflow cards, weekly counts, the analyst review entry, or admin collector status.
+Load for: Dashboard workflow cards, weekly counts, the analyst review entry, or admin service health.
 
 ## Contracts
 
@@ -10,16 +10,14 @@ Weekly counts run from Monday 00:00 UTC through now, inclusive, excluding future
 
 Dashboard `health_status.core.debug` comes from the shared Core health response and reflects Core's `Config.DEBUG`. The admin health card consumes that existing snapshot without another Core request.
 
-The Admin Dashboard reads [collector status](osint-source-management.md#emergency-collector-stop) independently of cached statistics and service health. The status panel refreshes on collector changes, reconnects, and scheduler events while interruption is pending. Refresh status also works when realtime is unavailable.
-
 Source distribution respects per-user `show_charts` and `source_distribution_limit` (default 3, non-negative integer). Zero disables it, including Other; positive limits group remaining sources as Other. Profile saves invalidate the dashboard cache. The authenticated query uses the user profile; calls without a user retain the default.
 
 The source query caps its SQL limit at the total news-item count, so even configured integers beyond the database's binding range show all available sources without overflowing. No fixed product maximum applies.
+
+`token_usage` stores one row per LLM provider call (feature from `LLM_FEATURES`, endpoint ID/name and model as copies, no foreign keys). Cached input is part of input and reasoning part of output; unreported values stay NULL, never 0. `GET /api/config/token-usage` (`ADMIN_OPERATIONS`) returns daily UTC buckets by feature, endpoint, or model; `calls_without_usage` counts calls without a usage report. Normalizer and aggregation: `src/core/core/service/token_usage.py`.
 
 ## Code and Tests
 
 `src/core/core/service/dashboard.py`, `src/models/models/dashboard.py`, `src/frontend/frontend/templates/dashboard/user_item_cards.html`.
 
 Extend existing dashboard service coverage for calendar boundaries and the user dashboard browser workflow for navigation.
-
-The admin collector panel lives in `admin_dashboard/collector_status.html` and `dashboard_views.py`. The emergency stop workflow is covered in `test_e2e_rq_tasks.py`.

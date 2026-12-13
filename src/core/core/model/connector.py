@@ -92,7 +92,7 @@ class Connector(BaseModel):
         """TODO: Lower priority"""
 
     @classmethod
-    def update(cls, connector_id: str, data: dict, *, patch: bool = False) -> "Connector | None":
+    def update(cls, connector_id: str, data: dict, patch: bool = False) -> "Connector | None":
         connector = cls.get(connector_id)
         if not connector:
             return None

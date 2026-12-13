@@ -297,6 +297,53 @@ def test_rss_entry_limit_warning_and_recovery(
     assert "If-None-Match" not in feed_requests[3].headers
 
 
+@pytest.mark.parametrize(
+    ("publish_message", "expected_status"),
+    [("News items added", "WARNING"), ("All news items were skipped", "WARNING"), (None, "FAILURE")],
+)
+def test_rss_empty_entries(current_job, requests_mock, publish_message, expected_status):
+    feed_url = "https://example.com/feed"
+    source = {
+        "id": "source-1",
+        "name": "Source 1",
+        "type": "rss_collector",
+        "rss_collector_max_entries": 2,
+        "parameters": {"FEED_URL": feed_url, "USE_FEED_CONTENT": True},
+    }
+    empty_entry = "<item><title>   </title><description><![CDATA[<p>&nbsp;</p>]]></description></item>"
+    usable_entry = "<item><title>Usable article</title><description>Article body</description></item>"
+    second_entry = usable_entry if publish_message else empty_entry
+    feed = f"<rss version='2.0'><channel><title>Feed</title>{empty_entry}{second_entry}{second_entry}</channel></rss>"
+    requests_mock.get(feed_url, [{"text": feed, "headers": {"ETag": '"feed"'}}, {"status_code": 304}])
+    for path in ("", "apple-touch-icon.png", "apple-touch-icon-precomposed.png", "favicon.ico"):
+        requests_mock.get(f"https://example.com/{path}", status_code=404)
+    source_endpoint = f"{Config.TARANIS_CORE_URL}/worker/osint-sources/source-1"
+    requests_mock.get(source_endpoint, json=source)
+    published = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"message": publish_message})
+    tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
+
+    message = collector_tasks.collector_task("source-1")
+    payload = tasks.last_request.json()
+    assert payload["status"] == current_job.meta["status"] == expected_status
+    assert payload["result"]["reason"] == "rss_empty_entries"
+    skipped = "1 RSS entry" if publish_message else "2 RSS entries"
+    assert f"Skipped {skipped} with no title or body." in message
+    assert "1 additional entries were skipped." in message
+    if publish_message:
+        assert published.call_count == 1
+        assert [item["title"] for item in published.last_request.json()] == ["Usable article"]
+        assert publish_message in message
+    else:
+        assert not published.called
+
+    source["status"] = payload
+    source["http_validators"] = payload["result"]["data"]["http_validators"]
+    requests_mock.get(source_endpoint, json=source)
+    assert collector_tasks.collector_task("source-1") == message
+    assert tasks.last_request.json()["status"] == expected_status
+    assert published.call_count == (1 if publish_message else 0)
+
+
 def test_rss_parse_failure_cleans_up_persists_failure_and_skips_bots(
     current_job, requests_mock, monkeypatch, rss_collector_mock, rss_collector
 ):

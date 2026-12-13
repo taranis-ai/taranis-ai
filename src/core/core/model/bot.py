@@ -92,7 +92,7 @@ class Bot(BaseModel):
             raise
 
     @classmethod
-    def update(cls, bot_id: str, data: dict[str, Any], *, patch: bool = False) -> "Bot | None":
+    def update(cls, bot_id: str, data: dict[str, Any], patch: bool = False) -> "Bot | None":
         if not isinstance(data, dict):
             raise TypeError("Bot update payload must be an object")
         bot = cls.get(bot_id)
@@ -148,7 +148,7 @@ class Bot(BaseModel):
         return result or 0
 
     @classmethod
-    def index_exists(cls, index: int, *, exclude_id: str | None = None) -> bool:
+    def index_exists(cls, index: int, exclude_id: str | None = None) -> bool:
         condition = cls.index == index
         if exclude_id:
             condition &= cls.id != exclude_id

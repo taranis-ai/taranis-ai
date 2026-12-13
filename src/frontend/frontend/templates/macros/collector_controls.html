@@ -1,0 +1,53 @@
+{% macro collector_refresh_events(status) -%}
+  realtime:collectors.changed from:document, realtime:connected from:document, realtime:resync from:document{% if status.stopped and status.get("job_count") != 0 %}, realtime:scheduler.changed from:document throttle:300ms{% endif %}
+{%- endmacro %}
+
+{% macro collector_actions(status, compact=false) %}
+  {% macro collector_button(action, label, icon, color, confirmation) %}
+    <button type="button"
+            class="btn btn-outline {% if compact %}btn-sm {% endif %}{{ color }}"
+            hx-post="{{ url_for('admin.change_collector_state', action=action) }}"
+            hx-target="#notification-bar"
+            hx-swap="outerHTML"
+            hx-status:4xx="swap:outerHTML"
+            hx-status:5xx="swap:outerHTML"
+            hx-disable="this"
+            data-confirm-title="{{ label }}?"
+            data-confirm-confirm="{{ label }}"
+            hx-confirm="{{ confirmation }}">
+      {{ heroicon_outline(icon, class="h-4 w-4" if compact else "h-5 w-5") }}
+      {{ label }}
+    </button>
+  {% endmacro %}
+  {% if current_user and "ADMIN_OPERATIONS" in current_user.permissions %}
+    {% if not status.stopped %}
+      {{ collector_button('stop', 'Stop collectors', 'stop-circle', 'btn-error', 'Stop collection across the instance until an administrator selects Resume collectors? Taranis will request interruption of active runs. Queued jobs will skip collection.') }}
+    {% elif status.get("job_count") == 0 %}
+      {{ collector_button('resume', 'Resume collectors', 'play-circle', 'btn-success', 'Resume collection and allow external fetches again?') }}
+    {% else %}
+      {{ collector_button('stop', 'Retry interruption', 'arrow-path', 'btn-error', 'Request interruption of active collectors again and keep collection stopped?') }}
+      {% if status.get("job_count") is none %}
+        {{ collector_button('confirm-interruption', 'Confirm interruption', 'check-circle', 'btn-warning', 'I have verified that all collector workers running before the Redis interruption have finished or restarted. Keep collection stopped and confirm this check?') }}
+      {% endif %}
+    {% endif %}
+  {% endif %}
+{% endmacro %}
+
+{% macro collector_notice(status) %}
+  {% if status.stopped is not sameas false %}
+    <p id="collector-status" class="mb-4 text-sm" role="status">
+      {% if status.stopped %}
+        <strong>Collector stop is active.</strong>
+        {% if status.get("job_count") is none %}
+          The queue has not confirmed the stop. Retry interruption when the queue is reachable. If Redis lost data, verify earlier workers have finished or restarted before confirming interruption.
+        {% elif status.job_count %}
+          {{ status.job_count }} active {{ "job may" if status.job_count == 1 else "jobs may" }} still fetch articles.
+        {% else %}
+          No collectors are running.
+        {% endif %}
+      {% else %}
+        Collector status unavailable.
+      {% endif %}
+    </p>
+  {% endif %}
+{% endmacro %}

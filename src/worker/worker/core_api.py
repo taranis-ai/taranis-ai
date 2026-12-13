@@ -1,4 +1,5 @@
 # pyright: reportMissingParameterType=false, reportMissingTypeArgument=false
+import time
 from typing import Any
 from urllib.parse import urlencode
 
@@ -21,7 +22,6 @@ IconFile = dict[str, tuple[str, bytes | None]]
 
 def build_task_result(
     message: str,
-    *,
     reason: str | None = None,
     retryable: bool = False,
     data: Any = None,
@@ -35,7 +35,6 @@ def build_task_result(
 
 
 def build_success_task_result(
-    *,
     default_message: str,
     output: Any = _MISSING_RESULT,
     data: Any = _MISSING_RESULT,
@@ -85,7 +84,6 @@ def build_success_task_result(
 
 def build_failure_task_result(
     message: str,
-    *,
     reason: str | None = None,
     retryable: bool = False,
     data: Any = None,
@@ -105,6 +103,17 @@ class CoreApi:
         self.headers = self.get_headers()
         self.verify = Config.SSL_VERIFICATION
         self.timeout = Config.REQUESTS_TIMEOUT
+
+    def wait_until_ready(self) -> None:
+        url = f"{self.api_url.rstrip('/')}/ready"
+        while True:
+            try:
+                if http_request("GET", url=url, verify=self.verify, timeout=5).status_code == 200:
+                    return
+            except requests.exceptions.RequestException:
+                pass
+            logger.info("Waiting for Core readiness before consuming queued jobs")
+            time.sleep(5)
 
     def get_headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.api_key}", "Content-type": "application/json"}
@@ -190,7 +199,6 @@ class CoreApi:
         job_id: str,
         task_name: str,
         status: str,
-        *,
         user_id: str | None = None,
         name: str | None = None,
         worker_id: str | None = None,

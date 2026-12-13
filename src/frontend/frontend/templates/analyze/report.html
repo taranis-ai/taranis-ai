@@ -6,7 +6,10 @@
 {% set report = report | default({}) %}
 {% set report_types = report_types | default([]) %}
 {% set grouped_attributes = report.grouped_attributes | default([]) %}
-{% set stories = report.stories | default([]) %}
+{% set story_ids = report.stories or [] %}
+{% set story_context = report.story_context or {} %}
+{% set unavailable_story_ids = unavailable_story_ids or [] %}
+{% set restricted_story_ids = story_ids | reject("in", story_context) | reject("in", unavailable_story_ids) | list %}
 {% set layout = layout | default('split') %}
 {% set analyst_review_run = analyst_review_run | default('') %}
 {% set is_edit = report.id is not none and report.id != '0' %}
@@ -86,7 +89,11 @@
       <input type="hidden" name="layout" value="{{ layout }}">
       <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
 
+      {% if is_edit and report.revision is not none %}
+        <input type="hidden" name="revision" value="{{ request.form.get('revision', report.revision) }}">
+      {% endif %}
       {% include "partials/admin_form_error.html" %}
+      {% if conflict %}<a class="link" href="{{ form_action }}" target="_blank" rel="noopener">Open latest Report in a new tab</a>{% endif %}
 
       {% if analyst_review_run %}
         <div class="alert alert-info mb-4" data-testid="analyst-review-report-step">
@@ -133,8 +140,13 @@
                   {% if group.title %}
                     <h3 class="text-lg font-semibold mb-3">{{ group.title }}</h3>
                   {% endif %}
-                  {% for attribute in group.attributes %}{{ attribute_field(attribute, stories=stories) }}{% endfor %}
+                  {% for attribute in group.attributes %}{{ attribute_field(attribute, story_ids=story_ids, story_context=story_context) }}{% endfor %}
                 </div>
+              {% endfor %}
+            {% elif report.attributes is mapping and report.attributes %}
+              <div class="alert alert-warning mt-4">Report attribute fields could not be loaded. Your submitted values are kept for retry.</div>
+              {% for attribute_id, value in report.attributes.items() %}
+                <input type="hidden" name="attributes[{{ attribute_id }}]" value="{{ value }}">
               {% endfor %}
             {% else %}
               <div class="alert alert-warning mt-4">No attributes found for this report.</div>
@@ -156,14 +168,43 @@
               </div>
             </header>
 
-            {% if stories %}
-              <div class="space-y-3" data-testid="report-stories">
-                {% for story in stories %}
-                  <input type="hidden" name="stories[]" value="{{ story.id }}">
-                  {{ analyze_story_card(story, report.used_story_ids | default([])) }}
-                {% endfor %}
+            {# Every linked story is submitted, including those the user can't read, so a save keeps them. #}
+            {% if is_edit and report.stories == [] %}<input type="hidden" name="stories[]" value="">{% endif %}
+            {% for story_id in story_ids %}<input type="hidden" name="stories[]" value="{{ story_id }}">{% endfor %}
+            {% for ids, unavailable in [(restricted_story_ids, false), (unavailable_story_ids, true)] if ids %}
+              {% set restricted_count = ids | length %}
+              <div class="alert alert-warning flex-col items-start"
+                   role="note"
+                   data-testid="{{ 'report-unavailable-stories' if unavailable else 'report-restricted-stories' }}">
+                <p>
+                  {% if unavailable %}
+                    {{ _("Story details could not be loaded. These IDs are kept for retry.") }}
+                  {% elif restricted_count == 1 %}
+                    {{ _("You are not allowed to read 1 story in this report due to permissions. Story ID:") }}
+                  {% else %}
+                    {{ _("You are not allowed to read %(count)s stories in this report due to permissions. Story IDs:", count=restricted_count) }}
+                  {% endif %}
+                </p>
+                <ul class="list-disc ml-5 text-sm">
+                  {% for story_id in ids %}
+                    <li>
+                      <code>{{ story_id }}</code>
+                      <button type="submit"
+                              class="btn btn-xs btn-outline ml-2"
+                              data-testid="remove-story-{{ story_id }}"
+                              name="remove_story_id"
+                              value="{{ story_id }}"
+                              formnovalidate>{{ _("Remove from report") }}</button>
+                    </li>
+                  {% endfor %}
+                </ul>
               </div>
-            {% else %}
+            {% endfor %}
+            {% if story_ids | select("in", story_context) | list %}
+              <div class="space-y-3" data-testid="report-stories">
+                {% for story_id in story_ids if story_id in story_context %}{{ analyze_story_card(story_context[story_id], report.used_story_ids | default([])) }}{% endfor %}
+              </div>
+            {% elif not story_ids %}
               <div class="alert alert-info">No stories assigned to this report.</div>
             {% endif %}
           </section>

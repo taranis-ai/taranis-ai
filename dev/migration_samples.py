@@ -4,10 +4,9 @@ import json
 import sys
 from pathlib import Path
 
-from flask import Flask
 from sqlalchemy import String, cast, select
 
-from core.managers import db_manager
+from core import create_app
 from core.managers.db_manager import db
 from core.model.news_item import NewsItem
 from core.model.product import Product
@@ -120,10 +119,8 @@ def verify_comments(expected, *, before_upgrade):
 if __name__ == "__main__":
     action, snapshot_file = sys.argv[1:]
     snapshot = Path(snapshot_file)
-    app = Flask(__name__)
-    app.config.from_object("core.config.Config")
+    app = create_app(db_setup=True)
     with app.app_context():
-        db_manager.initialize(app, initial_setup=True)
         if action == "seed":
             samples = seed_samples()
             snapshot.write_text(json.dumps(samples))

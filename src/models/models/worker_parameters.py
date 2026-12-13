@@ -654,7 +654,6 @@ def _plain_value(value: Any) -> Any:
 def normalize_parameter_values(
     worker_type: WORKER_TYPES | str,
     values: dict[str, Any],
-    *,
     complete: bool = True,
     context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:

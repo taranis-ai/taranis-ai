@@ -177,7 +177,7 @@ class CoreApi:
     def load_curated_osint_source_lists(self, list_names: list[str]):
         return self.api_post("/config/curated-osint-source-lists", json_data={"list_names": list_names})
 
-    def get_collector_status(self, *, progress: bool = False) -> dict:
+    def get_collector_status(self, progress: bool = False) -> dict:
         result = self.api_get("/settings/collectors", params={"progress": "true"} if progress else None)
         return result if isinstance(result, dict) else {}
 

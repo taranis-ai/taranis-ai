@@ -43,7 +43,7 @@ run_core_db_setup() {
     env \
       SQLALCHEMY_DATABASE_URI="$database_url" \
       DEBUG=true \
-      DISABLE_SCHEDULER=true \
+      QUEUE_ENABLED=false \
       TARANIS_CORE_SENTRY_DSN= \
       uv run --frozen python "$ROOT_DIR/dev/migration_samples.py" "$sample_action" "$TMP_DIR/samples.json"
   )

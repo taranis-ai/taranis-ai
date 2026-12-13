@@ -47,7 +47,7 @@ class StoryBookmarkView(BaseView):
             return
 
     @classmethod
-    def _load_bookmarks(cls, *, fetch_all: bool = False) -> tuple[CacheObject[StoryBookmark] | None, str | None]:
+    def _load_bookmarks(cls, fetch_all: bool = False) -> tuple[CacheObject[StoryBookmark] | None, str | None]:
         try:
             paging_data = PagingData().set_fetch_all() if fetch_all else parse_paging_data()
             return DataPersistenceLayer().get_objects(StoryBookmark, paging_data), None

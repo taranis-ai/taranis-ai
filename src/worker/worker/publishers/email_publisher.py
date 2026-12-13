@@ -104,7 +104,7 @@ class EMAILPublisher(BasePublisher):
             self._close_server(server, graceful=completed)
         return "Email Publisher: Task Successful"
 
-    def _close_server(self, server, *, graceful: bool) -> None:
+    def _close_server(self, server, graceful: bool) -> None:
         if server is None:
             return
         try:

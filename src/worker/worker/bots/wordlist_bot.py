@@ -16,7 +16,7 @@ def _fold_for_shortlist(text: str) -> str:
 class _AhoCorasickMatcher:
     """Single-pass multi-pattern matcher used to shortlist dictionary entries."""
 
-    def __init__(self, patterns: list[str], *, ignore_case: bool) -> None:
+    def __init__(self, patterns: list[str], ignore_case: bool) -> None:
         self._ignore_case = ignore_case
         self._next: list[dict[str, int]] = [{}]
         self._fail: list[int] = [0]
@@ -137,7 +137,6 @@ class WordlistBot(BaseBot):
         word_list_entries,
         override_existing_tags,
         ignore_case,
-        *,
         prepared: tuple[dict[str, str], _AhoCorasickMatcher] | None = None,
     ) -> dict[str, str]:
         findings = {}

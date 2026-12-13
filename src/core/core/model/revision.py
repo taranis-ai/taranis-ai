@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import UniqueConstraint, func
+from models.revision_diff import report_revision_story_ids
+from sqlalchemy import UniqueConstraint
 from sqlalchemy.orm import Mapped, relationship
 
 from core.managers.db_manager import db
@@ -16,18 +18,22 @@ if TYPE_CHECKING:
     from core.model.user import User
 
 
-def _increment_parent_revision(item: Story | ReportItem) -> int:
-    db.session.flush()
+def check_edit_revision(item: Story | ReportItem, data: dict) -> tuple[dict, int] | None:
+    if "revision" not in data:
+        return None
+    expected = data["revision"]
+    if type(expected) is not int or expected < 0:
+        return {"error": "Revision must be a non-negative integer."}, 400
+    if expected != item.revision:
+        return {"error": "This item has changed since you opened it. Open the latest version and reapply your changes."}, 409
+    return None
 
-    table = getattr(item, "__table__")  # noqa: B009
-    next_revision = cast(
-        int,
-        db.session.execute(
-            table.update().where(table.c.id == item.id).values(revision=func.coalesce(table.c.revision, 0) + 1).returning(table.c.revision)
-        ).scalar_one(),
-    )
-    item.revision = next_revision
-    return next_revision
+
+def advance_revision(item: Story | ReportItem) -> int:
+    # SQLAlchemy compares the previous revision in the UPDATE and raises StaleDataError on a concurrent edit.
+    item.revision += 1
+    db.session.flush()
+    return item.revision
 
 
 class StoryRevision(BaseModel):
@@ -43,22 +49,6 @@ class StoryRevision(BaseModel):
     data: Mapped[dict[str, Any]] = db.Column(db.JSON, nullable=False)
 
     __table_args__ = (UniqueConstraint("story_id", "revision", name="uq_story_revision_story_rev"),)
-
-    @staticmethod
-    def snapshot_story(story: Story) -> dict[str, Any]:
-        return story.to_detail_dict()
-
-    @classmethod
-    def create_from_story(cls, story: Story, created_by_id: str | None = None, note: str | None = None) -> StoryRevision:
-        next_revision = _increment_parent_revision(story)
-        revision = cls()
-        revision.story_id = story.id
-        revision.revision = next_revision
-        revision.created_by_id = created_by_id
-        revision.note = note
-        revision.data = cls.snapshot_story(story)
-        db.session.add(revision)
-        return revision
 
 
 class ReportRevision(BaseModel):
@@ -77,18 +67,13 @@ class ReportRevision(BaseModel):
 
     __table_args__ = (UniqueConstraint("report_item_id", "revision", name="uq_report_revision_report_rev"),)
 
-    @staticmethod
-    def snapshot_report(report: ReportItem) -> dict[str, Any]:
-        return report.to_detail_dict()
-
-    @classmethod
-    def create_from_report(cls, report: ReportItem, created_by_id: str | None = None, note: str | None = None) -> ReportRevision:
-        next_revision = _increment_parent_revision(report)
-        revision = cls()
-        revision.report_item_id = report.id
-        revision.revision = next_revision
-        revision.created_by_id = created_by_id
-        revision.note = note
-        revision.data = cls.snapshot_report(report)
-        db.session.add(revision)
-        return revision
+    def data_for_api(self) -> dict[str, Any]:
+        # Older snapshots can contain Story objects. Project only IDs without modifying persisted history.
+        data = deepcopy(self.data)
+        data["stories"] = report_revision_story_ids(data.get("stories"))
+        for group in data.get("grouped_attributes") or []:
+            for attribute in group.get("attributes") or []:
+                render_data = attribute.get("render_data")
+                if isinstance(render_data, dict) and isinstance(choices := render_data.get("story_choices"), list):
+                    render_data["story_choices"] = [{"id": story_id} for story_id in report_revision_story_ids(choices)]
+        return data

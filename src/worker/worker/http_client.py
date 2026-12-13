@@ -44,7 +44,10 @@ def _is_message_too_long(error: BaseException | None) -> bool:
 def http_request(
     method: str, url: str, *, external: bool = False, follow_redirects: bool = True, timeout: float = 60, **kwargs: Any
 ) -> niquests.Response:
-    """Fetch a buffered response; calls outside tasks own a temporary session.
+    """Fetch a buffered response using a temporary session outside tasks.
+
+    Require named options because swapping external and follow_redirects can
+    enable redirects on a service request.
 
     Credentials and proxies remain request-local. External requests keep cookies
     within a redirect chain, but never carry them into the next fetch.

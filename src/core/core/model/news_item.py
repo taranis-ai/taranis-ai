@@ -225,9 +225,11 @@ class NewsItem(BaseModel):
 
     @classmethod
     def get_by_payload_identity(cls, payload: AssessNewsItem) -> "NewsItem | None":
-        # Collection hashes are source/URL scoped; explicit imports retain title/URL identity.
-        query = db.select(cls).where(cls.title == (payload.title or ""), cls.link == (payload.link or ""))
-        if not payload.title and not payload.link:
+        # Collection hashes are source-scoped, so explicit submissions also match by fields.
+        query = db.select(cls).where(cls.link == (payload.link or ""))
+        if payload.title:
+            query = query.where(cls.title == payload.title)
+        elif not payload.link:
             query = query.where(cls.content == (payload.content or ""))
         return cls.get_by_hash(payload.hash) or cls.get_first(query)
 

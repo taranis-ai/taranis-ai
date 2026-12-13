@@ -93,7 +93,6 @@ def _persist_and_return_result(
     job,
     core_api: CoreApi,
     result_message: str,
-    *,
     worker_id: str | None = None,
     worker_type: str | None = None,
     meta_status: str | None = None,
@@ -198,7 +197,8 @@ def collector_task(osint_source_id: str, manual: bool = False):
                 data=_collector_result_data(osint_source_id, manual, collector_impl),
             )
         except NoChangeError as e:
-            if isinstance(collector_impl, RSSCollector) and (warning := collector_impl.entry_limit_warning):
+            if isinstance(collector_impl, RSSCollector) and (rss_warning := collector_impl.collection_warning):
+                reason, warning = rss_warning
                 return _persist_and_return_result(
                     job,
                     core_api,
@@ -206,7 +206,7 @@ def collector_task(osint_source_id: str, manual: bool = False):
                     worker_id=osint_source_id,
                     worker_type=worker_type,
                     meta_status="WARNING",
-                    reason="rss_entry_limit",
+                    reason=reason,
                     data=_collector_result_data(osint_source_id, manual, collector_impl),
                 )
             previous_status = source.get("status")
@@ -219,14 +219,14 @@ def collector_task(osint_source_id: str, manual: bool = False):
                 previous_data = previous_result.get("data")
                 previous_data = previous_data if isinstance(previous_data, dict) else {}
                 previous_validators = previous_data.get("http_validators")
-                preserve_entry_limit = (
+                preserve_rss_warning = (
                     previous_task_status == "WARNING"
-                    and previous_result.get("reason") == "rss_entry_limit"
+                    and previous_result.get("reason") in ("rss_entry_limit", "rss_empty_entries")
                     and isinstance(collector_impl, RSSCollector)
                     and isinstance(previous_validators, dict)
                     and previous_validators.get("url") == e.url
                 )
-                preserve_previous_result = preserve_http_failure or preserve_empty_feed or preserve_entry_limit
+                preserve_previous_result = preserve_http_failure or preserve_empty_feed or preserve_rss_warning
                 if preserve_previous_result:
                     result_data = dict(previous_data)
                     result_data.update(_collector_result_data(osint_source_id, manual, collector_impl))
@@ -294,9 +294,12 @@ def collector_task(osint_source_id: str, manual: bool = False):
         core_api.run_post_collection_bots(osint_source_id, story_ids=sorted(collector_impl.affected_story_ids))
 
     reason = None
-    if isinstance(collector_impl, RSSCollector) and (warning := collector_impl.entry_limit_warning):
+    if isinstance(collector_impl, RSSCollector) and (rss_warning := collector_impl.collection_warning):
+        reason, warning = rss_warning
         task_status = "WARNING"
-        reason = "rss_entry_limit"
+        if collector_impl.empty_entries and not collector_impl.news_items:
+            task_status = "FAILURE"
+            result_message = f"'{source.get('name')}': No usable RSS entries were found."
         result_message = f"{result_message} {warning}"
         if job:
             job.meta["status"] = task_status

@@ -10,6 +10,7 @@ from tests.external_e2e import external_basic_auth_credentials
 
 @pytest.mark.e2e_user
 @pytest.mark.e2e_ci
+@pytest.mark.e2e_fast
 @pytest.mark.usefixtures("e2e_ci", "ensure_basic_user_permissions")
 class TestNoJavaScriptLayout:
     def test_assess_keeps_sidebar_and_stories_visible_without_javascript(
