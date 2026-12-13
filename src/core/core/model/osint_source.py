@@ -14,7 +14,7 @@ from models.types import COLLECTOR_TYPES
 from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import String, and_, case, cast, func, literal, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Mapped, deferred, relationship
+from sqlalchemy.orm import Mapped, column_property, deferred, relationship, undefer
 from sqlalchemy.sql import Select
 
 from core.config import Config
@@ -46,6 +46,11 @@ COLLECTION_PERIODS = {
 }
 DEFAULT_COLLECTION_PERIOD = "week"
 INVALID_COLLECTION_PERIOD_MESSAGE = "The period parameter must be day, week, or month"
+CONNECTOR_MANAGED_MESSAGE = "This source is managed by the Taranis AI connector and is read-only."
+
+
+class ConnectorManagedSourceError(ValueError):
+    pass
 
 
 class InvalidOSINTSourceIconError(ValueError):
@@ -129,6 +134,10 @@ class OSINTSource(BaseModel):
 
     id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), primary_key=True, default=BaseModel.uuid7_str)
     key: Mapped[str | None] = db.Column(db.String(64), unique=True, nullable=True)
+    connector_managed: Mapped[bool] = column_property(
+        key.is_distinct_from("manual") & id.in_(select(MirroredObject.local_id).where(MirroredObject.kind == "source")),
+        deferred=True,
+    )
     name: Mapped[str] = db.Column(db.String(), nullable=False, unique=True)
     description: Mapped[str] = db.Column(db.String())
     rank: Mapped[int] = db.Column(db.Integer, nullable=False, default=0)
@@ -324,7 +333,7 @@ class OSINTSource(BaseModel):
 
     @classmethod
     def from_payload(cls, payload: OSINTSourceModel) -> "OSINTSource":
-        return cls(**payload.model_dump(exclude={"status", "news_items_count", "collection_count", "collection_period"}))
+        return cls(**payload.model_dump(exclude={"status", "connector_managed", "news_items_count", "collection_count", "collection_period"}))
 
     def to_detail_dict(self, collection_period: str = DEFAULT_COLLECTION_PERIOD) -> dict[str, Any]:
         from core.model.news_item import NewsItem
@@ -460,7 +469,7 @@ class OSINTSource(BaseModel):
 
     @classmethod
     def get_filter_query(cls, filter_args: dict) -> Select:
-        query = db.select(cls)
+        query = db.select(cls).options(undefer(cls.connector_managed))
 
         if search := filter_args.get("search"):
             query = query.where(
@@ -494,6 +503,7 @@ class OSINTSource(BaseModel):
 
     def to_dict(self) -> dict[str, Any]:
         data = super().to_dict()
+        data["connector_managed"] = self.connector_managed
         data["parameters"] = configured_parameters(self.type, self.parameters)
         data["icon"] = base64.b64encode(self.icon).decode("utf-8") if self.icon else None
         if status := self.status:
@@ -614,6 +624,8 @@ class OSINTSource(BaseModel):
         osint_source = cls.get(source_id)
         if not osint_source:
             return {"error": "OSINT Source not found"}, 404
+        if osint_source.connector_managed:
+            return {"error": CONNECTOR_MANAGED_MESSAGE}, 409
 
         parameters = osint_source.parameters
         if state == "enabled":
@@ -646,6 +658,8 @@ class OSINTSource(BaseModel):
         osint_source = cls.get(osint_source_id)
         if not osint_source:
             return None
+        if osint_source.connector_managed:
+            raise ConnectorManagedSourceError
         validated_update = OSINTSourceUpdateModel.model_validate(data)
         update_fields = validated_update.model_fields_set
 

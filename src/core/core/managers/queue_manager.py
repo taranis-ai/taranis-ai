@@ -864,7 +864,7 @@ class QueueManager:
     @batch_task_changes()
     def collect_osint_sources(self, source_id: str | None = None, user_id: str | None = None):
         """Collect one source, or all enabled sources when no ID is supplied."""
-        from core.model.osint_source import OSINTSource
+        from core.model.osint_source import CONNECTOR_MANAGED_MESSAGE, OSINTSource
         from core.service.worker_parameters import effective_parameters
 
         state = Settings.get_collector_state()
@@ -875,6 +875,8 @@ class QueueManager:
         if source_id is None:
             sources = OSINTSource.get_all_for_collector()
         elif source := OSINTSource.get(source_id):
+            if source.connector_managed:
+                return {"error": CONNECTOR_MANAGED_MESSAGE}, 409
             sources = [source]
         else:
             return {"error": "OSINT source not found"}, 404
@@ -939,7 +941,7 @@ class QueueManager:
 
     def preview_osint_source(self, source_id: str, user_id: str | None = None, retrigger: bool = False):
         """Read a saved or pending preview, or explicitly request a fresh run."""
-        from core.model.osint_source import OSINTSource
+        from core.model.osint_source import CONNECTOR_MANAGED_MESSAGE, OSINTSource
 
         state = Settings.get_collector_state()
         blocked = self.queue_action_error()
@@ -950,6 +952,8 @@ class QueueManager:
             return blocked
         if not (source := OSINTSource.get(source_id)):
             return {"error": "OSINT source not found"}, 404
+        if source.connector_managed:
+            return {"error": CONNECTOR_MANAGED_MESSAGE}, 409
 
         bases = source.preview_bases
         if not blocked:

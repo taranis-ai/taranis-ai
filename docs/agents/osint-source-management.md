@@ -4,6 +4,7 @@ Load for: Source administration, bulk creation/deletion, curated lists, source g
 
 ## Contracts
 
+- Mapped Taranis sources are connector managed and read-only, except for the local Manual source. Derive ownership from the source mapping, never from a missing feed URL or disabled state.
 - Bulk creation requires at least two URL-based sources sharing all settings except name/primary URL. Supported collectors: RSS, Simple Web, Request Tracker, MISP. Keep the primary-URL mapping explicit; Mastodon/manual/PPN remain single-create.
 - Reuse version-4 import for atomic sources and an optional group containing exactly those sources, including normal default-group handling and post-commit scheduling. Do not add a parallel persistence path or merge uploaded files with form defaults.
 - Bulk deletion validates all IDs before mutation and commits atomically. `force` accepts only `true`/`false` and also removes related news and emptied stories. Even forced deletion rejects sources mapped by a [Taranis subscription](taranis-connector.md). Queue/scheduler/MISP cleanup runs after commit.

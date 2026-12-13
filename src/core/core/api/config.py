@@ -842,6 +842,8 @@ class OSINTSources(MethodView):
             if source := osint_source.OSINTSource.update(source_id, update_data):
                 _invalidate_admin_cache(200)
                 return {"message": "OSINT Source updated", "id": source.id}, 200
+        except osint_source.ConnectorManagedSourceError:
+            return {"error": osint_source.CONNECTOR_MANAGED_MESSAGE}, 409
         except ValidationError as exc:
             return {"error": OSINTSourceModel.format_validation_errors(exc)}, 400
         except osint_source.InvalidOSINTSourceIconError as e:
@@ -891,6 +893,8 @@ class OSINTSources(MethodView):
             if source := osint_source.OSINTSource.update(source_id, data, patch=True):
                 _invalidate_admin_cache(200)
                 return {"message": "OSINT Source updated", "id": source.id}, 200
+        except osint_source.ConnectorManagedSourceError:
+            return {"error": osint_source.CONNECTOR_MANAGED_MESSAGE}, 409
         except (ValidationError, ValueError) as exc:
             db.session.rollback()
             logger.warning("Invalid OSINT source patch payload: %s", exc)

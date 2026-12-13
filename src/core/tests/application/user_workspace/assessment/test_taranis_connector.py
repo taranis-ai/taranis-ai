@@ -360,6 +360,15 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     assert IOC.get_by_value("CVE-123").updated_at == now
     assert {g.id for g in mirrored.news_items[0].osint_source.groups} == {group, OSINTSourceGroup.get_default().id}
     assert not mirrored.news_items[0].osint_source.enabled
+    sources_url = "/api/config/osint-sources"
+    source_url = f"{sources_url}/{source}"
+    listed = client.get(sources_url, query_string={"search": "Provider Newsroom"}, headers=auth_header).json["items"]
+    assert listed[0]["connector_managed"] is True
+    assert client.get(source_url, headers=auth_header).json["connector_managed"] is True
+    assert client.put(source_url, json={"name": "Local edit"}, headers=auth_header).status_code == 409
+    assert client.patch(source_url, json={"state": "enabled"}, headers=auth_header).status_code == 409
+    assert client.post(f"{source_url}/collect", headers=auth_header).status_code == 409
+    assert client.get(f"{source_url}/preview", headers=auth_header).status_code == 409
     admin_user = session.merge(admin_user)
     assert mirrored.to_detail_dict(admin_user)["can_edit"]
     update = {"title": "Local edit", "read": True, "important": True, "vote": "like"}
@@ -398,6 +407,7 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     )
     assert Story.get(manual_story_id).news_items[0].source == "manual"
     assert OSINTSource.get_manual() not in OSINTSourceGroup.get(group).osint_sources
+    assert client.get(f"{sources_url}/manual", headers=auth_header).json["connector_managed"] is False
     off = {"MODE": "off", "GENERATION": settings["GENERATION"]}
     with monkeypatch.context() as unavailable:
         unavailable.setattr(queue_manager.queue_manager, "unregister_cron_job", lambda job_id: False)

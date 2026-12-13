@@ -112,7 +112,7 @@ def form_formats_from_models(worker_parameter_data: dict[str, Any]):
         for field_name, field_info in model.model_fields.items():
             if field_name == "id" and view_name != "Template":
                 continue
-            if field_name == "status":
+            if field_name in {"status", "connector_managed"}:
                 continue
 
             ann = field_info.annotation

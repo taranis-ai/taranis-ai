@@ -139,6 +139,8 @@ def render_parameter(item, key):
 
 
 def render_source_parameter(item: OSINTSource) -> str:
+    if item.connector_managed:
+        return "Taranis AI connector"
     source_parameter = ""
     if hasattr(item, "parameters") and isinstance(item.parameters, dict):
         if item.type in ["rss_collector"]:
@@ -176,7 +178,13 @@ def render_worker_status(item) -> str:
     enabled = item.enabled if hasattr(item, "enabled") else True
     status = item.status if hasattr(item, "status") else None
     return Markup(
-        render_template("partials/status_badge.html", status=status, enabled=enabled, endpoint_health=getattr(item, "endpoint_health", None))
+        render_template(
+            "partials/status_badge.html",
+            status=status,
+            enabled=enabled,
+            endpoint_health=getattr(item, "endpoint_health", None),
+            connector_managed=getattr(item, "connector_managed", False),
+        )
     )
 
 
