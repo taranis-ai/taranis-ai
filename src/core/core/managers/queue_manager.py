@@ -1348,13 +1348,13 @@ class QueueManager:
         if not story_ids:
             return {"message": "No changed stories found"}, 200
 
-        pending = db.session.execute(
-            select(PendingEnrichment.id, PendingEnrichment.generation)
-            .join(NewsItem, NewsItem.id == PendingEnrichment.id)
-            .where(NewsItem.story_id.in_(story_ids))
-        ).all()
         post_collection_bots, _ = Bot.get_collector_run_graph()
         if not post_collection_bots:
+            pending = db.session.execute(
+                select(PendingEnrichment.id, PendingEnrichment.generation)
+                .join(NewsItem, NewsItem.id == PendingEnrichment.id)
+                .where(NewsItem.story_id.in_(story_ids))
+            ).all()
             if pending:
                 db.session.execute(
                     db.delete(PendingEnrichment).where(tuple_(PendingEnrichment.id, PendingEnrichment.generation).in_(pending))
@@ -1362,14 +1362,12 @@ class QueueManager:
                 db.session.commit()
             return {"message": "No post collection bots found"}, 200
 
-        generations = [generation for _, generation in pending]
         if not self._enqueue_bot_graph(
             post_collection_bots,
             filter={
                 "SOURCE": source_id,
                 "STORY_IDS": story_ids,
                 "skip_processed": True,
-                **({"feed_generations": generations} if generations else {}),
             },
             job_suffix=source_id,
             user_id=user_id,

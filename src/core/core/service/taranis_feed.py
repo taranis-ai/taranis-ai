@@ -173,15 +173,19 @@ def _publish_new(state: TaranisConnector, member_ids, limit: int) -> bool:
 
 def _records(rows: list[FeedRecord], group_id: str, member_ids, members: set[str]):
     # Recheck current provenance before releasing even an earlier, already enriched snapshot.
-    excluded = set(
-        db.session.scalars(
-            _restricted_publications(member_ids).where(PublishedArticle.publication_seq.in_([row.seq for row in rows])).distinct()
-        )
-    )
+    restricted = _restricted_publications(member_ids).where(PublishedArticle.publication_seq.in_([row.seq for row in rows]))
+    excluded = set()
+    deleted = set()
+    for seq, missing in db.session.execute(restricted.add_columns(NewsItem.id.is_(None)).distinct()):
+        excluded.add(seq)
+        if missing:
+            deleted.add(seq)
     for row in rows:
         if row.payload:
             if row.seq in excluded:
-                row.delivery_seq = None
+                # A deleted article cannot regain membership. Skip it on replay without queuing recovery on every pull.
+                if row.seq not in deleted:
+                    row.delivery_seq = None
             elif all(article["osint_source_id"] in members for article in row.payload["articles"]):
                 yield PublishedStory.model_validate(row.payload)
         elif row.kind == "source":

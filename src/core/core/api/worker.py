@@ -25,6 +25,7 @@ from core.model.publisher_preset import PublisherPreset
 from core.model.report_item import ReportItem
 from core.model.settings import Settings
 from core.model.story import Story, StoryMispAutoUpdate
+from core.model.taranis_connector import PendingEnrichment
 from core.model.word_list import WordList
 from core.service.cache_invalidation import (
     SCOPE_ASSESS_VIEWS,
@@ -300,7 +301,14 @@ class BotPipelineStories(MethodView):
 
         story_ids = list(dict.fromkeys(story_id for ids in selected.values() for story_id in ids))
         stories = {story.id: story for story in Story.get_bulk(story_ids)}
+        # A queued job may start after a newer collection. Acknowledge only the snapshot it processes.
+        generations = db.session.scalars(
+            db.select(PendingEnrichment.generation)
+            .join(NewsItem, NewsItem.id == PendingEnrichment.id)
+            .where(NewsItem.story_id.in_(story_ids))
+        ).all()
         return {
+            "feed_generations": list(generations),
             "stories": [stories[story_id].to_worker_dict() for story_id in story_ids if story_id in stories],
             "selected": selected,
             "revisions": {story_id: stories[story_id].revision for story_id in story_ids if story_id in stories},

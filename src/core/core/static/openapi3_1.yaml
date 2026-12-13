@@ -3016,7 +3016,7 @@ paths:
                     type: object
       responses:
         '200':
-          description: Selected stories, per-bot story IDs, and story revisions
+          description: Selected stories, per-bot story IDs, story revisions and pending feed generations
         '400':
           description: Invalid filters
         '401':

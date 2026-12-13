@@ -12,7 +12,7 @@ from core.model.news_item import NewsItem
 from core.model.news_item_tag import NewsItemTag
 from core.model.osint_source import OSINTSource, OSINTSourceGroup
 from core.model.story import Story
-from core.model.taranis_connector import PULL_TASK, PendingEnrichment, TaranisConnector, TaranisSubscriber
+from core.model.taranis_connector import PULL_TASK, FeedRecord, PendingEnrichment, TaranisConnector, TaranisSubscriber
 from core.model.user import User
 from core.service.taranis_feed import feed_page
 
@@ -118,6 +118,9 @@ def test_provider_window_publication_and_independent_subscribers(client, session
     assert {str(article.id) for row in history if row.kind == "story" for article in row.articles} == {item.id for item in [*items, added]}
     assert client.delete(f"/api/assess/stories/{story.id}", headers=auth_header).status_code == 200
     assert feed_page(state, page.position, None).records == []
+    replay, _ = _pull_history(client, tokens[1])
+    assert not any(row.kind == "story" for row in replay)
+    assert session.scalar(select(FeedRecord.seq).where(FeedRecord.delivery_seq.is_(None))) is None
 
     settings = client.get(ROOT + "/settings", headers=auth_header)
     assert all(token.encode() not in settings.data for token in tokens)
@@ -377,13 +380,18 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     assert OSINTSource.get(new_source).name == f"Provider Newsroom ({new_source})"
     assert client.delete(f"/api/config/osint-sources/{new_source}?force=true", headers=auth_header).status_code == 409
     manual_id, manual_story_id = str(uuid4()), str(uuid4())
-    manual_source = {**page["records"][0], "id": manual_id, "manual": True, "name": "Manual", "key": "manual"}
+    manual_source = {**page["records"][0], "id": manual_id, "manual": True, "name": "Manual", "key": "manual", "groups": [group]}
+    manual_group = {**page["records"][1], "sources": [source, manual_id]}
     manual_item = {**article, "id": str(uuid4()), "hash": "manual-provider-hash", "osint_source_id": manual_id}
     manual_story = {**snapshot, "id": manual_story_id, "articles": [manual_item]}
     assert (
-        receive({**page, "records": [manual_source, manual_story], "position": {**pos, "after": 8}}, {**pos, "after": 6}).status_code == 200
+        receive(
+            {**page, "records": [manual_source, manual_group, manual_story], "position": {**pos, "after": 8}}, {**pos, "after": 6}
+        ).status_code
+        == 200
     )
     assert Story.get(manual_story_id).news_items[0].source == "manual"
+    assert OSINTSource.get_manual() not in OSINTSourceGroup.get(group).osint_sources
     off = {"mode": "off", "generation": settings["generation"]}
     with monkeypatch.context() as unavailable:
         unavailable.setattr(queue_manager.queue_manager, "unregister_cron_job", lambda job_id: False)

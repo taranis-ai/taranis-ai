@@ -16,6 +16,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         from core.model.bot import Bot
         from core.model.news_item import NewsItem
         from core.model.story import Story
+        from core.model.taranis_connector import PendingEnrichment
         from core.model.task import Task
 
         completed = []
@@ -54,9 +55,12 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         filters[bot_ids["NLP_BOT"]].update(
             {"read": "false", "important": "true", "language": "en", "timeto": "2000-01-01", "offset": "999", "relevant": "true"}
         )
+        PendingEnrichment.mark([first_item_id])
+        session.commit()
         snapshot_response = client.post("/api/worker/bot-pipeline/stories", json={"filters": filters}, headers=api_header)
         assert snapshot_response.status_code == 200
         snapshot = snapshot_response.json
+        assert snapshot["feed_generations"] == [PendingEnrichment.get(first_item_id).generation]
         assert {story["id"] for story in snapshot["stories"]} == {first.id, second.id, third.id}
         assert all(set(ids) == {first.id, second.id, third.id} for ids in snapshot["selected"].values())
         limited = client.post(
@@ -110,7 +114,12 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
             "status": "SUCCESS",
             "result": {
                 "message": "Pipeline complete",
-                "data": {"bot_stages": stages, "story_revisions": snapshot["revisions"], "trigger_dependents": False},
+                "data": {
+                    "bot_stages": stages,
+                    "story_revisions": snapshot["revisions"],
+                    "trigger_dependents": False,
+                    "feed_generations": snapshot["feed_generations"],
+                },
             },
         }
 
@@ -142,6 +151,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         assert task_changes == []
         committed = client.post("/api/tasks", json=payload, headers=api_header)
         assert committed.status_code == 200
+        assert PendingEnrichment.get(first_item_id) is None
         expected_events = [
             (
                 {

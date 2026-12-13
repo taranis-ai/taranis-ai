@@ -84,7 +84,7 @@ class BotPipelineService:
                 assert run is not None
                 cls.record_stage_results(run)
                 if submission.status == "SUCCESS" and not any(stage["result"].get("errors") for stage in stages):
-                    generations = (data.get("filter") or {}).get("feed_generations") or []
+                    generations = data.get("feed_generations") or []
                     if generations:
                         db.session.execute(
                             db.delete(PendingEnrichment).where(

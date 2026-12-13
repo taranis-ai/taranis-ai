@@ -79,6 +79,6 @@ Imported stories belong to the subscriber. Analysts can edit, group, bookmark, d
 
 Pulls resume from a durable cursor, including after a temporary disable. After a subscription starts, its provider URL is fixed. If a transfer exceeds the request size limit, the worker retries the same position with 10 records, then one. A single oversized record pauses progress and appears in connector status. After increasing the limiting proxy or Core request size, use **Sync now**.
 
-A collision with an existing local ID, source/group name or article hash stops the page. Resolve the local conflict and use **Sync now**. The built-in Manual source maps to its local equivalent. If a provider recreates a previously imported catalog name under a new ID, the new local name includes that ID.
+A collision with an existing local ID, source/group name or article hash stops the page. Resolve the local conflict and use **Sync now**. The built-in Manual source maps to its local equivalent and keeps its local group memberships so imported groups cannot grant access to existing manual articles. If a provider recreates a previously imported catalog name under a new ID, the new local name includes that ID.
 
 The provider stores first-publication snapshots and subscriber credential digests. The receiving instance stores its progress and the credential it uses to pull. Restrict access to the database and backups. Turning the connector off keeps downloaded content.

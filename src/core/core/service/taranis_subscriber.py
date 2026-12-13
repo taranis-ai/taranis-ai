@@ -68,6 +68,9 @@ def _source(record: Source) -> None:
             if default_group := OSINTSourceGroup.get_default():
                 row.groups.append(default_group)
         db.session.add(MirroredObject("source", str(record.id), row.id))
+    # Group ACLs cover every article of a source, including pre-existing local Manual articles.
+    if row.key == "manual":
+        return
     for group_id in record.groups:
         if (mapping := _mapping("group", group_id)) and (group := OSINTSourceGroup.get(mapping.local_id)) and group not in row.groups:
             row.groups.append(group)
@@ -89,8 +92,10 @@ def _group(record: Group) -> None:
             db.session.add(row)
         db.session.add(MirroredObject("group", str(record.id), row.id))
     for source_id in record.sources:
-        if (mapping := _mapping("source", source_id)) and (source := OSINTSource.get(mapping.local_id)) and source not in row.osint_sources:
-            row.osint_sources.append(source)
+        if mapping := _mapping("source", source_id):
+            source = OSINTSource.get(mapping.local_id)
+            if source and source.key != "manual" and source not in row.osint_sources:
+                row.osint_sources.append(source)
 
 
 def _attributes(attributes: list[Attribute]) -> list[NewsItemAttribute]:

@@ -375,6 +375,7 @@ def bot_pipeline_task(bot_ids: list[str], filter: dict | None = None):
                     "bot_stages": stages,
                     "story_revisions": snapshot["revisions"],
                     "filter": filter,
+                    "feed_generations": snapshot.get("feed_generations", []) if filter and filter.get("skip_processed") else [],
                     "trigger_dependents": False,
                 },
             ),
