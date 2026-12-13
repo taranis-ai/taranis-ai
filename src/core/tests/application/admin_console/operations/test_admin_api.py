@@ -320,7 +320,7 @@ class TestAdminApi(BaseTest):
         endpoint_id = self.assert_post_ok(client, "llm-endpoints", endpoint, auth_header).json["id"]
         endpoint_url = self.concat_url(f"llm-endpoints/{endpoint_id}")
         incompatible_id = self.assert_post_ok(
-            client, "llm-endpoints", {"name": "Other provider", "base_url": "https://provider.example/v1"}, auth_header
+            client, "llm-endpoints", {"name": "Other provider", "base_url": "https://provider.example/v1", "enabled": True}, auth_header
         ).json["id"]
         for incompatible_format in ("responses", "chat_completions"):
             self.assert_post_ok(client, f"llm-endpoints/{incompatible_id}", {"api_format": incompatible_format}, auth_header)
@@ -401,12 +401,18 @@ class TestAdminApi(BaseTest):
 
             chat = ChatClient()
             assert (chat.api_format, chat.model, chat.base_url) == ("responses", "conversation-model", "https://provider.example/v1")
-        worker = client.get(f"/api/worker/bots/{bot.json['id']}", headers={"Authorization": "Bearer test_key"})
         rejected = client.patch(
             self.concat_url("settings"), json={"settings": {"llm_default_endpoint": incompatible_id}}, headers=auth_header
         )
         assert rejected.status_code == 400
         assert "Decisions endpoint" in rejected.json["error"]
+        self.assert_post_ok(client, f"llm-endpoints/{incompatible_id}", {"api_formats": formats, "enabled": False}, auth_header)
+        rejected = client.patch(
+            self.concat_url("settings"), json={"settings": {"llm_default_endpoint": incompatible_id}}, headers=auth_header
+        )
+        assert rejected.status_code == 400
+        worker = client.get(f"/api/worker/bots/{bot.json['id']}", headers={"Authorization": "Bearer test_key"})
+        assert worker.json["llm_endpoint"]["enabled"]
         assert worker.json["llm_endpoint"]["model"] == "topic-model"
         assert worker.json["llm_endpoint"]["base_url"] == "https://provider.example/api/classify"
         other = client.post(
