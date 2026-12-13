@@ -327,7 +327,8 @@ def test_expanded_story_details_show_news_item_published_dates(authenticated_cli
         {**story_payload["news_items"][0], "id": "news-1", "published": "2026-01-03T12:30:00"},
         {**story_payload["news_items"][0], "id": "news-2", "title": "Second news item", "published": "2026-02-04T08:15:00"},
     ]
-    mock_story_for_edit(responses_mock, story_payload)
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}/assess/stories", json={"items": [story_payload]})
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}/assess/filter-lists", json={"sources": [], "tags": [], "groups": []})
 
     response = authenticated_client.get(url_for("assess.story_details", story_id=story_payload["id"]))
 
