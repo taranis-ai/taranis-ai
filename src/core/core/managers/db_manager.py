@@ -72,7 +72,7 @@ def startup_transaction():
 
 
 def setup_postgresql_build(coordinator: Connection, build: str, skip_current_build: bool) -> bool:
-    """Called under the startup advisory lock. Only publish the build on success."""
+    """Run setup under the startup lock and report whether the stored build changed."""
     fresh_install = f"initializing:{build}"
     if not inspect(coordinator).has_table(core_bootstrap.name):
         # Commit the fresh-install marker before seed helpers make their own commits.
@@ -95,7 +95,7 @@ def setup_postgresql_build(coordinator: Connection, build: str, skip_current_bui
     with db.engine.begin() as conn:
         conn.execute(core_bootstrap.delete())
         conn.execute(core_bootstrap.insert().values(build=build))
-    return True
+    return previous != build
 
 
 def initialize(app: Flask):
