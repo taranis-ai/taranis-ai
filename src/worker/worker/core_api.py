@@ -549,7 +549,7 @@ class CoreApi:
         except requests.exceptions.RequestException:
             raise RuntimeError(error) from None
         if not isinstance(result, dict):
-            raise RuntimeError(error)
+            raise TypeError(error)
         if not response.ok:
             result["error"] = error
         return result
