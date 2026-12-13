@@ -31,7 +31,7 @@ def set_security_headers(response: Response) -> Response:
         "font-src 'self' data:; frame-src 'self' data: blob:; "
         "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'",
     )
-    if request.endpoint not in {"static", "api_doc.static"} and not (
+    if request.endpoint not in {"static", "api_doc.static", "base.plotly_js"} and not (
         request.endpoint == "assess.source_icon" and response.cache_control.private
     ):
         response.headers["Cache-Control"] = "no-store"

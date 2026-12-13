@@ -42,6 +42,7 @@
   </div>
 
   {% if country_chart %}
+    <script src="{{ url_for('base.plotly_js') }}"></script>
     <div class="flex-grow" data-testid="country-chart">{{ country_chart | safe }}</div>
   {% endif %}
 {% endblock content %}

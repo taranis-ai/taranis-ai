@@ -479,8 +479,8 @@ class DashboardView(BaseView):
         fig.update_traces(marker={"sizemode": "area", "sizemin": 4})
         fig.update_layout(margin={"l": 0, "r": 0, "t": 0, "b": 0})
 
-        # Return only the div/JS part so it can be used in Jinja directly
-        return fig.to_html(full_html=False, include_plotlyjs="cdn")
+        # Return only the div/JS part; the template loads plotly.js from base.plotly_js.
+        return fig.to_html(full_html=False, include_plotlyjs=False)
 
     def get(self, **kwargs: Any) -> ResponseReturnValue:
         return self.static_view()

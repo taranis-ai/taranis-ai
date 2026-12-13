@@ -1,3 +1,6 @@
+from pathlib import Path
+
+import plotly
 from flask import Blueprint, Flask, Response, jsonify, redirect, render_template, request, send_from_directory, url_for
 from flask.views import MethodView
 from models.assess import FilterLists
@@ -64,6 +67,15 @@ class HealthView(MethodView):
 class FaviconView(MethodView):
     def get(self):
         return send_from_directory("static/assets", "favicon.ico", mimetype="image/vnd.microsoft.icon")
+
+
+PLOTLY_JS_DIR = Path(plotly.__file__).parent / "package_data"
+
+
+class PlotlyJsView(MethodView):
+    def get(self):
+        # The versioned URL changes with every plotly upgrade, so the file can be cached for a year.
+        return send_from_directory(PLOTLY_JS_DIR, "plotly.min.js", mimetype="text/javascript", max_age=31536000)
 
 
 class OmniSearch(MethodView):
@@ -143,6 +155,7 @@ def init(app: Flask):
     base_bp.add_url_rule("/health", view_func=HealthView.as_view("health"))
     base_bp.add_url_rule("/", view_func=DashboardView.as_view("dashboard"))
     base_bp.add_url_rule("/favicon.ico", view_func=FaviconView.as_view("favicon"))
+    base_bp.add_url_rule(f"/vendor/plotly-{plotly.__version__}.min.js", view_func=PlotlyJsView.as_view("plotly_js"))
     app.add_url_rule("/favicon.ico", view_func=FaviconView.as_view("favicon_base"))
 
     base_bp.add_url_rule("/dashboard", view_func=DashboardView.as_view("dashboard_"))

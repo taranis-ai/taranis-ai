@@ -1,6 +1,9 @@
 from datetime import timedelta
 from typing import Any, ClassVar
 
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
 from flask import abort, render_template
 from flask.typing import ResponseReturnValue
 from models.dashboard import Dashboard, TokenUsageBucket, TokenUsageSummary
@@ -14,7 +17,7 @@ from frontend.views.admin_views.admin_base_view import AdminBaseView
 
 
 # Fixed colors from the approved mock; readable in light and dark mode.
-TOKEN_USAGE_COLORS = {"uncached_input": "#257de0", "cached_input": "#f47230", "output": "#00b894"}
+TOKEN_USAGE_COLORS = {"Uncached input": "#257de0", "Cached input": "#f47230", "Output": "#00b894"}
 AXIS_COLOR = "#8b8f97"
 GRID_COLOR = "rgba(139, 143, 151, 0.2)"
 
@@ -44,57 +47,29 @@ def _format_cost(value: float | None) -> str:
     return f"${value:,.2f}"
 
 
-def _bar_dataset(label: str, data: list[int], color: str, rounded: bool = False) -> dict[str, Any]:
-    return {
-        "label": label,
-        "data": data,
-        "backgroundColor": color,
-        # A transparent top border leaves a small gap between stacked segments.
-        "borderColor": "rgba(0, 0, 0, 0)",
-        "borderWidth": {"top": 2},
-        "borderRadius": {"topLeft": 4, "topRight": 4} if rounded else 0,
-        "borderSkipped": "bottom",
-        "maxBarThickness": 22,
-    }
-
-
-def build_chart_config(summary: TokenUsageSummary) -> dict[str, Any]:
+def build_chart_figure(summary: TokenUsageSummary) -> go.Figure:
     days = [summary.start + timedelta(days=offset) for offset in range((summary.end - summary.start).days + 1)]
-    totals = {day: {"uncached_input": 0, "cached_input": 0, "output": 0} for day in days}
+    totals = {day: {"Uncached input": 0, "Cached input": 0, "Output": 0} for day in days}
     for bucket in summary.buckets:
         day_totals = totals[bucket.day]
-        day_totals["uncached_input"] += _uncached_input(bucket) or 0
-        day_totals["cached_input"] += bucket.cached_input_tokens or 0
-        day_totals["output"] += bucket.output_tokens or 0
+        day_totals["Uncached input"] += _uncached_input(bucket) or 0
+        day_totals["Cached input"] += bucket.cached_input_tokens or 0
+        day_totals["Output"] += bucket.output_tokens or 0
 
-    return {
-        "type": "bar",
-        "data": {
-            "labels": [f"{day:%b} {day.day}" for day in days],
-            "datasets": [
-                _bar_dataset("Uncached input", [totals[day]["uncached_input"] for day in days], TOKEN_USAGE_COLORS["uncached_input"]),
-                _bar_dataset("Cached input", [totals[day]["cached_input"] for day in days], TOKEN_USAGE_COLORS["cached_input"]),
-                _bar_dataset("Output", [totals[day]["output"] for day in days], TOKEN_USAGE_COLORS["output"], rounded=True),
-            ],
-        },
-        "options": {
-            "maintainAspectRatio": False,
-            "interaction": {"mode": "index", "intersect": False},
-            "plugins": {
-                "legend": {"position": "top", "align": "start", "labels": {"color": AXIS_COLOR, "boxWidth": 12, "boxHeight": 12}},
-            },
-            "scales": {
-                "x": {"stacked": True, "grid": {"display": False}, "ticks": {"color": AXIS_COLOR, "maxRotation": 0, "autoSkipPadding": 12}},
-                "y": {
-                    "stacked": True,
-                    "beginAtZero": True,
-                    "border": {"display": False},
-                    "grid": {"color": GRID_COLOR},
-                    "ticks": {"color": AXIS_COLOR, "format": {"notation": "compact"}},
-                },
-            },
-        },
-    }
+    df = pd.DataFrame([{"day": f"{day:%b} {day.day}", **totals[day]} for day in days])
+    fig = px.bar(df, x="day", y=list(TOKEN_USAGE_COLORS), color_discrete_sequence=list(TOKEN_USAGE_COLORS.values()))
+    fig.update_layout(
+        height=320,
+        margin={"l": 0, "r": 0, "t": 30, "b": 0},
+        paper_bgcolor="rgba(0, 0, 0, 0)",
+        plot_bgcolor="rgba(0, 0, 0, 0)",
+        font={"color": AXIS_COLOR},
+        hovermode="x unified",
+        legend={"title": None, "orientation": "h", "x": 0, "y": 1.02, "yanchor": "bottom"},
+        xaxis={"title": None},
+        yaxis={"title": None, "gridcolor": GRID_COLOR},
+    )
+    return fig
 
 
 def build_feature_rows(summary: TokenUsageSummary) -> list[dict[str, Any]]:
@@ -146,10 +121,10 @@ class AdminTokenUsageView(AdminBaseView):
             except ValidationError:
                 logger.exception("Invalid token usage summary from core")
 
-        context: dict[str, Any] = {"unavailable": summary is None, "chart_config": None, "rows": [], "calls_without_usage": 0}
+        context: dict[str, Any] = {"unavailable": summary is None, "chart_html": None, "rows": [], "calls_without_usage": 0}
         if summary and summary.buckets:
             context |= {
-                "chart_config": build_chart_config(summary),
+                "chart_html": build_chart_figure(summary).to_html(full_html=False, include_plotlyjs=False),
                 "rows": build_feature_rows(summary),
                 "calls_without_usage": sum(bucket.calls_without_usage for bucket in summary.buckets),
             }

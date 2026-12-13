@@ -9,12 +9,14 @@
 
       {% if unavailable %}
         <p class="py-10 text-center text-base-content/60" role="status">Token usage is currently unavailable.</p>
-      {% elif not chart_config %}
+      {% elif not chart_html %}
         <p class="py-10 text-center text-base-content/60">No token usage in the last 30 days.</p>
       {% else %}
-        <div class="relative h-80" x-data='chart({{ chart_config | tojson }})'>
-          <canvas x-ref="canvas" role="img" aria-label="Daily token usage, stacked by uncached input, cached input, and output"></canvas>
-        </div>
+        <script src="{{ url_for('base.plotly_js') }}"></script>
+        <div class="h-80"
+             data-testid="token-usage-chart"
+             role="img"
+             aria-label="Daily token usage, stacked by uncached input, cached input, and output">{{ chart_html | safe }}</div>
 
         <div class="overflow-x-auto">
           <table class="table" data-testid="token-usage-table">
