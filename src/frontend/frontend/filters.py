@@ -155,7 +155,7 @@ def render_source_parameter(item: OSINTSource) -> str:
 def render_truncated(item, field: str) -> str:
     if hasattr(item, field) and isinstance(getattr(item, field), str):
         value = getattr(item, field)
-        return Markup(f"<div class='truncate'>{value}</div>")
+        return Markup(f"<div class='truncate'>{escape(value)}</div>")
     return Markup("<div class='truncate max-w-[50ch]'>N/A</div>")
 
 

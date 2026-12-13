@@ -9,6 +9,7 @@ from models.taranis_connector import INTEGRATION_WARNING
 from models.types import CONNECTOR_TYPES
 from models.worker_parameters import get_worker_definition
 from redis.exceptions import RedisError
+from requests import RequestException
 
 from frontend.cache import cache
 from frontend.config import Config
@@ -127,22 +128,32 @@ class ConnectorView(AdminBaseView):
         if not connector_id or not (item := self.get_object_by_id(connector_id)) or item.type != CONNECTOR_TYPES.TARANIS_CONNECTOR:
             return "Connector not found", 404
         api = CoreApi()
-        match action:
-            case "issue":
-                if not is_htmx_request() and not cache.enabled:
-                    return "Enable JavaScript or restore the frontend cache to issue a credential.", 503
-                response = api.api_post("/taranis-connector/subscribers", {"name": request.form.get("name")})
-            case "revoke":
-                try:
-                    key_id = UUID(request.form.get("id", ""))
-                except ValueError:
-                    return "Invalid subscriber ID.", 400
-                response = api.api_delete(f"/taranis-connector/subscribers/{key_id}")
-            case "sync":
-                response = api.api_post(f"/config/connectors/{connector_id}/pull")
-            case _:
-                return "Invalid connector action.", 400
-        payload = response.json() if response.headers.get("Content-Type", "").startswith("application/json") else {}
+        try:
+            match action:
+                case "issue":
+                    if not is_htmx_request() and not cache.enabled:
+                        return "Enable JavaScript or restore the frontend cache to issue a credential.", 503
+                    response = api.api_post("/taranis-connector/subscribers", {"name": request.form.get("name")})
+                case "revoke":
+                    try:
+                        key_id = UUID(request.form.get("id", ""))
+                    except ValueError:
+                        return "Invalid subscriber ID.", 400
+                    response = api.api_delete(f"/taranis-connector/subscribers/{key_id}")
+                case "sync":
+                    response = api.api_post(f"/config/connectors/{connector_id}/pull")
+                case _:
+                    return "Invalid connector action.", 400
+            payload = response.json() if response.headers.get("Content-Type", "").startswith("application/json") else {}
+        except RequestException:
+            logger.exception(f"Could not confirm Taranis connector action {action}")
+            error = "Could not confirm the action. Reload to check the connector status before retrying."
+            if action == "issue":
+                error = "Could not confirm issuance. Reload and revoke any newly issued credential before retrying."
+            if is_htmx_request():
+                return render_template("connector/taranis_actions.html", connector_id=connector_id, state=None, error=error), 502
+            self.add_flash_notification({"error": error})
+            return redirect(self.get_edit_route(connector_id=connector_id), code=303)
         if is_htmx_request():
             return render_template(
                 "connector/taranis_actions.html",

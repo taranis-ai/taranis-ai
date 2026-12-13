@@ -462,13 +462,16 @@ class TestSourceView:
         assert parse_qs(urlparse(responses_mock.calls[0].request.url).query)["period"] == ["day"]
 
     def test_connector_managed_source_is_read_only(self, authenticated_client, responses_mock):
-        source = OSINTSource(id="imported", name="Provider News", type=COLLECTOR_TYPES.RSS_COLLECTOR, enabled=False, connector_managed=True)
+        source = OSINTSource(
+            id="imported", name="Provider News <Sunday>", type=COLLECTOR_TYPES.RSS_COLLECTOR, enabled=False, connector_managed=True
+        )
         url = f"{Config.TARANIS_CORE_URL}/config/osint-sources"
         responses_mock.get(url, json={"items": [source.model_dump(mode="json")], "total_count": 1})
         responses_mock.get(f"{url}/imported", json=source.model_dump(mode="json"))
 
         listing = html.fromstring(authenticated_client.get(SourceView.get_base_route()).text)
         row = listing.xpath('//tr[.//a[contains(., "Provider News")]]')[0]
+        assert source.name in row.text_content()
         assert "Connector managed" in row.text_content()
         assert row.xpath('.//input[@type="checkbox"][@disabled]')
         assert row.xpath('.//*[@aria-label="View"]') and not row.xpath(".//button")
