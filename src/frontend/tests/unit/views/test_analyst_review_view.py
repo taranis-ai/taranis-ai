@@ -31,14 +31,14 @@ def review_state(story_ids: list[str]) -> dict:
     }
 
 
-def mock_story(responses_mock, story_id: str, title: str) -> None:
+def mock_story(responses_mock, story_id: str, title: str, news_items: list[dict] | None = None) -> None:
     responses_mock.get(
         f"{Config.TARANIS_CORE_URL}/assess/stories/{story_id}",
         json={
             "id": story_id,
             "title": title,
             "summary": f"Summary for {title}",
-            "news_items": [],
+            "news_items": news_items or [],
             "links": [],
             "important": False,
             "read": False,
@@ -144,27 +144,21 @@ def test_review_expanded_news_items_show_published_date(authenticated_client, au
     enable_analyst_review(auth_user)
     run_id = "published-date"
     cache.set(state_key(auth_user.username, run_id), review_state(["story-1"]))
-    responses_mock.get(
-        f"{Config.TARANIS_CORE_URL}/assess/stories/story-1",
-        json={
-            "id": "story-1",
-            "title": "First Story",
-            "summary": "Summary for First Story",
-            "links": [],
-            "important": False,
-            "read": False,
-            "news_items": [
-                {
-                    "id": "news-1",
-                    "story_id": "story-1",
-                    "osint_source_id": "manual",
-                    "title": "Review News Item",
-                    "content": "News content",
-                    "source": "manual",
-                    "published": "2026-01-03T12:30:00",
-                }
-            ],
-        },
+    mock_story(
+        responses_mock,
+        "story-1",
+        "First Story",
+        news_items=[
+            {
+                "id": "news-1",
+                "story_id": "story-1",
+                "osint_source_id": "manual",
+                "title": "Review News Item",
+                "content": "News content",
+                "source": "manual",
+                "published": "2026-01-03T12:30:00",
+            }
+        ],
     )
 
     response = authenticated_client.get(f"/analyst-review/{run_id}")
