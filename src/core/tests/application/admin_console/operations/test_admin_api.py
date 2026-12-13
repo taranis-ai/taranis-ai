@@ -332,6 +332,7 @@ class TestAdminApi(BaseTest):
         assert bot.status_code == 201
         worker = client.get(f"/api/worker/bots/{bot.json['id']}", headers={"Authorization": "Bearer test_key"})
         assert worker.json["llm_endpoint"]["api_format"] == api_format
+        assert worker.json["llm_endpoint_id"] == endpoint_id
         assert worker.json["llm_endpoint"]["api_key"] == endpoint["api_key"]
         assert worker.headers["Cache-Control"] == "no-store"
         public = client.get(self.concat_url("settings"), headers=auth_header)

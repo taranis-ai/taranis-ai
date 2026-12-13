@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 from typing import Any
 
+from models.llm import LLM_BOT_FEATURES
 from models.task import Task as TaskResponseModel
 from models.task import TaskSubmission
 from sqlalchemy.exc import IntegrityError
@@ -15,6 +16,7 @@ from core.model.news_item import NewsItem
 from core.model.news_item_attribute import NewsItemAttribute
 from core.model.story import Story
 from core.model.task import Task
+from core.model.token_usage import TokenUsage
 from core.service.misp_auto_update import refresh_misp_auto_update_jobs
 
 
@@ -138,6 +140,28 @@ class BotPipelineService:
             entry.last_success = run.last_run
             db.session.add(entry)
 
+    @staticmethod
+    def _record_token_usage(bot: Bot, token_usage: Any) -> None:
+        """Add one row per provider call of a successful stage; the run's commit makes this exactly once."""
+        feature = LLM_BOT_FEATURES.get(bot.type.value)
+        if (
+            not feature
+            or not isinstance(token_usage, dict)
+            or not isinstance(token_usage.get("llm_endpoint_id"), str | None)
+            or any(not isinstance(token_usage.get(key), str) for key in ("endpoint_name", "model", "api_format"))
+            or not isinstance(token_usage.get("calls"), list)
+        ):
+            raise InvalidBotRun
+        for usage in token_usage["calls"]:
+            TokenUsage.record(
+                feature,
+                token_usage["llm_endpoint_id"],
+                token_usage["endpoint_name"],
+                token_usage["model"],
+                token_usage["api_format"],
+                usage,
+            )
+
     @classmethod
     def _apply_stage(cls, stage: Any, allowed_stories: set[str], allowed_items: set[str], affected_story_ids: set[str]) -> None:
         if not isinstance(stage, dict):
@@ -227,6 +251,9 @@ class BotPipelineService:
             if status != 200:
                 raise InvalidBotRun
             affected_story_ids.update(group)
+
+        if (token_usage := stage.get("token_usage")) is not None:
+            cls._record_token_usage(bot, token_usage)
 
         if bot_type == "INTEL_OWL_BOT":
             enrichments = result.get("enrichments", [])

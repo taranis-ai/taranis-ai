@@ -17,6 +17,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         from core.model.news_item import NewsItem
         from core.model.story import Story
         from core.model.task import Task
+        from core.model.token_usage import TokenUsage
 
         completed = []
         task_changes = []
@@ -98,6 +99,13 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
                         "story_updates": {first.id: {"summary": "Combined summary", "title": "Combined title"}},
                     },
                 },
+                "token_usage": {
+                    "llm_endpoint_id": "endpoint-1",
+                    "endpoint_name": "Provider",
+                    "model": "summary-model",
+                    "api_format": "chat_completions",
+                    "calls": [{"prompt_tokens": 120, "completion_tokens": 30}, None],
+                },
             },
             {"bot_id": bot_ids["IOC_BOT"], "bot_type": "IOC_BOT", "story_ids": [first.id], "result": {}},
         ]
@@ -128,6 +136,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         for invalid_stage in (
             invalid_payload["result"]["data"]["bot_stages"][1],
             {**stages[1], "story_ids": [unrelated.id]},
+            {**stages[1], "token_usage": {"endpoint_name": "Provider", "model": "m", "api_format": "responses", "calls": "invalid"}},
         ):
             invalid_payload["result"]["data"]["bot_stages"] = [stages[0], invalid_stage]
             invalid = client.post("/api/tasks", json=invalid_payload, headers=api_header)
@@ -140,6 +149,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
 
         assert completed == []
         assert task_changes == []
+        assert session.execute(select(TokenUsage)).scalars().all() == []
         committed = client.post("/api/tasks", json=payload, headers=api_header)
         assert committed.status_code == 200
         expected_events = [
@@ -177,8 +187,14 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         stage_job_id = f"{payload['id']}:bot:{nlp_bot.id}"
         assert Task.get_by_job_id(stage_job_id).name == payload["name"]
         stage_task_id = Task.get_by_job_id(stage_job_id).id
+        usage = session.execute(select(TokenUsage)).scalars().all()
+        assert {(row.feature, row.llm_endpoint_id, row.model, row.input_tokens, row.output_tokens) for row in usage} == {
+            ("summarization", "endpoint-1", "summary-model", 120, 30),
+            ("summarization", "endpoint-1", "summary-model", None, None),
+        }
         revision = merged.revision
         assert client.post("/api/tasks", json=payload, headers=api_header).status_code == 200
+        assert len(session.execute(select(TokenUsage)).scalars().all()) == 2
         assert Story.get(first.id).revision == revision
         assert completed == expected_events
         assert task_changes == ["manual-user"]

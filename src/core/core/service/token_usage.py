@@ -18,8 +18,13 @@ _USAGE_FIELDS = {
 }
 
 
+# Values that do not fit the columns are treated as unreported.
+MAX_TOKENS = 2_147_483_647
+MAX_COST = Decimal("1e8")
+
+
 def _count(value: Any) -> int | None:
-    return value if type(value) is int and value >= 0 else None
+    return value if type(value) is int and 0 <= value <= MAX_TOKENS else None
 
 
 def _cost(value: Any) -> Decimal | None:
@@ -29,7 +34,7 @@ def _cost(value: Any) -> Decimal | None:
         cost = Decimal(str(value))
     except InvalidOperation:
         return None
-    return cost if cost.is_finite() and cost >= 0 else None
+    return cost if cost.is_finite() and 0 <= cost < MAX_COST else None
 
 
 def normalize_usage(usage: Any, api_format: str) -> dict[str, Any]:

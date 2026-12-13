@@ -295,6 +295,14 @@ def test_summary_bot_uses_library(stories, requests_mock, multiple_items):
         }
 
 
+DECISIONS_USAGE = {"input_tokens": 80, "output_tokens": 1}
+
+
+def _decision(question: str, probabilities: dict[str, float]) -> dict:
+    choice = max(probabilities, key=lambda value: probabilities[value])
+    return {"answers": {question: {"type": "choice", "choice": choice, "probabilities": probabilities}}, "usage": DECISIONS_USAGE}
+
+
 def test_classification_bot(stories, requests_mock):
     from worker import bots
 
@@ -319,14 +327,15 @@ def test_classification_bot(stories, requests_mock):
     scores.update({"security incident": 0.4, "general news": 0.6})
     state = {}
     parameters = {"llm_endpoint": endpoint, "_llm_batch_state": state, "CLASSIFICATION_THRESHOLD": 0.99}
-    with patch.object(DecisionsClient, "create_decision", autospec=True) as provider:
-        provider.return_value = {"category": scores}
+    with patch.object(DecisionsClient, "create_decision_response", autospec=True) as provider:
+        provider.return_value = _decision("category", scores)
         result = bots.CyberSecClassifierBot().execute(parameters)
         assert provider.await_count == 3
         client = provider.call_args.args[0]
         assert (client.url, client.model, client.api_key, client.timeout) == (endpoint["base_url"], "classifier", "classification-key", 45)
         assert bots.CyberSecClassifierBot().execute(parameters) == result
         assert provider.await_count == 3
+    assert state["usage"] == [DECISIONS_USAGE] * 3
     assert result["message"] == "Classified 3 news items"
     assert result["changes"]["story_attributes"] == {selected[0]["id"]: [{"key": "classification", "value": "general news"}]}
     for item in items[:-1]:
@@ -348,14 +357,20 @@ def test_sentiment_analysis_bot(stories, requests_mock, mock_job, monkeypatch):
     story_get_mock = requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/stories", json=stories)
     config = requests_mock.get(
         f"{Config.TARANIS_CORE_URL}/worker/bots/sentiment",
-        json={"id": "sentiment", "type": "sentiment_analysis_bot", "parameters": {}, "llm_endpoint": endpoint},
+        json={
+            "id": "sentiment",
+            "type": "sentiment_analysis_bot",
+            "parameters": {},
+            "llm_endpoint": endpoint,
+            "llm_endpoint_id": "endpoint-1",
+        },
     )
     submission = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"status": "SUCCESS"})
     items = [item for story in stories for item in story["news_items"] if item["content"].strip()]
     neutral = [0.5 + index / 100 for index in range(len(items))]
-    outputs = [{"sentiment": {"positive": (1 - score) / 2, "negative": (1 - score) / 2, "neutral": score}} for score in neutral]
+    outputs = [_decision("sentiment", {"positive": (1 - score) / 2, "negative": (1 - score) / 2, "neutral": score}) for score in neutral]
     expected_scores = {item["id"]: str(score) for item, score in zip(items, neutral, strict=True)}
-    with patch.object(DecisionsClient, "create_decision", autospec=True) as provider:
+    with patch.object(DecisionsClient, "create_decision_response", autospec=True) as provider:
         provider.side_effect = outputs
         result = bot_task("sentiment")
         assert provider.await_count == len(items)
@@ -365,7 +380,19 @@ def test_sentiment_analysis_bot(stories, requests_mock, mock_job, monkeypatch):
     data = submission.last_request.json()["result"]["data"]
     assert data["story_revisions"] == {story["id"]: story["revision"] for story in stories}
     assert data["bot_stages"] == [
-        {"bot_id": "sentiment", "bot_type": "SENTIMENT_ANALYSIS_BOT", "story_ids": list(data["story_revisions"]), "result": data["result"]}
+        {
+            "bot_id": "sentiment",
+            "bot_type": "SENTIMENT_ANALYSIS_BOT",
+            "story_ids": list(data["story_revisions"]),
+            "result": data["result"],
+            "token_usage": {
+                "llm_endpoint_id": "endpoint-1",
+                "endpoint_name": "Sentiment",
+                "model": "test-model",
+                "api_format": "systemone",
+                "calls": [DECISIONS_USAGE] * len(items),
+            },
+        }
     ]
     assert "llm_batch" not in mock_job.meta
     assert len(result["changes"]["item_attributes"]) == len(expected_scores)

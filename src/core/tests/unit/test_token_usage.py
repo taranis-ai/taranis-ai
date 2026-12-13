@@ -38,3 +38,11 @@ def test_normalize_usage_maps_provider_formats_and_keeps_missing_values_null():
     }
     assert set(normalize_usage(None, "chat_completions").values()) == {None}
     assert normalize_usage({"prompt_tokens": -1, "completion_tokens": True}, "chat_completions")["input_tokens"] is None
+    # Values beyond the Integer and Numeric(18, 10) columns are treated as unreported.
+    assert normalize_usage({"input_tokens": 2**31, "output_tokens": 2**31 - 1, "cost": 1e8}, "responses") == {
+        "input_tokens": None,
+        "cached_input_tokens": None,
+        "output_tokens": 2**31 - 1,
+        "reasoning_tokens": None,
+        "provider_cost": None,
+    }
