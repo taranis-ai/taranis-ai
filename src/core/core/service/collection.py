@@ -108,7 +108,7 @@ class CollectionService:
         if source.key == "manual":
             result, status = Story.add_from_news_item(payload, captured_images=images)
             if status == 409:
-                return {"action": "unchanged", "images_on_duplicates": len(images) + at_capacity}, 200
+                return {"action": "unchanged", "images_on_duplicates": len(images) + at_capacity, "skipped_images": skipped}, 200
             result["action"] = "created"
         else:
             result, status = cls._create_item(payload, collection_hash, images)

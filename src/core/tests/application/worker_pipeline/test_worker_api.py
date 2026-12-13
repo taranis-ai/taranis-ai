@@ -2095,7 +2095,8 @@ def test_capture_retains_distinct_images_and_checks_access(client, savepoint_ses
     manual = build_news_item_payload(OSINTSource.get_manual().id)
     original_manual = ingest([captures[0]], **manual)
     assert ingest([], defer_images=True, **manual)["counts"]["unchanged"] == 1
-    duplicate = ingest([captures[1]], **manual)
+    duplicate = ingest([captures[1], captures[2] | {"data": "AAAA"}], **manual)
     assert duplicate["counts"]["unchanged"] == duplicate["images_on_duplicates"] == 1
+    assert duplicate["skipped_images"] == 1
     assert duplicate["story_ids"] == []
     assert len(Story.get(original_manual["story_ids"][0]).news_items[0].images) == 1

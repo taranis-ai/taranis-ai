@@ -590,7 +590,9 @@ def test_image_collection_keeps_progress_when_publication_stops(current_job, req
         source["http_validators"] = task["result"]["data"]["http_validators"]
         requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/osint-sources/source-1", json=source)
         unchanged = requests_mock.get(url, status_code=304)
+        submissions = tasks.call_count
         assert collector_tasks.collector_task("source-1") == message
+        assert tasks.call_count == submissions + 1
         assert unchanged.last_request.headers["If-None-Match"] == '"accepted"'
         retained = tasks.last_request.json()
         assert retained["status"] == "WARNING"

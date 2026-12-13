@@ -865,7 +865,6 @@ def test_rss_thumbnail_and_article_photo_share_a_versioned_asset(rss_collector, 
 def test_article_and_image_share_cookies(simple_web_collector, monkeypatch, browser):
     from io import BytesIO
     from threading import Event, Thread
-    from time import sleep
 
     from PIL import Image
     from werkzeug import Request, Response
@@ -883,14 +882,11 @@ def test_article_and_image_share_cookies(simple_web_collector, monkeypatch, brow
     slow_body_completed = Event()
 
     def slow_body():
-        slow_body_started.set()
         yield image[:16]
-        if not browser:
-            sleep(0.2)
-            yield image[16:32]
+        slow_body_started.set()
         release_slow_image.wait(timeout=2)
         slow_body_completed.set()
-        yield image[16 if browser else 32 :]
+        yield image[16:]
 
     requested = []
 

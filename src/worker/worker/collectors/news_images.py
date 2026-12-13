@@ -313,7 +313,10 @@ def read_http_image(get, url: str, user_agent: str | None = None) -> bytes | Non
         headers["User-Agent"] = user_agent
     deadline = monotonic() + IMAGE_TIMEOUT_SECONDS
     try:
-        with get(url, headers=headers, stream=True, timeout=5, hooks={"response": partial(_close_redirect, deadline=deadline)}) as response:
+        timeout = min(5, IMAGE_TIMEOUT_SECONDS)
+        with get(
+            url, headers=headers, stream=True, timeout=timeout, hooks={"response": partial(_close_redirect, deadline=deadline)}
+        ) as response:
             if response.status_code != 200 or response.headers.get("Content-Encoding", "identity") != "identity":
                 return None
             data = bytearray()
