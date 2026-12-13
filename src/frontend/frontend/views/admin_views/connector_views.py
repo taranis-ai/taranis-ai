@@ -72,7 +72,12 @@ class ConnectorView(AdminBaseView):
                 "renderer": render_truncated,
                 "render_args": {"field": "name"},
             },
-            {"title": "Type", "field": "type", "sortable": False, "renderer": lambda item: cls.connector_types[item.type]["name"]},
+            {
+                "title": "Type",
+                "field": "type",
+                "sortable": False,
+                "renderer": lambda item: cls.connector_types[item.type]["name"] if item.type else "",
+            },
         ]
 
     @classmethod
