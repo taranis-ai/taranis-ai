@@ -1473,6 +1473,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             expect(connector_row).not_to_be_visible()
             expect(page.locator("#connector-table-container")).to_have_count(1)
 
+        allow_requests_passthru(core_request_client.base_url)
         source = core_request_client.json_request(
             "POST",
             "/config/osint-sources",
