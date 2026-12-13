@@ -280,6 +280,16 @@ class BotPipelineStories(MethodView):
         }
         selected: dict[str, list[str]] = {}
         try:
+            # Every bot must select against the same revisions and pending generations.
+            if db.engine.dialect.name == "postgresql":
+                db.session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            elif db.engine.dialect.name == "sqlite":
+                # SQLite's legacy transaction mode does not start a transaction for SELECT.
+                connection = db.session.connection()
+                driver = connection.connection.driver_connection
+                assert driver is not None
+                if not driver.in_transaction:
+                    connection.exec_driver_sql("BEGIN")
             for bot_id, raw_filter in filters.items():
                 if not isinstance(bot_id, str):
                     return {"error": "Invalid bot pipeline filters"}, 400
