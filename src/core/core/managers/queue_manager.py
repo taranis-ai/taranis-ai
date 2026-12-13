@@ -59,7 +59,7 @@ from rq.exceptions import InvalidJobOperation, NoSuchJobError
 from rq.job import Dependency, Job, JobStatus
 from rq.registry import ScheduledJobRegistry, StartedJobRegistry
 from rq.utils import as_text, utcparse
-from sqlalchemy import select, tuple_
+from sqlalchemy import select
 
 from core.config import Config
 from core.log import logger
@@ -1354,15 +1354,13 @@ class QueueManager:
 
         post_collection_bots, _ = Bot.get_collector_run_graph()
         if not post_collection_bots:
-            pending = db.session.execute(
-                select(PendingEnrichment.id, PendingEnrichment.generation)
+            generations = db.session.scalars(
+                select(PendingEnrichment.generation)
                 .join(NewsItem, NewsItem.id == PendingEnrichment.id)
                 .where(NewsItem.story_id.in_(story_ids))
             ).all()
-            if pending:
-                db.session.execute(
-                    db.delete(PendingEnrichment).where(tuple_(PendingEnrichment.id, PendingEnrichment.generation).in_(pending))
-                )
+            if generations:
+                PendingEnrichment.release(generations)
                 db.session.commit()
             return {"message": "No post collection bots found"}, 200
 

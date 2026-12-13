@@ -1,7 +1,8 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest.mock import Mock
 from uuid import uuid4
 
+import pytest
 from models.taranis_connector import FeedPage
 from redis.exceptions import RedisError
 from sqlalchemy import func, select
@@ -28,18 +29,18 @@ def _create(client, headers, parameters):
     )
 
 
-def _pull_history(client, token, days=None):
-    query = {"days": days, "limit": 1}
+def _pull_history(client, token, days=None, position=None):
     records = []
     while True:
-        response = client.get(ROOT + "/v1/feed", headers={"Authorization": f"Bearer {token}"}, query_string=query)
+        query = {"position": position.model_dump_json()} if position else {"days": days}
+        response = client.get(ROOT + "/v1/feed", headers={"Authorization": f"Bearer {token}"}, query_string={**query, "limit": 1})
         assert response.status_code == 200
         assert b"example.test/secret" not in response.data
         page = FeedPage.model_validate(response.json)
         records.extend(page.records)
         if page.caught_up:
             return records, page.position
-        query = {"position": page.position.model_dump_json(), "limit": 1}
+        position = page.position
 
 
 def test_provider_window_publication_and_independent_subscribers(client, session, auth_header, api_header):
@@ -85,14 +86,8 @@ def test_provider_window_publication_and_independent_subscribers(client, session
     items[1].collected = Story.utcnow()
     session.commit()
     cursor = FeedPage.model_validate(first_page.json).position
-    during_setup = []
-    while True:
-        page = feed_page(TaranisConnector.current(), cursor, None, limit=1)
-        during_setup.extend(row.id for row in page.records if row.kind == "story")
-        if page.caught_up:
-            break
-        cursor = page.position
-    assert [str(key) for key in during_setup] == [story.id]
+    during_setup, _ = _pull_history(client, tokens[0], position=cursor)
+    assert [str(row.id) for row in during_setup if row.kind == "story"] == [story.id]
     records, pos = _pull_history(client, tokens[0], 7)
     assert [str(row.id) for row in records if row.kind == "story"] == [story.id]
     snapshot = next(row for row in records if row.kind == "story")
@@ -109,13 +104,12 @@ def test_provider_window_publication_and_independent_subscribers(client, session
         queued_story = Story(title="Waiting for bot", news_items=[added])
         session.add(queued_story)
     session.flush()
-    pending = PendingEnrichment(id=added.id, generation=str(uuid4()))
-    session.add(pending)
+    PendingEnrichment.mark([added.id])
     session.commit()
     assert feed_page(state, pos, None).records == []
     assert Story.group_stories([story.id, queued_story.id])[1] == 200
     assert feed_page(state, pos, None).records == []
-    pending.marked_at = Story.utcnow() - PendingEnrichment.MAX_AGE
+    PendingEnrichment.get(added.id).marked_at = Story.utcnow() - PendingEnrichment.MAX_AGE
     session.commit()
     page = feed_page(state, pos, None)
     assert len(page.records) == 1
@@ -158,16 +152,14 @@ def test_provider_shares_only_the_selected_group(client, session, auth_header):
             ],
         )
         ticket = Story(title="private ticket", news_items=[NewsItem(title="RT article", osint_source_id=rt.id)])
-        marked = Story(
-            title="private event",
-            attributes=[{"key": "misp_event_uuid", "value": "private event id"}],
-            news_items=[NewsItem(title="archived event")],
-        )
         orphan = Story(title="private unknown source", news_items=[NewsItem(title="article from a removed source")])
         orphan.news_items[0].osint_source = None
-        session.add_all([mixed, ticket, marked, orphan])
-        safe = Story(title="Public story", news_items=[NewsItem(title="Public article", osint_source_id=source.id)])
-        session.add(safe)
+        safe = Story(
+            title="Public story",
+            attributes=[{"key": "misp_event_uuid", "value": "private event id"}],
+            news_items=[NewsItem(title="Public article", osint_source_id=source.id)],
+        )
+        session.add_all([mixed, ticket, orphan, safe])
     session.commit()
     saved = _create(client, auth_header, {"MODE": "provider", "SOURCE_GROUP_ID": group.id})
     assert saved.status_code == 201
@@ -182,8 +174,9 @@ def test_provider_shares_only_the_selected_group(client, session, auth_header):
     )
     token = client.post(ROOT + "/subscribers", json={"name": "Reader"}, headers=auth_header).json["token"]
     records, position = _pull_history(client, token)
-    private_ids = (misp.id, rt.id, hidden_group.id, mixed.id, ticket.id, marked.id, orphan.id)
-    assert all(value not in row.model_dump_json() for row in records for value in (*private_ids, "private"))
+    private_ids = (misp.id, rt.id, hidden_group.id, mixed.id, ticket.id, orphan.id)
+    published = "".join(row.model_dump_json() for row in records)
+    assert all(value not in published for value in (*private_ids, "private", "misp_event_uuid"))
     assert [str(row.id) for row in records if row.kind == "story"] == [safe.id]
     # Restricting the story also blocks an earlier snapshot that a subscriber has yet to download.
     safe.news_items.append(NewsItem(title="Private ticket", osint_source_id=rt.id))
@@ -211,14 +204,16 @@ def test_provider_shares_only_the_selected_group(client, session, auth_header):
     assert not any(row.kind == "story" for row in _pull_history(client, token)[0])
 
 
-def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_header, api_header, admin_user, redis_client, monkeypatch):
-    from core.model.base_model import BaseModel
-
-    # The API intentionally rolls back conflicting pages. Isolate those rollbacks
-    # inside the fixture's test transaction, as they would be across real requests.
+@pytest.fixture
+def subscriber_session(session):
+    # A rejected request must roll back only its own changes, not earlier requests.
     session.remove()
     session.configure(join_transaction_mode="create_savepoint")
     session.get_bind().exec_driver_sql("BEGIN")
+
+
+@pytest.mark.usefixtures("subscriber_session")
+def test_subscriber_configuration_and_scheduling(client, auth_header, api_header, redis_client, monkeypatch):
     token = str(uuid4())
     settings = {
         "MODE": "subscriber",
@@ -264,68 +259,39 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     config = client.get(ROOT + "/worker", headers=api_header)
     assert config.json["token"] == token and config.cache_control.no_store
     assert config.json["url"] == settings["PROVIDER_URL"]
-    now = BaseModel.utcnow().replace(microsecond=0)
-    stamp = now.isoformat()
-    source, group, story, item, provider = (str(uuid4()) for _ in range(5))
-    pos = {"scope": "", "initializing": False, "after": 3, "baseline": 3, "cutoff": None, "skip_history": False, "provider": provider}
-    article = {
-        "id": item,
-        "hash": "provider-hash",
-        "tlp_level": "clear",
-        "title": "Original title",
-        "review": "",
-        "author": "Author",
-        "source": "Newsroom",
-        "link": "https://example.test/item",
-        "language": "en",
-        "content": "Use <main> &amp; examples",
-        "last_change": "bot",
-        "published": stamp,
-        "collected": stamp,
-        "updated": stamp,
-        "osint_source_id": source,
-        "attributes": [],
-        "tags": [{"name": "CVE-123", "tag_type": "cve"}],
-    }
-    snapshot = {
-        "kind": "story",
-        "id": story,
-        "title": "Story",
-        "description": "",
-        "summary": "Provider summary",
-        "last_change": "bot",
-        "created": stamp,
-        "updated": stamp,
-        "relevance_override": 2,
-        "attributes": [{"key": "TLP", "value": "clear"}],
-        "articles": [article],
-        "enrichments": [{"ioc_type": "cve", "value": "CVE-123", "status": "success", "updated_at": stamp}],
-    }
-    page = {
-        "version": 1,
-        "position": pos,
-        "caught_up": True,
-        "records": [
-            {
-                "kind": "source",
-                "id": source,
-                "manual": False,
-                "name": "Provider Newsroom",
-                "description": "",
-                "rank": 4,
-                "type": "rss_collector",
-                "tlp": "clear",
-                "icon": None,
-            },
-            {"kind": "group", "id": group, "name": "Provider Group", "description": "", "default": False, "sources": [source]},
-            snapshot,
-        ],
-    }
+    off = {"MODE": "off", "GENERATION": settings["GENERATION"]}
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(queue_manager.queue_manager, "unregister_cron_job", lambda job_id: False)
+        assert client.put(endpoint, json={"parameters": off}, headers=auth_header).status_code == 503
+    assert redis_client.hexists(queue_manager.CRON_DEFS_KEY, PULL_TASK)
+    off["GENERATION"] = client.get(ROOT + "/settings", headers=auth_header).json["generation"]
+    assert client.put(endpoint, json={"parameters": off}, headers=auth_header).status_code == 200
+    assert not redis_client.hexists(queue_manager.CRON_DEFS_KEY, PULL_TASK)
+    assert client.delete(endpoint, headers=auth_header).status_code == 200
+    assert client.get(endpoint, headers=auth_header).status_code == 404
+
+
+@pytest.fixture
+def subscriber(client, subscriber_session, auth_header, api_header, redis_client):
+    saved = _create(client, auth_header, {"MODE": "subscriber", "PROVIDER_URL": "https://provider.test", "TOKEN": str(uuid4())})
+    assert saved.status_code == 201
 
     def receive(page, previous):
         return client.post(
-            ROOT + "/worker", headers=api_header, json={"page": page, "generation": config.json["generation"], "previous": previous}
+            ROOT + "/worker", headers=api_header, json={"page": page, "generation": saved.json["generation"], "previous": previous}
         )
+
+    return f"{CONNECTORS}/{saved.json['id']}", receive
+
+
+def test_subscriber_import_is_atomic_and_idempotent(client, session, auth_header, subscriber, subscriber_page, monkeypatch):
+    endpoint, receive = subscriber
+    page = subscriber_page
+    pos = page["position"]
+    _, group_record, snapshot = page["records"]
+    story = snapshot["id"]
+    article = snapshot["articles"][0]
+    now = datetime.fromisoformat(article["updated"])
 
     with monkeypatch.context() as limits:
         limits.setitem(client.application.config, "MAX_CONTENT_LENGTH", 512)
@@ -356,17 +322,31 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     assert receive(page, None).status_code == 409
     mirrored = Story.get(story)
     assert session.scalar(tlp_count) == before_import + 1
-    assert (
-        client.put(
-            endpoint, json={"parameters": {**settings, "PROVIDER_URL": "https://replacement.test", "TOKEN": token}}, headers=auth_header
-        ).status_code
-        == 409
-    )
+    replacement = {
+        "MODE": "subscriber",
+        "GENERATION": TaranisConnector.current().generation,
+        "PROVIDER_URL": "https://replacement.test",
+        "TOKEN": str(uuid4()),
+    }
+    assert client.put(endpoint, json={"parameters": replacement}, headers=auth_header).status_code == 409
+    assert mirrored and mirrored.revision == 1
     assert mirrored.ordered_news_items[0].content == article["content"]
-    assert mirrored and mirrored.revision == 1 and mirrored.ordered_news_items[0].updated == now
+    assert mirrored.ordered_news_items[0].updated == now
     assert IOC.get_by_value("CVE-123").updated_at == now
-    assert {g.id for g in mirrored.news_items[0].osint_source.groups} == {group, OSINTSourceGroup.get_default().id}
+    assert {g.id for g in mirrored.news_items[0].osint_source.groups} == {group_record["id"], OSINTSourceGroup.get_default().id}
     assert not mirrored.news_items[0].osint_source.enabled
+
+
+def test_subscriber_preserves_local_changes_and_source_identity(client, session, auth_header, admin_user, subscriber, subscriber_page):
+    _, receive = subscriber
+    page = subscriber_page
+    pos = page["position"]
+    source_record, group_record, snapshot = page["records"]
+    source, group, story = source_record["id"], group_record["id"], snapshot["id"]
+    article = snapshot["articles"][0]
+    item = article["id"]
+    assert receive(page, None).status_code == 200
+    mirrored = Story.get(story)
     sources_url = "/api/config/osint-sources"
     source_url = f"{sources_url}/{source}"
     listed = client.get(sources_url, query_string={"search": "Provider Newsroom"}, headers=auth_header).json["items"]
@@ -396,14 +376,14 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     assert receive({**page, "records": [snapshot], "position": {**pos, "after": 5}}, next_pos).status_code == 200
     assert Story.get(story) is None and NewsItem.get(item).story_id != story
     new_source = str(uuid4())
-    recreated = {**page["records"][0], "id": new_source}
+    recreated = {**source_record, "id": new_source}
     assert receive({**page, "records": [recreated], "position": {**pos, "after": 6}}, {**pos, "after": 5}).status_code == 200
     assert OSINTSource.get(source).name == "Provider Newsroom"
     assert OSINTSource.get(new_source).name == f"Provider Newsroom ({new_source})"
     assert client.delete(f"/api/config/osint-sources/{new_source}?force=true", headers=auth_header).status_code == 409
     manual_id, manual_story_id = str(uuid4()), str(uuid4())
-    manual_source = {**page["records"][0], "id": manual_id, "manual": True, "name": "Manual", "key": "manual", "groups": [group]}
-    manual_group = {**page["records"][1], "sources": [source, manual_id]}
+    manual_source = {**source_record, "id": manual_id, "manual": True, "name": "Manual", "key": "manual", "groups": [group]}
+    manual_group = {**group_record, "sources": [source, manual_id]}
     manual_item = {**article, "id": str(uuid4()), "hash": "manual-provider-hash", "osint_source_id": manual_id}
     manual_story = {**snapshot, "id": manual_story_id, "articles": [manual_item]}
     assert (
@@ -415,13 +395,3 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     assert Story.get(manual_story_id).news_items[0].source == "manual"
     assert OSINTSource.get_manual() not in OSINTSourceGroup.get(group).osint_sources
     assert client.get(f"{sources_url}/manual", headers=auth_header).json["connector_managed"] is False
-    off = {"MODE": "off", "GENERATION": settings["GENERATION"]}
-    with monkeypatch.context() as unavailable:
-        unavailable.setattr(queue_manager.queue_manager, "unregister_cron_job", lambda job_id: False)
-        assert client.put(endpoint, json={"parameters": off}, headers=auth_header).status_code == 503
-    assert redis_client.hexists(queue_manager.CRON_DEFS_KEY, PULL_TASK)
-    off["GENERATION"] = client.get(ROOT + "/settings", headers=auth_header).json["generation"]
-    assert client.put(endpoint, json={"parameters": off}, headers=auth_header).status_code == 200
-    assert not redis_client.hexists(queue_manager.CRON_DEFS_KEY, PULL_TASK)
-    assert client.delete(endpoint, headers=auth_header).status_code == 200
-    assert client.get(endpoint, headers=auth_header).status_code == 404

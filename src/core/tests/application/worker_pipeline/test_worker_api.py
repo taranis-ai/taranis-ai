@@ -955,6 +955,9 @@ class TestWorkerApi:
         assert all(attr["key"] != "SUMMARY_BOT" for attr in response.json["story"]["attributes"])
         with monkeypatch.context() as no_bots:
             no_bots.setattr("core.api.worker.Bot.get_collector_run_graph", lambda: ([], {}))
+            scope = {"source_id": full_story[0]["news_items"][0]["osint_source_id"], "story_ids": [story_id]}
+            assert client.put(f"{self.base_uri}/post-collection-bots", json=scope, headers=api_header).status_code == 200
+            assert all(PendingEnrichment.get(item["id"]) is None for item in full_story[0]["news_items"])
             response = client.post(f"{self.base_uri}/stories", json=updated, headers=api_header)
             assert any(attr["key"] == "SUMMARY_BOT" for attr in response.json["story"]["attributes"])
         response = client.post(f"{self.base_uri}/stories", json={"id": story_id, "title": "Changed"}, headers=api_header)

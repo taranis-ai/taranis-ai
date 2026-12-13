@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 
 from models.admin import CronSpec
@@ -103,13 +104,8 @@ class PendingEnrichment(BaseModel):
             db.session.execute(insert.values(id=item_id, **values).on_conflict_do_update(index_elements=[cls.id], set_=values))
 
     @classmethod
-    def release(cls, generations: list[str]) -> None:
+    def release(cls, generations: Sequence[str]) -> None:
         db.session.execute(db.delete(cls).where(cls.generation.in_(generations)))
-
-    def __init__(self, id: str, generation: str):
-        self.id = id
-        self.generation = generation
-        self.marked_at = self.utcnow()
 
 
 class MirroredObject(BaseModel):

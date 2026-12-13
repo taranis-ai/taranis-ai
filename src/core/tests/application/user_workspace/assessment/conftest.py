@@ -30,3 +30,64 @@ def assess_connector(app):
         with suppress(SQLAlchemyError):
             if Connector.get(connector_data["id"]):
                 Connector.delete(connector_data["id"])
+
+
+@pytest.fixture
+def subscriber_page():
+    from tests.application.support.builders import naive_utc_now_iso
+
+    stamp = naive_utc_now_iso()
+    source, group, story, item, provider = (str(uuid.uuid4()) for _ in range(5))
+    pos = {"scope": "", "initializing": False, "after": 3, "baseline": 3, "cutoff": None, "skip_history": False, "provider": provider}
+    article = {
+        "id": item,
+        "hash": "provider-hash",
+        "tlp_level": "clear",
+        "title": "Original title",
+        "review": "",
+        "author": "Author",
+        "link": "https://example.test/item",
+        "language": "en",
+        "content": "Use <main> &amp; examples",
+        "last_change": "bot",
+        "published": stamp,
+        "collected": stamp,
+        "updated": stamp,
+        "osint_source_id": source,
+        "attributes": [],
+        "tags": [{"name": "CVE-123", "tag_type": "cve"}],
+    }
+    snapshot = {
+        "kind": "story",
+        "id": story,
+        "title": "Story",
+        "description": "",
+        "summary": "Provider summary",
+        "last_change": "bot",
+        "created": stamp,
+        "updated": stamp,
+        "relevance_override": 2,
+        "attributes": [{"key": "TLP", "value": "clear"}],
+        "articles": [article],
+        "enrichments": [{"ioc_type": "cve", "value": "CVE-123", "status": "success", "updated_at": stamp}],
+    }
+    return {
+        "version": 1,
+        "position": pos,
+        "caught_up": True,
+        "records": [
+            {
+                "kind": "source",
+                "id": source,
+                "manual": False,
+                "name": "Provider Newsroom",
+                "description": "",
+                "rank": 4,
+                "type": "rss_collector",
+                "tlp": "clear",
+                "icon": None,
+            },
+            {"kind": "group", "id": group, "name": "Provider Group", "description": "", "default": False, "sources": [source]},
+            snapshot,
+        ],
+    }

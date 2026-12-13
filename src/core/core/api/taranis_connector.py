@@ -104,7 +104,7 @@ def save_connector(item: Connector, data: dict, creating: bool, patch: bool):
         return stale
     if not state:
         state = TaranisConnector()
-    previous = state.mode
+    previous_mode = state.mode
     warning = None
     if values.MODE == "provider":
         group = OSINTSourceGroup.get(str(values.SOURCE_GROUP_ID)) if values.SOURCE_GROUP_ID else None
@@ -141,21 +141,27 @@ def save_connector(item: Connector, data: dict, creating: bool, patch: bool):
             return stale
         raise
     _invalidate_cache()
+    if error := _update_pull_schedule(previous_mode):
+        return {"error": error}, 503
+    result = {"id": item.id, "generation": saved_generation, "message": "Connector created successfully" if creating else "Connector updated"}
+    if warning:
+        result["warning"] = warning
+    return result, 201 if creating else 200
+
+
+def _update_pull_schedule(previous_mode: str | None) -> str | None:
     # Serialize Redis updates against later saves and manual syncs using the latest committed mode.
     state = TaranisConnector.current(lock=True)
     assert state is not None
     queue = queue_manager.queue_manager
     if state.mode == "subscriber":
         scheduled = queue.register_cron_job(state.get_cron_spec())
-        started = previous == state.mode or queue.enqueue_task("connectors", PULL_TASK)
+        started = previous_mode == state.mode or queue.enqueue_task("connectors", PULL_TASK)
         if not scheduled or not started:
-            return {"error": "Settings saved. The pull queue is unavailable. Restore the queue and use Sync now."}, 503
+            return "Settings saved. The pull queue is unavailable. Restore the queue and use Sync now."
     elif state.provider_url and not queue.unregister_cron_job(PULL_TASK):
-        return {"error": "Settings saved. Could not remove the pull schedule. Restore the queue and save again."}, 503
-    result = {"id": item.id, "generation": saved_generation, "message": "Connector created successfully" if creating else "Connector updated"}
-    if warning:
-        result["warning"] = warning
-    return result, 201 if creating else 200
+        return "Settings saved. Could not remove the pull schedule. Restore the queue and save again."
+    return None
 
 
 def delete_connector(item: Connector):
