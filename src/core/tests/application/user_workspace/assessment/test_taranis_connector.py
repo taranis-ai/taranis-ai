@@ -227,7 +227,10 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
         "LOOKBACK_DAYS": 9,
     }
     assert _create(client, auth_header, {**settings, "PROVIDER_URL": "ftp://provider.test", "TOKEN": token}).status_code == 400
-    saved = _create(client, auth_header, {**settings, "TOKEN": token})
+    with monkeypatch.context() as cache:
+        cache.setattr("core.service.cache_invalidation.cache_invalidation_service.invalidate_all", Mock(side_effect=RedisError))
+        saved = _create(client, auth_header, {**settings, "TOKEN": token})
+    assert redis_client.hexists(queue_manager.CRON_DEFS_KEY, PULL_TASK)
     assert saved.status_code == 201 and token.encode() not in saved.data
     endpoint = f"{CONNECTORS}/{saved.json['id']}"
     detail = client.get(endpoint, headers=auth_header)

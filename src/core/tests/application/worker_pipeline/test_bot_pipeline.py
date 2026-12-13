@@ -196,10 +196,22 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         assert nlp_bot.status["last_run"] == pipeline.last_run.isoformat()
 
         # Successful bots, including a zero-finding IOC run, are omitted from the next scoped snapshot.
+        PendingEnrichment.mark([first_item_id])
+        session.commit()
         repeated = client.post("/api/worker/bot-pipeline/stories", json={"filters": filters}, headers=api_header)
         assert repeated.status_code == 200
         assert repeated.json["stories"] == []
         assert all(ids == [] for ids in repeated.json["selected"].values())
+        # Manual processing already set every marker. The automatic run still releases the pending item.
+        assert repeated.json["feed_generations"] == [PendingEnrichment.get(first_item_id).generation]
+        empty_run = {
+            "bot_stages": [{**stages[-1], "story_ids": []}],
+            "story_revisions": repeated.json["revisions"],
+            "feed_generations": repeated.json["feed_generations"],
+        }
+        finished = {**payload, "id": str(uuid.uuid4()), "result": {"message": "Already processed", "data": empty_run}}
+        assert client.post("/api/tasks", json=finished, headers=api_header).status_code == 200
+        assert PendingEnrichment.get(first_item_id) is None
         forced = client.get("/api/worker/stories", query_string={"story_id": first.id}, headers=api_header)
         assert forced.status_code == 200
         assert forced.json[0]["id"] == first.id

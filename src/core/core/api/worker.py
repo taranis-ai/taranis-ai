@@ -279,6 +279,7 @@ class BotPipelineStories(MethodView):
             "group",
         }
         selected: dict[str, list[str]] = {}
+        collection_ids: set[str] = set()
         try:
             # Every bot must select against the same revisions and pending generations.
             if db.engine.dialect.name == "postgresql":
@@ -297,6 +298,9 @@ class BotPipelineStories(MethodView):
                 for key in ("source", "group", "story_ids"):
                     if key in filter_args and not isinstance(filter_args[key], list):
                         filter_args[key] = [filter_args[key]]
+                # A manual run may have completed every bot before this collection job started.
+                if filter_args.get("exclude_attr") and not filter_args.get("limit"):
+                    collection_ids.update(filter_args.get("story_ids", []))
                 if not filter_args.get("story_id") and not filter_args.get("story_ids") and "timefrom" not in filter_args:
                     days = Settings.get_settings()["default_bot_lookback_days"]
                     if days > 0:
@@ -315,7 +319,7 @@ class BotPipelineStories(MethodView):
         generations = db.session.scalars(
             db.select(PendingEnrichment.generation)
             .join(NewsItem, NewsItem.id == PendingEnrichment.id)
-            .where(NewsItem.story_id.in_(story_ids))
+            .where(NewsItem.story_id.in_(collection_ids.union(story_ids)))
         ).all()
         return {
             "feed_generations": list(generations),

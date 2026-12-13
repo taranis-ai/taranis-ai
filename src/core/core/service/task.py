@@ -182,7 +182,7 @@ class TaskService:
             and result_data
             and (generations := result_data.get("feed_generations"))
         ):
-            db.session.execute(db.delete(PendingEnrichment).where(PendingEnrichment.generation.in_(generations)))
+            PendingEnrichment.release(generations)
         result, _ = TaskModel.add_or_update(payload)
         owner_id = result.get("user_id")
         notify_task_change([owner_id] if isinstance(owner_id, str) and owner_id else None)

@@ -102,6 +102,10 @@ class PendingEnrichment(BaseModel):
             values = {"generation": cls.uuid7_str(), "marked_at": cls.utcnow()}
             db.session.execute(insert.values(id=item_id, **values).on_conflict_do_update(index_elements=[cls.id], set_=values))
 
+    @classmethod
+    def release(cls, generations: list[str]) -> None:
+        db.session.execute(db.delete(cls).where(cls.generation.in_(generations)))
+
     def __init__(self, id: str, generation: str):
         self.id = id
         self.generation = generation

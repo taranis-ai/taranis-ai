@@ -84,11 +84,7 @@ class BotPipelineService:
                 assert run is not None
                 cls.record_stage_results(run)
                 if generations := data.get("feed_generations"):
-                    db.session.execute(
-                        db.delete(PendingEnrichment).where(
-                            PendingEnrichment.id.in_(allowed_items), PendingEnrichment.generation.in_(generations)
-                        )
-                    )
+                    PendingEnrichment.release(generations)
             db.session.commit()
         except StaleBotRun:
             db.session.rollback()

@@ -771,6 +771,8 @@ class Connectors(MethodView):
                 item.apply_update({"state": data["state"]} if patch and data.get("state") else data, patch)
             db.session.add(item)
             db.session.commit()
+        except ValidationError:
+            raise
         except (ValueError, TypeError):
             db.session.rollback()
             return {"error": "Connector could not be created" if creating else "Invalid connector update payload"}, 400

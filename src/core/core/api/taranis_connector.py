@@ -23,7 +23,7 @@ from core.managers.realtime_publisher import realtime_publisher
 from core.model.connector import Connector
 from core.model.osint_source import OSINTSource, OSINTSourceGroup
 from core.model.taranis_connector import PULL_TASK, TaranisConnector, TaranisSubscriber
-from core.service.cache_invalidation import invalidate_frontend_cache_on_success
+from core.service.cache_invalidation import cache_invalidation_service
 from core.service.taranis_feed import INTEGRATION_COLLECTORS, feed_page
 from core.service.taranis_subscriber import SyncConflict, apply_page
 
@@ -74,6 +74,13 @@ class Settings(MethodView):
     @auth_required("ADMIN_OPERATIONS")
     def get(self):
         return status(TaranisConnector.current())
+
+
+def _invalidate_cache() -> None:
+    try:
+        cache_invalidation_service.invalidate_all()
+    except RedisError:
+        logger.exception("Could not invalidate the frontend cache after a committed Taranis change")
 
 
 def save_connector(item: Connector, data: dict, creating: bool, patch: bool):
@@ -133,7 +140,7 @@ def save_connector(item: Connector, data: dict, creating: bool, patch: bool):
         if creating and TaranisConnector.current():
             return stale
         raise
-    invalidate_frontend_cache_on_success(201 if creating else 200, full=True)
+    _invalidate_cache()
     # Serialize Redis updates against later saves and manual syncs using the latest committed mode.
     state = TaranisConnector.current(lock=True)
     assert state is not None
@@ -311,10 +318,7 @@ class Worker(MethodView):
             logger.warning("Taranis feed page rejected (%s)", type(exc).__name__)
             return {"error": message}, 409
         if page.records:
-            try:
-                invalidate_frontend_cache_on_success(200, full=True)
-            except RedisError:
-                logger.exception("Could not invalidate the frontend cache after a committed Taranis import")
+            _invalidate_cache()
             realtime_publisher.assess_changed()
         return {"caught_up": page.caught_up, "position": position}
 
