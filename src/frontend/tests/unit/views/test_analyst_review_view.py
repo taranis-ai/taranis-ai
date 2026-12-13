@@ -1,5 +1,6 @@
 from urllib.parse import urlparse
 
+from lxml import html
 from models.cache_contract import build_analyst_review_state_key
 from models.user import UserProfile
 
@@ -137,3 +138,37 @@ def test_review_state_survives_frontend_cache_namespace_clear(authenticated_clie
 
     assert response.status_code == 200
     assert "First Story" in response.get_data(as_text=True)
+
+
+def test_review_expanded_news_items_show_published_date(authenticated_client, auth_user, responses_mock):
+    enable_analyst_review(auth_user)
+    run_id = "published-date"
+    cache.set(state_key(auth_user.username, run_id), review_state(["story-1"]))
+    responses_mock.get(
+        f"{Config.TARANIS_CORE_URL}/assess/stories/story-1",
+        json={
+            "id": "story-1",
+            "title": "First Story",
+            "summary": "Summary for First Story",
+            "links": [],
+            "important": False,
+            "read": False,
+            "news_items": [
+                {
+                    "id": "news-1",
+                    "story_id": "story-1",
+                    "osint_source_id": "manual",
+                    "title": "Review News Item",
+                    "content": "News content",
+                    "source": "manual",
+                    "published": "2026-01-03T12:30:00",
+                }
+            ],
+        },
+    )
+
+    response = authenticated_client.get(f"/analyst-review/{run_id}")
+
+    assert response.status_code == 200
+    badges = html.fromstring(response.text).xpath('//*[@data-test-id="news-item-published"]')
+    assert [badge.text_content().strip() for badge in badges] == ["Published · 03. January 2026 12:30"]
