@@ -41,7 +41,7 @@
           class="space-y-4"
           novalidate
           :novalidate="false"
-          x-data="{{ {'mode': values.mode, 'group': values.source_group_id or '', 'risky': state.source_groups | default([]) | selectattr('has_integrations') | map(attribute='id') | list} | tojson | forceescape }}">
+          x-data="{{ {'mode': values.mode, 'providerUrl': values.provider_url or '', 'group': values.source_group_id or '', 'risky': state.source_groups | default([]) | selectattr('has_integrations') | map(attribute='id') | list} | tojson | forceescape }}">
       {{ form_fields("save") }}
       <input type="hidden" name="generation" value="{{ values.generation or '' }}">
       <label class="block">
@@ -76,19 +76,20 @@
           Provider base URL
           <input class="input w-full"
                  name="provider_url"
+                 x-model="providerUrl"
                  type="url"
                  placeholder="https://taranis.example"
                  value="{{ values.provider_url or '' }}"
                  required
                  {% if state.initialized or not can_approve %}readonly{% endif %}>
         </label>
-        <label class="block">
-          Approved provider IP address
-          <input class="input w-full" name="provider_ip" value="{{ values.provider_ip or '' }}" {% if not can_approve %}readonly{% endif %}>
-        </label>
-        {% if can_approve %}
-          <p class="text-sm">For a hostname, enter the IPv4 or IPv6 address the worker should connect to. Leave blank if the URL already contains the IP address.</p>
-        {% else %}
+        <p role="alert" class="alert alert-warning" x-show="providerUrl.trim().toLowerCase().startsWith('http:')" x-cloak>
+          HTTP sends the subscriber credential and feed data without encryption. Use HTTPS on untrusted networks.
+        </p>
+        <noscript>
+          <p class="text-sm">Use HTTPS to encrypt the subscriber credential and feed data. HTTP sends both in plain text.</p>
+        </noscript>
+        {% if not can_approve %}
           <p class="text-sm">Changing the destination requires Config connector update permission.</p>
         {% endif %}
         <label class="block">

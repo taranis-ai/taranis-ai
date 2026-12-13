@@ -44,7 +44,6 @@ def _status(state: TaranisConnector | None):
         else None,
         "source_group_id": state.source_group_id,
         "provider_url": state.provider_url,
-        "provider_ip": state.provider_ip,
         "lookback_days": state.lookback_days,
         "interval_minutes": state.interval_minutes,
         "subscribers": [dict(row) for row in db.session.execute(select(TaranisSubscriber.id, TaranisSubscriber.name)).mappings()],
@@ -81,8 +80,7 @@ class Settings(MethodView):
         if values.mode == "subscriber":
             if state.position and values.provider_url != state.provider_url:
                 return {"error": "This subscription has started. Keep its original provider URL."}, 409
-            changed = (values.provider_url, values.provider_ip) != (state.provider_url, state.provider_ip)
-            if changed and "CONFIG_CONNECTOR_UPDATE" not in current_user.get_permissions():
+            if values.provider_url != state.provider_url and "CONFIG_CONNECTOR_UPDATE" not in current_user.get_permissions():
                 return {"error": "Config connector update permission is required to approve a provider destination."}, 403
             if not values.token and (not state.credential or state.provider_url != values.provider_url):
                 return {"error": "Enter a credential for this provider URL."}, 400
@@ -90,7 +88,7 @@ class Settings(MethodView):
                 return {"error": "Initial history can only be set before the first pull."}, 409
             if values.token:
                 state.credential = values.token.get_secret_value()
-            state.provider_url, state.provider_ip = values.provider_url, values.provider_ip
+            state.provider_url = values.provider_url
             state.interval_minutes, state.lookback_days = values.interval_minutes, values.lookback_days
         state.mode = values.mode
         state.generation = state.uuid7_str()
@@ -196,14 +194,13 @@ class Worker(MethodView):
         state = TaranisConnector.current()
         if not state or state.mode != "subscriber":
             return {"enabled": False}
-        if not state.credential or not state.provider_ip:
-            return {"error": "An approved destination and subscriber credential are required."}, 409
+        if not state.credential or not state.provider_url:
+            return {"error": "A provider URL and subscriber credential are required."}, 409
         return {
             "enabled": True,
             "max_bytes": current_app.config["MAX_CONTENT_LENGTH"],
             "generation": state.generation,
             "url": state.provider_url,
-            "provider_ip": state.provider_ip,
             "token": state.credential,
             "position": state.position,
             "days": state.lookback_days,

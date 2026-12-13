@@ -2,28 +2,13 @@
 
 import json
 from typing import Never
-from urllib.parse import urlsplit
 
 from niquests import Response, Session
 from niquests.exceptions import RequestException
-from urllib3.contrib.resolver.in_memory import InMemoryResolver
 
 from worker.core_api import CoreApi
 from worker.http_client import discard_redirect_location, http_session_scope
 from worker.telemetry import instrument_job
-
-
-def _provider_session(url: str, address: str) -> Session:
-    parts = urlsplit(url)
-    host = parts.hostname
-    if not host or parts.scheme != "https" or not address:
-        raise ValueError
-    # Keep TLS hostname verification while binding every connection to the deployed IP.
-    resolver = InMemoryResolver()
-    resolver.register(host, address)
-    session = Session(resolver=resolver, retries=0, disable_http3=True, allow_incoming_cookies=False)
-    session.trust_env = False
-    return session
 
 
 def _read_page(response: Response, maximum: int):
@@ -63,7 +48,8 @@ def pull():
     if not config["enabled"]:
         return
     position = config["position"]
-    with _provider_session(config["url"], config["provider_ip"]) as session:
+    with Session(retries=0, disable_http3=True, allow_incoming_cookies=False) as session:
+        session.trust_env = False
         limit = 50
         while True:
             params = {"position": json.dumps(position)} if position else {"days": config["days"]}

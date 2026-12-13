@@ -213,15 +213,13 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     token = str(uuid4())
     settings = {
         "mode": "subscriber",
-        "provider_url": "https://provider.test",
-        "provider_ip": "192.0.2.1",
+        "provider_url": "http://provider.test",
         "interval_minutes": 17,
         "lookback_days": 9,
     }
-    assert client.put(ROOT + "/settings", json={**settings, "provider_ip": None, "token": token}, headers=auth_header).status_code == 400
     assert (
         client.put(
-            ROOT + "/settings", json={**settings, "provider_url": "https://192.0.2.2", "token": token}, headers=auth_header
+            ROOT + "/settings", json={**settings, "provider_url": "ftp://provider.test", "token": token}, headers=auth_header
         ).status_code
         == 400
     )
@@ -230,7 +228,6 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     settings["generation"] = saved.json["generation"]
     with monkeypatch.context() as permissions:
         permissions.setattr(User, "get_permissions", lambda self: ["ADMIN_OPERATIONS"])
-        assert client.put(ROOT + "/settings", json={**settings, "provider_ip": "192.0.2.2"}, headers=auth_header).status_code == 403
         assert (
             client.put(
                 ROOT + "/settings", json={**settings, "provider_url": "https://other.test", "token": token}, headers=auth_header
@@ -239,7 +236,7 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
         )
         saved = client.put(ROOT + "/settings", json=settings, headers=auth_header)
         assert saved.status_code == 200
-    assert client.put(ROOT + "/settings", json={**settings, "provider_ip": "192.0.2.3"}, headers=auth_header).status_code == 409
+    assert client.put(ROOT + "/settings", json=settings, headers=auth_header).status_code == 409
     settings["generation"] = saved.json["generation"]
     redis_client.hdel(queue_manager.CRON_DEFS_KEY, PULL_TASK)
     redis_client.zrem(queue_manager.CRON_NEXT_KEY, PULL_TASK)
@@ -253,7 +250,7 @@ def test_subscriber_cursor_conflicts_and_local_triage(client, session, auth_head
     assert client.get(ROOT + "/worker", headers=auth_header).status_code == 401
     config = client.get(ROOT + "/worker", headers=api_header)
     assert config.json["token"] == token and config.cache_control.no_store
-    assert config.json["url"] == settings["provider_url"] and config.json["provider_ip"] == settings["provider_ip"]
+    assert config.json["url"] == settings["provider_url"]
     now = BaseModel.utcnow().replace(microsecond=0)
     stamp = now.isoformat()
     source, group, story, item, provider = (str(uuid4()) for _ in range(5))

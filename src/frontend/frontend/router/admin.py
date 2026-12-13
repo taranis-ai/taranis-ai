@@ -198,7 +198,6 @@ class TaranisConnectorView(MethodView):
                 elif submitted["mode"] == "subscriber":
                     submitted.update(
                         provider_url=form.get("provider_url", ""),
-                        provider_ip=form.get("provider_ip") or None,
                         lookback_days=form.get("lookback_days") or None,
                         interval_minutes=form.get("interval_minutes", "5"),
                     )

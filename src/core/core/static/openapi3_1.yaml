@@ -98,7 +98,7 @@ paths:
                 then:
                   required: [provider_url]
                   properties:
-                    provider_url: {minLength: 9, format: uri, pattern: '^https://[^/?#@\s]+(/[^?#\s]*)?$'}
+                    provider_url: {minLength: 8, format: uri, pattern: '^https?://[^/?#@\s]+(/[^?#\s]*)?$'}
               if:
                 properties:
                   mode: {const: provider}
@@ -110,13 +110,7 @@ paths:
                 mode: {type: string, enum: ["off", provider, subscriber]}
                 generation: {type: [string, "null"], format: uuid, description: Omit on first save. For updates send the generation returned by GET or the preceding save.}
                 source_group_id: {type: [string, "null"], format: uuid, description: Non-default OSINT source group required in provider mode.}
-                provider_url: {type: string, description: HTTPS base URL without credentials or query or fragment. Fixed after the first pull.}
-                provider_ip:
-                  description: Approved address required for a provider hostname. For a literal IP URL, omit or supply the same address.
-                  oneOf:
-                  - {type: string, format: ipv4}
-                  - {type: string, format: ipv6}
-                  - {type: "null"}
+                provider_url: {type: string, description: HTTP or HTTPS base URL without credentials or query or fragment. Fixed after the first pull.}
                 token: {type: string, writeOnly: true, description: Required on first subscriber setup or a provider URL change. Omit to reuse the saved credential for the same provider.}
                 lookback_days: {type: [integer, "null"], minimum: 0, maximum: 365000}
                 interval_minutes: {type: integer, minimum: 1, maximum: 525600, default: 5}
@@ -129,7 +123,7 @@ paths:
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '400':
-          description: Correct the settings, source group, provider URL, approved IP address or credential.
+          description: Correct the settings, source group, provider URL or credential.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ConnectorError'}
@@ -304,11 +298,6 @@ paths:
                   enabled: {type: boolean}
                   generation: {type: string, format: uuid}
                   url: {type: string, format: uri}
-                  provider_ip:
-                    description: Connect directly to this approved address while verifying TLS against the URL.
-                    oneOf:
-                    - {type: string, format: ipv4}
-                    - {type: string, format: ipv6}
                   token: {type: string}
                   max_bytes: {type: integer, minimum: 1}
                   days: {type: [integer, "null"]}
@@ -320,7 +309,7 @@ paths:
                   properties:
                     enabled: {const: true}
                 then:
-                  required: [generation, url, provider_ip, token, max_bytes, days, position]
+                  required: [generation, url, token, max_bytes, days, position]
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '409':
@@ -11015,7 +11004,6 @@ components:
         mode: {type: string, enum: ["off", provider, subscriber]}
         generation: {type: string, format: uuid, description: Current settings revision. Absent before first save.}
         provider_url: {type: string}
-        provider_ip: {type: [string, "null"]}
         source_group_id: {type: [string, "null"], format: uuid}
         source_groups:
           type: array
