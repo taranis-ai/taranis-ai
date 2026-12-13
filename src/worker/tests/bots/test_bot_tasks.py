@@ -594,23 +594,25 @@ def test_timeout_retries_stop_when_no_progress_is_made(current_job, requests_moc
     if pipeline:
         requests_mock.post(
             f"{Config.TARANIS_CORE_URL}/worker/bot-pipeline/stories",
-            json={"stories": [story], "selected": {"ner": [story["id"]]}, "revisions": {story["id"]: 0}},
+            json={"feed_generations": ["pending"], "stories": [story], "selected": {"ner": [story["id"]]}, "revisions": {story["id"]: 0}},
         )
     else:
         requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/stories", json=[story])
     submission = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"status": "FAILURE"})
     with patch.object(LLMClient, "create_response", autospec=True, side_effect=JobTimeoutException("private details")):
         for _ in range(2):
-            retry = bot_pipeline_task(["ner"]) if pipeline else bot_task("ner")
+            retry = bot_pipeline_task(["ner"], {"skip_processed": True}) if pipeline else bot_task("ner")
             assert isinstance(retry, Retry) and retry.intervals == [0]
             assert submission.call_count == 0
             current_job.number_of_retries += 1
             current_job.meta = json.loads(json.dumps(current_job.meta))
         with pytest.raises(JobTimeoutException):
-            bot_pipeline_task(["ner"]) if pipeline else bot_task("ner")
+            bot_pipeline_task(["ner"], {"skip_processed": True}) if pipeline else bot_task("ner")
     assert submission.call_count == 1
     result = submission.last_request.json()
     assert result["status"] == "FAILURE"
+    if pipeline:
+        assert result["result"]["data"]["feed_generations"] == ["pending"]
     assert result["result"]["reason"] == "job_timeout"
     assert "without progress" in result["result"]["message"]
     assert "private" not in str(result)

@@ -74,7 +74,7 @@ Every article in a story must have a known source in the selected group. Groupin
 
 Selecting or updating a publishing group containing MISP or Request Tracker (RT) sources shows a warning. Their events and tickets can contain private information or conflict with data on a subscriber. Collector feed URLs and integration control attributes are omitted from snapshots.
 
-The provider publishes each eligible article once. When post-collection bots are configured, an article waits for successful enrichment or until its marker is 24 hours old. Moving the article to another story preserves that wait. Once the wait expires, the next pull can publish the available content. Articles first published together arrive as one story with their original order, timestamps, tags and enrichment. A new article that later joins an already published cluster arrives in a separate story.
+The provider publishes each eligible article once. The next pull publishes available content when the post-collection pipeline finishes, even if enrichment failed or was incomplete. If no final result arrives, the wait expires after 24 hours. Moving the article to another story preserves that wait. Articles first published together arrive as one story with their original order, timestamps, tags and enrichment. A new article that later joins an already published cluster arrives in a separate story.
 
 Imported stories belong to the subscriber. Analysts can edit, group, bookmark, discuss or delete them locally. Later edits, merges and deletions on the provider leave these local decisions intact. Mirrored sources cannot be deleted because future pulls still reference them. The provider omits legacy tags whose name or type exceeds 255 characters.
 

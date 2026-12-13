@@ -216,3 +216,19 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         stale = client.post("/api/tasks", json={**payload, "id": str(uuid.uuid4())}, headers=api_header)
         assert stale.status_code == 409
         assert Story.get(first.id).revision == revision
+
+        # A failed run releases only its own snapshot, even after a newer collection.
+        PendingEnrichment.mark([first_item_id, second_item_id])
+        session.commit()
+        generations = [PendingEnrichment.get(item_id).generation for item_id in (first_item_id, second_item_id)]
+        PendingEnrichment.mark([second_item_id])
+        session.commit()
+        failure = {
+            "id": str(uuid.uuid4()),
+            "task": "bot_pipeline",
+            "status": "FAILURE",
+            "result": {"message": "Pipeline failed", "data": {"feed_generations": generations}},
+        }
+        assert client.post("/api/tasks", json=failure, headers=api_header).status_code == 200
+        assert PendingEnrichment.get(first_item_id) is None
+        assert PendingEnrichment.get(second_item_id).generation not in generations

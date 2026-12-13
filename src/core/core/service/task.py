@@ -10,6 +10,7 @@ from core.managers.db_manager import db
 from core.managers.realtime_publisher import realtime_publisher
 from core.model.osint_source import CollectorHTTPState, OSINTSource
 from core.model.product import Product
+from core.model.taranis_connector import PendingEnrichment
 from core.model.task import Task as TaskModel
 from core.model.token_blacklist import TokenBlacklist
 from core.model.word_list import WordList
@@ -175,6 +176,13 @@ class TaskService:
         if submission.worker_type is not None:
             payload["worker_type"] = submission.worker_type
 
+        if (
+            task_kind == "bot_pipeline"
+            and submission.status in {"FAILURE", "WARNING"}
+            and result_data
+            and (generations := result_data.get("feed_generations"))
+        ):
+            db.session.execute(db.delete(PendingEnrichment).where(PendingEnrichment.generation.in_(generations)))
         result, _ = TaskModel.add_or_update(payload)
         owner_id = result.get("user_id")
         notify_task_change([owner_id] if isinstance(owner_id, str) and owner_id else None)

@@ -298,6 +298,7 @@ def bot_pipeline_task(bot_ids: list[str], filter: dict | None = None):
     """Run a configured DAG with one story snapshot and one successful submission."""
     job = get_current_job()
     run_id = job.id if job else "bot_pipeline"
+    feed_generations = []
     core_api = CoreApi()
     try:
         state: dict[str, Any] | None = job.meta.get("bot_pipeline") if job and isinstance(job.meta, dict) else None
@@ -334,6 +335,8 @@ def bot_pipeline_task(bot_ids: list[str], filter: dict | None = None):
                 job.save_meta()
 
         snapshot = state["snapshot"]
+        if filter and filter.get("skip_processed"):
+            feed_generations = snapshot.get("feed_generations", [])
         stories = state["stories"]
         aliases = state["aliases"]
         stages = state["stages"]
@@ -375,7 +378,7 @@ def bot_pipeline_task(bot_ids: list[str], filter: dict | None = None):
                     "bot_stages": stages,
                     "story_revisions": snapshot["revisions"],
                     "filter": filter,
-                    "feed_generations": snapshot.get("feed_generations", []) if filter and filter.get("skip_processed") else [],
+                    "feed_generations": feed_generations,
                     "trigger_dependents": False,
                 },
             ),
@@ -402,7 +405,7 @@ def bot_pipeline_task(bot_ids: list[str], filter: dict | None = None):
                 JOB_TIMEOUT_MESSAGE if timed_out else exc.public_message if is_public else "Bot pipeline failed",
                 reason="job_timeout" if timed_out else exc.reason if is_public else "bot_pipeline_failed",
                 retryable=timed_out or (exc.retryable if is_public else False),
-                data={"bot_ids": bot_ids, "filter": filter},
+                data={"bot_ids": bot_ids, "filter": filter, "feed_generations": feed_generations},
             ),
         )
         raise
