@@ -372,6 +372,11 @@ class TestWorkerApi:
 
         source = create_osint_source(rank=0)
         incoming = build_news_item_payload(source.id, content="Retained after a later failure")
+        oversized = build_news_item_payload(source.id) | {"tags": [{"name": "x" * 256}]}
+        response = client.post(f"{self.base_uri}/news-items", json=[incoming, oversized], headers=api_header)
+        assert response.status_code == 400
+        assert NewsItem.get(incoming["id"]) is None
+
         missing_source_item = build_news_item_payload(str(uuid.uuid4()))
         response = client.post(f"{self.base_uri}/news-items", json=[incoming, missing_source_item], headers=api_header)
         assert response.status_code == 400
@@ -945,7 +950,13 @@ class TestWorkerApi:
         assert len(story.get("attributes", {})) == len(full_story[0].get("attributes", [])) + 1
 
         updated = {"id": story_id, "attributes": [{"key": "SUMMARY_BOT", "value": "completed"}]}
-        assert client.post(f"{self.base_uri}/stories", json=updated, headers=api_header).status_code == 200
+        response = client.post(f"{self.base_uri}/stories", json=updated, headers=api_header)
+        assert response.status_code == 200
+        assert all(attr["key"] != "SUMMARY_BOT" for attr in response.json["story"]["attributes"])
+        with monkeypatch.context() as no_bots:
+            no_bots.setattr("core.api.worker.Bot.get_collector_run_graph", lambda: ([], {}))
+            response = client.post(f"{self.base_uri}/stories", json=updated, headers=api_header)
+            assert any(attr["key"] == "SUMMARY_BOT" for attr in response.json["story"]["attributes"])
         response = client.post(f"{self.base_uri}/stories", json={"id": story_id, "title": "Changed"}, headers=api_header)
         assert response.status_code == 200
         assert all(attr["key"] != "SUMMARY_BOT" for attr in response.json["story"]["attributes"])

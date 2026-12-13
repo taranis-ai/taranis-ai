@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
-from models.assess import TAG_MAX_LENGTH
+from models.assess import Tag
 from models.cti import CTIEnrichment
 from models.types import COLLECTOR_TYPES, TLPLevel
 
@@ -106,11 +106,6 @@ class Group(BaseModel):
     key: str | None = None
     default: bool
     sources: list[UUID]
-
-
-class Tag(BaseModel):
-    name: str = Field(max_length=TAG_MAX_LENGTH)
-    tag_type: str = Field(max_length=TAG_MAX_LENGTH)
 
 
 class Article(BaseModel):

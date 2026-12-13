@@ -7,7 +7,7 @@ from urllib.parse import quote, unquote
 
 import language_tags
 from bs4 import BeautifulSoup
-from pydantic import BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationInfo, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
 from models.base import TaranisBaseModel
@@ -25,6 +25,34 @@ def validate_attribute(value: Any) -> Any:
 
 Attribute = Annotated[dict[str, Any], BeforeValidator(validate_attribute)]
 TAG_MAX_LENGTH = 255
+
+
+class Tag(BaseModel):
+    name: str = Field(max_length=TAG_MAX_LENGTH)
+    tag_type: str = Field(max_length=TAG_MAX_LENGTH)
+
+    @classmethod
+    def parse_many(cls, tags: list | dict) -> dict[str, Self]:
+        """Accept tag lists and both name-to-type and name-to-object maps."""
+        if isinstance(tags, list):
+            by_name = {}
+            for tag in tags:
+                if isinstance(tag, str):
+                    by_name[tag] = "misc"
+                elif isinstance(tag, dict) and isinstance(tag.get("name"), str):
+                    by_name[tag["name"]] = tag
+            tags = by_name
+        parsed = {}
+        for key, value in tags.items():
+            if isinstance(value, dict):
+                name = value.get("name", key)
+                tag_type = value.get("tag_type") or "misc"
+            else:
+                name = key
+                tag_type = "misc" if value == "" else value
+            if isinstance(name, str) and (name := name.strip()):
+                parsed[name] = cls(name=name, tag_type=tag_type)
+        return parsed
 
 
 NEWS_ITEM_IMPORT_FIELDS = frozenset(
@@ -226,6 +254,8 @@ class NewsItem(TaranisBaseModel):
         """Untrusted input: run validators + sanitizers."""
         item = cls.model_validate(data)
         TypeAdapter(list[str | Attribute]).validate_python(item.attributes or [])
+        if item.tags:
+            Tag.parse_many(item.tags)
         return item
 
     @classmethod

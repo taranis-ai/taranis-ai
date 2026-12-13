@@ -150,16 +150,19 @@ class TaranisConnectorView(MethodView):
     @admin_required()
     def get(self):
         message = session.pop("connector_message", None)
-        handle = session.pop("connector_receipt", None)
+        handle = session.get("connector_receipt")
         if not handle:
             return self.render(message=message)
         state = CoreApi().api_get(f"{self.endpoint}/settings")
-        token = None
-        if state and cache.client is not None:
-            try:
-                token = cache.client.getdel(self.receipt_key(handle))
-            except RedisError:
-                logger.exception("Could not retrieve the one-time subscriber credential")
+        retry = "Credential temporarily unavailable. Reload within 60 seconds of issuance to try again."
+        if not state or cache.client is None:
+            return self.render(error=retry, state=state or {"mode": "off"})
+        try:
+            token = cache.client.getdel(self.receipt_key(handle))
+        except RedisError:
+            logger.exception("Could not retrieve the one-time subscriber credential")
+            return self.render(error=retry, state=state)
+        session.pop("connector_receipt")
         if not token:
             return self.render(error="Credential unavailable. Revoke the issued credential before trying again.", state=state)
         return self.render(token=token, state=state)

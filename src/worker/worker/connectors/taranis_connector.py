@@ -1,6 +1,7 @@
 """Subscriber-initiated pull. Provider credentials never enter RQ arguments or results."""
 
 import json
+from typing import Never
 from urllib.parse import urlsplit
 
 from niquests import Response, Session
@@ -39,6 +40,16 @@ def _read_page(response: Response, maximum: int):
     if not isinstance(page, dict) or not page.get("position"):
         raise ValueError
     return page
+
+
+def _fail_pull(core: CoreApi, endpoint: str, request_state: dict, failure: str | bool, message: str) -> Never:
+    try:
+        reported = core.api_post(endpoint, {**request_state, "failed": failure})
+    except RequestException:
+        reported = None
+    if reported is None:
+        raise RuntimeError(f"{message} Could not save connector status.") from None
+    raise RuntimeError(message) from None
 
 
 @instrument_job
@@ -86,15 +97,12 @@ def pull():
                             continue
                         if applied.status_code == 409:
                             if applied.json().get("code") == "database_busy":
-                                core.api_post(endpoint, {**request_state, "failed": "database_busy"})
-                                raise RuntimeError("Local database busy. Retry the pull.")
+                                _fail_pull(core, endpoint, request_state, "database_busy", "Local database busy. Retry the pull.")
                             raise RuntimeError("Pull interrupted. See connector status.")
                         if applied.status_code != 413:
                             raise ValueError
             except (RequestException, KeyError, ValueError, TypeError, RecursionError):
-                core.api_post(endpoint, {**request_state, "failed": failure})
-                raise RuntimeError("Pull interrupted. See connector status.") from None
+                _fail_pull(core, endpoint, request_state, failure, "Pull interrupted.")
             if limit == 1:
-                core.api_post(endpoint, {**request_state, "failed": "too_large"})
-                raise RuntimeError("One feed record exceeds the transfer size limit.")
+                _fail_pull(core, endpoint, request_state, "too_large", "One feed record exceeds the transfer size limit.")
             limit = 10 if limit == 50 else 1

@@ -1,11 +1,10 @@
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from models.assess import TAG_MAX_LENGTH
+from models.assess import TAG_MAX_LENGTH, Tag
 from sqlalchemy import Index, func, literal_column, or_, select, tuple_
 from sqlalchemy.orm import Mapped, relationship
 
-from core.log import logger
 from core.managers.db_manager import db
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
 
@@ -32,13 +31,7 @@ class NewsItemTag(BaseModel):
 
     def __init__(self, name: str, tag_type: str = "misc"):
         self.id = self.uuid7_str()
-        if not isinstance(name, str):
-            raise TypeError(f"Tag name must be a string, got {type(name)}")
         self.name = name
-        if not isinstance(tag_type, str):
-            raise TypeError(f"Tag type must be a string, got {type(tag_type)}")
-        if len(name) > TAG_MAX_LENGTH or len(tag_type) > TAG_MAX_LENGTH:
-            raise ValueError("Tag exceeds storage limit")
         self.tag_type = tag_type
 
     @classmethod
@@ -134,61 +127,9 @@ class NewsItemTag(BaseModel):
 
     @classmethod
     def parse_tags(cls, tags: list | dict) -> dict[str, "NewsItemTag"]:
-        if isinstance(tags, dict):
-            return cls._parse_dict_tags(tags)
-        if isinstance(tags, list):
-            return cls._parse_list_tags(tags)
-
-        logger.warning(f"Invalid tags format: {type(tags).__name__} - expected list or dict")
-        return {}
-
-    @classmethod
-    def _parse_dict_tags(cls, tags: dict) -> dict[str, "NewsItemTag"]:
-        """Parse tags from dict format - handles both old and new formats:
-        - Old: {"APT75": "UNKNOWN"}
-        - New: {"APT75": {"name": "APT75", "tag_type": "UNKNOWN"}}
-        """
-        parsed_tags = {}
-
-        for tag_key, tag_data in tags.items():
-            if isinstance(tag_data, dict):
-                name = tag_data.get("name", tag_key)
-                tag_type = tag_data.get("tag_type", "misc")
-            elif isinstance(tag_data, str):
-                name = tag_key
-                tag_type = tag_data
-            else:
-                raise TypeError(f"Invalid tag format for key '{tag_key}': {type(tag_data).__name__} - must be str or dict")
-
-            if not isinstance(name, str) or not name.strip():
-                continue
-            name = name.strip()
-            tag_type = tag_type or "misc"
-            parsed_tags[name] = NewsItemTag(name=name, tag_type=tag_type)
-
-        return parsed_tags
-
-    @classmethod
-    def _parse_list_tags(cls, tags: list) -> dict[str, "NewsItemTag"]:
-        dict_tags = {}
-        for tag in tags:
-            if isinstance(tag, dict) and "name" in tag:
-                dict_tags[tag["name"]] = tag
-            elif isinstance(tag, str):
-                dict_tags[tag] = {"name": tag, "tag_type": "misc"}
-        return cls._parse_dict_tags(dict_tags)
-
-    @classmethod
-    def unify_tags(cls, tags: list | dict) -> list[dict[str, str]]:
-        """Unify tags to a list of dicts with 'name' and 'tag_type' keys.
-        This serves for the __init__ function of NewsItemTag
-        """
-        if isinstance(tags, dict):
-            tags = cls._parse_dict_tags(tags)
-        elif isinstance(tags, list):
-            tags = cls._parse_list_tags(tags)
-
-        return [{"name": tag.name, "tag_type": tag.tag_type} for tag in tags.values()]
+        if not isinstance(tags, (list, dict)):
+            return {}
+        return {name: cls(name, tag.tag_type) for name, tag in Tag.parse_many(tags).items()}
 
     @staticmethod
     def summary_tag_type_key(tag_type: str | None) -> str:

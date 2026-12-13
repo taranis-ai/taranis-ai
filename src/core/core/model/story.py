@@ -700,8 +700,16 @@ class Story(BaseModel):
         # Bot completion also takes the story lock before touching its markers.
         if pending_enrichment and (story := db.session.get(cls, data["id"], with_for_update=True, populate_existing=True)):
             story.clear_bot_execution_attributes()
+            if attributes := data.get("attributes"):
+                data["attributes"] = cls._pending_attributes(attributes)
             PendingEnrichment.mark([item.id for item in story.news_items])
         return cls.update(data["id"], data, external=True)
+
+    @staticmethod
+    def _pending_attributes(attributes: list | dict) -> list[dict[str, str]]:
+        # Imported completion markers must not suppress local enrichment.
+        normalized = NewsItemAttribute.unify_attributes_to_old_format(attributes)
+        return [attr for attr in normalized if attr["key"] not in BOT_TYPES.__members__]
 
     @classmethod
     def _process_news_items(cls, data: dict[str, Any], pending_enrichment: bool) -> "tuple[list[str], list[str]]":
@@ -731,7 +739,11 @@ class Story(BaseModel):
     def add(cls, data, user: User | None = None, actor: str | None = None, pending_enrichment: bool = False) -> "tuple[dict[str, Any], int]":
         try:
             if attributes := data.get("attributes"):
-                data["attributes"] = NewsItemAttribute.unify_attributes_to_old_format(attributes)
+                data["attributes"] = (
+                    cls._pending_attributes(attributes)
+                    if pending_enrichment
+                    else NewsItemAttribute.unify_attributes_to_old_format(attributes)
+                )
             source = cls._first_news_item_source(data.get("news_items"))
             resolved_actor = cls._resolve_actor(user=user, actor=actor, source=source)
             if resolved_actor is None and cls._is_actor_change(data.get("last_change")):
