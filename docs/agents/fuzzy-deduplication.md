@@ -4,7 +4,8 @@ Load for: News-item fingerprints, collection identity, URL updates, fuzzy groupi
 
 ## Contracts
 
-- `CollectionService` owns worker news-item ingestion. Identity is the sanitized URL within the source. Missing URLs use exact source/title/body identity. `get_by_payload_identity` also recognizes collected items by their fields. A titleless submission matches by URL when supplied, or by exact body among items without a URL. Content-only hashes have a `content:` prefix outside the digest so they cannot collide with title/URL hashes.
+- `CollectionService` owns worker news-item ingestion. Identity is the sanitized URL within the source. Missing URLs use exact source/title/body identity. Manual submissions check the indexed hash before falling back to fields. A titleless submission matches by URL when supplied, or by exact body among items without a URL. Content-only hashes have a `content:` prefix outside the digest so they cannot collide with title/URL hashes.
+- [MISP imports](misp-auto-update.md) use only the producer hash. Other worker story imports match the stored hash first, including the older title/link hash for linked items. Only hash misses with a nonempty link use an exact URL lookup. Never match by producer ID, title or body independently. Ambiguous matches fail closed. Same-source corrections preserve analyst fields and advance newer publication dates even on unchanged text. Changes to manual or analyst-edited text require review.
 - Same-URL changes update source-owned title/body/author/language, preserving item ID, original collection date, analyst fields, and membership. A missing title or body preserves the saved field, and a payload missing both is rejected. Core generates a missing title after identity lookup from the first 20 characters of the cleaned body with whitespace collapsed. A new story uses the item title. Core records before/after snapshots of updates to existing stories, whose titles stay unchanged.
 - Core hashes sanitized content with fuzzbite after NFC/whitespace normalization. Bodies below 256 UTF-8 bytes have no fingerprint but still support URL updates. Exclude fingerprints from serialization/imports.
 - Fallback matches compare same-source items collected in inclusive UTC `[now - collection_lookback_days, now]`. Select the strongest score across cursor partitions of 500. Persistent settings `collection_group_threshold` (default 85, 1–100) and `collection_lookback_days` (default 30, 1–36500) are editable in Admin Settings and validated for API updates and initial seeding. Ties across different stories do not auto-group. Distinct URLs are retained even at score 100; there is no high-score discard band.
@@ -17,7 +18,7 @@ Load for: News-item fingerprints, collection identity, URL updates, fuzzy groupi
 
 ## Code and Tests
 
-Core: `core/service/collection.py`, `core/model/news_item.py`, `core/model/story.py`, `core/api/worker.py`, `core/managers/queue_manager.py`, and `migrations/20260911_01_f8H2q-add-news-item-fuzzy-hash.py` under `src/core`.
+Core: `core/service/collection.py`, `core/service/story_import.py`, `core/model/news_item.py`, `core/model/story.py`, `core/api/worker.py`, `core/managers/queue_manager.py`, and `migrations/20260911_01_f8H2q-add-news-item-fuzzy-hash.py` under `src/core`.
 
 `NewsItem.__init__` resolves sources, including the manual fallback, inside `no_autoflush`: earlier batch items may reference persistent sources before the caller attaches them to the session. The Assess ordering test treats these relationship warnings as errors.
 

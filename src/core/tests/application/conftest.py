@@ -813,6 +813,7 @@ def story_relevance_report_payload_factory(sample_report_type):
 @pytest.fixture(scope="class")
 def misp_story_from_news_items_id(app, news_items):
     from core.model.story import NewsItem, Story, StoryNewsItemAttribute
+    from core.service.misp_import import import_misp_stories
 
     story_data = [
         {
@@ -824,7 +825,7 @@ def misp_story_from_news_items_id(app, news_items):
     ]
     story_ids = []
     with app.app_context():
-        result, _ = Story.add_or_update_for_misp(story_data)
+        result, _ = import_misp_stories(story_data)
         story_ids = result.get("details", {}).get("story_ids", [])
         assert story_ids, f"Should be story ids, got {result.get('details', {}).get('errors')}"
         assert len(story_ids) == 1

@@ -2629,7 +2629,7 @@ paths:
     post:
       security:
       - APIKey: []
-      description: create stories
+      description: Create or update one story atomically. An optional revision guards updates.
       operationId: worker.stories_worker.post
       requestBody:
         required: true
@@ -2650,6 +2650,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          description: The story or conflict changed. Reload before retrying.
         '400':
           description: invalid request
         '401':
@@ -8884,7 +8886,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: get conflicts news items
+      description: One review per incoming story, including reviews with no remaining local matches.
       operationId: connectors.news_item_conflicts.get
       responses:
         '200':
@@ -8893,6 +8895,36 @@ paths:
             application/json:
               schema:
                 type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [incoming_story_id, version, incoming_story, matches, local_story_ids, unique_count]
+                      properties:
+                        incoming_story_id:
+                          type: string
+                        version:
+                          type: string
+                        incoming_story:
+                          type: object
+                        matches:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              incoming_index:
+                                type: integer
+                              news_item_id:
+                                type: string
+                              existing_story_id:
+                                type: string
+                        local_story_ids:
+                          type: array
+                          items:
+                            type: string
+                        unique_count:
+                          type: integer
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -8904,7 +8936,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: handle conflicts news items
+      description: Keep local stories and add unique articles, or discard the incoming story without importing anything.
       operationId: connectors.news_item_conflicts.post
       requestBody:
         required: true
@@ -8912,6 +8944,16 @@ paths:
           application/json:
             schema:
               type: object
+              required: [incoming_story_id, version]
+              properties:
+                incoming_story_id:
+                  type: string
+                version:
+                  type: string
+                action:
+                  type: string
+                  enum: [add_unique, discard]
+                  default: add_unique
       responses:
         '200':
           description: success
@@ -8925,6 +8967,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          description: The story or conflict changed. Reload before retrying.
         '400':
           description: invalid request
         '401':
@@ -8938,7 +8982,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: update conflicts news items
+      description: Replace reviewed stories using incoming_story_id and version from the conflict list.
       operationId: connectors.news_item_conflicts.put
       requestBody:
         required: true
@@ -8946,6 +8990,12 @@ paths:
           application/json:
             schema:
               type: object
+              required: [incoming_story_id, version]
+              properties:
+                incoming_story_id:
+                  type: string
+                version:
+                  type: string
       responses:
         '200':
           description: success
@@ -8953,6 +9003,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          description: The story or conflict changed. Reload before retrying.
         '400':
           description: invalid request
         '401':
@@ -9042,7 +9094,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: update conflicts stories
+      description: Submit resolution and version from the reviewed conflict.
       operationId: connectors.story_conflict.put
       requestBody:
         required: true
@@ -9057,6 +9109,19 @@ paths:
             application/json:
               schema:
                 type: object
+        '202':
+          description: Resolution saved. Continue with the pending news item review.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  incoming_story_id:
+                    type: string
+                  message:
+                    type: string
+        '409':
+          description: The story or conflict changed. Reload before retrying.
         '400':
           description: invalid request
         '401':
@@ -10213,14 +10278,32 @@ paths:
     post:
       security:
       - APIKey: []
-      description: handle misp stories
+      description: Import MISP stories. Each article must carry its original SHA-256 hash. An explicit article list replaces story membership.
       operationId: worker.misp_stories_worker.post
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
+              type: array
+              items:
+                type: object
+                required: [id]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  news_items:
+                    type: array
+                    items:
+                      type: object
+                      required: [osint_source_id, hash]
+                      properties:
+                        osint_source_id:
+                          type: string
+                        hash:
+                          type: string
+                          pattern: '^(content:)?[0-9a-f]{64}$'
       responses:
         '200':
           description: success

@@ -47,17 +47,25 @@ class TestRBAC:
         assert response.status_code == 200
         assert response.json == [{"name": "10-public", "story_count": 1}, {"name": "11-shared", "story_count": 1}]
 
-    def test_selected_export_requires_read_access_to_every_item(self, client, session, auth_header_user_permissions):
+    def test_export_and_conflicts_require_read_access_to_every_item(self, client, session, auth_header_user_permissions, api_header):
         from core.model.news_item_attribute import NewsItemAttribute
         from core.model.role import Role
         from core.model.role_based_access import ItemType
         from core.model.story import Story
+        from core.model.story_conflict import StoryConflict
 
         source, story, _ = create_rbac_source_story("export-allowed")
         other_source, other_story, other_item = create_rbac_source_story("export-other")
         role = Role.filter_by_name("User")
         role.tlp_level = TLPLevel.CLEAR
         grant_acl(role, ItemType.OSINT_SOURCE, source.id, read_only=True)
+        incoming = {"id": story.id, "conflict": True, "news_items": [other_item.to_dict()]}
+        assert client.post("/api/worker/stories", headers=api_header, json=incoming).status_code == 409
+        conflicts = "/api/connectors/conflicts/stories"
+        detail = f"{conflicts}/{story.id}"
+        assert client.get(detail, headers=auth_header_user_permissions).status_code == 404
+        assert not client.get(conflicts, headers=auth_header_user_permissions).json["conflicts"]
+        assert client.get("/api/dashboard", headers=auth_header_user_permissions).json["items"][0]["story_conflict_count"] == 0
         endpoint = "/api/assess/stories/export"
 
         for ids in ([story.id, "missing"], [story.id, other_story.id]):
@@ -67,6 +75,12 @@ class TestRBAC:
             assert "Content-Disposition" not in response.headers
 
         other_acl = grant_acl(role, ItemType.OSINT_SOURCE, other_source.id, read_only=True)
+        form = client.get(detail, headers=auth_header_user_permissions)
+        assert form.status_code == 200
+        assert client.get("/api/dashboard", headers=auth_header_user_permissions).json["items"][0]["story_conflict_count"] == 1
+        decision = {"version": form.json["version"], "resolution": {"title": "Denied"}}
+        assert client.put(detail, headers=auth_header_user_permissions, json=decision).status_code == 403
+        StoryConflict.delete(story.id)
         response = client.get(
             endpoint, headers=auth_header_user_permissions, query_string={"story_ids": [other_story.id, story.id, other_story.id]}
         )

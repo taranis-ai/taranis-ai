@@ -1,4 +1,5 @@
 import hashlib
+import json
 import unicodedata
 from collections.abc import Sequence
 from datetime import datetime, timedelta
@@ -523,6 +524,11 @@ class NewsItem(BaseModel):
         )
         overrides = [attr.tlp_level for attr in self.attributes if attr.key == "TLP" and attr.value]
         return TLPLevel.get_most_restrictive_tlp(overrides) if overrides else source_tlp
+
+    @staticmethod
+    def collection_hash(source_id: str, link: str | None, title: str | None, content: str | None) -> str:
+        identity = [source_id, link] if link else [source_id, title, content]
+        return hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
 
     def update_item(self, data, actor: str | None = None) -> tuple[dict, int]:
         if not self.osint_source or self.osint_source.key != "manual":
