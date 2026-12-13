@@ -562,6 +562,21 @@ def test_rt_collector_malformed_json_error(rt_mock, rt_collector):
     assert str(exception.value) == error_msg
 
 
+def test_misp_partial_import_dispatches_committed_stories(misp_collector_mock, misp_collector, requests_mock):
+    from tests.misp_collector_test_data import source
+
+    requests_mock.post(
+        f"{Config.TARANIS_CORE_URL}/worker/misp/stories",
+        status_code=409,
+        json={"error": "Some stories could not be added", "details": {"story_ids": ["committed-story"]}},
+    )
+    bots = requests_mock.put(f"{Config.TARANIS_CORE_URL}/worker/post-collection-bots", json={})
+    with pytest.raises(RuntimeError, match="Cannot import MISP stories"):
+        misp_collector.collect(source)
+    assert bots.call_count == 1
+    assert bots.last_request.json()["story_ids"] == ["committed-story"]
+
+
 def test_misp_collector_collect(misp_collector_mock, misp_collector, requests_mock):
     from tests.misp_collector_test_data import source
 
