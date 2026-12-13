@@ -2848,7 +2848,7 @@ paths:
       tags:
       - config
       operationId: tasks.tasks.get
-      description: list task history and statistics
+      description: List task history and statistics. Results omit product renders and image captions.
       security:
       - APIKey: []
       - UserAuth: []
@@ -2929,7 +2929,7 @@ paths:
       tags:
       - config
       operationId: tasks.task.get
-      description: Get a single task result. Presenter results omit render_result; read renders through the Product endpoints.
+      description: Get a single task result. Read product renders through Product endpoints and image captions through Assess.
       security:
       - APIKey: []
       - UserAuth: []

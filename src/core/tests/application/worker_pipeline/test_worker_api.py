@@ -1895,9 +1895,10 @@ def _image_capture(color=0, fmt="PNG"):
     return {"source_url": f"https://example.org/{color}", "data": b64encode(buf.getvalue()).decode()}
 
 
-def test_image_caption_preserves_story_publication_date(client, savepoint_session, api_header):
+def test_image_caption_preserves_story_publication_date(client, savepoint_session, api_header, auth_header):
     from core.model.bot import Bot
     from core.model.story import Story
+    from core.model.task import Task
     from tests.application.support.builders import build_news_item_payload, create_osint_source
 
     article = build_news_item_payload(create_osint_source(rank=0).id)
@@ -1925,11 +1926,26 @@ def test_image_caption_preserves_story_publication_date(client, savepoint_sessio
         "id": str(uuid.uuid4()),
         "task": bot.task_id,
         "status": "SUCCESS",
-        "result": {"message": "Described image", "data": {"bot_stages": [stage], "story_revisions": {story.id: story.revision}}},
+        "result": {
+            "message": "Described image",
+            "data": {"result": stage["result"], "bot_stages": [stage], "story_revisions": {story.id: story.revision}},
+        },
     }
-    assert client.post("/api/tasks", json=task, headers=api_header).status_code == 200
+    response = client.post("/api/tasks", json=task, headers=api_header)
+    assert response.status_code == 200
     assert image.description == "Case counts"
     assert story.created == created and story.updated > updated
+    saved = Task.get(task["id"])
+    assert saved and saved.result and "Case counts" not in saved.result
+    assert b"Case counts" not in response.data
+
+    # Older standalone runs stored the same caption in both the output and the stage.
+    saved.result = json.dumps(task["result"])
+    savepoint_session.commit()
+    history = client.get(f"/api/tasks/{saved.id}", headers=auth_header)
+    assert history.status_code == 200
+    assert history.json["result"]["message"] == "Described image"
+    assert b"Case counts" not in history.data
 
 
 def test_capture_retains_distinct_images_and_checks_access(client, savepoint_session, api_header, auth_header, auth_header_user_permissions):
