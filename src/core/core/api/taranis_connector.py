@@ -5,7 +5,9 @@ from uuid import UUID
 from flask import Blueprint, Flask, current_app, request
 from flask.views import MethodView
 from flask_jwt_extended import current_user
-from models.taranis_connector import INTEGRATION_WARNING, SETTINGS_ERROR, ConnectorSettings, FeedPage, FeedQuery, Position, SubscriberCreate
+from models.taranis_connector import INTEGRATION_WARNING, SETTINGS_ERROR, FeedPage, FeedQuery, Position, SubscriberCreate
+from models.types import CONNECTOR_TYPES
+from models.worker_parameters import TaranisConnectorParameters
 from psycopg.errors import SerializationFailure
 from pydantic import ValidationError
 from redis.exceptions import RedisError
@@ -18,6 +20,7 @@ from core.managers import queue_manager
 from core.managers.auth_manager import api_key_required, auth_required
 from core.managers.db_manager import db
 from core.managers.realtime_publisher import realtime_publisher
+from core.model.connector import Connector
 from core.model.osint_source import OSINTSource, OSINTSourceGroup
 from core.model.taranis_connector import PULL_TASK, TaranisConnector, TaranisSubscriber
 from core.service.cache_invalidation import invalidate_frontend_cache_on_success
@@ -25,7 +28,20 @@ from core.service.taranis_feed import INTEGRATION_COLLECTORS, feed_page
 from core.service.taranis_subscriber import SyncConflict, apply_page
 
 
-def _status(state: TaranisConnector | None):
+def settings_parameters(state: TaranisConnector | None):
+    if not state:
+        return {}
+    return {
+        "MODE": state.mode,
+        "GENERATION": state.generation,
+        "SOURCE_GROUP_ID": state.source_group_id,
+        "PROVIDER_URL": state.provider_url,
+        "LOOKBACK_DAYS": state.lookback_days,
+        "INTERVAL_MINUTES": state.interval_minutes,
+    }
+
+
+def status(state: TaranisConnector | None):
     integration_sources = OSINTSourceGroup.osint_sources.any(OSINTSource.type.in_(INTEGRATION_COLLECTORS))
     groups = db.session.execute(
         select(OSINTSourceGroup.id, OSINTSourceGroup.name, integration_sources.label("has_integrations"))
@@ -57,78 +73,115 @@ def _status(state: TaranisConnector | None):
 class Settings(MethodView):
     @auth_required("ADMIN_OPERATIONS")
     def get(self):
-        return _status(TaranisConnector.current())
+        return status(TaranisConnector.current())
 
-    @auth_required("ADMIN_OPERATIONS")
-    def put(self):
-        try:
-            values = ConnectorSettings.model_validate(request.get_json(silent=True))
-        except ValidationError:
-            return {"error": SETTINGS_ERROR}, 400
-        state = TaranisConnector.current(lock=True)
-        stale = {"error": "Connector settings changed. Reload before saving."}, 409
-        if values.generation != (UUID(state.generation) if state else None):
+
+def save_connector(item: Connector, data: dict, creating: bool, patch: bool):
+    if "ADMIN_OPERATIONS" not in current_user.get_permissions():
+        return {"error": "Admin Operations permission is required."}, 403
+    state = TaranisConnector.current(lock=True)
+    parameters = data.get("parameters")
+    if patch and isinstance(parameters, dict):
+        current = settings_parameters(state)
+        current.pop("GENERATION", None)
+        parameters = current | parameters
+    try:
+        values = TaranisConnectorParameters.model_validate(parameters)
+    except ValidationError:
+        return {"error": SETTINGS_ERROR}, 400
+    stale = {"error": "Connector settings changed. Reload before saving."}, 409
+    if creating:
+        if db.session.scalar(select(Connector.id).where(Connector.type == CONNECTOR_TYPES.TARANIS_CONNECTOR)):
+            return {"error": "A Taranis AI connector already exists. Edit it in Connectors."}, 409
+    elif not state or values.GENERATION != UUID(state.generation):
+        return stale
+    if not state:
+        state = TaranisConnector()
+    previous = state.mode
+    warning = None
+    if values.MODE == "provider":
+        group = OSINTSourceGroup.get(str(values.SOURCE_GROUP_ID)) if values.SOURCE_GROUP_ID else None
+        if group is None or group.default:
+            return {"error": "Select a non-default OSINT source group to publish."}, 400
+        state.source_group_id = group.id
+        if any(source.type in INTEGRATION_COLLECTORS for source in group.osint_sources):
+            warning = INTEGRATION_WARNING
+    if values.MODE == "subscriber":
+        if state.position and values.PROVIDER_URL != state.provider_url:
+            return {"error": "This subscription has started. Keep its original provider URL."}, 409
+        if values.PROVIDER_URL != state.provider_url and "CONFIG_CONNECTOR_UPDATE" not in current_user.get_permissions():
+            return {"error": "Config connector update permission is required to approve a provider destination."}, 403
+        if not values.TOKEN and (not state.credential or state.provider_url != values.PROVIDER_URL):
+            return {"error": "Enter a credential for this provider URL."}, 400
+        if state.position and values.LOOKBACK_DAYS != state.lookback_days:
+            return {"error": "Initial history can only be set before the first pull."}, 409
+        if values.TOKEN:
+            state.credential = values.TOKEN.get_secret_value()
+        state.provider_url = values.PROVIDER_URL
+        state.interval_minutes, state.lookback_days = values.INTERVAL_MINUTES, values.LOOKBACK_DAYS
+    state.mode = values.MODE
+    state.generation = state.uuid7_str()
+    if not creating:
+        item.apply_update(data, patch)
+    saved_generation = state.generation
+    db.session.add_all([state, item])
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        # A competing first save can create the singleton after our read.
+        if creating and TaranisConnector.current():
             return stale
-        if not state:
-            state = TaranisConnector()
-        previous = state.mode
-        if values.mode == "provider":
-            group = OSINTSourceGroup.get(str(values.source_group_id)) if values.source_group_id else None
-            if group is None or group.default:
-                return {"error": "Select a non-default OSINT source group to publish."}, 400
-            state.source_group_id = group.id
-        if values.mode == "subscriber":
-            if state.position and values.provider_url != state.provider_url:
-                return {"error": "This subscription has started. Keep its original provider URL."}, 409
-            if values.provider_url != state.provider_url and "CONFIG_CONNECTOR_UPDATE" not in current_user.get_permissions():
-                return {"error": "Config connector update permission is required to approve a provider destination."}, 403
-            if not values.token and (not state.credential or state.provider_url != values.provider_url):
-                return {"error": "Enter a credential for this provider URL."}, 400
-            if state.position and values.lookback_days != state.lookback_days:
-                return {"error": "Initial history can only be set before the first pull."}, 409
-            if values.token:
-                state.credential = values.token.get_secret_value()
-            state.provider_url = values.provider_url
-            state.interval_minutes, state.lookback_days = values.interval_minutes, values.lookback_days
-        state.mode = values.mode
+        raise
+    invalidate_frontend_cache_on_success(201 if creating else 200, full=True)
+    # Serialize Redis updates against later saves and manual syncs using the latest committed mode.
+    state = TaranisConnector.current(lock=True)
+    assert state is not None
+    queue = queue_manager.queue_manager
+    if state.mode == "subscriber":
+        scheduled = queue.register_cron_job(state.get_cron_spec())
+        started = previous == state.mode or queue.enqueue_task("connectors", PULL_TASK)
+        if not scheduled or not started:
+            return {"error": "Settings saved. The pull queue is unavailable. Restore the queue and use Sync now."}, 503
+    elif state.provider_url and not queue.unregister_cron_job(PULL_TASK):
+        return {"error": "Settings saved. Could not remove the pull schedule. Restore the queue and save again."}, 503
+    result = {"id": item.id, "generation": saved_generation, "message": "Connector created successfully" if creating else "Connector updated"}
+    if warning:
+        result["warning"] = warning
+    return result, 201 if creating else 200
+
+
+def delete_connector(item: Connector):
+    if "ADMIN_OPERATIONS" not in current_user.get_permissions():
+        return {"error": "Admin Operations permission is required."}, 403
+    state = TaranisConnector.current(lock=True)
+    if state:
+        if state.mode != "off":
+            return {"error": "Switch the Taranis AI connector off before deleting it."}, 409
         state.generation = state.uuid7_str()
-        db.session.add(state)
-        try:
-            db.session.commit()
-        except IntegrityError:
-            db.session.rollback()
-            # A competing first save can create the singleton after our read.
-            if values.generation is None and TaranisConnector.current():
-                return stale
-            raise
-        # Serialize Redis updates against later saves and manual syncs using the latest committed mode.
-        state = TaranisConnector.current(lock=True)
-        assert state is not None
-        queue = queue_manager.queue_manager
-        if state.mode == "subscriber":
-            scheduled = queue.register_cron_job(state.get_cron_spec())
-            started = previous == state.mode or queue.enqueue_task("connectors", PULL_TASK)
-            if not scheduled or not started:
-                return {"error": "Settings saved. The pull queue is unavailable. Restore the queue and use Sync now."}, 503
-        elif state.provider_url and not queue.unregister_cron_job(PULL_TASK):
-            return {"error": "Settings saved. Could not remove the pull schedule. Restore the queue and save again."}, 503
-        return _status(state)
+        state.credential = None
+        state.source_group_id = None
+        db.session.execute(db.delete(TaranisSubscriber))
+    db.session.delete(item)
+    db.session.commit()
+    return {"message": "Connector deleted", "id": item.id}, 200
 
 
-class Sync(MethodView):
-    @auth_required("ADMIN_OPERATIONS")
-    def post(self):
-        state = TaranisConnector.current(lock=True)
-        if not state or state.mode != "subscriber":
-            return {"error": "Subscriber mode is required."}, 409
-        queue = queue_manager.queue_manager
-        if not queue.register_cron_job(state.get_cron_spec(), preserve_next=True) or not queue.enqueue_task("connectors", PULL_TASK):
-            return {"error": "The connector queue is unavailable."}, 503
-        return {"message": "Pull queued."}, 202
+def sync():
+    if "ADMIN_OPERATIONS" not in current_user.get_permissions():
+        return {"error": "Admin Operations permission is required."}, 403
+    state = TaranisConnector.current(lock=True)
+    if not state or state.mode != "subscriber":
+        return {"error": "Subscriber mode is required."}, 409
+    queue = queue_manager.queue_manager
+    if not queue.register_cron_job(state.get_cron_spec(), preserve_next=True) or not queue.enqueue_task("connectors", PULL_TASK):
+        return {"error": "The connector queue is unavailable."}, 503
+    return {"message": "Pull queued."}, 202
 
 
 class Subscribers(MethodView):
     @auth_required("ADMIN_OPERATIONS")
+    @auth_required("CONFIG_CONNECTOR_UPDATE")
     def post(self):
         state = TaranisConnector.current(lock=True)
         if not state or state.mode != "provider" or not state.source_group_id:
@@ -144,6 +197,7 @@ class Subscribers(MethodView):
         return {"token": token}, 201
 
     @auth_required("ADMIN_OPERATIONS")
+    @auth_required("CONFIG_CONNECTOR_UPDATE")
     def delete(self, key_id):
         db.session.execute(db.delete(TaranisSubscriber).where(TaranisSubscriber.id == str(key_id)))
         db.session.commit()
@@ -274,7 +328,6 @@ def initialize(app: Flask):
         return response
 
     bp.add_url_rule("/settings", view_func=Settings.as_view("settings"))
-    bp.add_url_rule("/sync", view_func=Sync.as_view("sync"))
     subscribers = Subscribers.as_view("subscribers")
     bp.add_url_rule("/subscribers", view_func=subscribers, methods=["POST"])
     bp.add_url_rule("/subscribers/<uuid:key_id>", view_func=subscribers, methods=["DELETE"])

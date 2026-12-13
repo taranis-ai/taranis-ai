@@ -1,17 +1,7 @@
-from secrets import token_urlsafe
-
-from flask import Blueprint, Flask, redirect, render_template, request, session, url_for
+from flask import Blueprint, Flask, request
 from flask.views import MethodView
-from flask_jwt_extended import current_user
-from models.taranis_connector import INTEGRATION_WARNING, SETTINGS_ERROR, ConnectorSettings
-from pydantic import ValidationError
-from redis.exceptions import RedisError
 
 from frontend.auth import admin_required
-from frontend.cache import cache
-from frontend.core_api import CoreApi
-from frontend.log import logger
-from frontend.utils.router_helpers import is_htmx_request
 from frontend.views import (
     ACLView,
     AdminDashboardView,
@@ -144,111 +134,6 @@ class ReportItemTypeGroupItemAPI(MethodView):
         return ReportItemTypeView.get_report_item_type_group_items_view(group_index, attribute_index)
 
 
-class TaranisConnectorView(MethodView):
-    endpoint = "/taranis-connector"
-
-    @admin_required()
-    def get(self):
-        message = session.pop("connector_message", None)
-        handle = session.get("connector_receipt")
-        if not handle:
-            return self.render(message=message)
-        state = CoreApi().api_get(f"{self.endpoint}/settings")
-        retry = "Credential temporarily unavailable. Reload within 60 seconds of issuance to try again."
-        if not state or cache.client is None:
-            return self.render(error=retry, state=state or {"mode": "off"})
-        try:
-            token = cache.client.getdel(self.receipt_key(handle))
-        except RedisError:
-            logger.exception("Could not retrieve the one-time subscriber credential")
-            return self.render(error=retry, state=state)
-        session.pop("connector_receipt")
-        if not token:
-            return self.render(error="Credential unavailable. Revoke the issued credential before trying again.", state=state)
-        return self.render(token=token, state=state)
-
-    @staticmethod
-    def receipt_key(handle):
-        return f"taranis:connector-receipt:{current_user.id}:{handle}"
-
-    def render(self, error=None, message=None, token=None, submitted=None, state=None):
-        if state is None:
-            state = CoreApi().api_get(f"{self.endpoint}/settings")
-        return render_template(
-            "connector/taranis.html",
-            state=state or {"mode": "off"},
-            values=(state or {"mode": "off"}) | (submitted or {}),
-            fragment=is_htmx_request(),
-            integration_warning=INTEGRATION_WARNING,
-            error=error or ("Unable to load settings." if state is None else None),
-            message=message,
-            token=token,
-        )
-
-    @admin_required()
-    def post(self):
-        api = CoreApi()
-        form = request.form
-        submitted = None
-        match form.get("action"):
-            case "save":
-                submitted = {"mode": form.get("mode"), "generation": form.get("generation") or None}
-                if submitted["mode"] == "provider":
-                    submitted["source_group_id"] = form.get("source_group_id") or None
-                elif submitted["mode"] == "subscriber":
-                    submitted.update(
-                        provider_url=form.get("provider_url", ""),
-                        lookback_days=form.get("lookback_days") or None,
-                        interval_minutes=form.get("interval_minutes", "5"),
-                    )
-                try:
-                    settings = ConnectorSettings.model_validate(submitted)
-                except ValidationError:
-                    return self.render(error=SETTINGS_ERROR, submitted=submitted), 400
-                payload = settings.model_dump(mode="json", exclude_unset=True)
-                if settings.mode == "subscriber" and form.get("token"):
-                    payload["token"] = form["token"]
-                response = api.api_put(f"{self.endpoint}/settings", payload)
-            case "issue":
-                if not is_htmx_request() and not cache.enabled:
-                    return self.render(error="Enable JavaScript or restore the frontend cache to issue a credential."), 503
-                response = api.api_post(f"{self.endpoint}/subscribers", {"name": form.get("name")})
-            case "revoke":
-                from uuid import UUID
-
-                try:
-                    key_id = UUID(form.get("id", ""))
-                except ValueError:
-                    return self.render(error="Invalid subscriber ID."), 400
-                response = api.api_delete(f"{self.endpoint}/subscribers/{key_id}")
-            case "sync":
-                response = api.api_post(f"{self.endpoint}/sync")
-            case _:
-                return self.render(error="Invalid connector action."), 400
-        payload = response.json() if response.headers.get("Content-Type", "").startswith("application/json") else {}
-        if not response.ok:
-            return self.render(
-                error=payload.get("error", "Connector request failed."), submitted=submitted if response.status_code == 400 else None
-            ), response.status_code
-        if not is_htmx_request():
-            if token := payload.get("token"):
-                # Only a random handle enters the signed browser session. GETDEL consumes the result once.
-                handle = token_urlsafe(32)
-                assert cache.client is not None
-                try:
-                    cache.client.set(self.receipt_key(handle), token, ex=60)
-                    session["connector_receipt"] = handle
-                except RedisError:
-                    logger.exception("Could not save the one-time subscriber credential")
-                    session["connector_message"] = "Could not display the credential. Revoke it before trying again."
-            else:
-                session["connector_message"] = payload.get("message", "Saved.")
-            return redirect(url_for("admin.taranis_connector"), code=303)
-        if form.get("action") == "save":
-            return self.render(message="Saved.", state=payload)
-        return self.render(message=payload.get("message", "Saved."), token=payload.get("token"))
-
-
 class ConnectorParameterAPI(MethodView):
     @admin_required()
     def get(self, connector_id: str):
@@ -291,7 +176,6 @@ def init(app: Flask):
     admin_bp.add_url_rule("/acls/<string:acl_id>", view_func=ACLView.as_view("edit_acl"))
     admin_bp.add_url_rule("/acl/item_ids", view_func=ACLItemAPI.as_view("acl_item_ids"))
 
-    admin_bp.add_url_rule("/connectors/taranis", view_func=TaranisConnectorView.as_view("taranis_connector"))
     admin_bp.add_url_rule("/connectors", view_func=ConnectorView.as_view("connectors"))
     admin_bp.add_url_rule("/connectors/<string:connector_id>", view_func=ConnectorView.as_view("edit_connector"))
     admin_bp.add_url_rule("/connector_parameters/<string:connector_id>", view_func=ConnectorParameterAPI.as_view("connector_parameters"))

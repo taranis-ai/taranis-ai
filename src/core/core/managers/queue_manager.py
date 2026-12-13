@@ -1093,7 +1093,7 @@ class QueueManager:
         from core.model.connector import Connector
         from core.service.worker_parameters import effective_parameters
 
-        if not (connector := Connector.get(connector_id)):
+        if not (connector := Connector.get(connector_id)) or connector.is_taranis:
             return {"error": "Connector not found"}, 404
         try:
             effective_parameters(connector.type, connector.parameters)
@@ -1126,7 +1126,7 @@ class QueueManager:
         from core.model.connector import Connector
         from core.service.worker_parameters import effective_parameters
 
-        if not (connector := Connector.get(connector_id)):
+        if not (connector := Connector.get(connector_id)) or connector.is_taranis:
             return {"error": "Connector not found"}, 404
         try:
             effective_parameters(connector.type, connector.parameters)

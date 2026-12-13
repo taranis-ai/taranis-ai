@@ -47,8 +47,17 @@
       {% if connector.type %}<input type="hidden" name="type" value="{{ connector.type }}">{% endif %}
     </label>
 
-    <div id="parameters" data-testid="connector-parameters">{% include "partials/worker_parameters.html" %}</div>
+    <div id="parameters" data-testid="connector-parameters">
+      {% if connector.type == "taranis_connector" %}
+        {% include "connector/taranis.html" %}
+      {% else %}
+        {% include "partials/worker_parameters.html" %}
+      {% endif %}
+    </div>
 
     <input type="submit" class="btn btn-primary w-full" value="{{ submit_text }}" data-testid="connector-submit-button" />
   </form>
+  {% if connector_id != "0" and connector.type == "taranis_connector" and state %}
+    {% include "connector/taranis_actions.html" %}
+  {% endif %}
 </div>

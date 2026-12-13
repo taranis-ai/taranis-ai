@@ -496,7 +496,7 @@ class WordLists(MethodView):
 class Connectors(MethodView):
     @api_key_required
     def get(self, connector_id: str):
-        if connector := Connector.get(connector_id):
+        if (connector := Connector.get(connector_id)) and not connector.is_taranis:
             return connector.to_worker_dict(), 200
         return {"error": "Connector not found"}, 404
 

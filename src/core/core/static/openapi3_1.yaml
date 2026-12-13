@@ -77,76 +77,6 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ConnectorError'}
-    put:
-      tags: [config]
-      operationId: taranis_connector.settings.put
-      summary: Set connector mode, initial history and synchronization interval
-      security:
-      - UserAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [mode]
-              additionalProperties: false
-              allOf:
-              - if:
-                  properties:
-                    mode: {const: subscriber}
-                then:
-                  required: [provider_url]
-                  properties:
-                    provider_url: {minLength: 8, format: uri, pattern: '^https?://[^/?#@\s]+(/[^?#\s]*)?$'}
-              if:
-                properties:
-                  mode: {const: provider}
-              then:
-                required: [source_group_id]
-                properties:
-                  source_group_id: {type: string}
-              properties:
-                mode: {type: string, enum: ["off", provider, subscriber]}
-                generation: {type: [string, "null"], format: uuid, description: Omit on first save. For updates send the generation returned by GET or the preceding save.}
-                source_group_id: {type: [string, "null"], format: uuid, description: Non-default OSINT source group required in provider mode.}
-                provider_url: {type: string, description: HTTP or HTTPS base URL without credentials or query or fragment. Fixed after the first pull.}
-                token: {type: string, writeOnly: true, description: Required on first subscriber setup or a provider URL change. Omit to reuse the saved credential for the same provider.}
-                lookback_days: {type: [integer, "null"], minimum: 0, maximum: 365000}
-                interval_minutes: {type: integer, minimum: 1, maximum: 525600, default: 5}
-      responses:
-        '200':
-          description: Saved settings and any MISP or Request Tracker warning for the selected publishing group
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/ConnectorStatus'}
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
-        '400':
-          description: Correct the settings, source group, provider URL or credential.
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/ConnectorError'}
-        '403':
-          description: Admin Operations required. Setting or changing the destination also requires Config connector update.
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/ConnectorError'}
-        '409':
-          description: Reload stale settings. Keep the original provider and lookback after the first pull.
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/ConnectorError'}
-        '413':
-          description: Request exceeds the configured body limit.
-          content:
-            text/html:
-              schema: {type: string}
-        '503':
-          description: Settings are saved. Restore the queue, then use Sync now for Subscriber or save again to remove the schedule.
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/ConnectorError'}
   /taranis-connector/subscribers:
     post:
       tags: [config]
@@ -177,7 +107,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ConnectorError'}
         '403':
-          description: Admin Operations permission required.
+          description: Admin Operations and Config connector update permissions required.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ConnectorError'}
@@ -212,37 +142,7 @@ paths:
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
-          description: Admin Operations permission required.
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/ConnectorError'}
-  /taranis-connector/sync:
-    post:
-      tags: [config]
-      operationId: taranis_connector.sync.post
-      summary: Queue a subscriber pull
-      security:
-      - UserAuth: []
-      responses:
-        '202':
-          description: Queue a subscriber pull
-          content:
-            application/json:
-              schema: {type: object}
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
-        '403':
-          description: Admin Operations permission required.
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/ConnectorError'}
-        '409':
-          description: Enable Subscriber mode first.
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/ConnectorError'}
-        '503':
-          description: Restore the connector queue and retry.
+          description: Admin Operations and Config connector update permissions required.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ConnectorError'}
@@ -8107,15 +8007,18 @@ paths:
       - UserAuth: []
       tags:
       - config
-      description: handle connectors
+      description: Create a MISP or Taranis AI connector. Only one Taranis AI connector is allowed per instance.
       operationId: config.config_connectors.post
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              type: object
+            schema: {$ref: '#/components/schemas/ConnectorWrite'}
       responses:
+        '409':
+          description: Duplicate Taranis AI connector, stale generation or change to a fixed subscription setting.
+        '503':
+          description: Settings saved but the pull queue is unavailable. Restore the queue and retry from the saved connector.
         '200':
           description: success
           content:
@@ -8168,15 +8071,18 @@ paths:
       - UserAuth: []
       tags:
       - config
-      description: update connectors
+      description: Update a connector. For Taranis AI, include parameters.GENERATION from the current connector detail.
       operationId: config.config_connector.put
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              type: object
+            schema: {$ref: '#/components/schemas/ConnectorWrite'}
       responses:
+        '409':
+          description: Duplicate Taranis AI connector, stale generation or change to a fixed subscription setting.
+        '503':
+          description: Settings saved but the pull queue is unavailable. Restore the queue and retry from the saved connector.
         '200':
           description: success
           content:
@@ -8196,15 +8102,18 @@ paths:
       - UserAuth: []
       tags:
       - config
-      description: update connectors
+      description: Update a connector. For Taranis AI, include parameters.GENERATION from the current connector detail.
       operationId: config.config_connector.patch
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              type: object
+            schema: {$ref: '#/components/schemas/ConnectorWrite'}
       responses:
+        '409':
+          description: Duplicate Taranis AI connector, stale generation or change to a fixed subscription setting.
+        '503':
+          description: Settings saved but the pull queue is unavailable. Restore the queue and retry from the saved connector.
         '200':
           description: success
           content:
@@ -8224,9 +8133,11 @@ paths:
       - UserAuth: []
       tags:
       - config
-      description: delete connectors
+      description: Switch Taranis AI off before deletion. Deletion revokes credentials and retains publication and sync history.
       operationId: config.config_connector.delete
       responses:
+        '409':
+          description: Switch the Taranis AI connector off before deletion.
         '200':
           description: success
           content:
@@ -8251,15 +8162,15 @@ paths:
       - UserAuth: []
       tags:
       - config
-      description: handle connectors pull
+      description: Queue a pull from a connector. Taranis AI requires Subscriber mode and Admin Operations.
       operationId: config.config_connector_collect.post
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
       responses:
+        '202':
+          description: Taranis AI pull queued.
+        '409':
+          description: Subscriber mode required.
+        '503':
+          description: Connector queue unavailable.
         '200':
           description: success
           content:
@@ -10997,6 +10908,36 @@ paths:
           $ref: '#/components/responses/404NotFound'
 components:
   schemas:
+    ConnectorWrite:
+      type: object
+      description: Supply name and type on creation. Taranis AI requires Admin Operations in addition to the connector permissions.
+      properties:
+        name: {type: string}
+        description: {type: string}
+        type: {type: string, enum: [misp_connector, taranis_connector]}
+        parameters:
+          type: object
+          description: Type-specific worker parameters. For taranis_connector use TaranisConnectorParameters.
+      if:
+        required: [type]
+        properties:
+          type: {const: taranis_connector}
+      then:
+        required: [parameters]
+        properties:
+          parameters: {$ref: '#/components/schemas/TaranisConnectorParameters'}
+    TaranisConnectorParameters:
+      type: object
+      additionalProperties: false
+      description: Set MODE on creation and replacement. PATCH merges supplied settings. Include GENERATION on every edit.
+      properties:
+        MODE: {type: string, enum: ["off", provider, subscriber]}
+        GENERATION: {type: string, format: uuid}
+        SOURCE_GROUP_ID: {type: [string, "null"], format: uuid, description: Non-default group required for provider mode.}
+        PROVIDER_URL: {type: string, description: HTTP or HTTPS base URL required for subscriber mode. Fixed after the first pull.}
+        TOKEN: {type: string, writeOnly: true, description: Required on first subscriber setup or a URL change.}
+        LOOKBACK_DAYS: {type: [integer, "null"], minimum: 0, maximum: 365000}
+        INTERVAL_MINUTES: {type: integer, minimum: 1, maximum: 525600, default: 5}
     ConnectorStatus:
       type: object
       required: [mode, source_groups, interval_minutes]

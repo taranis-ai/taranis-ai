@@ -20,7 +20,7 @@ Always required:
 
 ## Enabling the Taranis AI connector
 
-Upgrade all collecting Core instances and drain pre-upgrade collection and bot jobs before enabling Provider. The first publication is immutable. On the subscriber, [approve the destination once in Admin](../docs/user/admin/connectors.md#taranis-ai-connector). Upgrade Core and workers together. Workers resolve the configured hostname on each pull. Use HTTPS to protect the credential and feed data. Check **Sync now** and the last successful pull. Disable the connector before rolling back to a release without it.
+Upgrade all collecting Core instances and drain pre-upgrade collection and bot jobs before enabling Provider. The first publication is immutable. On the subscriber, [create a Taranis AI connector under Connector](../docs/user/admin/connectors.md#taranis-ai-connector). Upgrade Core and workers together. Workers resolve the configured hostname on each pull. Use HTTPS to protect the credential and feed data. Check **Sync now** and the last successful pull. Before rolling back to a release without the Taranis connector type, switch it off and remove its catalog entry. This revokes its credentials.
 
 ## Report revision history upgrade
 

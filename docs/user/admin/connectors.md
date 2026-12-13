@@ -1,11 +1,12 @@
 ---
 title: "Connectors"
-description: "Connectors are used to push information out of Taranis AI (experimental)"
+description: "Share stories with MISP or exchange articles between Taranis AI instances."
 weight: 6
 ---
 
 Supported options:
 
+- [Taranis AI Connector](#taranis-ai-connector)
 - [MISP Connector](https://github.com/taranis-ai/taranis-ai/blob/master/src/worker/worker/connectors/misp_connector.py)
   - [Usage of the MISP Connector](#usage-of-the-misp-connector)
 
@@ -58,14 +59,14 @@ Explanation of individual permissions:
 
 ## Taranis AI Connector
 
-An administrator with **Admin Operations** opens **Admin → Processing and integrations → Taranis AI Connector**. Select one mode per instance. The provider serves read requests. Only subscribers open connections.
+Open **Admin → Processing and integrations → Connector → New Connector**. Enter a name and select **Taranis AI Connector** under **Connector Type**. You need the usual connector permissions and **Admin Operations**. Each instance supports one Taranis AI connector. If one already exists, click its name to edit it. The provider serves read requests. Only subscribers open connections.
 
 Before enabling Provider on an existing installation, upgrade every collecting Core instance and let all pre-upgrade collection and bot jobs finish. Otherwise the first pull can permanently publish a snapshot before enrichment finishes.
 
-1. On the gathering instance, add the sources you want to share to an OSINT source group. Select **Provider**, choose that group and save. The automatically populated default group cannot be selected. Issue a named credential for each subscriber and deliver it privately. Each credential grants access to everything published from that group, including restricted TLP content. Revoke a credential here to stop future downloads.
+1. On the gathering instance, add the sources you want to share to an OSINT source group. Select **Provider**, choose that group and save. The automatically populated default group cannot be selected. Reopen the saved connector from the list. Issue a named credential for each subscriber and deliver it privately. Each credential grants access to everything published from that group, including restricted TLP content. Revoke a credential here to stop future downloads.
 2. On each receiving instance, select **Subscriber**. Enter the provider’s HTTP or HTTPS base URL, including any deployment base path, and its credential. Use HTTPS on untrusted networks. HTTP sends the credential and feed data without encryption and displays a warning in the form. Setting or changing the URL requires **Config connector update** in addition to **Admin Operations**. Workers resolve hostnames normally and verify certificates for HTTPS. Enter the final URL because workers do not follow redirects.
 3. Choose **Initial history in days**. Leave it blank for all eligible history or enter a lookback. With 0, the window starts when the provider receives the first pull. Articles collected between saving and that request may be missed. If any article falls within the window, the subscriber receives all eligible articles in its story, possibly in separate publications. Every selection includes the publishing group and its member sources.
-4. Choose **Sync interval in minutes** and save. Saving queues the first pull. Enable the connectors worker queue and the deployment’s RQ cron process for recurring pulls. **Sync now** also runs on demand. Check the last successful sync or the error displayed on this page. If removing a schedule fails, restore the queue and save **Off** or **Provider** again.
+4. Choose **Sync interval in minutes** and save. Saving queues the first pull. Enable the connectors worker queue and the deployment’s RQ cron process for recurring pulls. Reopen the saved connector to check sync status or run **Sync now**. If removing a schedule fails, restore the queue and save **Off** or **Provider** again.
 
 Copy each credential when it appears. Without JavaScript, the frontend needs its Redis cache to hold the credential until the redirected page reads it once, for at most 60 seconds. If the page reports a temporary error, reload it within that minute. If the result expires, revoke that credential and issue a replacement.
 
@@ -81,4 +82,4 @@ Pulls resume from a durable cursor, including after a temporary disable. After a
 
 A collision with an existing local ID, source/group name or article hash stops the page. Resolve the local conflict and use **Sync now**. The built-in Manual source maps to its local equivalent and keeps its local group memberships so imported groups cannot grant access to existing manual articles. If a provider recreates a previously imported catalog name under a new ID, the new local name includes that ID.
 
-The provider stores first-publication snapshots and subscriber credential digests. The receiving instance stores its progress and the credential it uses to pull. Restrict access to the database and backups. Turning the connector off keeps downloaded content.
+The provider stores first-publication snapshots and subscriber credential digests. The receiving instance stores its progress and the credential it uses to pull. Restrict access to the database and backups. Turning the connector off keeps downloaded content. To delete the connector, save **Off** first. Deleting it revokes issued credentials and clears the stored credential. Publication history, the original provider URL and sync progress survive deletion.

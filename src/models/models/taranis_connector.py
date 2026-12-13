@@ -1,10 +1,10 @@
 """Wire format for the pull-only Taranis AI Connector."""
 
 from datetime import datetime
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator
 
 from models.assess import Tag
 from models.cti import CTIEnrichment
@@ -16,28 +16,6 @@ INTEGRATION_WARNING = (
     "This publishing group contains MISP or Request Tracker sources. Sharing their content can disclose private events or tickets "
     "and cause duplicate records or conflicts on subscribers."
 )
-
-
-class ConnectorSettings(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    mode: Literal["off", "provider", "subscriber"]
-    generation: UUID | None = None
-    source_group_id: UUID | None = None
-    provider_url: str = ""
-    token: SecretStr | None = None
-    lookback_days: int | None = Field(default=None, ge=0, le=365000)
-    interval_minutes: int = Field(default=5, ge=1, le=525600)
-
-    @model_validator(mode="after")
-    def validate_destination(self) -> Self:
-        if not self.provider_url and self.mode != "subscriber":
-            return self
-        url = AnyHttpUrl(self.provider_url)
-        if url.username or url.password or url.query is not None or url.fragment is not None:
-            raise ValueError("Enter an HTTP or HTTPS base URL without credentials, query or fragment")
-        self.provider_url = str(url).rstrip("/")
-        return self
 
 
 class SubscriberCreate(BaseModel):
