@@ -209,18 +209,20 @@ def check_template_compatibility(
     *,
     show_report_type_titles: bool = True,
 ) -> list[str]:
-    """Render the template like the presenter worker once per report type and return curated warnings.
+    """Render the template like the presenter worker for a product without reports and once per report type.
 
-    Each render uses a sample product with one empty report of that type, shaped like `Product.to_worker_dict()`.
+    Each report-type render uses a sample product with one empty report of that type, shaped like `Product.to_worker_dict()`.
     `product` overrides product-level sample values such as `parameters`. Without `show_report_type_titles`,
     report-type-specific warnings collapse into one generic warning. Compiling and rendering run in a child process
     bounded by `TEMPLATE_CHECK_TIMEOUT` and `TEMPLATE_CHECK_MEMORY_LIMIT_MB`. Never raises.
     """
     try:
-        report_types = list(report_types)
-        # Publishing accepts products without reports, so check that case instead of skipping the render.
-        samples = [_sample_product(report_type, product) for report_type in report_types] or [_sample_product(None, product)]
-        result = _render_in_child_process(template_content, samples)
+        # Publishing accepts products without reports, so that case is always checked first.
+        cases: list[ReportItemType | None] = [None, *report_types]
+        result = _render_in_child_process(template_content, [_sample_product(case, product) for case in cases])
+    except subprocess.CalledProcessError as exc:
+        logger.error("Template check process exited with %s:\n%s", exc.returncode, exc.stderr.decode(errors="replace")[-2000:])
+        return [TEMPLATE_CHECK_FAILED_WARNING]
     except Exception:
         logger.exception("Template compatibility check failed")
         return [TEMPLATE_CHECK_FAILED_WARNING]
@@ -232,29 +234,24 @@ def check_template_compatibility(
         logger.error("Template compatibility check could not compile the template:\n%s", result.get("detail"))
         return [TEMPLATE_CHECK_FAILED_WARNING]
 
-    renders = result["renders"]
-    if not report_types:
-        if renders[0]["status"] != "ok":
-            logger.info("Template could not be rendered for a product without reports:\n%s", renders[0].get("detail"))
-            return [NO_REPORTS_RENDER_WARNING]
-        return []
-
-    warnings = []
-    for report_type, render in zip(report_types, renders, strict=True):
-        if render["status"] == "undefined":
+    no_reports_warnings = []
+    report_type_warnings = []
+    for report_type, render in zip(cases, result["renders"], strict=True):
+        if render["status"] == "ok":
+            continue
+        if report_type is None:
+            logger.info("Template could not be rendered for a product without reports:\n%s", render.get("detail"))
+            no_reports_warnings.append(NO_REPORTS_RENDER_WARNING)
+        elif render["status"] == "undefined":
             # The message may contain values computed by the template, so it stays in the log only.
             logger.info("Template is incompatible with report type %s: %s", report_type.title, render["detail"])
-            warnings.append(f"The template uses a value that is not available for report type '{report_type.title}'.")
-        elif render["status"] != "ok":
+            report_type_warnings.append(f"The template uses a value that is not available for report type '{report_type.title}'.")
+        else:
             logger.error("Template could not be rendered with report type %s:\n%s", report_type.title, render.get("detail"))
-            warnings.append(f"The template could not be rendered for report type '{report_type.title}'.")
-    if warnings and not show_report_type_titles:
-        return [REPORT_TYPES_INCOMPATIBLE_WARNING]
-    return warnings
-
-
-class TemplateCheckAbortedError(Exception):
-    """The child process hit the time or memory limit or crashed."""
+            report_type_warnings.append(f"The template could not be rendered for report type '{report_type.title}'.")
+    if report_type_warnings and not show_report_type_titles:
+        report_type_warnings = [REPORT_TYPES_INCOMPATIBLE_WARNING]
+    return no_reports_warnings + report_type_warnings
 
 
 def _render_in_child_process(template_content: str, samples: list[dict[str, Any]]) -> dict[str, Any]:
@@ -266,33 +263,15 @@ def _render_in_child_process(template_content: str, samples: list[dict[str, Any]
     """
     payload = json.dumps({"template": template_content, "samples": samples}).encode()
     memory_limit = Config.TEMPLATE_CHECK_MEMORY_LIMIT_MB * 1024 * 1024
-    process = subprocess.Popen(
+    # On timeout run() kills and reaps the child; TimeoutExpired and CalledProcessError reach the caller's handler.
+    completed = subprocess.run(
         [sys.executable, "-I", str(_TEMPLATE_CHECK_PROCESS), str(memory_limit)],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        input=payload,
+        capture_output=True,
+        timeout=Config.TEMPLATE_CHECK_TIMEOUT,
+        check=True,
     )
-    try:
-        stdout, stderr = process.communicate(payload, timeout=Config.TEMPLATE_CHECK_TIMEOUT)
-    except subprocess.TimeoutExpired as exc:
-        raise TemplateCheckAbortedError(f"Template check exceeded {Config.TEMPLATE_CHECK_TIMEOUT} seconds") from exc
-    finally:
-        _stop_process(process)
-    if process.returncode != 0:
-        raise TemplateCheckAbortedError(f"Template check process exited with {process.returncode}: {stderr.decode(errors='replace')[-2000:]}")
-    return json.loads(stdout)
-
-
-def _stop_process(process: subprocess.Popen) -> None:
-    """Terminate, then kill the child if it is still running, and always reap it."""
-    if process.poll() is not None:
-        return
-    process.terminate()
-    try:
-        process.communicate(timeout=1)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.communicate()
+    return json.loads(completed.stdout)
 
 
 def _sample_product(report_type: ReportItemType | None, product: dict[str, Any] | None) -> dict[str, Any]:
