@@ -212,33 +212,24 @@ def test_mastodon_failure_result_uses_curated_message_and_recovers(current_job, 
     assert collector_tasks.collector_preview("source-1") == []
 
 
-def test_collector_task_no_change_persists_not_modified_status(current_job, requests_mock, monkeypatch):
-    source = {"id": "source-1", "name": "Source 1", "type": "rss_collector", "parameters": {"FEED_URL": "https://example.com/feed"}}
-
-    class FakeCollector:
-        name = "RSS Collector"
-        http_validators = {
-            "url": "https://example.com/feed",
-            "etag": 'W/"opaque-etag"',
-            "last_modified": "Tue, 11 Aug 2026 09:07:03 GMT",
-        }
-
-        def collect(self, source_data, manual):
-            raise collector_tasks.NoChangeError("feed was not modified")
-
-    monkeypatch.setattr(collector_tasks.Collector, "get_source", lambda self, osint_source_id: source)
-    monkeypatch.setattr(collector_tasks.Collector, "get_collector", lambda self, source_data: FakeCollector())
-    requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
+def test_collector_task_no_change_persists_not_modified_status(current_job, requests_mock):
+    feed_url = "https://example.com/feed?signature=private-feed"
+    validators = {"url": feed_url, "etag": 'W/"opaque-etag"', "last_modified": "Tue, 11 Aug 2026 09:07:03 GMT"}
+    requests_mock.get(
+        f"{Config.TARANIS_CORE_URL}/worker/osint-sources/source-1",
+        json={"id": "source-1", "type": "rss_collector", "parameters": {"FEED_URL": feed_url}, "http_validators": validators},
+    )
+    requests_mock.get(feed_url, status_code=304)
+    tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
 
     result = collector_tasks.collector_task("source-1", False)
 
-    assert result == "No changes: feed was not modified"
+    assert result == "No changes: RSS feed was not modified"
     assert current_job.meta["status"] == "NOT_MODIFIED"
     assert current_job.meta["message"] == result
 
-    post_calls = [req for req in requests_mock.request_history if req.method == "POST" and req.url.endswith("/tasks")]
-    assert len(post_calls) == 1
-    assert post_calls[0].json() == {
+    assert tasks.call_count == 1
+    assert tasks.last_request.json() == {
         "id": "test-job-123",
         "task": "collector_task",
         "worker_id": "source-1",
@@ -250,7 +241,7 @@ def test_collector_task_no_change_persists_not_modified_status(current_job, requ
             "data": {
                 "source_id": "source-1",
                 "manual": False,
-                "http_validators": FakeCollector.http_validators,
+                "http_validators": validators,
             },
         },
         "status": "NOT_MODIFIED",
@@ -258,7 +249,7 @@ def test_collector_task_no_change_persists_not_modified_status(current_job, requ
 
 
 def test_empty_rss_feed_result_is_preserved_after_not_modified_response(current_job, requests_mock, monkeypatch):
-    feed_url = "https://example.com/feed"
+    feed_url = "https://example.com/feed?signature=private-feed"
     empty_feed = "<rss version='2.0'><channel><title>Empty</title><link>https://example.com/</link></channel></rss>"
     validators = {
         "url": feed_url,
@@ -292,14 +283,14 @@ def test_empty_rss_feed_result_is_preserved_after_not_modified_response(current_
     source["status"] = {
         "status": first_payload["status"],
         "last_success": "2026-08-18T10:00:00",
-        "result": first_payload["result"],
+        "result": {**first_payload["result"], "message": f"RSS feed {feed_url} is valid but currently contains no entries"},
     }
     source["http_validators"] = first_payload["result"]["data"]["http_validators"]
 
     unchanged_result = collector_tasks.collector_task("source-1", False)
 
     payloads = [request.json() for request in requests_mock.request_history if request.method == "POST"]
-    expected_message = f"RSS feed {feed_url} is valid but currently contains no entries"
+    expected_message = "RSS feed is valid but currently contains no entries"
     assert result == unchanged_result == expected_message
     assert [payload["status"] for payload in payloads] == ["NOT_MODIFIED", "NOT_MODIFIED"]
     assert [payload["result"]["reason"] for payload in payloads] == ["rss_feed_empty", "rss_feed_empty"]
@@ -668,8 +659,9 @@ def test_rss_parse_failure_cleans_up_persists_failure_and_skips_bots(
     assert all(not request.url.endswith("/worker/post-collection-bots") for request in requests_mock.request_history)
 
 
-def test_rss_parse_failure_is_not_reclassified_as_not_modified(current_job, requests_mock, monkeypatch):
-    feed_url = "https://example.com/not-a-feed"
+@pytest.mark.parametrize("alternate_feed", [False, True])
+def test_rss_parse_failure_is_not_reclassified_as_not_modified(current_job, requests_mock, monkeypatch, alternate_feed):
+    feed_url = "https://example.com/not-a-feed?signature=private-feed"
     source = {
         "id": "source-1",
         "name": "Invalid RSS source",
@@ -678,10 +670,12 @@ def test_rss_parse_failure_is_not_reclassified_as_not_modified(current_job, requ
     }
 
     monkeypatch.setattr(collector_tasks.Collector, "get_source", lambda self, osint_source_id: source)
+    alternate_link = '<link rel="alternate" type="application/rss+xml" href="/alternate?signature=private-alternate">'
+    html = f"<html><head>{alternate_link if alternate_feed else ''}</head><body>Not a feed</body></html>"
     requests_mock.get(
         feed_url,
         [
-            {"text": "<html><body>Not a feed</body></html>", "headers": {"ETag": '"invalid-feed"'}},
+            {"text": html, "headers": {"ETag": '"invalid-feed"', "Content-Type": "text/html"}},
             {"status_code": 304},
         ],
     )
@@ -693,9 +687,17 @@ def test_rss_parse_failure_is_not_reclassified_as_not_modified(current_job, requ
     task_requests = [request for request in requests_mock.request_history if request.method == "POST"]
     first_result = task_requests[-1].json()
     assert first_result["status"] == "FAILURE"
+    expected_message = "No parseable RSS or Atom feed was detected"
+    if alternate_feed:
+        expected_message += ". An alternate feed was detected."
+    assert first_result["result"]["message"] == expected_message
+    assert first_result["result"]["reason"] == "collection_failed"
     assert first_result["result"]["data"]["http_validators"]["etag"] == '"invalid-feed"'
 
-    source["status"] = {"last_success": None, "status": "FAILURE", "result": first_result["result"]}
+    previous_message = f"No parseable RSS or Atom feed was detected at {feed_url}"
+    if alternate_feed:
+        previous_message += ". Suggested feed URL: https://example.com/alternate?signature=private-alternate"
+    source["status"] = {"status": "FAILURE", "result": {**first_result["result"], "message": previous_message}}
     source["http_validators"] = first_result["result"]["data"]["http_validators"]
 
     collector_tasks.collector_task("source-1", False)
@@ -704,6 +706,7 @@ def test_rss_parse_failure_is_not_reclassified_as_not_modified(current_job, requ
     assert feed_requests[-1].headers["If-None-Match"] == '"invalid-feed"'
     task_requests = [request for request in requests_mock.request_history if request.method == "POST"]
     assert task_requests[-1].json()["status"] == "FAILURE"
+    assert task_requests[-1].json()["result"]["message"] == expected_message
 
     source["parameters"]["USE_FEED_CONTENT"] = True
     requests_mock.get(

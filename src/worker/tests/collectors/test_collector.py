@@ -151,10 +151,7 @@ def test_rss_collector_get_feed(rss_collector_mock, rss_collector):
 
     with pytest.raises(RSSCollectorError) as exception:
         rss_collector.collect(rss_collector_source_data_no_content)
-    assert str(exception.value) == (
-        f"No parseable RSS or Atom feed was detected at {rss_collector_source_data_no_content['parameters']['FEED_URL']}"
-        ". Suggested feed URL: https://rss.example.com/feed.xml"
-    )
+    assert str(exception.value) == "No parseable RSS or Atom feed was detected. An alternate feed was detected."
 
 
 def test_rss_published_date_uses_first_parseable_value(rss_collector):

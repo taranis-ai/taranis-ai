@@ -19,7 +19,14 @@ import worker.collectors
 from worker.collectors.base_collector import BaseCollector, NoChangeError
 from worker.collectors.base_web_collector import BaseWebCollector, CollectorRequestError, HTTPNotModifiedError, LinkedArticleFetchError
 from worker.collectors.mastodon_collector import MastodonCollectorError
-from worker.collectors.rss_collector import EmptyRSSFeedError, RSSArticleFetchError, RSSCollector, RSSCollectorError
+from worker.collectors.rss_collector import (
+    RSS_ALTERNATE_FEED_MESSAGE,
+    RSS_INVALID_FEED_MESSAGE,
+    EmptyRSSFeedError,
+    RSSArticleFetchError,
+    RSSCollector,
+    RSSCollectorError,
+)
 from worker.core_api import CoreApi, build_failure_task_result, build_success_task_result, build_task_result
 from worker.http_client import http_session_scope
 from worker.log import TaranisLogFormatter, TaranisLogger, logger
@@ -186,7 +193,7 @@ def collector_task(osint_source_id: str, manual: bool = False):
             collection_result = collector_impl.collect(source, manual)
             result_message = f"'{source.get('name')}': {collection_result if collection_result is not None else 'Collection completed'}"
         except EmptyRSSFeedError as e:
-            result_message = f"RSS feed {e.feed_url} is valid but currently contains no entries"
+            result_message = e.public_message
             logger.info(result_message)
             return _persist_and_return_result(
                 job,
@@ -199,12 +206,16 @@ def collector_task(osint_source_id: str, manual: bool = False):
                 data=_collector_result_data(osint_source_id, manual, collector_impl),
             )
         except NoChangeError as e:
+            message = (
+                "RSS feed was not modified" if isinstance(e, HTTPNotModifiedError) and isinstance(collector_impl, RSSCollector) else e.message
+            )
+            result_message = f"No changes: {message}"
             if isinstance(collector_impl, BaseWebCollector) and (collection_warning := collector_impl.collection_warning):
                 reason, warning = collection_warning
                 return _persist_and_return_result(
                     job,
                     core_api,
-                    f"No changes: {e.message} {warning}",
+                    f"{result_message} {warning}",
                     worker_id=osint_source_id,
                     worker_type=worker_type,
                     meta_status="WARNING",
@@ -232,17 +243,22 @@ def collector_task(osint_source_id: str, manual: bool = False):
                 if preserve_previous_result:
                     result_data = dict(previous_data)
                     result_data.update(_collector_result_data(osint_source_id, manual, collector_impl))
+                    previous_message = str(previous_result.get("message") or result_message)
+                    if preserve_empty_feed:
+                        previous_message = EmptyRSSFeedError.public_message
+                    elif isinstance(collector_impl, RSSCollector) and previous_message.startswith(f"{RSS_INVALID_FEED_MESSAGE} at "):
+                        alternate_detected = ". Suggested feed URL: " in previous_message
+                        previous_message = RSS_INVALID_FEED_MESSAGE + (RSS_ALTERNATE_FEED_MESSAGE if alternate_detected else "")
                     return _persist_and_return_result(
                         job,
                         core_api,
-                        str(previous_result.get("message") or f"No changes: {e.message}"),
+                        previous_message,
                         worker_id=osint_source_id,
                         worker_type=worker_type,
                         meta_status=previous_task_status,
                         reason=previous_result.get("reason"),
                         data=result_data,
                     )
-            result_message = f"No changes: {e.message}"
             return _persist_and_return_result(
                 job,
                 core_api,

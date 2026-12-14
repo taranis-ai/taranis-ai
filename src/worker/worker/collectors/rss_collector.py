@@ -20,6 +20,10 @@ from worker.collectors.playwright_manager import BrowserHTTPError, PlaywrightMan
 from worker.log import logger
 
 
+RSS_INVALID_FEED_MESSAGE = "No parseable RSS or Atom feed was detected"
+RSS_ALTERNATE_FEED_MESSAGE = ". An alternate feed was detected."
+
+
 class RSSCollectorError(Exception):
     """Custom exception for RSSCollector errors."""
 
@@ -29,9 +33,10 @@ class RSSCollectorError(Exception):
 
 
 class EmptyRSSFeedError(RSSCollectorError):
-    def __init__(self, feed_url: str):
-        self.feed_url = feed_url
-        super().__init__(f"RSS feed {feed_url} returned no news items")
+    public_message = "RSS feed is valid but currently contains no entries"
+
+    def __init__(self):
+        super().__init__(self.public_message)
 
 
 class RSSArticleFetchError(LinkedArticleFetchError):
@@ -357,10 +362,9 @@ class RSSCollector(BaseWebCollector):
                         and isinstance(href, str)
                         and href.strip()
                     ):
-                        base_url = str(self.feed_content.url or self.feed_url)
-                        suggestion = f". Suggested feed URL: {urljoin(base_url, href.strip())}"
+                        suggestion = RSS_ALTERNATE_FEED_MESSAGE
                         break
-            raise RSSCollectorError(f"No parseable RSS or Atom feed was detected at {self.feed_url}{suggestion}")
+            raise RSSCollectorError(f"{RSS_INVALID_FEED_MESSAGE}{suggestion}")
         return feed
 
     def preview_collector(self, source: dict):
@@ -382,7 +386,7 @@ class RSSCollector(BaseWebCollector):
         logger.info(f"RSS feed returned {len(feed['entries'])} entries")
 
         if not feed["entries"]:
-            raise EmptyRSSFeedError(self.feed_url)
+            raise EmptyRSSFeedError()
         self.news_items = self.gather_news_items(feed, source)
 
         return self.publish(self.news_items, source)
