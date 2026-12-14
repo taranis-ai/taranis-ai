@@ -729,12 +729,12 @@ def test_parse_parameters_error_cases(parameters, missing_field, expected_messag
     assert expected_message in str(excinfo.value)
 
 
-def test_article_capture_follows_selected_content(rss_collector, requests_mock, caplog):
+def test_article_capture_follows_selected_content(rss_collector, requests_mock, caplog, monkeypatch):
     import base64
     from io import BytesIO
 
     import feedparser
-    from PIL import Image
+    from PIL import Image, ImageFile
 
     url = "https://feed.example/articles/1"
     entry = feedparser.FeedParserDict(
@@ -782,11 +782,13 @@ def test_article_capture_follows_selected_content(rss_collector, requests_mock, 
         result = rss_collector.publish_articles([item], source)
         assert duplicate.called and "Skipped 2 images from duplicate articles" in result["warning"]
 
-        # A readable header alone must not send corrupt image data to Core.
+        # Simulate the PDF presenter's Pillow setting even when running this test alone.
+        monkeypatch.setattr(ImageFile, "LOAD_TRUNCATED_IMAGES", True)
         png = files[cover_url]
         requests_mock.get(cover_url, content=png[: png.index(b"IDAT") + 5])
         published = requests_mock.post(endpoint, json={"story_ids": ["story"]})
         rss_collector.publish([item], source)
+        assert ImageFile.LOAD_TRUNCATED_IMAGES
         assert rss_collector.skipped_images == 1
         assert [c["source_url"] for c in published.last_request.json()[0]["captured_images"]] == [chart_url]
         assert cover_url in caplog.text

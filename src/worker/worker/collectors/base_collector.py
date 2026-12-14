@@ -6,6 +6,7 @@ from typing import Any
 
 from models.assess import NewsItem
 from models.image_capture import capture_mime_type, capture_url_for_log
+from PIL import ImageFile
 from pydantic import Field
 from pydantic.json_schema import SkipJsonSchema
 from rq.timeouts import JobTimeoutException
@@ -103,16 +104,21 @@ class BaseCollector:
         raise NotImplementedError
 
     def _capture_image(self, url: str, alt: str | None, remaining: int) -> tuple[dict, int] | None:
+        allow_truncated = ImageFile.LOAD_TRUNCATED_IMAGES
         try:
             data = self.fetch_image(url)
             if data is None:
                 return None
+            # WeasyPrint enables truncated images globally. RQ isolates each job in its own process.
+            ImageFile.LOAD_TRUNCATED_IMAGES = False
             capture_mime_type(data)
         except JobTimeoutException:
             raise
         except Exception as exc:
             logger.warning(f"Skipping invalid image capture {capture_url_for_log(url)} ({type(exc).__name__})")
             return None
+        finally:
+            ImageFile.LOAD_TRUNCATED_IMAGES = allow_truncated
         image = {"source_url": url, "alt_text": alt}
         size = 4 * ((len(data) + 2) // 3) + len(json.dumps(image)) + 64
         if size > remaining:
