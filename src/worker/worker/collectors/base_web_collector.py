@@ -271,10 +271,12 @@ class BaseWebCollector(BaseCollector):
             logger.info("Source icon discovery reached its time budget")
         return [icons[url] for url in dict.fromkeys(supplied_icons + page_icons + defaults) if url in icons]
 
-    def fetch_article_content(self, web_url: str, xpath: str = "") -> tuple[str, datetime.datetime | None] | tuple[Literal[""], None]:
+    def fetch_article_content(
+        self, web_url: str, xpath: str = "", allow_missing_xpath: bool = False
+    ) -> tuple[str, datetime.datetime | None] | tuple[Literal[""], None]:
         if self.browser_mode and self.playwright_manager:
             try:
-                web_content, last_modified = self.playwright_manager.fetch_content_with_js(web_url, xpath)
+                web_content, last_modified = self.playwright_manager.fetch_content_with_js(web_url, xpath, allow_missing_xpath)
             except BrowserHTTPError as exc:
                 if exc.status_code == CollectorRateLimitError.status_code:
                     raise CollectorRateLimitError() from None
@@ -335,8 +337,8 @@ class BaseWebCollector(BaseCollector):
             review=web_content["review"],
         )
 
-    def extract_web_content(self, web_url: str, xpath: str = "") -> dict[str, Any]:
-        web_content, published_date = self.fetch_article_content(web_url, xpath)
+    def extract_web_content(self, web_url: str, xpath: str = "", allow_missing_xpath: bool = False) -> dict[str, Any]:
+        web_content, published_date = self.fetch_article_content(web_url, xpath, allow_missing_xpath)
         content = ""
         if xpath and web_content:
             content = self.xpath_extraction(web_content, xpath)

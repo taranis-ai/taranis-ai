@@ -744,7 +744,7 @@ def test_fetch_single_news_item_accepts_simple_web_source_payload_and_persists_s
     assert result[0]["link"] == web_collector_url
     assert result[0]["attributes"] == [{"key": "TLP", "value": "green"}]
     if browser_mode in (True, "true"):
-        browser_web_collector_mock.fetch_content_with_js.assert_called_once_with(web_collector_url, "")
+        browser_web_collector_mock.fetch_content_with_js.assert_called_once_with(web_collector_url, "", False)
         browser_web_collector_mock.stop_playwright_if_needed.assert_called_once()
         assert browser_web_collector_mock.request_headers["X-Test"] == "normalization"
     else:

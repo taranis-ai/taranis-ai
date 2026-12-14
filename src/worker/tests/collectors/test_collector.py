@@ -449,7 +449,7 @@ def test_gather_news_items_uses_playwright(browser_web_collector_mock, browser_w
     browser_web_collector_instance.xpath = web_collector_source_xpath
     items = browser_web_collector_instance.gather_news_items()
     browser_web_collector_mock.fetch_content_with_js.assert_called_once_with(
-        browser_web_collector_instance.web_url, web_collector_source_xpath
+        browser_web_collector_instance.web_url, web_collector_source_xpath, False
     )
     browser_web_collector_mock.stop_playwright_if_needed.assert_called_once()
     assert "If-Modified-Since" not in browser_web_collector_mock.request_headers
@@ -477,9 +477,10 @@ def test_simple_web_collector_xpath(simple_web_collector_mock, simple_web_collec
 @pytest.mark.parametrize("xpath", ["//article[1]", "//article"], ids=["single-match", "multiple-matches"])
 def test_browser_xpath_collects_first_match(simple_web_collector, xpath):
     html = """
-        <article style="display: none">Loading...</article><article>Second article</article>
         <script>
-          setTimeout(() => { document.querySelector('article').textContent = 'First article'; }, 250);
+          setTimeout(() => {
+            document.body.innerHTML = '<article hidden>First article</article><article>Second article</article>';
+          }, 250);
         </script>
     """
     source = {
@@ -496,7 +497,38 @@ def test_browser_xpath_collects_first_match(simple_web_collector, xpath):
     assert item["content"] == "First article"
 
 
-def test_browser_fetch_returns_loaded_article_when_network_stays_busy(caplog):
+def test_rss_browser_xpath_miss_keeps_feed_title(rss_collector, requests_mock, monkeypatch):
+    feed_url = "https://example.test/feed"
+    article_url = "https://example.test/article"
+    source = {
+        "id": "test_source",
+        "last_attempted": "2026-08-11T09:00:00",
+        "parameters": {"FEED_URL": feed_url, "BROWSER_MODE": True, "XPATH": "//article"},
+    }
+    requests_mock.get(
+        feed_url,
+        text=f'<rss version="2.0"><channel><item><title>Feed title</title><link>{article_url}</link></item></channel></rss>',
+    )
+    published = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"message": "News items added"})
+    manager = PlaywrightManager()
+    try:
+        manager._ensure_started()
+        assert manager.page is not None
+        manager.page.set_default_timeout(1_000)
+        manager.page.route(article_url, lambda route: route.fulfill(content_type="text/html", body="<p>Outside XPath</p>"))
+        monkeypatch.setattr("worker.collectors.rss_collector.PlaywrightManager", lambda *_: manager)
+
+        assert rss_collector.collect(source) == "News items added"
+        [item] = published.last_request.json()
+        assert item["title"] == "Feed title"
+        assert not item["content"]
+    finally:
+        if rss_collector.playwright_manager is None:
+            manager.stop_playwright_if_needed()
+
+
+@pytest.mark.parametrize("xpath", ["", "//article"], ids=["no-xpath", "xpath"])
+def test_browser_fetch_returns_loaded_article_when_network_stays_busy(caplog, xpath):
     url = "https://example.test/article"
     pending_url = "https://example.test/pending"
     last_modified = "Tue, 11 Aug 2026 09:07:03 GMT"
@@ -505,21 +537,24 @@ def test_browser_fetch_returns_loaded_article_when_network_stays_busy(caplog):
         manager._ensure_started()
         page = manager.page
         assert page is not None
-        page.set_default_timeout(2_000)
+        page.set_default_timeout(7_000 if xpath else 2_000)
+        body = '<article>Loaded article</article><img src="/pending">'
+        if xpath:
+            body += "<script>setTimeout(() => { document.querySelector('article').textContent = 'Delayed article'; }, 5500);</script>"
         page.route(
             url,
             lambda route: route.fulfill(
                 content_type="text/html",
                 headers={"Last-Modified": last_modified},
-                body='<article>Loaded article</article><img src="/pending">',
+                body=body,
             ),
         )
         page.route(pending_url, lambda route: None)
 
         with caplog.at_level("DEBUG"), page.expect_request(pending_url):
-            html, modified = manager.fetch_content_with_js(url)
+            html, modified = manager.fetch_content_with_js(url, xpath)
 
-        assert "<article>Loaded article</article>" in html
+        assert ("<article>Delayed article</article>" if xpath else "<article>Loaded article</article>") in html
         assert modified == last_modified
         assert "Browser did not reach network idle" in caplog.text
     finally:

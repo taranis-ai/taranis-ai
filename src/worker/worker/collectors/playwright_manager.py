@@ -67,7 +67,7 @@ class PlaywrightManager:
         else:
             logger.debug("No Playwright to stop")
 
-    def fetch_content_with_js(self, url: str, xpath: str = "") -> tuple[str, str | None]:
+    def fetch_content_with_js(self, url: str, xpath: str = "", allow_missing_xpath: bool = False) -> tuple[str, str | None]:
         self._ensure_started()
         page = self.page
         if page is None:
@@ -82,10 +82,14 @@ class PlaywrightManager:
                 last_modified = response.header_value("Last-Modified")
 
             if xpath:
-                page.locator(f"xpath={xpath}").first.wait_for(state="attached")
-            # shortcut: network idle is best-effort for busy pages, use a source-specific readiness signal if needed
+                try:
+                    page.locator(f"xpath={xpath}").first.wait_for(state="attached")
+                except TimeoutError:
+                    if not allow_missing_xpath:
+                        raise
+                    return page.content() or "", last_modified
             try:
-                page.wait_for_load_state("networkidle", timeout=5_000 if xpath else None)
+                page.wait_for_load_state("networkidle")
             except TimeoutError:
                 logger.debug("Browser did not reach network idle before content extraction")
             return page.content() or "", last_modified
