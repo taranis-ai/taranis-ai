@@ -36,18 +36,13 @@ requires = [
 ]
 build-backend = "setuptools.build_meta"
 
-[dependency-groups]
-dev = [
-    "ty>=1.2.0",
-]
-
 [tool.setuptools_scm]
 local_scheme = "no-local-version"
 fallback_version = "0.0.0"
 root = "../.."
 
 [project.optional-dependencies]
-dev = ["ruff", "pytest", "wheel"]
+dev = ["ruff", "ty>=1.2.0", "pytest", "wheel"]
 
 [project.urls]
 "Source Code" = "https://github.com/taranis-ai/taranis-ai"

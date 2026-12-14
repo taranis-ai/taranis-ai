@@ -4,7 +4,7 @@ Read before application edits, validation, development setup changes, or local s
 
 ## Environment and Startup
 
-- Use `uv`, not `pip`. In each `src` component, install with `uv sync --all-extras --dev` and run commands with `uv run` (or activate `.venv`). Dependency versions live in `pyproject.toml`; regenerate lockfiles with their tools rather than manually merging them.
+- Use `uv`, not `pip`. In each `src` component, install with `uv sync --all-extras` and run commands with `uv run` (or activate `.venv`). Dependency versions live in `pyproject.toml`; regenerate lockfiles with their tools rather than manually merging them.
 - Before suggesting startup, ask which workflow the developer wants: `./dev/start_dev.sh` (default if no preference), manual non-tmux startup, or the tmux workflow in `dev/README.md`. Do not assume tmux.
 - Manual non-tmux startup: `docker compose -f dev/compose.yml up -d`, then run `./install_and_run_dev.sh` separately in `src/core`, `src/frontend`, and `src/worker`.
 - Automatic collection/scheduled bots require the opt-in cron process (`WITH_CRON_RQ=1`); the default launcher runs workers only. Manual jobs and queued retries still run. To exclude collectors/bots entirely, use the worker `WORKER_TYPES` override documented in `dev/README.md`. Core's legacy `DISABLE_SCHEDULER` setting does not stop standalone cron.

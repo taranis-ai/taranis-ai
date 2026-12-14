@@ -66,6 +66,7 @@ namespaces = true
 [project.optional-dependencies]
 dev = [
     "ruff",
+    "ty>=1.2.0",
     "pytest",
     "fakeredis",
     "requests-mock",
@@ -88,11 +89,6 @@ requires = [
     "wheel"
 ]
 build-backend = "setuptools.build_meta"
-
-[dependency-groups]
-dev = [
-    "ty>=1.2.0",
-]
 
 [tool.setuptools_scm]
 fallback_version = "0.0.0"

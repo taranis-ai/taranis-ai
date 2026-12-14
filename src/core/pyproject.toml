@@ -53,11 +53,6 @@ requires = [
 ]
 build-backend = "setuptools.build_meta"
 
-[dependency-groups]
-dev = [
-    "ty>=1.2.0",
-]
-
 [project.scripts]
 taranis-ai = "core.granian:main"
 taranis-core-healthcheck = "core.healthcheck:main"
@@ -69,6 +64,7 @@ root = "../.."
 [project.optional-dependencies]
 dev = [
     "ruff",
+    "ty>=1.2.0",
     "pytest",
     "pytest-flask",
     "pytest-docker",
