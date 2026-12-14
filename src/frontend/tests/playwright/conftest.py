@@ -33,11 +33,7 @@ from tests.external_e2e import (
     wait_for_server_to_be_alive,
     wait_for_server_to_be_healthy,
 )
-from tests.playwright.e2e_harness import (
-    docker_cleanup_commands,
-    docker_setup_commands,
-    require_docker_compose_command,
-)
+from tests.playwright import e2e_harness
 from tests.playwright.fixtures.test_news_item_list import news_items_list  # noqa: F401
 from tests.playwright.fixtures.test_story_list_enriched import story_list_enriched  # noqa: F401
 from tests.playwright.htmx_helpers import install_htmx_support
@@ -149,7 +145,7 @@ def e2e_stack(request) -> str:
 
 @pytest.fixture(scope="session")
 def docker_compose_command(e2e_stack: str, pytestconfig):
-    command = require_docker_compose_command()
+    command = e2e_harness.require_docker_compose_command()
     if e2e_stack == "full":
         command += " --profile rq"
     with pytest.MonkeyPatch.context() as env:
@@ -176,12 +172,17 @@ def docker_setup(docker_compose_command: str, e2e_stack: str):
         volume_create = ["docker", "volume", "create"]
     subprocess.run([*volume_create, "taranis-e2e-uv-cache"], check=True, stdout=subprocess.DEVNULL)
     services = () if e2e_stack == "full" else ("core",)
-    return docker_setup_commands(docker_compose_command, *services)
+    return e2e_harness.docker_setup_commands(docker_compose_command, *services)
 
 
 @pytest.fixture(scope="session")
 def docker_cleanup():
-    return docker_cleanup_commands()
+    return [e2e_harness.COMPOSE_DOWN]
+
+
+def pytest_configure(config):
+    # Session fixture hooks must be registered on the session, outside the Playwright subtree.
+    config.pluginmanager.register(e2e_harness)
 
 
 @pytest.fixture(scope="session")
@@ -211,18 +212,15 @@ def run_core_local(docker_services, e2e_stack: str):
     Config.TARANIS_CORE_HOST = f"http://127.0.0.1:{core_port}"
     Config.TARANIS_CORE_URL = core_url
 
-    try:
-        print("Starting Taranis Core Docker service for E2E tests (pytest-docker)")
-        print(f"Waiting for Taranis Core to be alive at: {core_url}/isalive")
-        wait_for_server_to_be_alive(f"{core_url}/isalive", taranis_core_start_timeout)
-        if e2e_stack == "full":
-            from tests.playwright.rq_e2e_fixtures import _wait_for_worker_registration
+    print("Starting Taranis Core Docker service for E2E tests (pytest-docker)")
+    print(f"Waiting for Taranis Core to be alive at: {core_url}/isalive")
+    wait_for_server_to_be_alive(f"{core_url}/isalive", taranis_core_start_timeout)
+    if e2e_stack == "full":
+        from tests.playwright.rq_e2e_fixtures import _wait_for_worker_registration
 
-            # Configured bot services may be down while Core and RQ are ready.
-            _wait_for_worker_registration(core_url, timeout_seconds=taranis_core_start_timeout)
-        return core_url
-    except Exception as e:
-        pytest.fail(str(e))
+        # Configured bot services may be down while Core and RQ are ready.
+        _wait_for_worker_registration(core_url, timeout_seconds=taranis_core_start_timeout)
+    return core_url
 
 
 @pytest.fixture(scope="session")
@@ -293,6 +291,8 @@ def e2e_server_local(run_core, app, build_tailwindcss):
     try:
         server.start()
         yield server
+    except RuntimeError as exc:
+        pytest.exit(f"Frontend startup failed: {exc}", returncode=pytest.ExitCode.TESTS_FAILED)
     finally:
         server.stop()
         app.config["SERVER_NAME"] = original_server_name
@@ -347,6 +347,16 @@ def setup_test_templates(core_request_client):
     for template_name in uploaded_templates:
         with contextlib.suppress(Exception):
             core_request_client.delete(f"/config/templates/{template_name}", timeout_seconds=30)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = yield
+    retry_file = os.getenv("TARANIS_E2E_TRACE_RETRY_FILE")
+    if report.failed and retry_file and "taranis_browser_context" in item.funcargs:
+        with Path(retry_file).open("a", encoding="utf-8") as failed:
+            print(item.nodeid, file=failed)
+    return report
 
 
 def _trace_enabled(request) -> bool:

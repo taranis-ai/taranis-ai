@@ -17,7 +17,7 @@ services:
     image: ghcr.io/astral-sh/uv:python3.14-trixie-slim
     working_dir: /app/core
     command: >-
-      sh -lc "uv sync --frozen --python 3.14 --no-install-project &&
+      sh -lc "uv sync --frozen --python 3.14 &&
       uv pip install --python /tmp/.venv/bin/python --no-deps psycopg-binary cryptography==46.0.7 &&
       /tmp/.venv/bin/python -m flask run --no-reload --host 0.0.0.0 --port 8080"
     environment:
@@ -39,11 +39,19 @@ services:
       APPLICATION_ROOT: /
       FLASK_APP: app.py
       PYTHONPATH: /app/core:/app/models
+      # The bind mount has no Git history for setuptools-scm.
+      SETUPTOOLS_SCM_PRETEND_VERSION_FOR_TARANIS_CORE: "0.0.dev0"
       UV_PROJECT_ENVIRONMENT: /tmp/.venv
       UV_CACHE_DIR: /tmp/.cache/uv
       UV_LINK_MODE: copy
     volumes:
-      - "../../../core:/app/core:z"
+      # Keep host .env, package metadata and generated data out of the test stack.
+      - "../../../core/app.py:/app/core/app.py:ro,z"
+      - "../../../core/core:/app/core/core:ro,z"
+      - "../../../core/migrations:/app/core/migrations:ro,z"
+      - "../../../core/pyproject.toml:/app/core/pyproject.toml:ro,z"
+      - "../../../core/uv.lock:/app/core/uv.lock:ro,z"
+      - "../../../core/README.md:/app/core/README.md:ro,z"
       - "../../../models:/app/models:z"
       - "uv-cache:/tmp/.cache/uv"
     ports:
