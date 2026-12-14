@@ -364,7 +364,7 @@ class TestWorkerApi:
         assert response.status_code == 409
         assert response.json["skipped_news_item_story_id"] == unlinked_item.story_id
 
-    def test_collection_invalid_batch_is_not_unchanged(self, client, api_header, savepoint_session, monkeypatch):
+    def test_collection_invalid_batch_is_not_unchanged(self, client, api_header, isolated_commits, monkeypatch):
         from core.model.news_item import NewsItem
         from core.model.news_item_attribute import NewsItemAttribute
         from tests.application.support.builders import build_news_item_payload, create_osint_source
@@ -388,7 +388,7 @@ class TestWorkerApi:
         changed.assert_called_once_with()
 
         item.story.attributes.append(NewsItemAttribute("rt_id", "protected"))
-        savepoint_session.commit()
+        isolated_commits.commit()
         assert client.post(f"{self.base_uri}/news-items", json=[incoming], headers=api_header).json["counts"]["unchanged"] == 1
         correction = incoming | {"content": "Another correction"}
         assert client.post(f"{self.base_uri}/news-items", json=[correction], headers=api_header).status_code == 409
@@ -739,6 +739,9 @@ class TestWorkerApi:
         by including new news items and adding an extra attribute.
         It verifies that the total number of news_items in the story increases as expected.
         """
+        from core.model.news_item import NewsItem
+        from core.model.story import Story
+
         story_1_id = stories[0]
 
         # Get the current state of the story to know the original number of news items.
@@ -759,6 +762,14 @@ class TestWorkerApi:
         update_data["news_items"] = [{**cleanup_news_item, "tags": expected_tags}]
         update_data["attributes"].append({"key": "status", "value": "updated"})
 
+        revision = original_story["revision"]
+        for invalid, status in (({"revision": revision - 1}, 409), ({"misp_auto_update": True}, 403)):
+            response = client.post(f"{self.base_uri}/stories", json=update_data | invalid, headers=api_header)
+            assert response.status_code == status
+            assert NewsItem.get(cleanup_news_item["id"]) is None
+            assert Story.get(story_1_id).revision == revision
+
+        update_data["revision"] = revision
         response = client.post(
             f"{self.base_uri}/stories",
             json=update_data,
@@ -789,6 +800,93 @@ class TestWorkerApi:
             f"Expected 'updated' but got '{attributes_in_story['status'].get('value')}'"
         )
         assert _tag_names(updated_story.get("tags", {})) == _tag_names(expected_tags)
+
+        deletion = {"id": story_1_id, "news_items_to_delete": [cleanup_news_item["id"]]}
+        assert client.post(f"{self.base_uri}/stories", json=deletion, headers=api_header).status_code == 200
+        assert NewsItem.get(cleanup_news_item["id"]) is None
+        assert client.post(f"{self.base_uri}/stories", json=deletion, headers=api_header).status_code == 200
+        deletion["news_items_to_delete"] = [Story.get(stories[1]).news_items[0].id]
+        assert client.post(f"{self.base_uri}/stories", json=deletion, headers=api_header).status_code == 409
+
+    def test_rt_ticket_import_keeps_attachments_distinct_across_updates(self, client, api_header, session):
+        from core.model.osint_source import OSINTSource
+        from core.model.story import Story
+
+        source = OSINTSource(name="RT tickets", description="", type="RT_COLLECTOR", enabled=False)
+        session.add(source)
+        session.commit()
+        article = {"osint_source_id": source.id, "title": "attachment", "link": "https://rt.example/Ticket/Display.html?id=7"}
+        first = article | {"content": "Message", "attributes": [{"key": "rt_attachment_id", "value": "11"}]}
+        second = article | {"content": "Reply", "attributes": [{"key": "rt_attachment_id", "value": "12"}]}
+        ticket = {
+            "id": str(uuid.uuid4()),
+            "title": "Ticket",
+            "news_items": [article | {"content": "Message"}, article | {"content": "Reply"}],
+        }
+        endpoint = f"{self.base_uri}/stories"
+        assert client.post(endpoint, json=ticket, headers=api_header).status_code == 200
+        story = Story.get(ticket["id"])
+        original = {item.content: item.id for item in story.news_items}
+        assert original.keys() == {"Message", "Reply"}
+
+        ticket["news_items"] = [first, second]
+        assert client.post(endpoint, json=ticket, headers=api_header).status_code == 200
+        assert {item.content: item.id for item in story.news_items} == original
+
+        third = article | {"content": "Reply", "attributes": [{"key": "rt_attachment_id", "value": "13"}]}
+        ticket["news_items"] = [second, first | {"content": "Edited"}, third]
+        for _ in range(2):
+            assert client.post(endpoint, json=ticket, headers=api_header).status_code == 200
+            assert len(story.news_items) == 3
+            by_id = {item.id: item.content for item in story.news_items}
+            assert by_id[original["Message"]] == "Edited"
+            assert by_id[original["Reply"]] == "Reply"
+
+    def test_story_import_matches_by_hash_and_preserves_newer_source_changes(self, client, api_header, session):
+        from core.model.news_item import NewsItem
+        from core.model.news_item_attribute import NewsItemAttribute
+        from core.model.story import Story
+        from tests.application.support.builders import build_news_item_payload, create_osint_source
+
+        source = create_osint_source(rank=0)
+        first = build_news_item_payload(source.id)
+        second = build_news_item_payload(source.id) | {"link": ""}
+        incoming = {"id": str(uuid.uuid4()), "title": "Source story", "news_items": [first, second]}
+        endpoint = f"{self.base_uri}/stories"
+        assert client.post(endpoint, json=incoming, headers=api_header).status_code == 200
+        story = Story.get(incoming["id"])
+        revision = story.revision
+        article = NewsItem.get(first["id"])
+        article.review = "Keep this review"
+        story.upsert_attribute(NewsItemAttribute("SUMMARY_BOT", "completed"))
+        session.commit()
+
+        corrected = first | {"id": second["id"], "title": "Correction", "content": "Updated text"}
+        update = {"id": story.id, "revision": revision, "news_items": [corrected]}
+        assert client.post(endpoint, json=update, headers=api_header).status_code == 200
+        assert story.revision == revision + 1
+        assert story.find_attribute_by_key("SUMMARY_BOT") is None
+        assert NewsItem.get(second["id"]).content == second["content"]
+        assert (article.title, article.content, article.review) == ("Correction", "Updated text", "Keep this review")
+
+        story.upsert_attribute(NewsItemAttribute("SUMMARY_BOT", "completed-again"))
+        session.commit()
+        latest = article.published + timedelta(hours=2)
+        update = {"id": story.id, "news_items": [corrected | {"published": latest.isoformat()}], "attributes": {}}
+        assert client.post(endpoint, json=update, headers=api_header).status_code == 200
+        assert article.published == latest
+        assert story.find_attribute_by_key("SUMMARY_BOT").value == "completed-again"
+
+        distinct = second | {"id": str(uuid.uuid4()), "content": "Another article with the same headline"}
+        update = {"id": story.id, "news_items": [distinct], "attributes": {"SUMMARY_BOT": "stale"}}
+        assert client.post(endpoint, json=update, headers=api_header).status_code == 200
+        assert {item.id for item in story.news_items} == {first["id"], second["id"], distinct["id"]}
+        assert story.find_attribute_by_key("SUMMARY_BOT") is None
+
+        stale = first | {"published": (latest - timedelta(hours=1)).isoformat()}
+        response = client.post(endpoint, json={"id": story.id, "news_items": [stale]}, headers=api_header)
+        assert response.status_code == 409
+        assert response.json["error"] == "A newer article is already stored."
 
     def test_worker_story_update_including_existing_news_items(
         self, client, stories, cleanup_news_item_2, cleanup_story_update_data, api_header
@@ -831,7 +929,7 @@ class TestWorkerApi:
         assert len(response.get_json()[0].get("news_items", [])) == len(update_data["news_items"])
         assert _tag_names(response.get_json()[0].get("tags", {})) == _tag_names(expected_tags)
 
-    def test_worker_story_update_with_conflict(self, client, stories, cleanup_news_item_2, cleanup_story_update_data, api_header):
+    def test_worker_story_update_with_conflict(self, client, stories, news_items, cleanup_story_update_data, api_header):
         story_2_id = stories[1]
 
         response = client.get(
@@ -844,7 +942,7 @@ class TestWorkerApi:
         original_news_items = original_story.get("news_items", [])
 
         updated_news_items = original_news_items.copy()
-        updated_news_items.append(cleanup_news_item_2)
+        updated_news_items.append(news_items[0])
 
         update_data = cleanup_story_update_data.copy()
         update_data["id"] = story_2_id
@@ -900,20 +998,25 @@ class TestWorkerApi:
             assert _tag_names(news_item.get("tags", [])) == _tag_names(expected_item.get("tags", []))
         assert len(story.get("attributes", {})) == len(full_story[0].get("attributes", [])) + 1  # TLP is automatically added
 
-    def test_worker_post_to_misp_endpoint(self, client, full_story: list[dict], api_header):
-        """Test if MISP endpoint handles updates without conflicts correctly"""
-        story_id = full_story[0].get("id")
-
-        response = client.post(
-            f"{self.base_uri}/misp/stories",
-            json=[full_story[0]],
-            headers=api_header,
-        )
-
+    def test_worker_post_to_misp_endpoint(self, client, story_payload_factory, api_header):
+        """MISP retains the producer hash even when a linkless article changes."""
+        event = story_payload_factory(index=0)
+        story_id = event["id"]
+        first = event["news_items"][0]
+        first["link"] = ""
+        endpoint = f"{self.base_uri}/misp/stories"
+        response = client.post(endpoint, json=[event], headers=api_header)
         assert response.status_code == 200
         result = response.get_json()
         assert result.get("message") == "Stories added or updated successfully"
         assert result.get("details").get("story_ids")[0] == story_id
+
+        second = first | {"id": str(uuid.uuid4()), "hash": "b" * 64, "content": "Another article"}
+        event["news_items"] = [first | {"content": "Correction"}, second]
+        assert client.post(endpoint, json=[event], headers=api_header).status_code == 200
+        assert client.post(endpoint, json=[event], headers=api_header).status_code == 200
+        invalid = event | {"news_items": [first | {"hash": "invalid"}]}
+        assert client.post(endpoint, json=[invalid], headers=api_header).status_code == 400
 
         response = client.get(
             f"{self.base_uri}/stories",
@@ -923,13 +1026,14 @@ class TestWorkerApi:
         assert response.status_code == 200
         story = response.get_json()[0]
         assert story.get("id") == story_id
-        assert story.get("title") == full_story[0].get("title")
-        assert len(story.get("news_items", [])) == len(full_story[0].get("news_items", []))
-        assert _tag_names(story.get("tags", [])) == _expected_story_tag_names(full_story[0])
-        for news_item in story.get("news_items", []):
-            expected_item = next(item for item in full_story[0].get("news_items", []) if item["id"] == news_item["id"])
-            assert _tag_names(news_item.get("tags", [])) == _tag_names(expected_item.get("tags", []))
-        assert len(story.get("attributes", {})) == len(full_story[0].get("attributes", [])) + 1
+        assert story.get("title") == event.get("title")
+        assert _tag_names(story.get("tags", [])) == _expected_story_tag_names(event)
+        assert {item["id"]: (item["hash"], item["content"]) for item in story["news_items"]} == {
+            item["id"]: (item["hash"], item["content"]) for item in event["news_items"]
+        }
+        for news_item in story["news_items"]:
+            assert _tag_names(news_item["tags"]) == _tag_names(first["tags"])
+        assert len(story.get("attributes", {})) == len(event.get("attributes", [])) + 1
 
     def test_worker_put_tags(self, client, stories, api_header, monkeypatch):
         story_1_id = stories[0]
@@ -1895,7 +1999,7 @@ def _image_capture(color=0, fmt="PNG"):
     return {"source_url": f"https://example.org/{color}", "data": b64encode(buf.getvalue()).decode()}
 
 
-def test_bad_capture_does_not_interrupt_collection(client, savepoint_session, api_header, caplog):
+def test_bad_capture_does_not_interrupt_collection(client, isolated_commits, api_header, caplog):
     from core.model.news_item import NewsItem
     from tests.application.support.builders import build_news_item_payload, create_osint_source
 
@@ -1920,7 +2024,7 @@ def test_bad_capture_does_not_interrupt_collection(client, savepoint_session, ap
     assert "private-token" not in caplog.text
 
 
-def test_image_captions_share_a_revision_and_preserve_story_publication_date(client, savepoint_session, api_header, auth_header):
+def test_image_captions_share_a_revision_and_preserve_story_publication_date(client, isolated_commits, api_header, auth_header):
     from core.model.bot import Bot
     from core.model.story import Story
     from core.model.task import Task
@@ -1940,8 +2044,8 @@ def test_image_captions_share_a_revision_and_preserve_story_publication_date(cli
     updated = story.updated
 
     bot = Bot(name="Caption bot", type="image2text_bot")
-    savepoint_session.add(bot)
-    savepoint_session.commit()
+    isolated_commits.add(bot)
+    isolated_commits.commit()
     stage = {
         "bot_type": bot.type.name,
         "bot_id": bot.id,
@@ -1969,14 +2073,14 @@ def test_image_captions_share_a_revision_and_preserve_story_publication_date(cli
 
     # Older standalone runs stored the same caption in both the output and the stage.
     saved.result = json.dumps(task["result"])
-    savepoint_session.commit()
+    isolated_commits.commit()
     history = client.get(f"/api/tasks/{saved.id}", headers=auth_header)
     assert history.status_code == 200
     assert history.json["result"]["message"] == "Described image"
     assert b"Case counts" not in history.data
 
 
-def test_capture_retains_distinct_images_and_checks_access(client, savepoint_session, api_header, auth_header, auth_header_user_permissions):
+def test_capture_retains_distinct_images_and_checks_access(client, isolated_commits, api_header, auth_header, auth_header_user_permissions):
     import struct
     from unittest.mock import patch
 
@@ -2020,7 +2124,7 @@ def test_capture_retains_distinct_images_and_checks_access(client, savepoint_ses
         assert ingest([], defer_images=True)["counts"]["unchanged"] == 1
     assert ingest(captures[:2], published="2000-01-01")["counts"]["stale"] == 1
     story.read = True
-    savepoint_session.commit()
+    isolated_commits.commit()
     assert ingest(captures[:2], content="First Second")["counts"]["unchanged"] == 1
     assert story.read and len(item.images) == 1
     article["content"] = "First Second, with a correction."
@@ -2047,10 +2151,10 @@ def test_capture_retains_distinct_images_and_checks_access(client, savepoint_ses
     assert client.patch("/api/settings/settings", json={"settings": {"default_tlp_level": "red"}}, headers=auth_header).status_code == 200
     assert client.get(worker_url, headers=api_header).status_code == 404
     source.parameters = source.parameters | {"TLP_LEVEL": "green"}
-    savepoint_session.commit()
+    isolated_commits.commit()
     assert client.get(worker_url, headers=api_header).status_code == 200
     source.parameters = source.parameters | {"TLP_LEVEL": "red"}
-    savepoint_session.commit()
+    isolated_commits.commit()
     assert story.to_worker_dict()["tlp_level"] == "red"
     story_filter = {"story_id": story.id, "image_max_tlp": "green"}
     assert client.get("/api/worker/stories", query_string=story_filter, headers=api_header).status_code == 404
@@ -2065,7 +2169,7 @@ def test_capture_retains_distinct_images_and_checks_access(client, savepoint_ses
     news = client.get("/api/assess/news-items", query_string={"search": item.title}, headers=auth_header_user_permissions).json["items"]
     assert news and all("images" not in entry for entry in news)
     item.attributes.append(NewsItemAttribute("TLP", "clear"))
-    savepoint_session.commit()
+    isolated_commits.commit()
     assert client.get("/api/worker/stories", query_string=story_filter, headers=api_header).status_code == 200
     assert client.get(worker_url, headers=api_header).status_code == 200
     assert client.get(detail_url, headers=auth_header_user_permissions).json["news_items"][0]["images"][1]["description"] == "Second figure"
@@ -2079,16 +2183,16 @@ def test_capture_retains_distinct_images_and_checks_access(client, savepoint_ses
     url = f"/api/assess/images/{original.id}"
     assert client.get(url, headers=auth_header_user_permissions).mimetype == "image/png"
     acl.item_id = "unrelated-source"
-    savepoint_session.commit()
+    isolated_commits.commit()
     assert client.get(url, headers=auth_header_user_permissions).status_code == 404
     acl.item_id = source.id
     story.upsert_attribute(NewsItemAttribute("tlp_override", "red"))
     story.refresh_tlp()
-    savepoint_session.commit()
+    isolated_commits.commit()
     assert client.get(url, headers=auth_header_user_permissions).status_code == 404
     # Imported stories can carry conflicting TLP attributes.
     story.attributes.append(NewsItemAttribute("TLP", "clear"))
-    savepoint_session.commit()
+    isolated_commits.commit()
     assert client.get(url, headers=auth_header_user_permissions).status_code == 404
     assert story.to_worker_dict()["tlp_level"] == "red"
     assert client.get(worker_url, headers=api_header).status_code == 404
@@ -2115,7 +2219,7 @@ def test_capture_retains_distinct_images_and_checks_access(client, savepoint_ses
     retained_url = f"/api/worker/images/{item.images[-1].id}"
     assert client.get(retained_url, query_string={"image_max_tlp": "red"}, headers=api_header).status_code == 200
     item.delete_item()
-    savepoint_session.commit()
+    isolated_commits.commit()
     assert client.get(retained_url, query_string={"image_max_tlp": "red"}, headers=api_header).status_code == 404
 
     response = client.get(f"/api/worker/images/{attachment.id}", query_string={"image_max_tlp": "red"}, headers=api_header)

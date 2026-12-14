@@ -10,6 +10,8 @@ Upgrade to the highest published patch of your current minor version, then to th
 
 **PostgreSQL exception.** When leaving `1.3.x`, run Core on `1.4.0` to convert integer IDs to strings. The path from `1.3.3` is **1.3.3 → 1.3.6 → 1.4.0 → 1.4.4 → 1.5.3**.
 
+**Experimental MISP sync.** Before upgrading to producer hashes, resolve pending reviews and compare previously imported News Item hashes with their original MISP events. Older collectors discarded the original hashes. Mismatches cannot be migrated automatically and can block future imports with HTTP 409.
+
 Before the first Compose backup, save this override as `docker/compose.maintenance.yml`.
 
 ```yaml

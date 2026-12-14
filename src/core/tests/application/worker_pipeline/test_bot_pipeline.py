@@ -7,7 +7,7 @@ from sqlalchemy import select
 from tests.application.support.builders import build_news_item_payload, create_osint_source, create_story
 
 
-def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, client, api_header, savepoint_session, monkeypatch):
+def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, client, api_header, isolated_commits, monkeypatch):
     with app.app_context():
         from core.managers.realtime_publisher import realtime_publisher
         from core.model.bot import Bot
@@ -35,7 +35,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         caption_bot = Bot(name="Caption bot", type="image2text_bot")
         image = NewsItemImage(source_url="https://example.org/image", aliases=[], digest="a" * 64, mime_type="image/png", data=b"image")
         second.news_items[0].images.append(image)
-        savepoint_session.add(caption_bot)
+        isolated_commits.add(caption_bot)
         bot_ids[caption_bot.type.name] = caption_bot.id
         nlp_bot = Bot.get(bot_ids["NLP_BOT"])
         previous = Task(
@@ -46,8 +46,8 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
             status="FAILURE",
             result={"message": "Previous run failed"},
         )
-        savepoint_session.add(previous)
-        savepoint_session.commit()
+        isolated_commits.add(previous)
+        isolated_commits.commit()
         assert nlp_bot.status["status"] == "FAILURE"
 
         filters = {
@@ -176,7 +176,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
             assert status["worker_type"] == bot_type
             assert status["last_run"] == pipeline.last_run.isoformat()
             assert status["last_success"] == pipeline.last_run.isoformat()
-        assert nlp_bot.id not in {bot.id for bot in savepoint_session.execute(select(Bot).where(Bot.failure_condition())).scalars()}
+        assert nlp_bot.id not in {bot.id for bot in isolated_commits.execute(select(Bot).where(Bot.failure_condition())).scalars()}
         stage_job_id = f"{payload['id']}:bot:{nlp_bot.id}"
         assert Task.get_by_job_id(stage_job_id).name == payload["name"]
         stage_task_id = Task.get_by_job_id(stage_job_id).id

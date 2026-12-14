@@ -20,6 +20,12 @@ Always required:
 - When multiple deployments share a domain, set a unique `JWT_COOKIE_SUFFIX` such as `_q` for each deployment and keep it aligned between core and frontend. Helm exposes the same setting as `config.jwtCookieSuffix`.
 - The raw manifest keeps the public realtime endpoint at `/sse`; ingress rewrites it to Centrifugo's `/connection/uni_sse`.
 
+## Pending import reviews
+
+Resolve in-memory drafts before restarting older Core processes or replay the affected imports after upgrading. Upgrade Core and frontend together for the grouped conflict list and Story grouping. API clients grouping Stories must include each Story’s `revision_id` from the detail response alongside its `id` and `revision`. Core creates the review tables on startup. Older images cannot see pending database reviews, so finish them before rollback.
+
+**Breaking change for experimental MISP sync.** Upgrade Core and the collector together. Older collectors discarded the original MISP article hash, so there is no automatic migration. If the stored hash differs from the event’s `taranis-news-item` hash, replaying the same article ID can return HTTP 409 without creating a review. Retrying won’t fix the mismatch. Keep affected sources paused until you can reconcile their articles against the original MISP events.
+
 ## Report revision history upgrade
 
 Stop older Core writers and back up PostgreSQL before starting the upgraded Core. On startup it converts embedded Stories to IDs and removes metadata from Story choices in saved report revisions. To roll back to the old snapshot format, restore the pre-upgrade backup with the previous Core and frontend images. Use a fresh database for SQLite tests across this upgrade.
@@ -42,20 +48,15 @@ Keep a database backup and previous images/configuration for rollback: startup r
 
 ## Topic classification upgrade
 
-1. Back up endpoint settings and assignments, save the release tag, and drain classification jobs and pipelines. Binary checkpoints cannot resume as topic jobs.
-2. Deploy matching Core, frontend, and worker tags (`TARANIS_TAG` in Compose, individual image tags in Helm or raw manifests). Single-format settings convert automatically. [Configure realtime Decisions](../docs/user/getting-started/08_llm-bot.md#configure-a-provider), verify endpoint health, and classify a test story.
-3. Review saved and default searches and bot `ITEM_FILTER` values before resuming schedules. Replace `cybersecurity` with `classification` in filters and API calls. Dropping the old criterion can broaden searches or hide searches that used it alone.
-4. Rerun classification manually for previously processed stories. Bot IDs, schedules, and completion markers persist. The old threshold and stored binary attributes are ignored. Yes/no values cannot map automatically to eight topics.
+For both classification and sentiment, save the release tag, endpoint settings and assignments. Pause schedules and drain jobs, batches and pipelines. Deploy matching Core, frontend and worker tags (`TARANIS_TAG` in Compose). Single-format settings convert automatically. [Configure realtime Decisions](../docs/user/getting-started/08_llm-bot.md#configure-a-provider) and check endpoint health.
 
-For rollback, restore the previous endpoint settings and assignments before starting older images. Older Core versions require the single-format configuration.
+Replace `cybersecurity` with `classification` in API calls, saved/default searches and bot `ITEM_FILTER` values before resuming. Dropping the criterion can broaden searches or hide searches that used it alone. Binary checkpoints, values and thresholds cannot supply topics. Bot IDs, schedules and completion markers persist, so test one story and rerun classification manually for older stories.
 
 ## Sentiment Decisions upgrade
 
-1. Save the release tag and sentiment assignments. Pause automatic sentiment runs and drain jobs and batches.
-2. Deploy matching Core, frontend, and worker images. Assign a [Decisions endpoint](../docs/user/getting-started/08_llm-bot.md#configure-a-provider) to **Sentiment analysis**. Check bot overrides and remove obsolete service URLs and keys from imports.
-3. Verify endpoint health and run **AI assisted actions → Run sentiment analysis** on a story before resuming schedules. Restart interrupted jobs as fresh runs.
+Follow the [shared upgrade steps](#topic-classification-upgrade). Assign Decisions to **Sentiment analysis**, check bot overrides and remove obsolete URLs and keys from imports. Verify **AI assisted actions → Run sentiment analysis** before resuming schedules. Restart interrupted jobs as fresh runs.
 
-For rollback, drain jobs and restore the previous images and sentiment assignments.
+For either rollback, drain jobs and restore saved endpoint settings and assignments before starting previous images. Older Core requires single-format settings.
 
 ## Initial settings
 

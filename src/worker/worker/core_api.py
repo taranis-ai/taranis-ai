@@ -549,25 +549,29 @@ class CoreApi:
         except requests.exceptions.RequestException:
             return None
 
-    def add_news_items(self, news_items, defer_images: bool = False) -> dict | None:
-        path = "/worker/news-items/prepare" if defer_images else "/worker/news-items"
-        response = http_request(
-            "POST",
-            url=f"{self.api_url}{path}",
-            headers=self.get_request_headers(),
-            verify=self.verify,
-            json=news_items,
-            timeout=self.timeout,
-        )
+    def _post_collection_batch(self, path: str, items: list[dict], error: str) -> dict:
+        # Even a failed batch can report stories already committed by Core.
         try:
+            response = http_request(
+                "POST",
+                url=f"{self.api_url}{path}",
+                headers=self.get_request_headers(),
+                verify=self.verify,
+                json=items,
+                timeout=self.timeout,
+            )
             result = response.json()
-        except requests.exceptions.JSONDecodeError:
-            raise RuntimeError("Cannot add news items") from None
+        except requests.exceptions.RequestException:
+            raise RuntimeError(error) from None
         if not isinstance(result, dict):
-            raise TypeError("Cannot add news items")
+            raise TypeError(error)
         if not response.ok:
-            result["error"] = "Cannot add news items"
+            result["error"] = error
         return result
+
+    def add_news_items(self, news_items: list[dict], defer_images: bool = False) -> dict:
+        path = "/worker/news-items/prepare" if defer_images else "/worker/news-items"
+        return self._post_collection_batch(path, news_items, "Cannot add news items")
 
     def add_or_update_story(self, story: dict):
         """
@@ -583,15 +587,5 @@ class CoreApi:
             logger.exception("Cannot add or update story.")
             return None
 
-    def add_or_update_for_misp(self, stories: list[dict]):
-        """
-        Add or update a story for MISP.
-        """
-        try:
-            return self.api_post(
-                url="/worker/misp/stories",
-                json_data=stories,
-            )
-        except requests.exceptions.RequestException:
-            logger.exception("Cannot add or update story.")
-            return None
+    def add_or_update_for_misp(self, stories: list[dict]) -> dict:
+        return self._post_collection_batch("/worker/misp/stories", stories, "Cannot import MISP stories")

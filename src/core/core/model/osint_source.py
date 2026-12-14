@@ -768,6 +768,8 @@ class OSINTSource(BaseModel):
     @batch_task_changes()
     def delete_many(cls, source_ids: list[str], force: bool = False) -> tuple[dict, int]:
         from core.managers import queue_manager
+        from core.model.news_item_conflict import NewsItemConflict
+        from core.model.story_conflict import StoryConflict
         from core.service.misp_auto_update import cancel_misp_auto_update_jobs, refresh_misp_auto_update_jobs
         from core.service.news_item import NewsItemService
 
@@ -795,6 +797,10 @@ class OSINTSource(BaseModel):
                 surviving_story_ids, deleted_story_ids = NewsItemService.delete_for_sources(source_ids)
             for source in sources:
                 db.session.delete(source)
+            refs = set(source_ids) | {source.key for source in sources if source.key}
+            db.session.flush()
+            StoryConflict.delete_for_sources(refs)
+            NewsItemConflict.delete_for_sources(refs)
             db.session.commit()
         except IntegrityError:
             db.session.rollback()
@@ -1165,11 +1171,16 @@ class OSINTSource(BaseModel):
 
     @classmethod
     def delete_all(cls) -> tuple[dict[str, Any], int]:
+        from core.model.news_item_conflict import NewsItemConflict
+        from core.model.story_conflict import StoryConflict
+
         # Clear the association table entries
         db.session.execute(db.delete(OSINTSourceGroupOSINTSource).where(OSINTSourceGroupOSINTSource.osint_source_id.in_(db.select(cls.id))))
 
         # Delete all rows from the OSINTSource table
         db.session.execute(db.delete(cls))
+        db.session.execute(db.delete(StoryConflict))
+        db.session.execute(db.delete(NewsItemConflict))
         db.session.commit()
         logger.debug(f"All {cls.__name__} deleted")
         return {"message": f"All {cls.__name__} deleted"}, 200

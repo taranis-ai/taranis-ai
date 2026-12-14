@@ -5,7 +5,7 @@ from pathlib import Path
 from yoyo import step
 
 
-__depends__ = {"20261201_01_b6T3k-report-revision-story-ids"}
+__depends__ = {"20261211_01_u8L4b-batch-article-search-triggers"}
 
 steps = [
     step((Path(__file__).resolve().parents[1] / "core/sql/fulltext_search_20261211.sql").read_text(encoding="utf-8")),

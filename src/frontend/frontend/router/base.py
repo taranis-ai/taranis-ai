@@ -130,11 +130,11 @@ class NewsItemConflictsView(MethodView):
 
     @auth_required("ASSESS_UPDATE")
     def post(self):
-        return DashboardView.resolve_news_item_conflict_post()
+        return DashboardView.resolve_news_item_conflict()
 
     @auth_required("ASSESS_UPDATE")
     def put(self):
-        return DashboardView.resolve_news_item_conflict_put()
+        return DashboardView.resolve_news_item_conflict()
 
 
 def init(app: Flask):

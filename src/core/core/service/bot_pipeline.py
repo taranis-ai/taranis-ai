@@ -16,7 +16,7 @@ from core.model.ioc import IOC
 from core.model.news_item import NewsItem
 from core.model.news_item_attribute import NewsItemAttribute
 from core.model.news_item_image import NewsItemImage
-from core.model.revision import advance_revision
+from core.model.revision import advance_revisions
 from core.model.story import Story
 from core.model.task import Task
 from core.service.misp_auto_update import refresh_misp_auto_update_jobs
@@ -60,7 +60,9 @@ class BotPipelineService:
         try:
             existing = Task.get_by_job_id(submission.id)
             if existing and existing.status == "SUCCESS":
-                return TaskResponseModel.model_validate(existing.to_dict()).model_dump(mode="json", exclude_none=False), 200, False
+                result = TaskResponseModel.model_validate(existing.to_dict()).model_dump(mode="json", exclude_none=False)
+                db.session.commit()
+                return result, 200, False
 
             stories = {story.id: story for story in Story.get_bulk(list(revisions))}
             if len(stories) != len(revisions) or any(stories[story_id].revision != revision for story_id, revision in revisions.items()):
@@ -73,9 +75,11 @@ class BotPipelineService:
             # Stage order is significant. Advance the first revision for every write
             # in ID order before applying any stage, including grouping.
             affected_story_ids = cls._write_set(stages, stories, allowed_items, regenerate_story_id)
-            numbers = {story_id: advance_revision(stories[story_id]) for story_id in sorted(affected_story_ids)}
+            writable = {key: stories[key] for key in sorted(affected_story_ids)}
+            advance_revisions(writable.values())
+            numbers = {key: story.revision for key, story in writable.items()}
             for stage in stages:
-                cls._apply_stage(stage, affected_story_ids, allowed_items, numbers, regenerate_story_id)
+                cls._apply_stage(stage, writable, allowed_items, numbers, regenerate_story_id)
 
             result_payload = submission.result.model_dump(mode="json", exclude_none=False)
             task_data: dict[str, Any] = {
@@ -191,7 +195,7 @@ class BotPipelineService:
     def _apply_stage(
         cls,
         stage: Any,
-        allowed_stories: set[str],
+        stories: dict[str, Story],
         allowed_items: dict[str, NewsItem],
         numbers: dict[str, int],
         regenerate_story_id: str | None,
@@ -206,7 +210,7 @@ class BotPipelineService:
             raise InvalidBotRun
 
         def record(story: Story, note: str) -> None:
-            if story.id not in allowed_stories:
+            if story.id not in stories:
                 raise InvalidBotRun
             story.record_revision(note=note, number=numbers.pop(story.id, None))
 
@@ -269,7 +273,7 @@ class BotPipelineService:
         if not isinstance(story_attributes, dict):
             raise InvalidBotRun
         for story_id, attributes in story_attributes.items():
-            if story_id not in allowed_stories or not isinstance(attributes, list):
+            if story_id not in stories or not isinstance(attributes, list):
                 raise InvalidBotRun
             story = Story.get(story_id)
             if not story:
@@ -282,7 +286,7 @@ class BotPipelineService:
         if not isinstance(updates, dict):
             raise InvalidBotRun
         for story_id, values in updates.items():
-            if story_id not in allowed_stories or not isinstance(values, dict) or not values or set(values) - {"title", "summary"}:
+            if story_id not in stories or not isinstance(values, dict) or not values or set(values) - {"title", "summary"}:
                 raise InvalidBotRun
             story = Story.get(story_id)
             if not story or any(not isinstance(value, str) for value in values.values()):
@@ -296,9 +300,11 @@ class BotPipelineService:
         if not isinstance(groups, list):
             raise InvalidBotRun
         for group in groups:
-            if not isinstance(group, list) or len(group) < 2 or any(story_id not in allowed_stories for story_id in group):
+            if not isinstance(group, list) or len(group) < 2 or any(story_id not in stories for story_id in group):
                 raise InvalidBotRun
-            _, status = Story.group_stories(group, actor="bot", commit=False, revision_number=numbers.pop(group[0], None))
+            _, status = Story.group_stories(group, actor="bot", commit=False, batch_stories=stories, reserved_revisions=numbers)
+            if status == 409:
+                raise StaleBotRun
             if status != 200:
                 raise InvalidBotRun
 

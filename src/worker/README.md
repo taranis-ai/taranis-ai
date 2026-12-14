@@ -56,10 +56,10 @@ Topic classification saves eight probabilities and the highest-scoring topic per
 
 ## Bot execution
 
-- Post-collection runs process changed stories and skip completed bot types. Manual selection forces a rerun.
-- NER, wordlist, IOC, and regex bots save nonempty tags immediately. Each upload advances the expected story revision and survives later failures. Upload errors stop the run with `tag_save_failed`. Core commits remaining stages together. See [pipeline transactions](../../docs/agents/bot-run-order-dag.md).
-- `REQUESTS_TIMEOUT` overrides the provider’s network timeout. `EXECUTION_TIMEOUT` sets the attempt budget, defaulting to `RQ_DEFAULT_JOB_TIMEOUT` (1800 seconds). Pipelines share the summed budgets plus 20%. [Batch polling](../../docs/agents/llm-endpoints.md#openrouter-batch-processing) waits separately.
-- Queued LLM and tagging jobs and all pipelines resume from private Redis checkpoints after execution timeouts. Three consecutive deadlines without progress end the job. Request timeouts fail immediately. Redis restarts discard pending jobs and checkpoints. My Tasks shows the final outcome. See RQ results and worker logs for attempts.
+- Automatic runs skip completed bot types on changed stories. Manual selections force a rerun.
+- [Pipelines](../../docs/agents/bot-run-order-dag.md) commit stages together except immediate tag uploads. Uploaded tags survive later failures.
+- `REQUESTS_TIMEOUT` overrides network timeouts. `EXECUTION_TIMEOUT` controls each attempt. [Batch polling](../../docs/agents/llm-endpoints.md#openrouter-batch-processing) waits separately.
+- Pipelines and queued LLM/tagging jobs resume from Redis after execution timeouts. Redis restarts lose checkpoints. Check My Tasks for outcomes and worker logs for attempts.
 
 ## Architecture
 

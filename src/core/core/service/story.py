@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 class StoryService:
     @staticmethod
     def order_news_items(
-        story_id: str, news_item_ids: list[str], expected_news_item_ids: list[str], user: User, revision: int | None = None
+        story_id: str, news_item_ids: list[str], expected_news_item_ids: list[str], user: User, revision: int
     ) -> tuple[dict, int]:
         story = Story.get(story_id)
         if story is None:
@@ -36,7 +36,8 @@ class StoryService:
         if not story.allowed_to_update(user):
             return {"error": "User is not allowed to update story"}, 403
         current_ids = [item.id for item in story.ordered_news_items]
-        if expected_news_item_ids != current_ids or (revision is not None and revision != story.revision):
+        if expected_news_item_ids != current_ids or revision != story.revision:
+            db.session.rollback()
             return {"error": "News items changed. Reload the list before saving its order."}, 409
         if len(news_item_ids) != len(current_ids) or set(news_item_ids) != set(current_ids):
             return {"error": "Include every news item exactly once"}, 400
@@ -115,8 +116,16 @@ class StoryService:
         return result
 
     @classmethod
-    def group_stories(cls, story_ids: list[str], user: User | None = None, actor: str | None = None) -> tuple[dict, int]:
-        return cls._refresh_auto_update_jobs_on_success(Story.group_stories(story_ids, user=user, actor=actor), story_ids)
+    def group_stories(
+        cls,
+        story_ids: list[str],
+        user: User | None = None,
+        actor: str | None = None,
+        expected_revisions: dict[str, tuple[int, str]] | None = None,
+    ) -> tuple[dict, int]:
+        return cls._refresh_auto_update_jobs_on_success(
+            Story.group_stories(story_ids, user=user, actor=actor, expected_revisions=expected_revisions), story_ids
+        )
 
     @classmethod
     def group_multiple_stories(
@@ -132,19 +141,21 @@ class StoryService:
         )
 
     @classmethod
-    def ungroup_stories(cls, story_ids: list[str], user: User | None = None) -> tuple[dict, int]:
-        return cls._refresh_auto_update_jobs_on_success(Story.ungroup_multiple_stories(story_ids, user), story_ids)
+    def ungroup_stories(cls, revisions: dict[str, int], user: User) -> tuple[dict, int]:
+        story_ids = list(revisions)
+        return cls._refresh_auto_update_jobs_on_success(Story.ungroup_multiple_stories(story_ids, user, revisions), story_ids)
 
     @classmethod
     def ungroup_news_items(
         cls,
-        news_item_ids: list[str],
+        selection: list[str] | dict[str, str],
         user: User | None = None,
         actor: str | None = None,
         confirm: bool = False,
+        revisions: dict[str, int] | None = None,
     ) -> tuple[dict, int]:
-        story_ids = [item.story_id for item_id in news_item_ids if (item := NewsItem.get(item_id))]
-        result = Story.ungroup_news_items_from_story(news_item_ids, user=user, actor=actor, confirm=confirm)
+        story_ids = list(revisions or {})
+        result = Story.ungroup_news_items_from_story(selection, user=user, actor=actor, confirm=confirm, expected_revisions=revisions)
         if result[1] == 200 and result[0].get("new_stories_ids"):
             refresh_misp_auto_update_jobs(story_ids)
         return result

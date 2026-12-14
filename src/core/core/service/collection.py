@@ -1,7 +1,5 @@
 """Source-scoped URL identity and non-destructive collection updates."""
 
-import hashlib
-import json
 from datetime import datetime
 from typing import Literal
 
@@ -111,7 +109,7 @@ class CollectionService:
         source = db.session.get(OSINTSource, payload.osint_source_id)
         if source is None:
             return {"error": "OSINT source not found"}, 400
-        collection_hash = cls._collection_hash(payload)
+        collection_hash = NewsItem.collection_hash(source.id, payload.link, payload.title, payload.content)
         now = NewsItem.utcnow()
         if source.key != "manual":
             payload.published = payload.published or now
@@ -170,11 +168,6 @@ class CollectionService:
                 new_images.append(image)
                 by_digest[image.digest] = image
         return new_images, skipped, at_capacity
-
-    @staticmethod
-    def _collection_hash(payload: AssessNewsItem) -> str:
-        identity = [payload.osint_source_id, payload.link] if payload.link else [payload.osint_source_id, payload.title, payload.content]
-        return hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
 
     @staticmethod
     def _find_existing_item(payload: AssessNewsItem, collection_hash: str) -> NewsItem | None:
