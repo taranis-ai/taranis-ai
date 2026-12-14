@@ -9561,6 +9561,17 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: A Story was added to a Report during the deletion; retry.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    examples:
+                    - A story was added to a report meanwhile. Try again.
   /settings/delete-tags:
     post:
       security:
