@@ -35,7 +35,7 @@ For natural-language questions and summaries, use [Chat](../chat/_index.md) when
 
 For **manually created stories**, the "updated" timestamp is essentially the creation time. As a result, filtering by **Last day** for a manually created story will not return it, even if an older "published date" is set.
 
-Assess filters include search text, source, source group, tag, language, read state, important state, report membership, relevance, cybersecurity classification, changed-by actor, date range, and sort order.
+Assess filters include search text, source, source group, tag, language, read state, important state, report membership, relevance, topic classification, changed-by actor, date range, and sort order.
 
 Users can save the current Assess filters from the **Saved filters** button. A saved filter can be marked as the default for the user profile. Dashboard shortcuts show saved Assess filters so frequently used queues can be opened directly. See [Filter Lists and Saved Filters](filter-lists.md).
 
@@ -57,11 +57,11 @@ Story actions include marking read/unread, marking important, sharing to connect
 
 ### News item images
 
-A story’s image count shows how many pictures its news items contain. Open the story and select **Open image** to see a picture and its description, or **Open all images** to expand them together. Assess search includes words from image descriptions.
+Open a story with an image count and select **Open image** or **Open all images**. Assess searches captions, including source descriptions.
 
-To save images when importing an article yourself, select **From URL**, turn on **Collect images (experimental)**, and submit. The first saved story opens when the import finishes. Use **Check status** while you wait.
+For manual imports, enable **From URL → Collect images (experimental)**. Use **Check status** until the first saved story opens.
 
-Source captions appear automatically when available. If Image2Text is configured, **Edit Story → AI assisted actions → Regenerate image descriptions** requests new captions for the story’s images. If the story or any of its news items exceeds the bot’s [Maximum image TLP](../admin/bots.md#image-descriptions), Image2Text skips the entire story. The default allows CLEAR and GREEN. Each successful caption replaces the existing text.
+Choose **Edit Story → AI assisted actions → Regenerate image descriptions** to replace captions. Failed captions keep their original text. [Image2Text](../admin/bots.md#image-descriptions) skips stories if they or any linked item exceed the bot’s TLP limit.
 
 ### Story import and export
 
@@ -71,7 +71,7 @@ Stories are the primary transfer format. Existing standalone News Item JSON can 
 
 ### Version history
 
-If a Story changes while you edit it, the editor keeps your draft. Open the latest Story in a new tab to reapply your changes. Saving a new order for linked news items adds a revision and keeps your unsaved text. Reloading the list after a conflict leaves your draft on its original revision. Use **Version History** from the Story actions menu to inspect saved revisions and compare the changes between adjacent revisions. Revision diffs are intended for audit and troubleshooting; they do not currently provide rollback.
+**Version History** compares adjacent revisions without restoring them. Reordering news items adds a revision and preserves unsaved text. After a conflict, reloading the list leaves your draft on its original revision. Open the latest story in a new tab to reapply your edits.
 
 ### Bookmarks
 

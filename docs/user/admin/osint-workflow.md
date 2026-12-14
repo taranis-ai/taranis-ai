@@ -18,7 +18,7 @@ weight: 2
 - Import/Export: Sources can be imported and exported as JSON
 - CRUD: Sources can be created, updated and deleted. For each source a collector, feed URL and the content location can be defined among other things.
 
-For RSS, Simple Web, and Mastodon sources, turn on **Collect images (experimental)** under **Optional settings** to save images with new or updated news items. See [viewing and searching images in Assess](../assess/_index.md#news-item-images).
+For RSS, Simple Web, or Mastodon, enable **Optional settings → Collect images (experimental)** to [view and search images in Assess](../assess/_index.md#news-item-images).
 
 > [!NOTE]
 > To get started there is list of RSS sources we worked with: [Initial setup](../getting-started/01_deployment.md#initial-setup)
@@ -53,28 +53,7 @@ It has to be mentioned, that this include/exclude filtering happens during the n
 
 ## 5. Bot selection
 
-After the collection, it is possible to adapt news items.
-
-Common bots include:
-
-- Wordlist Bot: Tags News Items by wordlist.
-- IOC Bot: Finds indicators of compromise in News Items.
-- NLP Bot: Tags News Items via named entity recognition.
-- Story Clustering Bot: Groups related Stories.
-- Summary Bot: Summarizes Stories and can generate Story titles.
-- Image2Text creates descriptions for stored News Item images.
-- Sentiment Analysis Bot adds sentiment attributes through realtime Decisions.
-- Topic Classifier assigns a topic to each News Item.
-
-CRUD: Bots can be created, updated and deleted.
-
-Index: Decides the order of bots
-
-RUN_AFTER_COLLECTOR: Indicates if bot is active after collection
-
-Configure providers in **Admin Settings > LLM Endpoints**. See [LLM-backed bots](../getting-started/08_llm-bot.md) for supported formats and [Bots](bots.md) for bot configuration.
-
-The optional IntelOwl Bot enriches indicators extracted by the IOC Bot. Configure IntelOwl and keep the IOC Bot before it in the run order; see [IntelOwl enrichment](intelowl.md).
+Choose [bots](bots.md) to enrich collected stories. Enable **Run after collector** and set the order in the run-order editor. For example, run IOC before [IntelOwl](intelowl.md) so it has indicators to enrich.
 
 ![bot_selection](../images/osint/bot_selection.png)
 

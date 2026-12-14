@@ -14,7 +14,7 @@ URL collection defaults to a single article with automatic extraction and direct
 
 Validation failures target notifications without replacing the editor or clearing inputs. File uploads are validated by parsing JSON regardless of MIME type; invalid JSON/encoding returns 400, unexpected local failures return 500, and Core failures preserve its status. Successful imports return to Assess. See [Story Export](story-export.md) for formats and import semantics.
 
-From URL returns 202 and an owner-scoped import ID. Status reads task history or the retained RQ result. The form checks on load, realtime events, and **Check status**. It opens the first saved story, shows partial-import warnings, and keeps the draft when nothing was saved. Job results contain IDs and status messages. See [News Item Images](news-item-images.md).
+From URL returns 202 and an owner-scoped import ID. On load, realtime events, or **Check status**, read IDs and messages from task history or retained RQ results. Show partial warnings and open the first saved story, preserving the draft if none saved. See [image capture](news-item-images.md).
 
 ## Code and Tests
 

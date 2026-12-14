@@ -37,7 +37,7 @@ Taranis AI uses Redis and RQ for worker queues, scheduled jobs, and frontend cac
 | `REDIS_PASSWORD` | core, frontend, workers | Redis password. Set this in production. |
 | `CACHE_REDIS_URL` | core, frontend | Optional dedicated Redis URL for frontend cache and cache invalidation. Falls back to `REDIS_URL`. |
 | `CACHE_REDIS_PASSWORD` | core, frontend | Optional dedicated cache Redis password. Falls back to `REDIS_PASSWORD`. |
-| `RQ_DEFAULT_JOB_TIMEOUT` | core | Default RQ job timeout in seconds for queued worker tasks. Default: `180`. |
+| `RQ_DEFAULT_JOB_TIMEOUT` | core | Default job timeout in seconds (1800). |
 
 The Compose deployment wires Redis into `core`, `frontend`, `collector`, `cron`, and `workers`. If queued jobs are accepted but not processed, verify that Redis is reachable and at least one worker container is running.
 
@@ -45,13 +45,11 @@ See [Background Jobs](07_background-jobs.md) for Redis/RQ architecture, health c
 
 ### LLM bot settings
 
-Workers use the providers selected in **Admin Settings → LLM Endpoints**. Compose provides private inference at `http://llm-inference:8000/v1`. See [LLM-backed bots](08_llm-bot.md) for setup and model requirements.
+Compose provides private inference at `http://llm-inference:8000/v1`. See [LLM-backed bots](08_llm-bot.md) for provider setup.
 
 ### Analyst Chat
 
-Optional [Chat](../chat/_index.md) is disabled by default. Enable `CHAT_ENABLED=true` on core and frontend, then configure the provider in **Admin Settings > Chat**. Chat uses Redis and calls its provider directly from core, independently of `llm-bot` and workers.
-
-See [Chat deployment](09_chat.md) for setup, proxy timeouts, validation, and disabling the feature while preserving history.
+[Chat](../chat/_index.md) is off by default. [Enable it](09_chat.md) on Core and frontend, then [assign a provider](../admin/chat.md). Core calls it directly and requires Redis.
 
 ### Template compatibility check
 

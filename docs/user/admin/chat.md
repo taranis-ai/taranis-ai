@@ -4,15 +4,11 @@ description: Configure the LLM provider used by analyst Chat.
 weight: 9
 ---
 
-Enable [Chat in the deployment](../getting-started/09_chat.md), then configure its provider in **Admin Settings → LLM Endpoints**.
-
 ## Configure the provider
 
-1. Enable a realtime endpoint with a Responses or Chat Completions model that supports function calling.
-2. Assign that endpoint to **Chat**, or choose **Use default** to inherit the shared endpoint. Save the assignments.
-3. Under **Admin Settings → Chat**, set **Maximum stories per answer** (1–20, default 5). This limits how many story summaries the provider receives for one answer.
-
-See [LLM-backed bots](../getting-started/08_llm-bot.md) for endpoint setup.
+1. [Enable Chat](../getting-started/09_chat.md). In **Admin Settings → LLM Endpoints**, [configure a realtime endpoint](../getting-started/08_llm-bot.md#configure-a-provider) with a Responses or Chat Completions model that supports function calling.
+2. Assign it to **Chat** or select **Use default** and save.
+3. In **Admin Settings → Chat**, limit the summaries sent to the provider with **Maximum stories per answer** (1–20, default 5).
 
 ## Verify setup
 

@@ -601,14 +601,14 @@ def test_image_collection_keeps_progress_when_publication_stops(current_job, req
         assert bots.call_count == 1
 
 
-def test_collector_preview_persists_with_preview_status(current_job, requests_mock, monkeypatch):
+@pytest.mark.parametrize("preview_items", [[{"title": "Item 1"}, {"title": "Item 2"}], []])
+def test_collector_preview_persists_with_preview_status(current_job, requests_mock, monkeypatch, preview_items):
     source = {
         "id": "source-1",
         "name": "Source 1",
         "type": "rss_collector",
         "parameters": {"FEED_URL": "https://example.test/feed"},
     }
-    preview_items = [{"title": "Item 1"}, {"title": "Item 2"}]
 
     class FakeCollector:
         name = "RSS Collector"

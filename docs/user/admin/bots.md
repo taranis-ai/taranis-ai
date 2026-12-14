@@ -18,9 +18,9 @@ Bots run as worker jobs. They can be triggered manually, scheduled with `REFRESH
 | NLP Bot | Sends text to an NLP endpoint for named entity tags. |
 | Story Clustering Bot | Sends Stories to a clustering endpoint and groups related items. |
 | Summary Bot | Generates Story summaries and, optionally, Story titles. |
-| Image2Text | Describes stored News Item images using Media Miner or an assigned vision model. |
-| Sentiment Analysis Bot | Adds a sentiment category and score to News Items using realtime Decisions. |
-| Topic Classifier | Assigns a topic to each News Item and derives the most common topic for the Story. |
+| Image2Text | [Captions saved images](#image-descriptions). |
+| Sentiment Analysis Bot | Saves `sentiment_category` and `sentiment_score` per item for the story editor. |
+| Topic Classifier | Labels each item by topic and each story by its most common topic. |
 | IntelOwl Bot | Enriches IOC tags through an IntelOwl instance. |
 
 Implementation details are available in the [worker bot source](https://github.com/taranis-ai/taranis-ai/tree/master/src/worker/worker/bots).
@@ -44,22 +44,13 @@ Use the bot run-order editor instead of entering `RUN_AFTER_BOTS` manually. Bot 
 
 ## LLM-backed bots
 
-Configure providers and feature assignments in **Admin Settings → LLM Endpoints**. A bot’s **LLM endpoint** overrides its feature assignment and the shared default. See [LLM-backed bots](../getting-started/08_llm-bot.md).
+See [provider setup and model requirements](../getting-started/08_llm-bot.md) for **Admin Settings → LLM Endpoints**.
 
 ## Image descriptions
 
-Create an **Image2Text** bot and choose its **Captioning API**. The default **llm-bot** sends saved images to the vision model assigned to **Image descriptions**. For **Media Miner API**, enter the service URL, username, and password. Use HTTPS across untrusted networks.
+Set **Image2Text → Captioning API** to **llm-bot** (default) for the assigned vision model. For **Media Miner API**, enter its URL, username, and password. Both receive saved images. Use HTTPS across untrusted networks.
 
-**Maximum image TLP** limits which stories can send images to that provider. The default allows CLEAR and GREEN. Select **Run after collector** to fill missing descriptions after collection. Analysts can also [regenerate captions in Assess](../assess/_index.md#news-item-images).
-
-## Sentiment output
-
-The Sentiment Analysis Bot writes these News Item attributes:
-
-- `sentiment_score`
-- `sentiment_category`
-
-The story editor displays the sentiment status when these attributes are present.
+**Maximum image TLP** defaults to CLEAR and GREEN. If the story or any item exceeds the limit, the bot skips the whole story. **Run after collector** fills missing captions. Analysts can [replace captions in Assess](../assess/_index.md#news-item-images).
 
 ## IntelOwl enrichment
 

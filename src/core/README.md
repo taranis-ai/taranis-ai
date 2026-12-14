@@ -89,9 +89,9 @@ kubectl exec -it deploy/core -- taranis-cli set-roles user Admin User
 
 ## Story revisions
 
-Collection updates, bot edits, forced source deletions and news item reordering check and advance story revisions in the same transaction as the change. Multi-story bot runs and source deletions advance revisions in story ID order. A conflicting edit returns HTTP 409. Reload the story before retrying.
+Collection, bots, report edits, forced source deletion, and reordering check and advance story revisions atomically. Multi-story writes proceed in ID order. Reload after HTTP 409. [Revision access](../../docs/agents/rbac-acl.md) requires current story access and clearance for the snapshot’s story and items.
 
-Reading a revision requires access to the current story and clearance for the story and news items in the saved snapshot. Forced source deletion clears stored Product renders for reports linked to affected stories. Existing public copies stay available.
+[Forced source deletion](../../docs/agents/osint-source-management.md) clears linked Product renders. Published copies remain public.
 
 ## Frontend Cache Invalidation
 

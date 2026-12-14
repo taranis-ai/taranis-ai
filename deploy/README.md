@@ -42,19 +42,20 @@ Keep a database backup and previous images/configuration for rollback: startup r
 
 ## Topic classification upgrade
 
-Use the same Taranis release tag for Core, frontend, and workers. Set `TARANIS_TAG` for Docker Compose, or set each application image tag in Helm or the raw Kubernetes manifests. The worker image bundles the pinned llm-bot library.
+1. Back up endpoint settings and assignments, save the release tag, and drain classification jobs and pipelines. Binary checkpoints cannot resume as topic jobs.
+2. Deploy matching Core, frontend, and worker tags (`TARANIS_TAG` in Compose, individual image tags in Helm or raw manifests). Single-format settings convert automatically. [Configure realtime Decisions](../docs/user/getting-started/08_llm-bot.md#configure-a-provider), verify endpoint health, and classify a test story.
+3. Review saved and default searches and bot `ITEM_FILTER` values before resuming schedules. Replace `cybersecurity` with `classification` in filters and API calls. Dropping the old criterion can broaden searches or hide searches that used it alone.
+4. Rerun classification manually for previously processed stories. Bot IDs, schedules, and completion markers persist. The old threshold and stored binary attributes are ignored. Yes/no values cannot map automatically to eight topics.
 
-Before running classification, enable a Decisions format in **Admin Settings > LLM Endpoints** and choose its model. The same provider may enable Responses or Chat Completions with different models and shared credentials; assign it as the default or to individual features/bots. Select **OpenRouter** to configure `https://openrouter.ai/api/alpha/decisions` automatically. Select **System One (vLLM / llama.cpp)** for compatible local `/v1/systemone` servers or **OpenAI** for `/v1/decisions`; these formats expose a URL override for custom paths. Select a model that supports that provider's Decisions API and store its key through the settings form. Classification always uses realtime Decisions, even when the provider uses batch for other enabled formats. Existing single-format settings convert automatically. Back up endpoint settings before upgrading; older Core versions require the previous single-format configuration, so restore that settings backup with the previous images when rolling back.
-
-Let pending classification jobs and pipelines finish before upgrading; old binary-classification checkpoints cannot be reused for the topic task. After restarting, verify the Decisions endpoint health check and run classification on a selected story. Existing bot IDs, schedules, and completion markers are retained, so previously processed stories need a manual rerun to receive topic results. The `cybersecurity` filter parameter is removed from the API, sidebar, saved-search normalization, and worker selection; use `classification` instead. Existing searches drop the unsupported criterion, and searches containing only that criterion no longer appear. Review saved/default searches and bot `ITEM_FILTER` settings before resuming jobs to avoid unintentionally broader results. Binary attributes already stored in the database are left untouched, but no longer drive filtering or new classification. Rerun the bot and replace binary criteria with topic categories; yes/no values cannot be converted automatically to the eight topics. The old threshold is ignored. Keep previous images and endpoint settings for rollback; restore the previous endpoint settings and classification assignments before starting older Core images, which do not recognize the new API formats or multi-format configuration.
+For rollback, restore the previous endpoint settings and assignments before starting older images. Older Core versions require the single-format configuration.
 
 ## Sentiment Decisions upgrade
 
-1. Save the release tag and sentiment endpoint assignments. Disable automatic sentiment runs and let pending jobs and batches finish.
-2. Deploy matching Core, frontend, and worker images. Under **Admin Settings → LLM Endpoints**, enable **Decisions** with a supported model and assign it to **Sentiment analysis**. Check any per-bot override. Remove obsolete service URLs and keys from bot imports.
-3. Verify endpoint health and run **AI assisted actions → Run sentiment analysis** on a story before re-enabling schedules. Start interrupted jobs as fresh runs.
+1. Save the release tag and sentiment assignments. Pause automatic sentiment runs and drain jobs and batches.
+2. Deploy matching Core, frontend, and worker images. Assign a [Decisions endpoint](../docs/user/getting-started/08_llm-bot.md#configure-a-provider) to **Sentiment analysis**. Check bot overrides and remove obsolete service URLs and keys from imports.
+3. Verify endpoint health and run **AI assisted actions → Run sentiment analysis** on a story before resuming schedules. Restart interrupted jobs as fresh runs.
 
-For rollback, drain current jobs and restore the previous images and sentiment assignments.
+For rollback, drain jobs and restore the previous images and sentiment assignments.
 
 ## Initial settings
 

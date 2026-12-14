@@ -1,23 +1,21 @@
 ---
 title: "LLM-backed bots"
-description: Configure providers for summaries, titles, NER, clustering, image descriptions, sentiment, and topic classification.
+description: Choose an inference provider and model for each bot.
 weight: 8
 ---
 
-Workers include the llm-bot library and call the inference provider selected in **Admin Settings > LLM Endpoints**. The worker sends the selected content to that provider.
+Workers send selected content to the configured provider through the bundled llm-bot library. Use HTTPS across untrusted networks.
 
-| Feature | Required provider capabilities |
+| Feature | Required API |
 | --- | --- |
-| Summarization and titles, named-entity recognition, story clustering | Responses or Chat Completions |
-| Image descriptions with **llm-bot** | Responses or Chat Completions with a vision-capable model |
-| Sentiment analysis, topic classification | Realtime Decisions with a supported model |
+| Summaries, titles, named-entity recognition, clustering | Responses or Chat Completions |
+| [Image descriptions](../admin/bots.md#image-descriptions) with llm-bot | Responses or Chat Completions with vision support |
+| Sentiment and topic classification | Realtime Decisions, even on a batch endpoint |
 
 ## Configure a provider
 
-1. Open **Admin Settings → LLM Endpoints**. Enter a provider URL reachable from the worker, enable the required API format, and set its model and optional API key.
-2. Enable and save the endpoint. Assign it to the feature or choose it as the shared default. A bot’s own **LLM endpoint** takes precedence.
-3. Check endpoint health, run the bot on a story, and verify its output in Assess.
+1. In **Admin Settings → LLM Endpoints**, enter a URL reachable from workers and an optional API key. Choose a model per enabled format. OpenRouter batch images require both batch and vision support.
+2. Enable and save the endpoint. Workers use the bot’s **LLM endpoint** first, then its feature assignment, then the shared default.
+3. Check endpoint health, run the bot on a story, and verify the result in Assess.
 
-For OpenRouter batch image descriptions, choose a model that supports both images and batch requests. For sentiment and topic classification, enable **Decisions** and select a supported model. Both features run in realtime.
-
-See [Bots](../admin/bots.md) for scheduling and captioning settings.
+For **Decisions**, select **OpenRouter** (automatic URL), **System One (vLLM / llama.cpp)** (`/systemone`), or **OpenAI** (`/decisions`). For a custom path on the latter two, override the full inference URL.
