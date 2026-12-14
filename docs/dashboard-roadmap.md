@@ -1,11 +1,11 @@
 # Dashboard roadmap
 
-The first release provides personal dashboards, ordered cards, and a directory of shared dashboards, searches, and bookmark collections. See the [Dashboard guide](user/dashboard/_index.md) for available features.
+See the [Dashboard guide](user/dashboard/_index.md) for current features.
 
-| Planned feature | Next design decision |
+| Planned feature | Open decisions |
 | --- | --- |
-| Grafana dashboards and panels | Define administrator-approved Grafana instances, how readers authenticate, and which dashboards may be embedded. Preserve Grafana’s access controls. |
-| IntelOwl CVE cards | Choose the time window and ranking for recent CVEs. Read stored enrichment summaries associated with content visible to the reader. |
-| Asset findings | Connect the card to the Asset feature’s findings and visibility rules once those are established. |
-| Maps and story trends | Bring geographic summaries and trend charts onto dashboards. Build on the existing Country and Location detail maps. See [topic cluster charts](https://github.com/taranis-ai/taranis-ai/issues/43) and [top stories](https://github.com/taranis-ai/taranis-ai/issues/1202). |
-| Freeform layout | Evaluate drag, resize, and custom widths after analysts have used ordered cards. Preserve a usable reading order on narrow screens and for keyboard users. |
+| Grafana dashboards and panels | Define approved instances, authentication and embedding rules that preserve Grafana permissions. |
+| IntelOwl CVEs | Choose a time window and ranking for stored enrichment visible to the reader. |
+| Asset findings | Adopt the Asset feature’s visibility rules once defined. |
+| Maps and trends | Reuse Country and Location maps. Explore charts for [topic clusters](https://github.com/taranis-ai/taranis-ai/issues/43) and [top stories](https://github.com/taranis-ai/taranis-ai/issues/1202). |
+| Freeform layout | Evaluate dragging, resizing and custom widths after feedback on ordered cards. Preserve keyboard and mobile reading order. |

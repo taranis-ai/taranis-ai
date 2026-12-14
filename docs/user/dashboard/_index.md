@@ -1,76 +1,74 @@
 ---
 title: "Dashboard"
-description: Review workflow statistics, open analyst queues, and explore recently active tags.
+description: Review workflow counts, build dashboards and pin shared items.
 weight: 7
 ---
 
-The Dashboard is the starting page after login. It brings together workflow statistics, recently active tags, and your saved Assess filters. Use it to check incoming information and choose a queue to work through.
+After login, **Overview** shows workflow counts, active tags and saved searches. Use the top-left menu to open the Dashboard sidebar.
 
 ![Dashboard overview](../images/dashboard.png)
 
 ## Personal and shared dashboards
 
-**Overview** remains the landing page. Use the menu button at the top left to open or close its sidebar. Choose **New dashboard**, enter a name, and add workflow cards, individual trending tag types, saved searches, bookmark collections, or PizzINT. Move cards up or down to set their reading order, then choose **Save dashboard**. Adding PizzINT respects each reader’s own opt-in setting.
+Choose **New dashboard**, name it and add cards for workflows, trending tag types, saved searches, bookmark collections or PizzINT. Use the arrows to reorder cards, then **Save dashboard**. To make changes, choose **Edit dashboard**.
 
-![Personal dashboard editor with two ordered workflow cards](../images/dashboard-editor.png)
+![Dashboard editor with Analyze above Assess](../images/dashboard-editor.png)
 
-For example, build a **Morning watch** dashboard with an unread CVE search, a handover bookmark collection, and Country trends. Use **Edit dashboard** to update the selection later.
+## Sharing and pinning
 
-Dashboards start private. Select **Share this dashboard** to let signed-in colleagues find it under **Browse shared**. Search by item name or owner, filter by type, and select **Pin** to add a live item to your sidebar. The owner controls edits. Pinned searches also appear in Assess **Saved filters**, and pinned collections appear in **Bookmarks**.
+Dashboards start private. Select **Share this dashboard** before saving to give signed-in colleagues read-only access.
 
-![Shared directory showing pinned searches and bookmark collections](../images/dashboard-directory.png)
+**Readers with Assess access can open any private search or collection you add.** They see only Stories their permissions allow. Removing a card or unsharing the dashboard ends access through that dashboard.
+
+To list a search or collection separately, open **Sharing** in Assess, check the sharing box and choose **Save sharing**. Unsharing the item removes its pins and disables its cards on other owners’ dashboards.
+
+![Shared directory with searches and bookmark collections](../images/dashboard-directory.png)
+
+In **Browse shared**, search by name or owner, or filter by type. **Pin** adds a live link to your sidebar. Pinned searches also appear in **Save & manage searches** and pinned collections in **Bookmarks**.
 
 ![A colleague’s pinned dashboard in the sidebar](../images/dashboard-pinned.png)
 
-Sharing a dashboard lets readers open its included private searches and bookmark collections through that dashboard. Each reader sees only the Stories they can access. To list a search or collection in the directory independently, open **Sharing** on that item in Assess. Removing a card or withdrawing dashboard sharing ends access through that dashboard. Withdrawing standalone sharing removes its pins and disables that reference on other owners’ dashboards.
-
 ## Workflow cards
 
-Select a card's title to open the corresponding workspace.
+Select a card title to open its workspace.
 
-| Card | What it shows | Where it leads |
-| --- | --- | --- |
-| **Assess** | Total News Items and Stories, plus News Items and Stories this week. | [Assess](../assess/_index.md) for reviewing collected information. |
-| **Analyze** | Completed Reports, Reports in progress, and Reports created this week. | [Analyze](../analyze/_index.md) for preparing Reports. |
-| **Publish** | Total Products and Products created this week. | [Publish](../publish/_index.md) for preparing and publishing Products. |
-| **Connectors** | Pending conflicts, split into Story conflicts and News Item conflicts. | [Conflict resolution](conflict-resolution.md) for reviewing incoming changes. |
+| Card | Instance-wide counts |
+| --- | --- |
+| [Assess](../assess/_index.md) | News Items and Stories, overall and this week |
+| [Analyze](../analyze/_index.md) | Completed and in-progress Reports, plus Reports created this week |
+| [Publish](../publish/_index.md) | All Products and those created this week, regardless of publication status |
+| [Connectors](conflict-resolution.md) | Pending Story and News Item conflicts |
 
-**This week** runs from Monday at 00:00 UTC through the current time. News Items are counted by publication date; Stories, Reports, and Products are counted by creation date. Future dates are excluded. For example, an older article collected today may increase the News Item total without increasing this week's News Item count.
-
-These are instance-wide statistics. An Assess filter or a user's content permissions can produce a different count in the destination workspace. The Publish count includes all Products; it does not indicate how many have been published or are ready to publish. Dashboard statistics are cached for 30 seconds, so recent changes may take a short time to appear when reloading.
+**This week** runs from Monday 00:00 UTC through now. Counts use publication dates for News Items and creation dates for Stories, Reports and Products. They’re cached for 30 seconds and may differ from what you see in a filtered workspace or with limited permissions.
 
 ## Start analyst review
 
-The **Start analyst review** button on the Assess card opens a guided workflow through Stories, a Report, and a Product.
+Select **Start analyst review** on the Assess card.
 
-1. Choose an incomplete Report, or create one with a title and Report Type.
-2. Review a snapshot of the current shift's unread Stories, newest first. Configure **End of shift** in [User settings](../settings/_index.md) for shift filtering.
-3. Use **Add** to attach a Story to the Report, mark it read, and clear its important flag. **Dismiss** marks it read and clears important without adding it. **Skip** advances without changing the Story. The corresponding keyboard shortcuts are `A`, `D`, and `S` when focus is outside editable controls.
-4. After the queue, complete the Report if needed and continue to Publish. If exactly one existing Product contains the Report, that Product opens; otherwise, a new Product opens with the Report preselected. Review and publish the Product using the normal publishing controls.
-
-The Story queue is fixed when the review starts; Stories arriving later belong to a subsequent review. The guided workflow does not publish automatically.
+1. Choose an incomplete Report or create one with a title and Report Type.
+2. Review a fixed snapshot of this shift’s unread Stories, newest first. Set **End of shift** in [User settings](../settings/_index.md).
+3. **Add** (`A`) attaches the Story to the Report. Both **Add** and **Dismiss** (`D`) mark it read and clear Important. **Skip** (`S`) leaves it unchanged. Shortcuts work outside editable fields.
+4. Finish the Report if needed and continue to Publish. If exactly one Product contains the Report, it opens. Otherwise, a new Product opens with the Report preselected. Review and publish manually.
 
 The button requires Assess access and update permissions, Analyze access/create/update permissions, and Publish access/create permissions. See [User management](../admin/user-management.md) if it is missing.
 
 ## Recently active tags
 
-**Recently Active Tags** groups tags by type, such as Country or Location. Select an individual tag to open Assess with that tag filter, or select the card's heading to explore all tags of that type. The first three cards are visible initially; **Show more** reveals the rest.
+Select a tag to filter Assess or a card heading to explore its type, such as Country or Location. **Show more** reveals cards beyond the first three.
 
-The default activity window is seven days. A tag qualifies when it appears in a Story created within that window, but its displayed count includes matching Stories across all time. Each card lists up to five tags, ordered by their Story counts. **Total stories** sums those displayed tag counts, so a Story with several tags can contribute more than once.
+By default, tags qualify if they appear in Stories created in the last seven days. Each card ranks up to five tags by all-time Story count. **Total stories** sums those counts, so a Story with multiple tags can count more than once.
 
 See [Tags and Dashboard Settings](settings.md) for the tag table, map, activity window, and display options.
 
 ## Saved filters
 
-Save recurring queues in Assess to make them available under **Saved Filters** on your Dashboard. For example, save unread important Stories, a language-specific queue, or a topic used during shift handover.
+On **Overview**, select a saved filter to open it in Assess. Each card shows its URL and a **Default** badge if applicable. **Show more** reveals filters beyond the first three.
 
-Select a saved filter's title to open that Assess queue. Cards show the filter URL and a **Default** badge when applicable. The first three are visible initially; **Show more** reveals additional filters. This section appears once you have saved a filter.
-
-**Delete** removes the saved filter from your profile after confirmation, including its Assess shortcut. It does not delete Stories. Create or update filters and choose a default through the Assess **Saved filters** dialog. See [Filter Lists and Saved Filters](../assess/filter-lists.md).
+**Delete** removes the saved search from your profile and Assess after confirmation. Stories remain intact. [Manage saved searches in Assess](../assess/filter-lists.md#saved-filters).
 
 ## External signals
 
-An optional **PizzINT / DOUGHCON** card displays an external signal under **External Signals**. It is disabled by default and can be enabled per user through **Edit Dashboard**. See [PizzINT / DOUGHCON](settings.md#pizzint--doughcon) for its fields and freshness indicators.
+Each reader must enable [PizzINT / DOUGHCON](settings.md#pizzint--doughcon) under **Edit Dashboard** on **Overview** to see the signal, including on shared dashboards.
 
 ## Conflict resolution
 

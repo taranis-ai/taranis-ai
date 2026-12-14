@@ -1,31 +1,27 @@
 # Dashboard Cards
 
-Load for: Dashboard workflow cards, weekly counts, the analyst review entry, or admin service health.
+Load for workflow counts, [analyst review](analyst-review.md), dashboard sharing, admin health or token usage.
 
 ## Contracts
 
-Assess counts news items/stories, Analyze separates completed/in-progress reports, Publish counts products (not published or ready products), and Connectors separates story/news-item conflicts. Keep existing dashboard-wide scope and the [analyst review](analyst-review.md) permission gate.
-
-Weekly counts run from Monday 00:00 UTC through now, inclusive, excluding future content. News items use publication time; stories/reports/products use creation time. This is not a rolling seven-day window. The shared Dashboard response uses the 30-second frontend cache.
-
-Dashboard `health_status.core.debug` comes from the shared Core health response and reflects Core's `Config.DEBUG`. The admin health card consumes that existing snapshot without another Core request.
-
-Source distribution respects per-user `show_charts` and `source_distribution_limit` (default 3, non-negative integer). Zero disables it, including Other; positive limits group remaining sources as Other. Profile saves invalidate the dashboard cache. The authenticated query uses the user profile; calls without a user retain the default.
-
-The source query caps its SQL limit at the total news-item count, so even configured integers beyond the database's binding range show all available sources without overflowing. No fixed product maximum applies.
-
-`token_usage` stores one row per LLM provider call (feature from `LLM_FEATURES`, endpoint ID/name and model as copies, no foreign keys). Cached input is part of input and reasoning part of output; unreported values stay NULL, never 0. `GET /api/config/token-usage` (`ADMIN_OPERATIONS`) returns daily UTC buckets by feature, endpoint, or model; `calls_without_usage` counts calls without a usage report. Normalizer and aggregation: `src/core/core/service/token_usage.py`.
+- Keep [workflow counts](../user/dashboard/_index.md#workflow-cards) instance-wide and preserve the analyst review permission gate. Cache the Dashboard response for 30 seconds. Weekly counts include Monday 00:00 UTC through now, using publication time for news items and creation time otherwise.
+- Read Core’s `Config.DEBUG` from the existing `health_status.core.debug` snapshot.
+- Source distribution uses `show_charts` and `source_distribution_limit` (non-negative integer, default 3 even without a user). Zero hides the chart. Group remaining sources as Other. Cap SQL `LIMIT` at total news items to avoid overflow without imposing a profile maximum. Profile saves invalidate the cache.
 
 ## Dashboard library
 
-The built-in Overview retains the profile dashboard settings. Personal dashboards store ordered card keys. Searches and bookmark collections remain authoritative in the owner’s profile and bookmark table. The library stores references for standalone shares and user-specific pins. Synchronize directory names/deletions in the source transaction.
+- Overview uses profile settings. Personal dashboards store ordered card keys. Shares reference profile searches or bookmark rows. Sync directory renames and deletions in the source transaction. Pins belong to the viewer.
+- `DashboardLibraryService(viewer)` checks dashboard access and card membership on every read. Sharing is read-only. With `ASSESS_ACCESS`, readers can open the owner’s private items through the dashboard. Other owners’ items require an active standalone share. Apply viewer ACL/TLP to bookmark counts and stories.
+- Use `DataPersistenceLayer` with `models/dashboard.py`. Cache by viewer, endpoint and query for 30 seconds. Invalidate across affected users on sharing, pin, layout, profile, bookmark, tag or access changes. Revalidate items and cards by ETag. Core authorizes and renders before returning 304.
 
-Dashboard library routes delegate to `DashboardLibraryService` with an explicit viewer. Frontend reads and writes go through DataPersistence using the contracts in `models/dashboard.py`. The user-scoped 30-second library cache includes the endpoint and query in its keys. Sharing, pin, layout, profile, bookmark, tag and access changes invalidate the affected library cache across users. Item and card reads revalidate cached content with Core using ETags. Core authorizes and renders the current representation before returning 304. Core checks both dashboard membership and item ownership or standalone sharing on each card read. Owner-relative references can be private inside the shared dashboard. A foreign reference requires its live standalone share. Bookmark counts and story lists use the viewer’s Assess ACL/TLP query. Sharing grants read access only.
+See the [dashboard roadmap](../dashboard-roadmap.md) for planned work.
 
-The [dashboard roadmap](../dashboard-roadmap.md) tracks planned integrations and layout work.
+## Token usage
+
+- `token_usage` stores one row per LLM call with feature (`LLM_FEATURES`), endpoint ID/name and model copied without foreign keys. Input includes cached tokens and output includes reasoning. Missing values stay NULL (displayed as `–`). `calls_without_usage` counts missing reports.
+- `GET /api/config/token-usage` groups UTC days by feature, endpoint or model. The API and **Overview → Token usage** (`admin.token_usage`) require `ADMIN_OPERATIONS` even though all admins see the link. The page requests 30 days by default with `group_by=feature` and stacks uncached input, cached input and output.
+- `token_usage_views.py` and the country chart use server-side Plotly Express. Restart the Tailwind watcher after Plotly upgrades so `src/frontend/build_tailwindcss.sh` regenerates `vendor/plotly-<version>.min.js` from the locked package. Map data still comes from Plotly’s CDN.
 
 ## Code and Tests
 
-`src/core/core/service/dashboard.py`, `src/models/models/dashboard.py`, `src/frontend/frontend/templates/dashboard/user_item_cards.html`.
-
-Extend existing dashboard service coverage for calendar boundaries and the user dashboard browser workflow for navigation.
+See `src/core/core/service/{dashboard,dashboard_library,token_usage}.py` and `src/frontend/frontend/templates/dashboard/workflow_card.html`. Cover week boundaries in service tests and navigation in the dashboard browser workflow.
