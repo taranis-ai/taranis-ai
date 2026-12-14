@@ -1230,7 +1230,8 @@ class Story(BaseModel):
 
     @classmethod
     def delete_by_id(cls, story_id, user):
-        story = cls.get(story_id)
+        # Lock before the report check, like an ungroup, so both wait for each other instead of deadlocking (#1258).
+        story = cls.lock_many([story_id]).get(story_id)
         if not story:
             logger.debug(f"Story with id: {story_id} not found")
             return {"error": "Story not found"}, 404

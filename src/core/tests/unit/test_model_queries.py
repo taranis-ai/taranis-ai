@@ -249,6 +249,24 @@ def test_postgres_deleting_the_last_news_item_rejects_report_attachment(postgres
     assert not _report_link_exists(report_id, story_id)
 
 
+# #1258: deleting a story waits for an ungroup's story lock, so it never deletes the news items the ungroup moved away.
+def test_postgres_story_deletion_waits_for_ungroup(postgres_story_and_report, monkeypatch):
+    app, user, story_id, item_id, _report_id = postgres_story_and_report
+
+    result = _run_against_open_transaction(
+        app,
+        monkeypatch,
+        hold=lambda: Story.ungroup_story(story_id, user),
+        wait=lambda: Story.delete_by_id(story_id, user),
+    )
+
+    assert result == ({"error": "Story not found"}, 404)
+    db.session.expire_all()
+    moved = db.session.get(NewsItem, item_id)
+    assert moved is not None and moved.story_id != story_id
+    Story.delete_by_id(moved.story_id, user)
+
+
 def test_postgres_report_attachment_waits_for_a_report_rename(postgres_story_and_report, monkeypatch):
     app, user, story_id, _item_id, report_id = postgres_story_and_report
 
