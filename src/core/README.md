@@ -87,6 +87,10 @@ kubectl exec -it deploy/core -- taranis-cli set-roles user Admin User
 
 `set-roles` replaces the user's full role list. Prefer the interactive prompt or `--password-stdin` for passwords so secrets do not land in shell history.
 
+## Story revisions
+
+Caption saves and forced source deletions advance story revisions before changing images or membership. A concurrent edit can return HTTP 409. Reload the story before retrying.
+
 ## Frontend Cache Invalidation
 
 Core owns frontend cache invalidation for write operations.

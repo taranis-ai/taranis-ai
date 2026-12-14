@@ -111,22 +111,15 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
             },
         }
 
-        invalid_payload = {
-            **payload,
-            "id": str(uuid.uuid4()),
-            "result": {
-                **payload["result"],
-                "data": {
-                    **payload["result"]["data"],
-                    "bot_stages": [stages[0], {**stages[1], "result": {"changes": {"groups": [[first.id, "unknown"]]}}}],
-                },
-            },
-        }
+        invalid_payload = payload | {"id": str(uuid.uuid4())}
         for invalid_stage in (
-            invalid_payload["result"]["data"]["bot_stages"][1],
-            {**stages[1], "story_ids": [unrelated.id]},
+            stages[1] | {"result": {"changes": {"groups": [[first.id, "unknown"]]}}},
+            stages[1] | {"story_ids": [unrelated.id]},
         ):
-            invalid_payload["result"]["data"]["bot_stages"] = [stages[0], invalid_stage]
+            invalid_payload["result"] = {
+                "message": "Invalid run",
+                "data": {"bot_stages": [stages[0], invalid_stage], "story_revisions": snapshot["revisions"]},
+            }
             invalid = client.post("/api/tasks", json=invalid_payload, headers=api_header)
             assert invalid.status_code == 400
             assert NewsItem.get(first_item_id).tags == []

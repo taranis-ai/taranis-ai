@@ -1895,7 +1895,7 @@ def _image_capture(color=0, fmt="PNG"):
     return {"source_url": f"https://example.org/{color}", "data": b64encode(buf.getvalue()).decode()}
 
 
-def test_image_caption_preserves_story_publication_date(client, savepoint_session, api_header, auth_header):
+def test_image_captions_share_a_revision_and_preserve_story_publication_date(client, savepoint_session, api_header, auth_header):
     from core.model.bot import Bot
     from core.model.story import Story
     from core.model.task import Task
@@ -1903,14 +1903,15 @@ def test_image_caption_preserves_story_publication_date(client, savepoint_sessio
 
     article = build_news_item_payload(create_osint_source(rank=0).id)
     article["published"] = "2020-01-01"
-    article["captured_images"] = [_image_capture()]
+    article["captured_images"] = [_image_capture(), _image_capture(1)]
     response = client.post("/api/worker/news-items", json=[article], headers=api_header)
     assert response.status_code == 200
     story = Story.get(response.json["story_ids"][0])
     created = story.created
     article.pop("published")
     assert client.post("/api/worker/news-items", json=[article], headers=api_header).json["counts"]["unchanged"] == 1
-    image = story.news_items[0].images[0]
+    revision = story.revision
+    captions = {image.id: f"Case counts {i}" for i, image in enumerate(story.news_items[0].images)}
     updated = story.updated
 
     bot = Bot(name="Caption bot", type="image2text_bot")
@@ -1920,7 +1921,7 @@ def test_image_caption_preserves_story_publication_date(client, savepoint_sessio
         "bot_type": bot.type.name,
         "bot_id": bot.id,
         "story_ids": [story.id],
-        "result": {"changes": {"image_descriptions": {image.id: "Case counts"}}},
+        "result": {"changes": {"image_descriptions": captions}},
     }
     task = {
         "id": str(uuid.uuid4()),
@@ -1928,13 +1929,14 @@ def test_image_caption_preserves_story_publication_date(client, savepoint_sessio
         "status": "SUCCESS",
         "result": {
             "message": "Described image",
-            "data": {"result": stage["result"], "bot_stages": [stage], "story_revisions": {story.id: story.revision}},
+            "data": {"result": stage["result"], "bot_stages": [stage], "story_revisions": {story.id: revision}},
         },
     }
     response = client.post("/api/tasks", json=task, headers=api_header)
     assert response.status_code == 200
-    assert image.description == "Case counts"
     assert story.created == created and story.updated > updated
+    snapshot = client.get(f"/api/assess/stories/{story.id}/revisions/{revision + 1}", headers=auth_header).json
+    assert {image["id"]: image["description"] for image in snapshot["data"]["news_items"][0]["images"]} == captions
     saved = Task.get(task["id"])
     assert saved and saved.result and "Case counts" not in saved.result
     assert b"Case counts" not in response.data
