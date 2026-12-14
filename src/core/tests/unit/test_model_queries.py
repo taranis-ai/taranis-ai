@@ -3,6 +3,7 @@ import threading
 import time
 from contextlib import closing
 from datetime import datetime
+from unittest.mock import Mock
 from uuid import uuid7
 
 import psycopg
@@ -301,6 +302,97 @@ def test_postgres_report_story_restrict_migration_round_trip(postgres_story_and_
         migration.process_steps(backend, "apply")
         assert not delete_story()
         assert link_count() == 1
+
+
+@pytest.fixture
+def postgres_source_story_in_report(monkeypatch):
+    """Commit a source whose news item is the only one of a story in report R, and an empty report R2; delete them afterwards."""
+    if not (uri := os.getenv("TARANIS_MIGRATION_TEST_DB_URI")):
+        pytest.skip("Requires the migration harness's disposable PostgreSQL database")
+
+    app = Flask(__name__)
+    app.config["SQLALCHEMY_DATABASE_URI"] = uri
+    db.init_app(app)
+    # The harness has no queue manager; a failing cleanup after the deferred commit would roll the held transaction back.
+    monkeypatch.setattr("core.managers.queue_manager.queue_manager", Mock(), raising=False)
+    monkeypatch.setattr("core.service.misp_auto_update.cancel_misp_auto_update_jobs", lambda story_ids: None)
+    monkeypatch.setattr("core.service.misp_auto_update.refresh_misp_auto_update_jobs", lambda story_ids: None)
+    with app.app_context():
+        assert db.engine.dialect.name == "postgresql"
+        user = User.find_by_name("admin")
+        assert user is not None
+        source = OSINTSource(
+            name="T1258-pg-source", description="", type="rss_collector", parameters={"FEED_URL": "https://example.invalid/rss"}
+        )
+        reports = [ReportItem("T1258-pg-source", None), ReportItem("T1258-pg-source-2", None)]
+        db.session.add_all([source, *reports])
+        db.session.flush()
+        story = Story(title="T1258-pg-source", news_items=[NewsItem(title="T1258-pg-source", osint_source_id=source.id)])
+        db.session.add(story)
+        db.session.commit()
+        source_id, story_id, report_ids = source.id, story.id, [report.id for report in reports]
+        assert ReportItem.add_stories(report_ids[0], [story_id], user)[1] == 200
+        try:
+            yield app, user, source_id, story_id, report_ids
+        finally:
+            db.session.rollback()
+            for report_id in report_ids:
+                ReportItem.delete(report_id)
+            if OSINTSource.get(source_id):
+                OSINTSource.delete_many([source_id], force=True)
+
+
+def _source_item_count(source_id: str) -> int:
+    return db.session.execute(select(func.count()).select_from(NewsItem).where(NewsItem.osint_source_id == source_id)).scalar_one()
+
+
+# #1258: a forced source deletion locks the source's stories, then their reports. A news item that arrives meanwhile in a
+# new, unlocked story makes the deletion fail with 409 instead of deleting an item of a story it never locked.
+def test_postgres_forced_source_deletion_rejects_news_items_arriving_meanwhile(postgres_source_story_in_report, monkeypatch):
+    app, _user, source_id, story_id, (report_id, _) = postgres_source_story_in_report
+
+    def add_news_item(_monitor):
+        # Runs while the deletion holds the story lock and waits for the report lock.
+        def add():
+            with app.app_context():
+                db.session.add(Story(title="T1258-pg-late", news_items=[NewsItem(title="T1258-pg-late", osint_source_id=source_id)]))
+                db.session.commit()
+
+        writer = threading.Thread(target=add)
+        writer.start()
+        writer.join(10)
+        assert not writer.is_alive()
+
+    result = _run_against_open_transaction(
+        app,
+        monkeypatch,
+        hold=lambda: db.session.execute(ReportItem.lock_select([report_id])).all(),
+        wait=lambda: OSINTSource.delete_many([source_id], force=True),
+        probe=add_news_item,
+    )
+
+    assert result == ({"error": "The OSINT source received new news items. Try again."}, 409)
+    db.session.expire_all()
+    assert OSINTSource.get(source_id) is not None
+    assert _source_item_count(source_id) == 2
+    assert _report_link_exists(report_id, story_id)
+
+
+def test_postgres_forced_source_deletion_rejects_report_attachment(postgres_source_story_in_report, monkeypatch):
+    app, user, source_id, story_id, (_, other_report_id) = postgres_source_story_in_report
+
+    result = _run_against_open_transaction(
+        app,
+        monkeypatch,
+        hold=lambda: OSINTSource.delete_many([source_id], force=True),
+        wait=lambda: ReportItem.add_stories(other_report_id, [story_id], user),
+    )
+
+    assert result == ({"error": "One or more stories were not found", "story_ids": [story_id]}, 404)
+    db.session.expire_all()
+    assert OSINTSource.get(source_id) is None
+    assert Story.get(story_id) is None
+    assert not _report_link_exists(other_report_id, story_id)
 
 
 @pytest.fixture
