@@ -1480,10 +1480,7 @@ class Story(BaseModel):
 
             # An emptied story is deleted, and its report links restrict that deletion (#1258),
             # so detach it from its reports explicitly first, clearing its ID from report STORY attributes.
-            for report in emptied_reports:
-                stories_to_detach = [story for story in emptied_stories if story in report.stories]
-                report.stories = [story for story in report.stories if story not in stories_to_detach]
-                ReportStorySyncService.sync_report_membership(report, stories_to_detach, "detach", record_revision=False)
+            ReportStorySyncService.detach_stories(story.id for story in emptied_stories)
 
             processed_stories = set()
             new_stories_ids = []
