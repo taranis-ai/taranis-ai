@@ -9,8 +9,14 @@ from bs4 import BeautifulSoup
 from models.assess import NEWS_ITEM_MISSING_TEXT, NewsItem
 from pydantic import ValidationError
 
-from worker.collectors.base_web_collector import BaseWebCollector, HTTPNotModifiedError, LinkedArticleFetchError, parse_datetime
-from worker.collectors.playwright_manager import PlaywrightManager
+from worker.collectors.base_web_collector import (
+    BaseWebCollector,
+    CollectorRateLimitError,
+    HTTPNotModifiedError,
+    LinkedArticleFetchError,
+    parse_datetime,
+)
+from worker.collectors.playwright_manager import BrowserHTTPError, PlaywrightManager
 from worker.log import logger
 
 
@@ -263,7 +269,13 @@ class RSSCollector(BaseWebCollector):
                 news_items.append(self.parse_feed_entry(feed_entry, source, feed_updated))
             except (requests.exceptions.RequestException, HTTPNotModifiedError) as exc:
                 self.failed_articles += 1
-                logger.warning(f"Failed to fetch linked RSS article ({type(exc).__name__})")
+                status_code = None
+                if isinstance(exc, (BrowserHTTPError, CollectorRateLimitError, HTTPNotModifiedError)):
+                    status_code = exc.status_code
+                elif exc.response is not None:
+                    status_code = exc.response.status_code
+                status = f", HTTP {status_code}" if status_code is not None else ""
+                logger.debug(f"Failed to fetch linked RSS article for entry {index} ({type(exc).__name__}{status})")
             except ValidationError as exc:
                 if exc.error_count() != 1 or exc.errors(include_input=False)[0]["type"] != NEWS_ITEM_MISSING_TEXT:
                     raise

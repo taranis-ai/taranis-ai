@@ -6,8 +6,10 @@ import pytest
 from models.queue_suspension import QueueState, suspension_key, write_queue_state
 from models.task import FAILURE_MESSAGES
 from niquests.exceptions import ReadTimeout
+from rq.timeouts import JobTimeoutException
 
 from worker.collectors import collector_tasks
+from worker.collectors.playwright_manager import BrowserHTTPError
 from worker.config import Config
 
 
@@ -67,21 +69,30 @@ def test_collector_task_missing_source_is_recorded_as_failure(current_job, reque
 
 
 @pytest.mark.parametrize(
-    ("response", "message"),
+    ("response", "message", "browser_mode"),
     [
-        ({"exc": ReadTimeout("private connection details")}, "Check DNS resolution"),
-        ({"status_code": 429, "reason": "private connection details"}, "Got Response 429 Too Many Requests"),
-        ({"status_code": 500, "reason": "private connection details"}, "Source collection failed"),
+        ({"exc": ReadTimeout("private connection details")}, "Check DNS resolution", False),
+        ({"status_code": 429, "reason": "private connection details"}, "Schedule collection less frequently.", False),
+        ({"status_code": 429}, "Schedule collection less frequently.", True),
+        ({"status_code": 500, "reason": "private connection details"}, "Source collection failed", False),
     ],
 )
-def test_collector_task_persists_safe_http_failure_message(current_job, requests_mock, caplog, response, message):
+def test_collector_task_persists_safe_http_failure_message(
+    current_job, requests_mock, caplog, browser_web_collector_mock, response, message, browser_mode
+):
     source_id = "source-1"
-    feed_url = "https://example.test/feed"
+    url = "https://example.test/source"
+    source = {"id": source_id, "last_attempted": "2026-08-11T09:00:00"}
+    if browser_mode:
+        source.update(type="simple_web_collector", parameters={"WEB_URL": url, "BROWSER_MODE": True})
+        browser_web_collector_mock.fetch_content_with_js.side_effect = BrowserHTTPError(response["status_code"])
+    else:
+        source.update(type="rss_collector", parameters={"FEED_URL": url})
+        requests_mock.get(url, **response)
     requests_mock.get(
         f"{Config.TARANIS_CORE_URL}/worker/osint-sources/{source_id}",
-        json={"id": source_id, "type": "rss_collector", "parameters": {"FEED_URL": feed_url}},
+        json=source,
     )
-    requests_mock.get(feed_url, **response)
     tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
 
     with caplog.at_level("DEBUG"), pytest.raises(RuntimeError, match=message) as error:
@@ -90,9 +101,30 @@ def test_collector_task_persists_safe_http_failure_message(current_job, requests
     payload = tasks.last_request.json()
     assert payload["status"] == "FAILURE"
     assert payload["result"]["message"] == str(error.value)
+    if response.get("status_code") == 429:
+        assert payload["result"]["message"] == "Got Response 429 Too Many Requests. Schedule collection less frequently."
     assert "private connection details" not in payload["result"]["message"]
     assert "private connection details" not in caplog.text
     assert "Traceback" not in caplog.text
+
+
+@pytest.mark.parametrize("task", [collector_tasks.collector_task, collector_tasks.collector_preview])
+def test_collector_job_timeout_reaches_failure_bridge(current_job, requests_mock, task):
+    source_id = "source-1"
+    feed_url = "https://example.test/feed"
+    requests_mock.get(
+        f"{Config.TARANIS_CORE_URL}/worker/osint-sources/{source_id}",
+        json={"id": source_id, "type": "rss_collector", "parameters": {"FEED_URL": feed_url}},
+    )
+    timeout = JobTimeoutException("private timeout details")
+    requests_mock.get(feed_url, exc=timeout)
+    tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
+
+    with pytest.raises(JobTimeoutException) as error:
+        task(source_id)
+
+    assert error.value is timeout
+    assert not tasks.called
 
 
 def test_collector_task_logs_unexpected_validation_failure_at_debug(current_job, requests_mock, caplog):
@@ -362,11 +394,12 @@ def test_rss_entry_limit_warning_and_recovery(
     assert "If-None-Match" not in feed_requests[3].headers
 
 
+@pytest.mark.parametrize("failed_status", [304, 404])
 @pytest.mark.parametrize(
     ("publish_message", "has_empty_entry"),
     [("News items added", False), ("All news items were skipped", False), (None, False), ("News items added", True), (None, True)],
 )
-def test_rss_article_failures(current_job, requests_mock, publish_message, has_empty_entry):
+def test_rss_article_failures(current_job, requests_mock, caplog, publish_message, has_empty_entry, failed_status):
     feed_url = "https://example.com/feed"
     article_url = "https://example.com/article/"
     source = {
@@ -376,11 +409,11 @@ def test_rss_article_failures(current_job, requests_mock, publish_message, has_e
         "rss_collector_max_entries": 4 if has_empty_entry else 3,
         "http_validators": {"url": feed_url},
     }
-    entries = "".join(f"<item><title>Item {i}</title><link>{article_url}{i}</link></item>" for i in range(4))
+    entries = "".join(f"<item><title>Item {i}</title><link>{article_url}{i}?signature=private-article</link></item>" for i in range(4))
     if has_empty_entry:
         entries = '<item><guid isPermaLink="false">blank</guid></item>' + entries
     requests_mock.get(feed_url, text=f"<rss version='2.0'><channel>{entries}</channel></rss>", headers={"ETag": '"feed"'})
-    failed_article = requests_mock.get(f"{article_url}1", status_code=404, reason="private upstream text")
+    failed_article = requests_mock.get(f"{article_url}1", status_code=failed_status, reason="private upstream text")
     for index in (0, 2):
         if publish_message is None:
             requests_mock.get(f"{article_url}{index}", exc=ReadTimeout("private upstream text"))
@@ -392,6 +425,7 @@ def test_rss_article_failures(current_job, requests_mock, publish_message, has_e
     bots = requests_mock.put(f"{Config.TARANIS_CORE_URL}/worker/post-collection-bots", json={})
     tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
 
+    caplog.set_level("DEBUG")
     if publish_message is None:
         with pytest.raises(RuntimeError, match="Could not fetch any linked articles"):
             collector_tasks.collector_task("source-1")
@@ -410,6 +444,10 @@ def test_rss_article_failures(current_job, requests_mock, publish_message, has_e
         assert ("(1 skipped)" if publish_message else "(3 failed)") in result["message"]
     assert "1 additional entries were skipped" in result["message"]
     assert "private upstream text" not in result["message"]
+    entry_logs = [record.message for record in caplog.records if record.levelname == "DEBUG" and "linked RSS article" in record.message]
+    failed_index = 3 if has_empty_entry else 2
+    assert any(f"entry {failed_index} (" in message and f"HTTP {failed_status}" in message for message in entry_logs)
+    assert all("https://" not in message and "private upstream text" not in message for message in entry_logs)
     assert result["data"]["http_validators"]["etag"] == '"feed"'
 
     if publish_message is not None:

@@ -6,6 +6,12 @@ from playwright.sync_api import Browser, BrowserContext, Error, Page, Playwright
 from worker.log import logger
 
 
+class BrowserHTTPError(HTTPError):
+    def __init__(self, status_code: int):
+        self.status_code = status_code
+        super().__init__(f"Browser navigation returned HTTP {status_code}")
+
+
 class PlaywrightManager:
     def __init__(self, proxies: dict | None = None, headers: dict | None = None) -> None:
         self.proxies = proxies
@@ -72,7 +78,7 @@ class PlaywrightManager:
             if response:
                 if response.status == 304 or response.status >= 400:
                     page.close()
-                    raise HTTPError(f"Browser navigation returned HTTP {response.status}")
+                    raise BrowserHTTPError(response.status)
                 last_modified = response.header_value("Last-Modified")
 
             if xpath:

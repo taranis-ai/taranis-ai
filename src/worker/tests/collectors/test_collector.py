@@ -8,7 +8,7 @@ import pytest
 from models.worker_parameters import effective_parameter_values
 
 from tests.testdata import news_items
-from worker.collectors.playwright_manager import PlaywrightManager
+from worker.collectors.playwright_manager import BrowserHTTPError, PlaywrightManager
 from worker.config import Config
 from worker.http_client import http_request, http_session_scope
 
@@ -32,7 +32,7 @@ def test_base_web_collector_conditional_request(base_web_collector_mock, base_we
 
     with pytest.raises(requests.exceptions.HTTPError) as exception:
         response = base_web_collector.send_get_request("https://test.org/429")
-    assert str(exception.value) == "Got Response 429 Too Many Requests. Try decreasing REFRESH_INTERVAL."
+    assert str(exception.value) == "Got Response 429 Too Many Requests. Schedule collection less frequently."
 
     with pytest.raises(requests.exceptions.HTTPError) as exception:
         response = base_web_collector.send_get_request("https://test.org/404")
@@ -535,8 +535,9 @@ def test_browser_fetch_rechecks_http_status_for_fragment_after_error():
         manager.context.route(url, lambda route: route.fulfill(status=404, content_type="text/html", body="<article>Page missing</article>"))
 
         for link in (url, f"{url}#article"):
-            with pytest.raises(requests.exceptions.HTTPError, match="404"):
+            with pytest.raises(BrowserHTTPError) as error:
                 manager.fetch_content_with_js(link)
+            assert error.value.status_code == 404
     finally:
         manager.stop_playwright_if_needed()
 

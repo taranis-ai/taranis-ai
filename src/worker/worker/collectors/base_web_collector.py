@@ -11,7 +11,7 @@ from models.assess import NewsItem
 from trafilatura import extract, extract_metadata
 
 from worker.collectors.base_collector import BaseCollector, NoChangeError
-from worker.collectors.playwright_manager import PlaywrightManager
+from worker.collectors.playwright_manager import BrowserHTTPError, PlaywrightManager
 from worker.config import Config
 from worker.core_api import IconFile
 from worker.http_client import http_request
@@ -30,6 +30,8 @@ def parse_datetime(value: str) -> datetime.datetime | None:
 
 
 class HTTPNotModifiedError(NoChangeError):
+    status_code = 304
+
     def __init__(self, url: str, primary_resource: bool):
         super().__init__(f"{url} was not modified")
         self.url = url
@@ -48,7 +50,8 @@ class CollectorRequestError(requests.exceptions.RequestException):
 
 
 class CollectorRateLimitError(CollectorRequestError, requests.exceptions.HTTPError):
-    public_message = "Got Response 429 Too Many Requests. Try decreasing REFRESH_INTERVAL."
+    status_code = 429
+    public_message = "Got Response 429 Too Many Requests. Schedule collection less frequently."
 
 
 class LinkedArticleFetchError(Exception):
@@ -270,7 +273,12 @@ class BaseWebCollector(BaseCollector):
 
     def fetch_article_content(self, web_url: str, xpath: str = "") -> tuple[str, datetime.datetime | None] | tuple[Literal[""], None]:
         if self.browser_mode and self.playwright_manager:
-            web_content, last_modified = self.playwright_manager.fetch_content_with_js(web_url, xpath)
+            try:
+                web_content, last_modified = self.playwright_manager.fetch_content_with_js(web_url, xpath)
+            except BrowserHTTPError as exc:
+                if exc.status_code == CollectorRateLimitError.status_code:
+                    raise CollectorRateLimitError() from None
+                raise
             published_date = parse_datetime(last_modified) if last_modified else None
             return web_content, published_date
 

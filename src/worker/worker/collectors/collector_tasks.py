@@ -13,6 +13,7 @@ from niquests.exceptions import RequestException
 from redis.exceptions import RedisError
 from rq import Retry, get_current_job
 from rq.job import Job
+from rq.timeouts import JobTimeoutException
 
 import worker.collectors
 from worker.collectors.base_collector import BaseCollector, NoChangeError
@@ -252,6 +253,8 @@ def collector_task(osint_source_id: str, manual: bool = False):
                 reason="collector_not_modified",
                 data=_collector_result_data(osint_source_id, manual, collector_impl),
             )
+        except JobTimeoutException:
+            raise
         except Exception as exc:
             logger.error(f"Collector task failed ({type(exc).__name__}): {task_description}")
             if not isinstance(exc, (RequestException, MastodonCollectorError, LinkedArticleFetchError, RSSCollectorError)):
@@ -343,6 +346,8 @@ def collector_preview(osint_source_id: str):
     except NoChangeError:
         logger.info("No changes detected during preview")
         preview_result = []
+    except JobTimeoutException:
+        raise
     except Exception as exc:
         reason = exc.reason if isinstance(exc, (MastodonCollectorError, LinkedArticleFetchError)) else "preview_failed"
         message = FAILURE_MESSAGES[reason]
