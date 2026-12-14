@@ -31,6 +31,7 @@ from core.managers.decorators import extract_args, validate_json
 from core.managers.realtime_publisher import realtime_publisher
 from core.model import bot, connector, news_item, news_item_tag, osint_source, report_item, story
 from core.model.filter_data import FilterData
+from core.model.revision import check_edit_revision
 from core.model.story_conflict import StoryConflict
 from core.service.analyst_review import AnalystReviewService
 from core.service.cache_invalidation import (
@@ -175,6 +176,12 @@ class UpdateNewsItemTags(MethodView):
             item.story and not item.story.allowed_to_update(current_user)
         ):
             return {"error": "User does not have write access to this news item"}, 403
+
+        if "revision" in request.args:
+            if not item.story or item.story_id != request.args.get("story_id"):
+                return {"error": "Article ownership changed. Reload the story."}, 409
+            if conflict := check_edit_revision(item.story, {"revision": request.args.get("revision", type=int)}):
+                return conflict
 
         tags = request.json
         if not isinstance(tags, (list, dict)):

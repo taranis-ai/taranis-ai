@@ -351,13 +351,17 @@ class TestAssessNewsItems(BaseTest):
             story_id = item_response.get_json()["story_id"]
 
         tag_name = f"endpoint-tag-{uuid.uuid4().hex}"
+        revision = self.assert_get_ok(client, f"story/{story_id}", auth_header).get_json()["revision"]
+        endpoint = f"news-items/{item_id}/tags?story_id={story_id}&revision={revision}"
         response = self.assert_put_ok(
             client,
-            f"news-items/{item_id}/tags",
+            endpoint,
             [{"name": tag_name, "tag_type": "endpoint"}],
             auth_header,
         )
         assert response.get_json()["message"] == "News item tags updated"
+        assert response.get_json()["revision"] == revision + 1
+        assert client.put(f"{self.base_uri}/{endpoint}", json=[], headers=auth_header).status_code == 409
 
         item_response = self.assert_get_ok(client, f"news-items/{item_id}", auth_header)
         assert item_response.get_json()["tags"] == [{"name": tag_name, "tag_type": "endpoint"}]

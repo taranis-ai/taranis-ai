@@ -629,7 +629,7 @@ def test_story_edit_standard_post_updates_and_redirects(authenticated_client, au
     draft = authenticated_client.post(url_for("assess.story_edit", story_id="story-1"), data={"revision": "2", "title": "My draft"})
     assert draft.status_code == 409
     form = html.fromstring(draft.data)
-    assert form.xpath('//input[@name="revision"]/@value') == ["2"]
+    assert form.xpath('//form[@id="story-edit-form"]//input[@name="revision"]/@value') == ["2"]
     assert form.xpath('//input[@name="title"]/@value') == ["My draft"]
     assert form.xpath('//*[@id="story-edit-conflict"]//a/@href') == [url_for("assess.story_edit", story_id="story-1")]
 
@@ -889,10 +889,10 @@ def test_story_edit_saves_without_misp_connector_choices(authenticated_client, a
 
 
 def test_update_news_item_tags_posts_to_news_item_endpoint_and_rerenders_card(authenticated_client, responses_mock):
-    story_payload = story_with_news_item_tags()
+    story_payload = story_with_news_item_tags() | {"revision": 9}
     responses_mock.put(
         f"{Config.TARANIS_CORE_URL}/assess/news-items/news-1/tags",
-        json={"message": "Tags updated"},
+        json={"message": "Tags updated", "revision": 8},
     )
     responses_mock.get(
         f"{Config.TARANIS_CORE_URL}/assess/stories/{story_payload['id']}",
@@ -904,6 +904,7 @@ def test_update_news_item_tags_posts_to_news_item_endpoint_and_rerenders_card(au
         data=MultiDict(
             [
                 ("story_id", story_payload["id"]),
+                ("revision", "7"),
                 ("tags[][name]", "incident"),
                 ("tags[][tag_type]", "actor"),
             ]
@@ -912,6 +913,8 @@ def test_update_news_item_tags_posts_to_news_item_endpoint_and_rerenders_card(au
 
     assert response.status_code == 200
     tag_call = next(call for call in responses_mock.calls if urlparse(call.request.url).path.endswith("/assess/news-items/news-1/tags"))
+    assert parse_qs(urlparse(tag_call.request.url).query) == {"story_id": ["story-1"], "revision": ["7"]}
+    assert json.loads(response.headers["HX-Trigger"]) == {"tags-saved": {"previous": 7, "revision": 8}}
     assert json.loads(tag_call.request.body) == [{"name": "incident", "tag_type": "actor"}]
     assert 'id="news-item-card-news-1"' in response.text
 

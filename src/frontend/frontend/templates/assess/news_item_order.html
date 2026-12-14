@@ -2,6 +2,7 @@
 {% set order_url = url_for('assess.story_news_item_order', story_id=story.id, bookmark_id=bookmark_id or None) %}
 <div id="news-item-order"
      class="card bg-base-100 shadow-lg border border-base-200"
+     @tags-saved="if ($refs.revision.value === String($event.detail.previous)) $refs.revision.value = $event.detail.revision"
      x-data="{
        dirty: false, saving: false, sortable: null,
        {% if saved_revision is defined and saved_revision is not none and previous_revision is not none %}
@@ -25,6 +26,14 @@
          onEnd: (event) => { if (event.oldIndex !== event.newIndex) dirty = true; }
        })" x-effect="sortable?.option('disabled', saving)" {% endif %}>
   <div class="card-body space-y-2">
+    {% if story.can_edit %}
+      <input type="hidden"
+             id="news-item-order-revision"
+             x-ref="revision"
+             form="news-item-order-form"
+             name="revision"
+             value="{{ story.revision }}">
+    {% endif %}
     <div class="flex flex-wrap items-center gap-2">
       <h3 class="card-title text-lg space-y-0">Linked news items ({{ story.news_items | length }})</h3>
       <div class="ms-auto flex flex-wrap items-center justify-end gap-2">
@@ -44,7 +53,6 @@
                 @htmx:after:request="saving = false"
                 @htmx:send:error="saving = false; $refs.status.textContent = 'Unable to save order. Please try again.'">
             <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
-            <input type="hidden" name="revision" value="{{ story.revision }}">
             {% for item in story.news_items %}<input type="hidden" name="expected_news_item_ids" value="{{ item.id }}">{% endfor %}
             <span id="news-item-order-help" class="tooltip-content w-52 text-left" role="tooltip">
               Drag items or use the arrow buttons, then save their order. The story title stays unchanged.

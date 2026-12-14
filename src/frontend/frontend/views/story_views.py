@@ -1408,8 +1408,12 @@ class StoryView(BaseView):
         form_data = parse_formdata(request.form)
         story_id = str(form_data.get("story_id") or "")
         tags = cls._normalize_news_item_tags(form_data.get("tags") or [])
+        revision = request.form.get("revision", type=int)
+        endpoint = f"/assess/news-items/{news_item_id}/tags"
+        if "revision" in request.form:
+            endpoint += "?" + urlencode({"story_id": story_id, "revision": revision})
         try:
-            core_response = CoreApi().api_put(f"/assess/news-items/{news_item_id}/tags", json_data=tags)
+            core_response = CoreApi().api_put(endpoint, json_data=tags)
         except HTTPException:
             raise
         except Exception:
@@ -1422,7 +1426,11 @@ class StoryView(BaseView):
             return make_response(notification_html, status)
 
         content = cls._get_news_item_tag_update_content(story_id, news_item_id)
-        return make_response(notification_html + content, status)
+        response = make_response(notification_html + content, status)
+        saved_revision = (cls._response_payload(core_response) or {}).get("revision")
+        if revision is not None and saved_revision == revision + 1:
+            response.headers["HX-Trigger"] = json.dumps({"tags-saved": {"previous": revision, "revision": saved_revision}})
+        return response
 
     @staticmethod
     def _normalize_news_item_tags(tags: Any) -> list[dict[str, str]]:
@@ -1452,7 +1460,7 @@ class StoryView(BaseView):
         if not story_id:
             return ""
 
-        story = StoryView.get_object_by_id(story_id)
+        story = DataPersistenceLayer().get_object(Story, story_id, use_cache=False)
         if not isinstance(story, Story):
             logger.warning(f"Story {story_id} not found")
             return render_template("partials/404.html")
