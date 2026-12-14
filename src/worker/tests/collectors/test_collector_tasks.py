@@ -479,14 +479,14 @@ def test_fetch_single_news_item_persists_failure_result(current_job, requests_mo
     assert saved["result"]["data"] == {"source_id": "https://example.com/story"}
 
 
-def test_collector_preview_persists_with_preview_status(current_job, requests_mock, monkeypatch):
+@pytest.mark.parametrize("preview_items", [[{"title": "Item 1"}, {"title": "Item 2"}], []])
+def test_collector_preview_persists_with_preview_status(current_job, requests_mock, monkeypatch, preview_items):
     source = {
         "id": "source-1",
         "name": "Source 1",
         "type": "rss_collector",
         "parameters": {"FEED_URL": "https://example.test/feed"},
     }
-    preview_items = [{"title": "Item 1"}, {"title": "Item 2"}]
 
     class FakeCollector:
         name = "RSS Collector"
