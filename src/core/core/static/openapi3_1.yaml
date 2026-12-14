@@ -7008,6 +7008,10 @@ paths:
               additionalProperties: false
               required: [news_item_ids, expected_news_item_ids]
               properties:
+                revision:
+                  type: [integer, 'null']
+                  minimum: 0
+                  description: Story revision shown when editing began.
                 news_item_ids:
                   type: array
                   uniqueItems: true
@@ -7022,6 +7026,17 @@ paths:
       responses:
         '200':
           description: Order saved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, revision]
+                properties:
+                  message:
+                    type: string
+                  revision:
+                    type: integer
+                    description: Committed story revision. Saving the current order leaves it unchanged.
         '400':
           description: Invalid payload or incomplete or duplicate item IDs
         '401':
@@ -7031,7 +7046,7 @@ paths:
         '404':
           $ref: '#/components/responses/404NotFound'
         '409':
-          description: Item membership or order changed; reload before saving
+          description: Story revision, membership or order changed. Reload before saving.
   /assess/stories/{story_id}/cti:
     parameters:
     - name: story_id

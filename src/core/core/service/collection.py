@@ -9,13 +9,18 @@ from models.assess import CollectedNewsItem
 from models.assess import NewsItem as AssessNewsItem
 from models.news_image import MAX_RETAINED_IMAGES, CapturedImage
 from PIL import Image
+from psycopg.errors import SerializationFailure
 from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.orm import joinedload
+from sqlalchemy.orm.exc import StaleDataError
 
 from core.log import logger
-from core.managers.db_manager import db
+from core.managers.db_manager import TRANSACTION_ERRORS, db, handle_database_error
 from core.model.news_item import NewsItem
 from core.model.news_item_image import NewsItemImage
 from core.model.osint_source import OSINTSource
+from core.model.revision import advance_revision
 from core.model.settings import Settings
 from core.model.story import Story
 from core.service.misp_auto_update import refresh_misp_auto_update_jobs
@@ -47,7 +52,6 @@ class CollectionService:
                     db.session.rollback()
                     error = result
                     break
-                db.session.commit()
                 action = result["action"]
                 if action == "needs_images":
                     needs_images.append(index)
@@ -59,6 +63,8 @@ class CollectionService:
                     story_ids.append(result["story_id"])
                     item_ids.extend(result["news_item_ids"])
                     refresh_misp_auto_update_jobs([result["story_id"]])
+        except TRANSACTION_ERRORS as exc:
+            error, status = handle_database_error(exc)
         except Exception:
             db.session.rollback()
             logger.exception("Failed to ingest collected news items")
@@ -86,15 +92,28 @@ class CollectionService:
 
     @classmethod
     def ingest_item(cls, payload: CollectedNewsItem, defer_images: bool) -> tuple[dict, int]:
-        """Resolve collection identity while holding the source lock until the caller commits."""
-        source = db.session.execute(
-            db.select(OSINTSource).where(OSINTSource.id == payload.osint_source_id).with_for_update()
-        ).scalar_one_or_none()
+        retried = False
+        while True:
+            try:
+                result, status = cls._collect_item(payload, defer_images)
+                if status < 300:
+                    db.session.commit()
+                return result, status
+            except OperationalError as exc:
+                if retried or not isinstance(exc.orig, SerializationFailure):
+                    raise
+                # Repeat the fuzzy search once with the concurrent insert visible.
+                db.session.rollback()
+                retried = True
+
+    @classmethod
+    def _collect_item(cls, payload: CollectedNewsItem, defer_images: bool) -> tuple[dict, int]:
+        source = db.session.get(OSINTSource, payload.osint_source_id)
         if source is None:
             return {"error": "OSINT source not found"}, 400
         collection_hash = cls._collection_hash(payload)
+        now = NewsItem.utcnow()
         if source.key != "manual":
-            now = NewsItem.utcnow()
             payload.published = payload.published or now
             if item := cls._find_existing_item(payload, collection_hash):
                 return cls._update_item(item, payload, now, defer_images)
@@ -107,11 +126,20 @@ class CollectionService:
         images, skipped, at_capacity = cls._collect_images(payload)
         if source.key == "manual":
             result, status = Story.add_from_news_item(payload, captured_images=images)
-            if status == 409:
+            if status == 409 or (status == 400 and NewsItem.get_by_payload_identity(payload)):
                 return {"action": "unchanged", "images_on_duplicates": len(images) + at_capacity, "skipped_images": skipped}, 200
             result["action"] = "created"
         else:
-            result, status = cls._create_item(payload, collection_hash, images)
+            try:
+                result, status = cls._create_item(payload, collection_hash, images)
+            except IntegrityError:
+                # The unique collection hash decides concurrent first inserts.
+                db.session.rollback()
+                if item := cls._find_existing_item(payload, collection_hash):
+                    return cls._update_item(item, payload, now, defer_images=False)
+                if db.session.get(OSINTSource, payload.osint_source_id) is None:
+                    return {"error": "Source changed during collection. Retry the collection."}, 409
+                raise
         return {**result, "images_at_capacity": at_capacity, "skipped_images": skipped}, status
 
     @staticmethod
@@ -148,30 +176,19 @@ class CollectionService:
 
     @staticmethod
     def _find_existing_item(payload: AssessNewsItem, collection_hash: str) -> NewsItem | None:
-        item = NewsItem.get_by_hash(collection_hash)
+        # Read the article and its expected story revision in the same snapshot.
+        query = db.select(NewsItem).options(joinedload(NewsItem.story)).execution_options(populate_existing=True)
+        item = db.session.scalar(query.where(NewsItem.hash == collection_hash))
         if item is not None or not payload.link:
             return item
         return db.session.execute(
-            db.select(NewsItem)
-            .where(NewsItem.osint_source_id == payload.osint_source_id, NewsItem.link == payload.link)
+            query.where(NewsItem.osint_source_id == payload.osint_source_id, NewsItem.link == payload.link)
             .order_by(NewsItem.collected.desc(), NewsItem.id.desc())
             .limit(1)
         ).scalar_one_or_none()
 
     @classmethod
     def _update_item(cls, item: NewsItem, payload: CollectedNewsItem, now: datetime, defer_images: bool) -> tuple[dict, int]:
-        story_id = item.story_id
-        # Match bot saves' lock order. A move already holding the item may need the story next.
-        story = db.session.scalar(db.select(Story).where(Story.id == story_id).with_for_update()) if story_id is not None else None
-        current_item = db.session.scalar(
-            db.select(NewsItem)
-            .where(NewsItem.id == item.id, NewsItem.story_id == story_id)
-            .with_for_update(skip_locked=True)
-            .execution_options(populate_existing=True)
-        )
-        if current_item is None:
-            return {"error": "Collected article is being edited or has moved. Retry the collection."}, 409
-        item = current_item
         published = payload.published or now
         if item.published and published < item.published:
             return {"action": "stale"}, 200
@@ -184,10 +201,22 @@ class CollectionService:
         changed = any(
             NewsItem.normalized_content(getattr(item, field)) != NewsItem.normalized_content(value) for field, value in incoming.items()
         )
+        # Publication-only updates do not advance the story revision.
+        update = (
+            db.update(NewsItem)
+            .where(
+                NewsItem.id == item.id,
+                NewsItem.story_id == item.story_id,
+                NewsItem.published == item.published,
+                NewsItem.updated == item.updated,
+            )
+            .returning(NewsItem.id)
+        )
         if not changed:
-            if published != item.published:
-                db.session.execute(db.update(NewsItem).where(NewsItem.id == item.id).values(published=published, updated=item.updated))
+            if published != item.published and db.session.scalar(update.values(published=published, updated=item.updated)) is None:
+                raise StaleDataError
             return {"action": "unchanged"}, 200
+        story = item.story
         if story is None or story.find_attribute_by_key("rt_id"):
             return {"error": "Collected article belongs to a story that cannot be updated"}, 409
         if defer_images:
@@ -195,26 +224,35 @@ class CollectionService:
 
         # Preserve the actual pre-change state, including items moved into this story.
         story.record_revision(note="before_collection_update")
+        update = update.values(**incoming, fuzzy_hash=NewsItem.get_fuzzy_hash(incoming["content"]), published=published, updated=now)
+        if db.session.scalar(update) is None:
+            raise StaleDataError
         new_images, skipped, at_capacity = cls._collect_images(payload, item)
-        if new_images:
-            item.images.extend(new_images)
-        for field, value in incoming.items():
-            setattr(item, field, value)
-        item.fuzzy_hash = NewsItem.get_fuzzy_hash(item.content)
-        item.published = published
-        item.updated = now
+        item.images.extend(new_images)
         result, status = cls._record_change(item, story, "updated")
         return {**result, "images_at_capacity": at_capacity, "skipped_images": skipped}, status
 
     @classmethod
     def _create_item(cls, payload: AssessNewsItem, collection_hash: str, images: list[NewsItemImage]) -> tuple[dict, int]:
-        match = NewsItem.find_collection_match(payload)
         story = None
-        if match:
-            story = db.session.execute(db.select(Story).where(Story.id == match[1]).with_for_update()).scalar_one_or_none()
-            if story and any(attribute.key == "rt_id" for attribute in story.attributes):
+        number = None
+        fingerprint = NewsItem.get_fuzzy_hash(payload.content)
+        if fingerprint and db.engine.dialect.name == "postgresql":
+            # A first match has no story revision yet. End the read-only identity
+            # lookup so concurrent candidate scans and inserts are serializable.
+            db.session.rollback()
+            db.session.connection(execution_options={"isolation_level": "SERIALIZABLE"})
+            if db.session.get(OSINTSource, payload.osint_source_id) is None:
+                raise StaleDataError
+        if fingerprint and (match := NewsItem.find_collection_match(payload.osint_source_id, fingerprint)):
+            story_id, revision = match
+            story = Story.get(story_id)
+            if story is None or story.revision != revision:
+                raise StaleDataError
+            if story.find_attribute_by_key("rt_id"):
                 story = None
-
+            else:
+                number = advance_revision(story)
         order = [entry.id for entry in story.ordered_news_items] if story else []
         item = NewsItem.from_payload(payload)
         item.images.extend(images)
@@ -231,14 +269,16 @@ class CollectionService:
             story.news_items.append(item)
             db.session.add(story)
             action = "created"
-        return cls._record_change(item, story, action)
+        return cls._record_change(item, story, action, number)
 
     @staticmethod
     def _fallback_title(content: str) -> str:
         return " ".join(content.split())[:20].rstrip()
 
     @staticmethod
-    def _record_change(item: NewsItem, story: Story, action: Literal["created", "updated", "grouped"]) -> tuple[dict, int]:
+    def _record_change(
+        item: NewsItem, story: Story, action: Literal["created", "updated", "grouped"], number: int | None = None
+    ) -> tuple[dict, int]:
         actor = Story.last_change_for_source(item.osint_source)
         item.last_change = actor or "external"
         story.read = False
@@ -246,5 +286,5 @@ class CollectionService:
         db.session.flush()
         Story.refresh_tag_summaries_for_news_items([item])
         story.update_status(change=actor)
-        story.record_revision(note=f"collection_{action}")
+        story.record_revision(note=f"collection_{action}", number=number)
         return {"action": action, "story_id": story.id, "news_item_ids": [item.id]}, 200

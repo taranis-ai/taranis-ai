@@ -4,7 +4,7 @@ Load for: Story news-item order, drag-and-drop, linked news items, conflict diff
 
 ## Contracts
 
-The story editor offers drag handles, keyboard move buttons, and a separate Save order action. The shared order is local to this instance. Saving order preserves unsaved story fields and does not change the title, content timestamps, revision, or MISP scheduling.
+The story editor offers drag handles, keyboard move buttons, and a separate Save order action. The shared order is local to this instance. Changing order records a story revision and preserves unsaved fields, the title, content timestamps, and MISP scheduling.
 
 The story edit route and its order-save/reload route require ASSESS_UPDATE. Ordering controls exist only in the editor and use Core's user-specific `can_edit` flag. Core uses the ASSESS_UPDATE route decorator. Story.update and reorder share Story.allowed_to_update: the user must have ASSESS_UPDATE, satisfy the story TLP, have write ACL access to every linked item, and the story must have no `rt_id` attribute. Trusted bot updates without a user retain their existing path. Single-item and RT-managed stories hide ordering controls.
 
@@ -20,7 +20,7 @@ Saved order survives import and conflict resolution. The grouping dialog default
 
 ## Data Flow
 
-The DOM and form-associated hidden inputs hold the proposed order. HTMX posts to the frontend; core PUT `/assess/stories/<id>/news-item-order` receives `news_item_ids` and `expected_news_item_ids`. Core locks the story row, compares the current resolved list, and validates an exact permutation. A changed list returns 409 without overwriting it; the UI retains the proposal and offers explicit reload. Successful saves invalidate existing story/report cache scopes and publish the Assess change notice.
+The DOM and form-associated hidden inputs hold the proposed order. The editor sends `news_item_ids`, `expected_news_item_ids`, and `revision` to Core via PUT `/assess/stories/<id>/news-item-order`. Core validates an exact permutation and returns 409 on a stale list or revision. The editor retains the proposal and offers reload. Only a successful save against the draft’s own revision advances its hidden revision. Reloading the list alone leaves that revision untouched. Successful saves invalidate existing story/report cache scopes and publish the Assess change notice.
 
 `ordered_news_items` returns saved current IDs followed by unlisted IDs in deterministic ID order. Stale IDs never change membership. Existing stories initially use ID order. The storage field is excluded from external payloads. Conflict normalization sorts news-item copies by ID regardless of display order; it does not sort arbitrary lists or news-item lists containing non-object entries, which remain visible in the conflict.
 

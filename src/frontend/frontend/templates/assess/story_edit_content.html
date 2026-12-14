@@ -223,7 +223,7 @@
             hx-status:5xx="target:#notification-bar">
         <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
         {% if story.revision is defined and story.revision is not none %}
-          <input type="hidden" name="revision" value="{{ story.revision }}">
+          <input id="story-edit-revision" type="hidden" name="revision" value="{{ story.revision }}">
         {% endif %}
         {% include "assess/story_edit_conflict.html" %}
         <fieldset class="card-body space-y-1" {% if not story.can_edit %}disabled{% endif %}>

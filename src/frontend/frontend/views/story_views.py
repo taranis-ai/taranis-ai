@@ -1090,16 +1090,22 @@ class StoryView(BaseView):
     @auth_required("ASSESS_UPDATE")
     def news_item_order(cls, story_id: str):
         message = None
+        saved_revision = None
         if request.method == "POST":
+            revision = request.form.get("order_revision", type=int)
             try:
                 response = CoreApi().api_put(
                     f"/assess/stories/{story_id}/news-item-order",
                     json_data={
                         "news_item_ids": request.form.getlist("news_item_ids"),
                         "expected_news_item_ids": request.form.getlist("expected_news_item_ids"),
+                        "revision": revision,
                     },
                 )
                 status = response.status_code
+                # Reloading the list alone must never rebase an older draft over another edit.
+                if status == 200 and revision is not None and revision == request.form.get("revision", type=int):
+                    saved_revision = response.json().get("revision")
             except RequestException:
                 logger.exception("Unable to save news item order")
                 status = 503
@@ -1124,7 +1130,7 @@ class StoryView(BaseView):
         context = cls.get_item_context(story_id)
         if not context.get("story"):
             abort(404)
-        return render_template("assess/news_item_order.html", **context, order_message=message)
+        return render_template("assess/news_item_order.html", **context, order_message=message, saved_revision=saved_revision)
 
     @staticmethod
     def _format_sentiment_status(status: str | None) -> str:

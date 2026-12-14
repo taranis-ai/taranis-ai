@@ -810,7 +810,8 @@ class Story(BaseModel):
             logger.exception()
             db.session.rollback()
             return {"error": "Story already exists"}, 400
-
+        except TRANSACTION_ERRORS:
+            raise
         except Exception:
             logger.exception(f"Failed to add story: {data}")
             db.session.rollback()
@@ -897,7 +898,6 @@ class Story(BaseModel):
                     skipped_count += 1
                     continue
                 message, status = cls.add_from_news_item(normalized_news_item, user=user)
-                # Release a skipped item's source lock before processing another source.
                 db.session.commit()
                 if status > 299:
                     skipped_count += 1
@@ -1301,6 +1301,7 @@ class Story(BaseModel):
         user: User | None = None,
         actor: str | None = None,
         commit: bool = True,
+        revision_number: int | None = None,
     ):
         actor = cls.resolve_actor(user=user, actor=actor)
         try:
@@ -1332,7 +1333,7 @@ class Story(BaseModel):
                 revision_note="group_stories",
             )
             for story in processed_stories:
-                story.record_revision(user, note="group_stories")
+                story.record_revision(user, note="group_stories", number=revision_number if story is first_story else None)
             cls.refresh_tag_summaries_for_stories(processed_stories)
             if commit:
                 db.session.commit()

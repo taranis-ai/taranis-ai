@@ -30,6 +30,7 @@
                 method="post"
                 action="{{ order_url }}"
                 hx-post="{{ order_url }}"
+                hx-include="#story-edit-revision"
                 hx-target="#news-item-order"
                 hx-swap="outerHTML"
                 hx-status:400="target:#news-item-order-status swap:innerHTML"
@@ -39,6 +40,7 @@
                 @htmx:after:request="saving = false"
                 @htmx:send:error="saving = false; $refs.status.textContent = 'Unable to save order. Please try again.'">
             <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
+            <input type="hidden" name="order_revision" value="{{ story.revision }}">
             {% for item in story.news_items %}<input type="hidden" name="expected_news_item_ids" value="{{ item.id }}">{% endfor %}
             <span id="news-item-order-help" class="tooltip-content w-52 text-left" role="tooltip">
               Drag items or use the arrow buttons, then save their order. The story title stays unchanged.
@@ -89,3 +91,6 @@
     </div>
   </div>
 </div>
+{% if saved_revision is defined and saved_revision is not none %}
+  <input id="story-edit-revision" type="hidden" name="revision" value="{{ saved_revision }}" hx-swap-oob="outerHTML">
+{% endif %}

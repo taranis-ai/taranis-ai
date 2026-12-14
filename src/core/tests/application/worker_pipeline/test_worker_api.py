@@ -1935,6 +1935,7 @@ def test_image_captions_share_a_revision_and_preserve_story_publication_date(cli
     response = client.post("/api/tasks", json=task, headers=api_header)
     assert response.status_code == 200
     assert story.created == created and story.updated > updated
+    assert story.revision == revision + 2  # Captions and the stage completion marker.
     snapshot = client.get(f"/api/assess/stories/{story.id}/revisions/{revision + 1}", headers=auth_header).json
     assert {image["id"]: image["description"] for image in snapshot["data"]["news_items"][0]["images"]} == captions
     saved = Task.get(task["id"])

@@ -104,26 +104,39 @@ class TestAssessApi(BaseTest):
 
     @pytest.mark.filterwarnings("error:Object of type <NewsItem> not in session:sqlalchemy.exc.SAWarning")
     def test_order_saves_without_changing_content_and_rejects_stale_or_invalid_requests(self, client, auth_header, session):
+        from models.revision_diff import build_story_revision_diff_payload
+
         from core.managers.db_manager import db
         from tests.application.support.builders import build_news_item_payload, create_story
 
         story = create_story(news_items=[build_news_item_payload() for _ in range(3)])
         original_ids = [item.id for item in story.ordered_news_items]
         desired_ids = list(reversed(original_ids))
-        before = (story.title, story.updated, story.revision, story.last_change)
+        revision = story.revision
+        before = (story.title, story.updated, story.last_change)
+        original = {"id": story.id, "revision": revision, "data": story.to_detail_dict()}
         endpoint = f"/api/assess/stories/{story.id}/news-item-order"
-        payload = {"news_item_ids": desired_ids, "expected_news_item_ids": original_ids}
+        payload = {"news_item_ids": desired_ids, "expected_news_item_ids": original_ids, "revision": revision}
 
         response = client.put(endpoint, headers=auth_header, json=payload)
         assert response.status_code == 200
         db.session.expire_all()
         assert [item.id for item in story.ordered_news_items] == desired_ids
-        assert (story.title, story.updated, story.revision, story.last_change) == before
+        assert (story.title, story.updated, story.last_change) == before
+        assert response.json["revision"] == story.revision == revision + 1
+        snapshot = client.get(f"/api/assess/stories/{story.id}/revisions/{story.revision}", headers=auth_header).json
+        assert [item["id"] for item in snapshot["data"]["news_items"]] == desired_ids
+        diff = build_story_revision_diff_payload(story.id, story.title, original, snapshot)
+        assert [change.field for change in diff.changes] == ["News Item Order"]
+        unchanged = {**payload, "expected_news_item_ids": desired_ids, "revision": story.revision}
+        assert client.put(endpoint, headers=auth_header, json=unchanged).json["revision"] == revision + 1
         detail = client.get(f"/api/assess/stories/{story.id}", headers=auth_header).get_json()
         assert [item["id"] for item in detail["news_items"]] == desired_ids
         assert "news_item_order" not in story.to_worker_dict()
 
         assert client.put(endpoint, headers=auth_header, json=payload).status_code == 409
+        stale = {"news_item_ids": original_ids, "expected_news_item_ids": desired_ids, "revision": revision}
+        assert client.put(endpoint, headers=auth_header, json=stale).status_code == 409
         for invalid in (desired_ids[:-1], [desired_ids[0]] * 3, [*desired_ids[:-1], "foreign-item"]):
             response = client.put(endpoint, headers=auth_header, json={"news_item_ids": invalid, "expected_news_item_ids": desired_ids})
             assert response.status_code == 400

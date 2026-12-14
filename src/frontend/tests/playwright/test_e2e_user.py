@@ -1111,12 +1111,15 @@ class TestEndToEndUser(BaseE2ETest):
             rows = order_panel.locator("[data-order-item]")
             expect(rows).to_have_count(2)
             original_order = rows.evaluate_all("rows => rows.map(row => row.dataset.orderItem)")
+            revision = page.locator("#story-edit-form [name=revision]")
+            initial_revision = int(revision.input_value())
             page.get_by_role("textbox", name="Summary").fill("Unsaved analyst draft")
             rows.nth(1).locator("[data-order-handle]").drag_to(rows.nth(0).locator("[data-order-handle]"))
             expect(rows.first).to_have_attribute("data-order-item", original_order[1])
             order_panel.get_by_test_id("save-news-item-order").click()
             expect(page.locator("#news-item-order-status")).to_have_text("News item order saved")
             expect(page.get_by_role("textbox", name="Summary")).to_have_value("Unsaved analyst draft")
+            expect(revision).to_have_value(str(initial_revision + 1))
             page.reload()
             expect(rows.first).to_have_attribute("data-order-item", original_order[1])
 
@@ -1142,6 +1145,8 @@ class TestEndToEndUser(BaseE2ETest):
             expect(order_panel.get_by_test_id("save-news-item-order")).to_be_disabled()
             expect(rows.first).to_have_attribute("data-order-item", original_order[1])
 
+            expect(revision).to_have_value(str(initial_revision + 2))
+            page.reload()
             tlp_override = page.locator('[data-test-id="tlp-select"]')
             expect(tlp_override).to_have_value("")
             for value in ("clear", ""):

@@ -361,7 +361,9 @@ class StoryNewsItemOrder(MethodView):
             payload = StoryNewsItemOrderPayload.model_validate(request.json)
         except ValidationError as exc:
             return _validation_error_response(exc)
-        response, code = StoryService.order_news_items(story_id, payload.news_item_ids, payload.expected_news_item_ids, current_user)
+        response, code = StoryService.order_news_items(
+            story_id, payload.news_item_ids, payload.expected_news_item_ids, current_user, payload.revision
+        )
         if code == 200:
             realtime_publisher.assess_changed()
         invalidate_frontend_cache_on_success(code, scopes=(SCOPE_STORY_REPORT_VIEWS,), object_ids={"story": story_id})

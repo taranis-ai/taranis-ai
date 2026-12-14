@@ -172,6 +172,17 @@ def build_story_revision_diff_payload(
     to_news_ids = {item.get("id") for item in to_news_items}
 
     old_items = {item["id"]: item for item in from_news_items if item.get("id")}
+    if from_news_ids == to_news_ids and list(old_items) != [item.get("id") for item in to_news_items]:
+        titles = {
+            item["id"]: f"{item['title']} ({item['id']})" if item.get("title") else item["id"] for item in to_news_items if item.get("id")
+        }
+        _append_change(
+            changes,
+            "News Item Order",
+            _format_joined_titles([titles[item_id] for item_id in old_items]),
+            _format_joined_titles(list(titles.values())),
+        )
+
     for item in to_news_items:
         if old_item := old_items.get(item.get("id")):
             for field in ("title", "content", "author", "link", "language"):

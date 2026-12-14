@@ -89,7 +89,7 @@ kubectl exec -it deploy/core -- taranis-cli set-roles user Admin User
 
 ## Story revisions
 
-Caption saves and forced source deletions advance story revisions before changing images or membership. A concurrent edit can return HTTP 409. Reload the story before retrying.
+Collection updates, bot edits, forced source deletions and news item reordering check and advance story revisions in the same transaction as the change. Multi-story bot runs and source deletions advance revisions in story ID order. A conflicting edit returns HTTP 409. Reload the story before retrying.
 
 ## Frontend Cache Invalidation
 

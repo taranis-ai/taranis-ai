@@ -447,6 +447,7 @@ class StoryNewsItemOrderPayload(TaranisBaseModel):
 
     news_item_ids: list[str]
     expected_news_item_ids: list[str]
+    revision: int | None = Field(default=None, ge=0)
 
 
 class StoryUpdatePayload(TaranisBaseModel):

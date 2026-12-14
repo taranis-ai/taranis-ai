@@ -184,35 +184,35 @@ class NewsItem(BaseModel):
         return fuzzbite.hash(body) if len(body) >= 256 else None
 
     @classmethod
-    def find_collection_match(cls, payload: AssessNewsItem) -> tuple[str, str, int] | None:
-        if not (fingerprint := cls.get_fuzzy_hash(payload.content)):
-            return None
+    def find_collection_match(cls, source_id: str, fingerprint: str) -> tuple[str, int] | None:
+        from core.model.story import Story
 
         now = cls.utcnow()
         settings = Settings.get_settings()
         threshold = settings["collection_group_threshold"]
-        query = select(cls.id, cls.story_id, cls.fuzzy_hash).where(
-            cls.osint_source_id == payload.osint_source_id,
-            cls.collected >= now - timedelta(days=settings["collection_lookback_days"]),
-            cls.collected <= now,
-            cls.fuzzy_hash.is_not(None),
-            cls.story_id.is_not(None),
+        query = (
+            select(Story.id, Story.revision, cls.fuzzy_hash)
+            .join(cls.story)
+            .where(
+                cls.osint_source_id == source_id,
+                cls.collected >= now - timedelta(days=settings["collection_lookback_days"]),
+                cls.collected <= now,
+                cls.fuzzy_hash.is_not(None),
+            )
         )
         best = None
+        best_score = threshold - 1
         ambiguous = False
         with db.session.execute(query.execution_options(yield_per=500)) as candidates:
             for batch in candidates.partitions():
-                for item_id, story_id, candidate_hash in batch:
+                for story_id, revision, candidate_hash in batch:
                     score = fuzzbite.compare(fingerprint, cast(str, candidate_hash))
-                    if score < threshold:
-                        continue
-                    if best is None or score > best[2]:
-                        best = (item_id, story_id, score)
+                    if score > best_score:
+                        best_score = score
+                        best = (story_id, revision)
                         ambiguous = False
-                    elif score == best[2]:
-                        ambiguous |= story_id != best[1]
-                        if item_id < best[0]:
-                            best = (item_id, story_id, score)
+                    elif score == best_score and best and story_id != best[0]:
+                        ambiguous = True
         return None if ambiguous else best
 
     @classmethod
