@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+from pathlib import Path
 from unittest.mock import Mock
 
 import niquests
@@ -36,9 +37,7 @@ requests_mock_response.get_encoding_from_headers = niquests.utils.get_encoding_f
 requests_mock_response._http_adapter = niquests.adapters.HTTPAdapter()
 
 
-current_path = os.getcwd()
-
-if not current_path.replace("\\", "/").endswith("src/worker"):
+if Path.cwd() != Path(__file__).resolve().parents[1]:
     sys.exit("Tests must be run from within src/worker")
 
 
