@@ -23,9 +23,7 @@ Core Taranis AI services follow a **stable and tested** release process:
 
 ## Upgrade support
 
-Only upgrades to the immediately following Taranis AI release are tested and supported. For a larger version gap, upgrade one release at a time and verify the deployment after every step.
-
-Review the [GitHub release notes](https://github.com/taranis-ai/taranis-ai/releases) before each upgrade. Follow [Maintenance](10_maintainance.md) for the upgrade, verification, and rollback procedure.
+Pin each release tag in the [required upgrade sequence](10_maintainance.md#standard-image-upgrade).
 
 ### For Bots
 
