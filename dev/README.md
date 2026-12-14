@@ -223,6 +223,9 @@ source .venv/bin/activate
 uv sync --all-extras --frozen --python 3.14 --no-install-package taranis-models
 uv pip install -e ../models
 
+# Write the plotly.js asset for the charts (same step as in build_tailwindcss.sh; rerun after a plotly upgrade)
+uv run --frozen python -c 'from pathlib import Path; from plotly.offline import get_plotlyjs, get_plotlyjs_version; Path(f"frontend/static/vendor/plotly-{get_plotlyjs_version()}.min.js").write_text(get_plotlyjs(), encoding="utf-8")'
+
 # Run the frontend dev server
 flask run
 ```
