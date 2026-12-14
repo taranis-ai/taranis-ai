@@ -66,7 +66,7 @@ paths:
       - UserAuth: []
       responses:
         '200':
-          description: Connector settings with the current generation after first save, available publishing groups and any warning for the selected group
+          description: Current settings, eligible groups and publishing warnings.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ConnectorStatus'}
@@ -95,7 +95,7 @@ paths:
                 name: {type: string, minLength: 1, maxLength: 160}
       responses:
         '201':
-          description: Issue a credential for the provider’s publishing group
+          description: One-time subscriber credential.
           content:
             application/json:
               schema: {type: object}
@@ -135,7 +135,7 @@ paths:
         schema: {type: string, format: uuid}
       responses:
         '200':
-          description: Revoke a subscriber credential
+          description: Credential revoked.
           content:
             application/json:
               schema: {type: object}
@@ -156,7 +156,7 @@ paths:
       parameters:
       - in: query
         name: days
-        description: Initial collection lookback in days. Omit for all history. Zero starts with newly published articles.
+        description: Initial lookback in days. Omit for all history. Zero starts at the first pull.
         schema: {type: integer, minimum: 0, maximum: 365000}
       - in: query
         name: position
@@ -2520,93 +2520,86 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: Group News Items to an Story
+      description: Merge the selected stories into the first story in the submitted order.
       operationId: assess.group_action.put
       requestBody:
+        required: true
         content:
           application/json:
             schema:
-              type: array
-              minItems: 2
-              items:
-                type: string
+              $ref: '#/components/schemas/StoryGrouping'
       responses:
         '200':
-          description: successfully grouped news items to an story
-          content:
-            application/json:
-              schema:
-                items:
-                  type: string
+          description: Stories grouped
         '400':
-          description: no newsitem_ids provided
+          description: Invalid selection
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Write access required for all selected stories
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: A reviewed story changed or disappeared
     post:
       security:
       - UserAuth: []
       tags:
       - assess
-      description: handle stories group
+      description: Merge the selected stories into the first story in the submitted order.
       operationId: assess.group_action.post
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
+              $ref: '#/components/schemas/StoryGrouping'
       responses:
         '200':
-          description: success
-          content:
-            application/json:
-              schema:
-                type: object
-        '201':
-          description: created
-          content:
-            application/json:
-              schema:
-                type: object
+          description: Stories grouped
         '400':
-          description: invalid request
+          description: Invalid selection
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
-          description: forbidden
+          description: Write access required for all selected stories
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: A reviewed story changed or disappeared
   /assess/stories/ungroup:
     put:
       security:
       - UserAuth: []
       tags:
       - assess
-      description: Remove News Items from an story
+      description: Split the reviewed stories into individual articles in one transaction.
       operationId: assess.ungroup_stories.put
       requestBody:
+        required: true
         content:
           application/json:
             schema:
-              type: array
-              items:
-                type: integer
+              $ref: '#/components/schemas/StorySelection'
       responses:
         '200':
-          description: successfully removed news items from an story
+          description: Stories ungrouped
+        '400':
+          description: Invalid selection or story assigned to a report
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Write access required for all selected stories, including restrictions on RT-managed stories
           content:
             application/json:
               schema:
-                items:
-                  type: string
-        '400':
-          description: no newsitem_ids provided
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
-        '404':
-          $ref: '#/components/responses/404NotFound'
+                type: object
+                required: [error]
+                properties:
+                  error:
+                    type: string
+        '409':
+          description: A reviewed story changed or disappeared
   /asset-groups:
     get:
       security:
@@ -2856,7 +2849,7 @@ paths:
     post:
       security:
       - APIKey: []
-      description: create stories
+      description: Create or update one story atomically. An optional revision guards updates.
       operationId: worker.stories_worker.post
       requestBody:
         required: true
@@ -2877,6 +2870,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          description: The story or conflict changed. Reload before retrying.
         '400':
           description: invalid request
         '401':
@@ -5027,7 +5022,7 @@ paths:
     delete:
       tags:
       - config
-      description: delete multiple OSINT sources
+      description: Delete the selected OSINT sources and pending reviews containing articles from any of them.
       operationId: config.config_osint_sources.delete
       parameters:
       - name: ids
@@ -5088,7 +5083,7 @@ paths:
     delete:
       tags:
       - config
-      description: delete OSINT source
+      description: Delete the OSINT source and pending reviews containing articles from it.
       operationId: config.config_osint_source.delete
       parameters:
       - name: force
@@ -6763,7 +6758,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: update news items ungroup
+      description: Ungroup selected articles from their reviewed parent stories.
       operationId: assess.ungroup_news_items.put
       parameters:
       - name: confirm
@@ -6777,7 +6772,17 @@ paths:
         content:
           application/json:
             schema:
-              type: object
+              allOf:
+              - $ref: '#/components/schemas/StorySelection'
+              - type: object
+                required: [expected_owners]
+                properties:
+                  expected_owners:
+                    type: object
+                    minProperties: 1
+                    description: Selected news item IDs mapped to their reviewed parent story IDs.
+                    additionalProperties:
+                      type: string
       responses:
         '200':
           description: success
@@ -7012,6 +7017,12 @@ paths:
             application/json:
               schema:
                 type: object
+                properties:
+                  revision:
+                    type: integer
+                  revision_id:
+                    type: [string, 'null']
+                    description: ID of the current revision snapshot. Required when grouping stories.
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -7129,8 +7140,12 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [news_item_ids, expected_news_item_ids]
+              required: [revision, news_item_ids, expected_news_item_ids]
               properties:
+                revision:
+                  type: integer
+                  minimum: 0
+                  description: Story revision shown when editing began.
                 news_item_ids:
                   type: array
                   uniqueItems: true
@@ -7154,7 +7169,7 @@ paths:
         '404':
           $ref: '#/components/responses/404NotFound'
         '409':
-          description: Item membership or order changed; reload before saving
+          description: The story revision, membership, or order changed
   /assess/stories/{story_id}/cti:
     parameters:
     - name: story_id
@@ -8010,15 +8025,12 @@ paths:
       description: Create a MISP or Taranis AI connector. Only one Taranis AI connector is allowed per instance.
       operationId: config.config_connectors.post
       requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: '#/components/schemas/ConnectorWrite'}
+        $ref: '#/components/requestBodies/ConnectorWrite'
       responses:
         '409':
-          description: Duplicate Taranis AI connector, stale generation or change to a fixed subscription setting.
+          $ref: '#/components/responses/ConnectorConflict'
         '503':
-          description: Settings saved but the pull queue is unavailable. Restore the queue and retry from the saved connector.
+          $ref: '#/components/responses/ConnectorQueueUnavailable'
         '200':
           description: success
           content:
@@ -8071,18 +8083,15 @@ paths:
       - UserAuth: []
       tags:
       - config
-      description: Update a connector. For Taranis AI, include parameters.GENERATION from the current connector detail.
+      description: Replace connector settings.
       operationId: config.config_connector.put
       requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: '#/components/schemas/ConnectorWrite'}
+        $ref: '#/components/requestBodies/ConnectorWrite'
       responses:
         '409':
-          description: Duplicate Taranis AI connector, stale generation or change to a fixed subscription setting.
+          $ref: '#/components/responses/ConnectorConflict'
         '503':
-          description: Settings saved but the pull queue is unavailable. Restore the queue and retry from the saved connector.
+          $ref: '#/components/responses/ConnectorQueueUnavailable'
         '200':
           description: success
           content:
@@ -8102,18 +8111,15 @@ paths:
       - UserAuth: []
       tags:
       - config
-      description: Update a connector. For Taranis AI, include parameters.GENERATION from the current connector detail.
+      description: Merge supplied connector settings.
       operationId: config.config_connector.patch
       requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: '#/components/schemas/ConnectorWrite'}
+        $ref: '#/components/requestBodies/ConnectorWrite'
       responses:
         '409':
-          description: Duplicate Taranis AI connector, stale generation or change to a fixed subscription setting.
+          $ref: '#/components/responses/ConnectorConflict'
         '503':
-          description: Settings saved but the pull queue is unavailable. Restore the queue and retry from the saved connector.
+          $ref: '#/components/responses/ConnectorQueueUnavailable'
         '200':
           description: success
           content:
@@ -9156,7 +9162,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: get conflicts news items
+      description: One review per incoming story, including reviews with no remaining local matches.
       operationId: connectors.news_item_conflicts.get
       responses:
         '200':
@@ -9165,6 +9171,36 @@ paths:
             application/json:
               schema:
                 type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [incoming_story_id, version, incoming_story, matches, local_story_ids, unique_count]
+                      properties:
+                        incoming_story_id:
+                          type: string
+                        version:
+                          type: string
+                        incoming_story:
+                          type: object
+                        matches:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              incoming_index:
+                                type: integer
+                              news_item_id:
+                                type: string
+                              existing_story_id:
+                                type: string
+                        local_story_ids:
+                          type: array
+                          items:
+                            type: string
+                        unique_count:
+                          type: integer
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -9176,7 +9212,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: handle conflicts news items
+      description: Keep local stories and add unique articles, or discard the incoming story without importing anything.
       operationId: connectors.news_item_conflicts.post
       requestBody:
         required: true
@@ -9184,6 +9220,16 @@ paths:
           application/json:
             schema:
               type: object
+              required: [incoming_story_id, version]
+              properties:
+                incoming_story_id:
+                  type: string
+                version:
+                  type: string
+                action:
+                  type: string
+                  enum: [add_unique, discard]
+                  default: add_unique
       responses:
         '200':
           description: success
@@ -9197,6 +9243,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          description: The story or conflict changed. Reload before retrying.
         '400':
           description: invalid request
         '401':
@@ -9210,7 +9258,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: update conflicts news items
+      description: Replace reviewed stories using incoming_story_id and version from the conflict list.
       operationId: connectors.news_item_conflicts.put
       requestBody:
         required: true
@@ -9218,6 +9266,12 @@ paths:
           application/json:
             schema:
               type: object
+              required: [incoming_story_id, version]
+              properties:
+                incoming_story_id:
+                  type: string
+                version:
+                  type: string
       responses:
         '200':
           description: success
@@ -9225,6 +9279,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          description: The story or conflict changed. Reload before retrying.
         '400':
           description: invalid request
         '401':
@@ -9314,7 +9370,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: update conflicts stories
+      description: Submit resolution and version from the reviewed conflict.
       operationId: connectors.story_conflict.put
       requestBody:
         required: true
@@ -9329,6 +9385,19 @@ paths:
             application/json:
               schema:
                 type: object
+        '202':
+          description: Resolution saved. Continue with the pending news item review.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  incoming_story_id:
+                    type: string
+                  message:
+                    type: string
+        '409':
+          description: The story or conflict changed. Reload before retrying.
         '400':
           description: invalid request
         '401':
@@ -10485,14 +10554,32 @@ paths:
     post:
       security:
       - APIKey: []
-      description: handle misp stories
+      description: Import MISP stories. Each article must carry its original SHA-256 hash. An explicit article list replaces story membership. Batch responses include committed story IDs in details.story_ids even when another event fails.
       operationId: worker.misp_stories_worker.post
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
+              type: array
+              items:
+                type: object
+                required: [id]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  news_items:
+                    type: array
+                    items:
+                      type: object
+                      required: [osint_source_id, hash]
+                      properties:
+                        osint_source_id:
+                          type: string
+                        hash:
+                          type: string
+                          pattern: '^(content:)?[0-9a-f]{64}$'
       responses:
         '200':
           description: success
@@ -10514,6 +10601,8 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: One or more events conflicted. Other events may have committed.
     put:
       security:
       - APIKey: []
@@ -10929,7 +11018,7 @@ components:
     TaranisConnectorParameters:
       type: object
       additionalProperties: false
-      description: Set MODE on creation and replacement. PATCH merges supplied settings. Include GENERATION on every edit.
+      description: Set MODE on creation and replacement. Echo the current GENERATION from connector details on every edit.
       properties:
         MODE: {type: string, enum: ["off", provider, subscriber]}
         GENERATION: {type: string, format: uuid}
@@ -11343,6 +11432,42 @@ components:
           type: string
         code:
           const: database_busy
+    ReviewedStory:
+      type: object
+      required: [id, revision]
+      properties:
+        id:
+          type: string
+          minLength: 1
+        revision:
+          type: integer
+          minimum: 0
+    StoryGrouping:
+      type: object
+      required: [stories]
+      properties:
+        stories:
+          type: array
+          minItems: 2
+          items:
+            allOf:
+            - $ref: '#/components/schemas/ReviewedStory'
+            - type: object
+              required: [revision_id]
+              properties:
+                revision_id:
+                  type: string
+                  minLength: 1
+                  description: Snapshot ID returned by the story detail endpoint.
+    StorySelection:
+      type: object
+      required: [stories]
+      properties:
+        stories:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ReviewedStory'
     BulkGatherError:
       type: object
       required: [error]
@@ -13235,7 +13360,17 @@ components:
       type: apiKey
       in: header
       name: X-Realtime-Proxy-Key
+  requestBodies:
+    ConnectorWrite:
+      required: true
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ConnectorWrite'}
   responses:
+    ConnectorConflict:
+      description: Duplicate connector, stale generation or change to a fixed subscription setting.
+    ConnectorQueueUnavailable:
+      description: Settings saved. Restore the pull queue and retry from the saved connector.
     LLMEndpointSaved:
       description: Endpoint saved. A failed health-check submission sets probe_queued to false.
       content:

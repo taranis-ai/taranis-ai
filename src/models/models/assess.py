@@ -2,7 +2,7 @@ import contextlib
 import hashlib
 import re
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any, Literal, Self, get_origin
+from typing import Annotated, Any, ClassVar, Literal, Self, get_origin
 from urllib.parse import quote, unquote
 
 import language_tags
@@ -215,10 +215,11 @@ class NewsItem(TaranisBaseModel):
     _core_endpoint = "/assess/news-items"
     _model_name = "news_item"
     _pretty_name = "News Item"
+    _preserve_hash: ClassVar[bool] = False
 
     osint_source_id: str
     id: str | None = None
-    hash: str | None = None
+    hash: str = ""
     title: str | None = None
     author: str | None = None
     review: str | None = None
@@ -244,7 +245,8 @@ class NewsItem(TaranisBaseModel):
 
         normalized = dict(data)
         normalized.pop("updated", None)
-        normalized.pop("hash", None)
+        if not cls._preserve_hash:
+            normalized.pop("hash", None)
         if normalized.get("language") in ("", None):
             normalized.pop("language", None)
         return normalized
@@ -314,6 +316,13 @@ class ManualNewsItem(NewsItem):
         if not self.title:
             raise PydanticCustomError("manual_title_required", MANUAL_NEWS_ITEM_TITLE_REQUIRED)
         return self
+
+
+class MispNewsItem(NewsItem):
+    """The producer's article identity survives edits and round trips through MISP."""
+
+    _preserve_hash = True
+    hash: str = Field(pattern=r"^(content:)?[0-9a-f]{64}$")
 
 
 class StoryTag(TaranisBaseModel):
@@ -473,11 +482,44 @@ class StoryBookmark(StoryBookmarkBase):
     stories: list[Story] = Field(default_factory=list)
 
 
+class ReviewedStory(TaranisBaseModel):
+    id: str = Field(min_length=1)
+    revision: int = Field(ge=0, strict=True)
+
+
+class StorySelection[T: ReviewedStory](TaranisBaseModel):
+    stories: list[T] = Field(min_length=1)
+
+    @field_validator("stories")
+    @classmethod
+    def distinct_stories(cls, stories: list[T]) -> list[T]:
+        if len({story.id for story in stories}) != len(stories):
+            raise ValueError("Select each story once.")
+        return stories
+
+    @property
+    def revisions(self) -> dict[str, int]:
+        return {story.id: story.revision for story in self.stories}
+
+
+class StoryToGroup(ReviewedStory):
+    revision_id: str = Field(min_length=1)
+
+
+class StoryGroupPayload(StorySelection[StoryToGroup]):
+    stories: list[StoryToGroup] = Field(min_length=2)
+
+
+class NewsItemUngroupPayload(StorySelection):
+    expected_owners: dict[str, str] = Field(min_length=1)
+
+
 class StoryNewsItemOrderPayload(TaranisBaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     news_item_ids: list[str]
     expected_news_item_ids: list[str]
+    revision: int = Field(ge=0)
 
 
 class StoryUpdatePayload(TaranisBaseModel):

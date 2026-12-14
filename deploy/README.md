@@ -6,6 +6,8 @@ Deployment options:
 - [`helm/`](./helm): Helm chart
 - [`argocd/`](./argocd): ArgoCD example using the Helm chart
 
+For existing deployments, follow the [upgrade and recovery procedure](../docs/user/getting-started/10_maintainance.md#standard-image-upgrade).
+
 ## What You Must Configure
 
 Replace every `CHANGE_ME_...` value before deployment.
@@ -20,7 +22,13 @@ Always required:
 
 ## Enabling the Taranis AI connector
 
-Upgrade all collecting Core instances and drain pre-upgrade collection and bot jobs before enabling Provider. The first publication is immutable. On the subscriber, [create a Taranis AI connector under Connector](../docs/user/admin/connectors.md#taranis-ai-connector). Upgrade Core and workers together. Workers resolve the configured hostname on each pull. Use HTTPS to protect the credential and feed data. Check **Sync now** and the last successful pull. Before rolling back to a release without the Taranis connector type, switch it off and remove its catalog entry. This revokes its credentials.
+Upgrade all Core instances and workers together. Drain older collection and bot jobs before [enabling Provider](../docs/user/admin/connectors.md#taranis-ai-connector) to avoid publishing incomplete snapshots. Before rolling back to a version without this connector, save **Off** and delete its catalog entry to revoke credentials.
+
+## Pending import reviews
+
+Resolve in-memory drafts before restarting older Core processes or replay the affected imports after upgrading. Upgrade Core and frontend together for the grouped conflict list and Story grouping. API clients grouping Stories must include each Story’s `revision_id` from the detail response alongside its `id` and `revision`. Core creates the review tables on startup. Older images cannot see pending database reviews, so finish them before rollback.
+
+**Breaking change for experimental MISP sync.** Upgrade Core and the collector together. Older collectors discarded the original MISP article hash, so there is no automatic migration. If the stored hash differs from the event’s `taranis-news-item` hash, replaying the same article ID can return HTTP 409 without creating a review. Retrying won’t fix the mismatch. Keep affected sources paused until you can reconcile their articles against the original MISP events.
 
 ## Report revision history upgrade
 

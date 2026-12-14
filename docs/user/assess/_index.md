@@ -55,6 +55,8 @@ Charts:
 
 Story actions include marking read/unread, marking important, sharing to connectors, ungrouping, version history, deleting, editing, adding to reports, and bookmarking. Bulk actions are available after selecting stories; visible shortcuts include `Shift+R` for adding to a report and `Shift+B` for bookmarking.
 
+Grouping and ungrouping require edit access to every affected Story. If a selected Story changes or is replaced, reopen the grouping dialog and review the selection again.
+
 ### Story import and export
 
 Use **Share → Export to JSON** to transfer an individual Story or a selection of Stories. Import either an Assess or Admin export through **Create manual news item → Create from file** or **Admin → Settings → Import Stories**. Both import screens accept complete Stories, including exports with metadata.
@@ -75,4 +77,4 @@ The Assess page shows up to six bookmark collections in a compact bar. Use **All
 
 Open **Edit Story** to edit the title and summary, run AI assisted actions, or view classification and sentiment under **Story status**.
 
-Stories received through the [Taranis AI Connector](../admin/connectors.md#taranis-ai-connector) use the same editing actions and permissions as locally collected stories. Each article is imported once. Local edits, grouping, votes, and read and important flags stay on your instance.
+[Taranis AI Connector](../admin/connectors.md#taranis-ai-connector) stories follow local permissions. Edits, grouping, votes and flags stay on your instance.

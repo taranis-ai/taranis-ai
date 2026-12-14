@@ -21,7 +21,7 @@ The fast group exercises both logins, role restrictions, news creation and expor
 
 For a runtime profile, append `--durations=20`. Pytest reports setup, call, and teardown separately. The first stack-backed test pays for shared startup and the last item pays for cleanup. Running the full suite in one invocation pays those costs once.
 
-The E2E harness starts and stops a dedicated Docker/Podman Compose stack for each session. The container engine retains the `taranis-e2e-uv-cache` volume for reuse across local runs. Each run creates fresh virtual environments, SQLite data, and Redis state.
+The E2E harness starts and stops a dedicated Docker/Podman Compose stack for each session. The container engine retains the `taranis-e2e-uv-cache` volume for reuse across local runs. Each run creates fresh virtual environments, database and Redis state. Fast E2E uses SQLite. `--full-e2e` selects the PostgreSQL Compose profile even for targeted runs without a worker.
 Core is started from a plain Python container with `src/core` mounted, so Core code changes are picked up without image rebuilds.
 The harness starts Core, Redis, and a scripted demo chat provider unless a selected `e2e_full_stack` test also requires the worker, cron, and testdata services.
 You need Docker Compose or Podman Compose available locally. For Podman, install `podman` and either `podman-compose` or a working `podman compose` provider.
@@ -106,7 +106,7 @@ At the end of feature development, run the complete push-and-signoff pipeline fr
 
 Local signoff and PR CI run the fast group. Pass `--full-e2e` to the local pipeline or signoff script to run every headless test. The approval smoke workflow runs the full group alongside the deployment health check. Each E2E run uses a fresh isolated Compose project. If the pipeline fails, fix and commit the problem, then run `./dev/test_push_signoff.sh` again. Do not substitute a focused Playwright target for the complete signoff rerun.
 
-Successful CI runs do not record traces or documentation screenshots. Use `--e2e-trace` for a focused local trace; artifacts are written under `test-results/e2e-traces/`. CI automatically reruns failing tests with tracing enabled.
+Successful CI runs do not record traces or documentation screenshots. Use `--e2e-trace` for a focused local trace under `test-results/e2e-traces/`. CI retries only failed tests that opened the shared Playwright browser context. If the stack fails to start, pytest stops and shows up to 100 lines of Compose logs before cleanup.
 
 ## Use Playwright Codegen tool to generate tests
 
@@ -165,8 +165,3 @@ It takes two arguments:
 ```
 
 Script has variables to influence dest. subdirectories of respective pictures. Change as needed.
-
-## Database for E2E
-
-The local Playwright E2E stack runs Core against an ephemeral SQLite database and Redis-backed worker services.
-No manual cleanup is required.

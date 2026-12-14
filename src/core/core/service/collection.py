@@ -1,7 +1,5 @@
 """Source-scoped URL identity and non-destructive collection updates."""
 
-import hashlib
-import json
 from datetime import datetime
 from typing import Literal
 
@@ -82,9 +80,7 @@ class CollectionService:
 
         now = NewsItem.utcnow()
         payload.published = payload.published or now
-        # Keep the legacy title/URL hash contract outside this ingestion boundary.
-        identity = [source.id, payload.link] if payload.link else [source.id, payload.title, payload.content]
-        collection_hash = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
+        collection_hash = NewsItem.collection_hash(source.id, payload.link, payload.title, payload.content)
         if item := cls._find_existing_item(payload, collection_hash):
             result, status = cls._update_item(item, payload, now)
         else:

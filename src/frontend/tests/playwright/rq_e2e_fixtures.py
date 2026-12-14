@@ -8,10 +8,7 @@ import requests
 import responses
 
 from tests.core_requests import CoreRequestClient
-from tests.playwright.e2e_harness import (
-    compose_logs,
-    wait_for_http_ok,
-)
+from tests.playwright.e2e_harness import wait_for_http_ok
 
 
 LOCAL_HTTP_URL_PATTERN = re.compile(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?(/|$)")
@@ -101,95 +98,30 @@ def _wait_for_cron_leader(redis_url: str, timeout_seconds: int = 15) -> None:
 
 
 @pytest.fixture(scope="session")
-def core_process(
-    docker_services,
-    docker_compose_command: str,
-    docker_compose_file: str,
-    docker_compose_project_name: str,
-) -> Generator[str]:
+def core_process(docker_services) -> str:
     core_port = docker_services.port_for("core", 8080)
     base_url = f"http://127.0.0.1:{core_port}/api"
-
-    try:
-        _allow_local_http_passthrough()
-        wait_for_http_ok(f"{base_url}/isalive", timeout_seconds=60)
-        _wait_for_admin_login(base_url, timeout_seconds=60)
-        yield base_url
-    except Exception as exc:
-        logs = compose_logs(
-            docker_compose_command,
-            docker_compose_file,
-            "core",
-            "redis",
-            project_name=docker_compose_project_name,
-        )
-        raise RuntimeError(f"Failed to start core e2e services: {exc}\n\nCompose logs:\n{logs}") from exc
+    _allow_local_http_passthrough()
+    wait_for_http_ok(f"{base_url}/isalive", timeout_seconds=60)
+    _wait_for_admin_login(base_url, timeout_seconds=60)
+    return base_url
 
 
 @pytest.fixture(scope="session")
-def redis_backend(
-    docker_services,
-    docker_compose_command: str,
-    docker_compose_file: str,
-    docker_compose_project_name: str,
-) -> Generator[dict[str, str]]:
+def redis_backend(docker_services) -> dict[str, str]:
     redis_port = docker_services.port_for("redis", 6379)
-    try:
-        _wait_for_redis(redis_port)
-        yield {"url": f"redis://127.0.0.1:{redis_port}/0", "password": ""}
-    except Exception as exc:
-        logs = compose_logs(
-            docker_compose_command,
-            docker_compose_file,
-            "redis",
-            project_name=docker_compose_project_name,
-        )
-        raise RuntimeError(f"Failed to start redis e2e service: {exc}\n\nCompose logs:\n{logs}") from exc
+    _wait_for_redis(redis_port)
+    return {"url": f"redis://127.0.0.1:{redis_port}/0", "password": ""}
 
 
 @pytest.fixture(scope="session")
-def worker_process(
-    core_process: str,
-    docker_compose_command: str,
-    docker_compose_file: str,
-    docker_compose_project_name: str,
-) -> Generator[None]:
-    try:
-        _wait_for_worker_registration(core_process, timeout_seconds=180)
-        yield
-    except Exception as exc:
-        logs = compose_logs(
-            docker_compose_command,
-            docker_compose_file,
-            "worker",
-            "core",
-            "redis",
-            "testdata",
-            project_name=docker_compose_project_name,
-        )
-        raise RuntimeError(f"Worker failed to become ready: {exc}\n\nCompose logs:\n{logs}") from exc
+def worker_process(core_process: str) -> None:
+    _wait_for_worker_registration(core_process, timeout_seconds=180)
 
 
 @pytest.fixture(scope="session")
-def cron_process(
-    redis_backend: dict[str, str],
-    docker_compose_command: str,
-    docker_compose_file: str,
-    docker_compose_project_name: str,
-) -> Generator[None]:
-    try:
-        _wait_for_cron_leader(redis_backend["url"], timeout_seconds=120)
-        yield
-    except Exception as exc:
-        logs = compose_logs(
-            docker_compose_command,
-            docker_compose_file,
-            "cron",
-            "core",
-            "redis",
-            project_name=docker_compose_project_name,
-        )
-        raise RuntimeError(f"Cron scheduler failed to become ready: {exc}\n\nCompose logs:\n{logs}") from exc
+def cron_process(redis_backend: dict[str, str]) -> None:
+    _wait_for_cron_leader(redis_backend["url"], timeout_seconds=120)
 
 
 @pytest.fixture(scope="session")

@@ -4,10 +4,11 @@ Load for: Source administration, bulk creation/deletion, curated lists, source g
 
 ## Contracts
 
-- Mapped Taranis sources are connector managed and read-only, except for the local Manual source. Derive ownership from the source mapping, never from a missing feed URL or disabled state.
+- [Taranis](taranis-connector.md) source mappings determine ownership. Mapped sources other than local Manual are read-only. Forced deletion stays blocked even with sync off.
 - Bulk creation requires at least two URL-based sources sharing all settings except name/primary URL. Supported collectors: RSS, Simple Web, Request Tracker, MISP. Keep the primary-URL mapping explicit; Mastodon/manual/PPN remain single-create.
 - Reuse version-4 import for atomic sources and an optional group containing exactly those sources, including normal default-group handling and post-commit scheduling. Do not add a parallel persistence path or merge uploaded files with form defaults.
-- Bulk deletion validates all IDs before mutation and commits atomically. `force` accepts only `true`/`false` and also removes related news and emptied stories. Even forced deletion rejects sources mapped by a [Taranis subscription](taranis-connector.md). Queue/scheduler/MISP cleanup runs after commit.
+- Bulk deletion validates all IDs before mutation and commits atomically. `force` accepts only `true`/`false`; it also removes related news and emptied stories. Queue/scheduler/MISP cleanup runs after commit.
+- Single and bulk deletion discard entire pending story and article reviews that reference a deleted source, even without force. Drafts store source IDs or keys in JSON. Saving a draft checks those references under PostgreSQL key-share locks so a concurrent deletion cannot miss it.
 - Native row deletion redirects to the source list with a success/error flash; successful deletes invalidate the same caches as HTMX deletion.
 - Curated sources/groups use unique stable names as external identities. Loading overlaps/reloads adds missing records/memberships without overwriting fields or removing anything. Renaming catalog entries creates new records on reload.
 - Source-group dropdowns use `GET /config/osint-source-groups/options`: source and collector-includelist IDs/names only, ordered by name, excluding manual sources. Require group, source, and word-list permissions. Select columns directly to avoid status/icon/entry loads; admin mutations retain full cache invalidation.
