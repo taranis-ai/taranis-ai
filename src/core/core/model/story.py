@@ -61,7 +61,7 @@ class Story(BaseModel):
     summary: Mapped[str] = db.Column(db.Text, default="")
     revision: Mapped[int] = db.Column(db.Integer, nullable=False, default=0)
     __mapper_args__: ClassVar[dict] = {"version_id_col": revision, "version_id_generator": False}
-    news_items: Mapped[list["NewsItem"]] = relationship("NewsItem")
+    news_items: Mapped[list["NewsItem"]] = relationship("NewsItem", back_populates="story")
     image_count: Mapped[int] = column_property(
         select(func.count())
         .select_from(NewsItem)

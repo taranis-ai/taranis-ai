@@ -12,6 +12,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         from core.managers.realtime_publisher import realtime_publisher
         from core.model.bot import Bot
         from core.model.news_item import NewsItem
+        from core.model.news_item_image import NewsItemImage
         from core.model.story import Story
         from core.model.task import Task
 
@@ -31,6 +32,11 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         second_item_id = second.news_items[0].id
         third_item_id = third.news_items[0].id
         bot_ids = {bot_type: Bot.filter_by_type(bot_type.lower()).id for bot_type in ("NLP_BOT", "STORY_BOT", "SUMMARY_BOT", "IOC_BOT")}
+        caption_bot = Bot(name="Caption bot", type="image2text_bot")
+        image = NewsItemImage(source_url="https://example.org/image", aliases=[], digest="a" * 64, mime_type="image/png", data=b"image")
+        second.news_items[0].images.append(image)
+        savepoint_session.add(caption_bot)
+        bot_ids[caption_bot.type.name] = caption_bot.id
         nlp_bot = Bot.get(bot_ids["NLP_BOT"])
         previous = Task(
             id=f"old-{uuid.uuid4()}",
@@ -97,6 +103,12 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
                 },
             },
             {"bot_id": bot_ids["IOC_BOT"], "bot_type": "IOC_BOT", "story_ids": [first.id], "result": {}},
+            {
+                "bot_id": caption_bot.id,
+                "bot_type": caption_bot.type.name,
+                "story_ids": [first.id],
+                "result": {"changes": {"image_descriptions": {image.id: "Chart from the second story"}}},
+            },
         ]
         payload = {
             "id": str(uuid.uuid4()),
@@ -135,7 +147,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         expected_events = [
             (
                 {
-                    first.id: ["NLP_BOT", "STORY_BOT", "SUMMARY_BOT", "IOC_BOT"],
+                    first.id: ["NLP_BOT", "STORY_BOT", "SUMMARY_BOT", "IOC_BOT", "IMAGE2TEXT_BOT"],
                     second.id: ["NLP_BOT", "STORY_BOT"],
                     third.id: ["STORY_BOT"],
                 },
@@ -150,6 +162,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         assert {item.id for item in merged.news_items} == {first_item_id, second_item_id, third_item_id}
         assert merged.title == "Combined title"
         assert merged.summary == "Combined summary"
+        assert image.description == "Chart from the second story"
         assert all(merged.find_attribute_by_key(bot_type) for bot_type in bot_ids)
         assert "|count=0|" in merged.find_attribute_by_key("IOC_BOT").value
         assert all(Story.get(unrelated.id).find_attribute_by_key(bot_type) is None for bot_type in bot_ids)
