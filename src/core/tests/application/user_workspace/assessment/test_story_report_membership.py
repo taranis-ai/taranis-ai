@@ -11,6 +11,7 @@ from core.model.revision import ReportRevision
 from core.model.story import Story
 from core.model.user import User
 from core.service.news_item import NewsItemService
+from core.service.report_story_sync import ReportStorySyncService
 from core.service.story import StoryService
 from tests.application.support.builders import build_news_item_payload, create_osint_source, create_report, create_story
 
@@ -624,6 +625,16 @@ def test_rejected_worker_replacement_changes_nothing(committed_report_story, sto
     assert _report_story_ids(report_id) == [story_id]
     assert db.session.get(NewsItem, new_item["id"]) is None
     assert _story_count() == story_count
+
+
+def test_deleting_all_stories_rejects_a_story_linked_meanwhile(committed_report_story, monkeypatch):
+    story_id, report_id, _ = committed_report_story
+    # The story was linked after the report links were read, so it is not detached.
+    monkeypatch.setattr(ReportStorySyncService, "detach_stories", lambda story_ids: [])
+
+    assert StoryService.delete_all(_admin()) == ({"error": "A story was added to a report meanwhile. Try again."}, 409)
+
+    assert _report_story_ids(report_id) == [story_id]
 
 
 def test_worker_update_cannot_delete_the_last_news_item(committed_report_story):

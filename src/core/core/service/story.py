@@ -7,6 +7,7 @@ from flask import Response, abort, jsonify
 from flask_jwt_extended import current_user
 from models.assess import Story as StoryPayload
 from sqlalchemy import Row, bindparam, func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 from sqlalchemy.sql import Select
 
@@ -112,7 +113,13 @@ class StoryService:
         linked_story_ids = db.session.execute(db.select(ReportItemStory.story_id)).scalars().all()
         reports = ReportStorySyncService.detach_stories(linked_story_ids)
         ReportStorySyncService.record_report_revisions(reports, user, "delete_all_stories")
-        result = Story.delete_all()
+        try:
+            result = Story.delete_all()
+        except IntegrityError:
+            # A story added to a report after the lock was not detached; its report link restricts the deletion.
+            db.session.rollback()
+            logger.exception("Deleting all stories failed")
+            return {"error": "A story was added to a report meanwhile. Try again."}, 409
         if result[1] == 200:
             cancel_misp_auto_update_jobs(story_ids)
         return result
