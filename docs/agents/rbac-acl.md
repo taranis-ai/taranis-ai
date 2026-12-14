@@ -10,6 +10,7 @@ Load for: RoleBasedAccess, ACLs, TLP, content/reference visibility, source-group
 - Source access comes from direct source ACLs or current source-group membership. A source-group `*` ACL includes all sources, even ungrouped ones. Read-only ACLs do not grant writes.
 - Assess, source/group lists, caption search, image downloads, and selected exports share a visibility predicate. Require a saved story TLP and clearance for every story TLP and each item’s current effective TLP.
 - Revision reads also require clearance for the snapshot’s story and item TLPs. Return 404 if any exceed it.
+- Grouping and moving items use `Story.allowed_to_update_all` to recheck source write ACLs and TLP for every affected story before advancing revisions. The list's `can_edit` flag is for display only.
 - [Selected exports](story-export.md) fail in full if any linked source or story is unreadable.
 - Manual story/report bot actions enforce item-level write access and TLP before queueing; the worker API key cannot elevate a user's request.
 - Core report/product deletion requires object-level write access in addition to module delete permission. Reports also enforce TLP; products use their current Product Type ACL. Denials precede deletion and cache/realtime notifications.

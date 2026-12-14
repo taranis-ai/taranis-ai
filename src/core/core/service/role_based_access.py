@@ -92,18 +92,15 @@ class RoleBasedAccessService:
         return query.where(Story.within_tlp_limit(user.get_highest_tlp()))
 
     @classmethod
-    def filter_story_query_with_acl(cls, query: Select, user: User) -> Select:
+    def filter_story_query_with_acl(cls, query: Select, user: User, require_write_access: bool = False) -> Select:
         from core.model.news_item import NewsItem
         from core.model.osint_source import OSINTSource
         from core.model.story import Story
 
-        rbac = RBACQuery(user=user, resource_type=ItemType.OSINT_SOURCE)
-        if cls._user_bypasses_acl(user) or not cls._is_enabled_for_resource_type(rbac.resource_type):
+        if cls._user_bypasses_acl(user) or not cls._is_enabled_for_resource_type(ItemType.OSINT_SOURCE):
             return query
-        readable_sources = cls.filter_query_with_acl(select(OSINTSource.id), rbac)
-        return query.where(
-            ~Story.news_items.any(db.or_(NewsItem.osint_source_id.is_(None), NewsItem.osint_source_id.not_in(readable_sources)))
-        )
+        sources = cls._filter_osint_source_query_with_acl(select(OSINTSource.id), user.get_roles(), require_write_access)
+        return query.where(~Story.news_items.any(db.or_(NewsItem.osint_source_id.is_(None), NewsItem.osint_source_id.not_in(sources))))
 
     @classmethod
     def filter_report_query_with_tlp(cls, query: Select, user: User) -> Select:

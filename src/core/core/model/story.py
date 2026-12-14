@@ -1,6 +1,6 @@
 import re
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any, ClassVar
 
@@ -40,6 +40,9 @@ class Story(BaseModel):
     __table_args__ = (
         db.Index("ix_story_created", "created").ddl_if(dialect="postgresql"),
         db.Index("ix_story_updated", "updated").ddl_if(dialect="postgresql"),
+        # SQLite needs the complete sort order to stop checking visibility once the page is full.
+        db.Index("ix_story_created_page", "created", "title", "id").ddl_if(dialect="sqlite"),
+        db.Index("ix_story_updated_page", "updated", "title", "id").ddl_if(dialect="sqlite"),
     )
 
     id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), primary_key=True, default=BaseModel.uuid7_str)
@@ -354,10 +357,11 @@ class Story(BaseModel):
         maximum = TLPLevel.get_tlp_level(level)
         allowed = maximum.get_accessible_levels() if maximum else []
         tlp = NewsItemAttribute.key == "TLP"
-        outside = db.or_(NewsItemAttribute.value.is_(None), NewsItemAttribute.value.not_in(allowed))
+        within_limit = NewsItemAttribute.value.in_(allowed)
+        outside = db.or_(NewsItemAttribute.value.is_(None), ~within_limit)
         # A source or global TLP edit can raise an item's classification after the story was saved.
         item_tlps = (
-            select(NewsItemNewsItemAttribute.news_item_id, NewsItemAttribute.value)
+            select(NewsItemNewsItemAttribute.news_item_id, within_limit.label("allowed"))
             .join(NewsItemAttribute, NewsItemAttribute.id == NewsItemNewsItemAttribute.news_item_attribute_id)
             .where(tlp, NewsItemAttribute.value != "")
             .subquery()
@@ -365,18 +369,18 @@ class Story(BaseModel):
         default_tlp = (
             select(Settings.settings["default_tlp_level"].as_string()).filter_by(singleton_key=Settings.SINGLETON_KEY).scalar_subquery()
         )
-        effective_tlp = func.coalesce(
-            item_tlps.c.value, func.nullif(OSINTSource.parameters["TLP_LEVEL"].as_string(), ""), default_tlp, TLPLevel.CLEAR.value
-        )
-        restricted_item = (
-            select(NewsItem.id)
-            .outerjoin(NewsItem.osint_source)
-            .outerjoin(item_tlps, item_tlps.c.news_item_id == NewsItem.id)
-            .where(NewsItem.story_id == cls.id, effective_tlp.not_in(allowed))
-            .correlate(cls)
-            .exists()
-        )
-        return cls.attributes.any(tlp) & ~cls.attributes.any(db.and_(tlp, outside)) & ~restricted_item
+        inherited = func.coalesce(func.nullif(OSINTSource.parameters["TLP_LEVEL"].as_string(), ""), default_tlp, TLPLevel.CLEAR.value)
+        items = select(NewsItem.id).outerjoin(NewsItem.osint_source).where(NewsItem.story_id == cls.id).correlate(cls)
+        if db.engine.dialect.name == "sqlite":
+            # SQLite otherwise materializes every item's overrides, even for one image.
+            override = select(func.min(item_tlps.c.allowed)).where(item_tlps.c.news_item_id == NewsItem.id).scalar_subquery()
+        else:
+            items = items.outerjoin(item_tlps, item_tlps.c.news_item_id == NewsItem.id)
+            override = item_tlps.c.allowed
+        permitted = func.coalesce(override, inherited.in_(allowed))
+        # Compare as integers so PostgreSQL keeps the date index for paged queries.
+        restricted_item = items.where(db.cast(permitted, db.Integer) == 0).exists()
+        return cls.attributes.any(tlp & within_limit) & ~cls.attributes.any(tlp & outside) & ~restricted_item
 
     @classmethod
     def get_filter_query(cls, filter_args: dict) -> Select:
@@ -551,6 +555,9 @@ class Story(BaseModel):
 
             elif sort == "date_asc":
                 query = query.order_by(db.asc(cls.created), db.asc(cls.title), db.asc(cls.id))
+
+            elif sort == "id_asc":
+                query = query.order_by(cls.id)
 
             elif sort == "relevance":
                 query = query.order_by(db.desc(cls.relevance), db.desc(cls.created), db.desc(cls.id))
@@ -864,19 +871,20 @@ class Story(BaseModel):
         missing = [story_id for story_id in unique_ids if story_id not in stories_by_id]
         return stories, missing
 
-    def allowed_to_update(self, user: User, writable_sources: set[str | None] | None = None) -> bool:
-        # The paged list has already checked visibility before loading writable sources.
-        return (
-            "ASSESS_UPDATE" in user.get_permissions()
-            and not any(attribute.key == "rt_id" for attribute in self.attributes)
-            and (writable_sources is not None or self.allowed_to_read(user))
-            and all(
-                item.osint_source_id in writable_sources
-                if writable_sources is not None
-                else item.allowed_with_acl(user, require_write_access=True)
-                for item in self.news_items
-            )
-        )
+    def allowed_to_update(self, user: User) -> bool:
+        return self.allowed_to_update_all([self], user)
+
+    @classmethod
+    def allowed_to_update_all(cls, stories: Collection["Story"], user: User) -> bool:
+        if not all(story._is_editable(user) for story in stories):
+            return False
+        ids = {story.id for story in stories}
+        query = select(cls.id).where(cls.id.in_(ids), cls.within_tlp_limit(user.get_highest_tlp()))
+        query = RoleBasedAccessService.filter_story_query_with_acl(query, user, require_write_access=True)
+        return set(db.session.scalars(query)) == ids
+
+    def _is_editable(self, user: User) -> bool:
+        return "ASSESS_UPDATE" in user.get_permissions() and not any(attribute.key == "rt_id" for attribute in self.attributes)
 
     @classmethod
     def update(
@@ -1109,6 +1117,7 @@ class Story(BaseModel):
             select(cls)
             .where(cls.id.in_(story_ids))
             .options(
+                selectinload(cls.attributes),
                 selectinload(cls.news_items).selectinload(NewsItem.attributes),
                 selectinload(cls.news_items).selectinload(NewsItem.tags),
             )
@@ -1505,7 +1514,13 @@ class Story(BaseModel):
     ) -> dict[str, Any]:
         data = super().to_dict()
         if user is not None:
-            data["can_edit"] = self.allowed_to_update(user, writable_sources=writable_sources)
+            # User-facing reads already passed the story visibility filter.
+            data["can_edit"] = self._is_editable(user) and all(
+                item.osint_source_id in writable_sources
+                if writable_sources is not None
+                else item.allowed_with_acl(user, require_write_access=True)
+                for item in self.news_items
+            )
             data["bookmarked"] = bookmarked if bookmarked is not None else self.id in StoryBookmark.bookmarked_story_ids([self.id], user)
         data.pop("news_item_order", None)
         data["tlp_level"] = self.tlp_level.value
