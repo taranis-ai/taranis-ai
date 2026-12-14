@@ -1075,8 +1075,15 @@ class TestEndToEndUser(BaseE2ETest):
                     },
                 )
                 created_ids.append(result["story_id"])
-            core_request_client.post("/assess/stories/group", json_data={"stories": reviewed_stories(core_request_client, created_ids)})
             story_id = created_ids[0]
+            page.goto(url_for("assess.cluster_story", story_ids=created_ids, _external=True))
+            core_request_client.patch(f"/assess/stories/{created_ids[1]}", json_data={"title": "Changed before grouping"})
+            cluster = page.get_by_test_id("dialog-story-cluster-open")
+            cluster.click()
+            expect(page.locator("#notification-bar")).to_contain_text("Selected stories changed")
+            expect(page.get_by_test_id("story-to-merge").last).to_contain_text("Changed before grouping")
+            cluster.click()
+            expect(page).to_have_url(url_for("assess.story", story_id=story_id, _external=True))
             page.goto(url_for("assess.story_edit", story_id=story_id, _external=True))
             order_panel = page.locator("#news-item-order")
             rows = order_panel.locator("[data-order-item]")

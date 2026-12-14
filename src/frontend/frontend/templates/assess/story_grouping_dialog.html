@@ -2,9 +2,6 @@
         class="modal"
         x-init="$nextTick(() => $el.showModal ? $el.showModal() : $el.setAttribute('open', 'open'))"
         x-on:close="$el.remove()">
-  {% set base_classes = "sortable-item card mb-3 border" %}
-  {% set primary_classes = "border-primary ring-2 ring-primary/30 hover:ring-primary/50 hover:bg-primary/10" %}
-  {% set secondary_classes = "border-dashed border-base-300 bg-base-100 hover:border-primary hover:shadow-lg" %}
   <div class="modal-box">
     <form method="dialog">
       <button class="btn btn-sm btn-circle btn-ghost absolute right-2 top-2">✕</button>
@@ -13,75 +10,6 @@
     <p class="text-sm text-base-content/70 mb-4">
       The story with the most news items is selected as primary. Drag to reorder; everything else will merge into the first story.
     </p>
-    {# djlint: off #}
-    <form id="sortable-form"
-          method="post"
-          action="{{ url_for('assess.submit_cluster_story') }}"
-          x-init="
-            const sortableContainer = $el.querySelector('#sortable-container');
-            if (!sortableContainer || sortableContainer.dataset.sortableInitialized === 'true') return;
-            sortableContainer.dataset.sortableInitialized = 'true';
-            Sortable.create(sortableContainer, {
-              handle: '.handle',
-              draggable: '.sortable-item',
-              animation: 150,
-              onEnd: function (evt) {
-                if (evt.oldIndex === 0 || evt.newIndex === 0) {
-                  console.log('Primary story changed, updating classes');
-                  const items = evt.to.querySelectorAll('.sortable-item');
-                  items.forEach((item, index) => {
-                    item.dataset.index = index;
-                    item.dispatchEvent(new CustomEvent('sortable-index-changed', {
-                      detail: { index }
-                    }));
-                  });
-                }
-              }
-            });
-          ">
-      <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
-      {% if bookmark_id %}<input type="hidden" name="bookmark_id" value="{{ bookmark_id }}">{% endif %}
-    {# djlint: on#}
-    <div class="sortable" id="sortable-container">
-      {% for story in stories %}
-        <div :class="index === 0 ? 'sortable-item card mb-3 border border-primary ring-2 ring-primary/30 hover:ring-primary/50 hover:bg-primary/10' : 'sortable-item card mb-3 border border-dashed border-base-300 bg-base-100 hover:border-primary hover:shadow-lg'"
-             data-story-id="{{ story.id }}"
-             data-index="{{ loop.index0 }}"
-             x-data="() => ({ index: Number($el.dataset.index) })"
-             x-on:sortable-index-changed="index = event.detail.index"
-             data-testid="story-to-merge">
-          <input type="hidden" name="story_ids" value="{{ story.id }}">
-          <input type="hidden" name="revision-{{ story.id }}" value="{{ story.revision }}">
-          <input type="hidden" name="revision-id-{{ story.id }}" value="{{ story.revision_id }}">
-          <div class="handle card-body p-4 flex items-start gap-4">
-            <div class="handle cursor-grab active:cursor-grabbing" title="Drag to reorder" aria-label="Drag story">
-              <h4 class="font-semibold text-lg text-base-content leading-tight">{{ story.title or "Untitled story" }}</h4>
-              <p class="text-xs text-base-content/60 my-1">Story ID: {{ story.id }}</p>
-              <span x-show="index === 0"
-                    class="badge badge-primary badge-outline text-xs uppercase tracking-wide"
-                    x-cloak>Primary story</span>
-              <span x-show="index !== 0" class="badge badge-outline text-xs uppercase tracking-wide" x-cloak>Merges into primary</span>
-            </div>
-          </div>
-        </div>
-      {% endfor %}
-    </div>
-    <div class="flex flex-row gap-2">
-      <button type="button"
-              class="btn btn-outline w-1/2"
-              hx-post="{{ url_for('assess.submit_cluster_story') }}"
-              hx-target="{{ target | default('#assess') }}"
-              hx-include="#sortable-form"
-              hx-status:400="target:#notification-bar"
-              hx-status:4xx="target:#notification-bar"
-              hx-status:5xx="target:#notification-bar"
-              hx-on::before:swap="if (ctx.response.status < 400 && window.assessSelectionState) window.assessSelectionState.selectedItems = [document.querySelector('#sortable-form input[name=story_ids]').value]"
-              hx-on::after:request="if (ctx.response.status < 400) document.getElementById('story_grouping_dialog')?.close()"
-              data-testid="dialog-story-cluster-submit">Cluster</button>
-      <button type="submit" name="open_primary" value="true" class="btn btn-primary w-1/2" data-testid="dialog-story-cluster-open">
-        Cluster and Open
-      </button>
-    </div>
-  </form>
-</div>
+    {% include "assess/story_grouping_form.html" %}
+  </div>
 </dialog>

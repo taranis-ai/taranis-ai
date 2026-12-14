@@ -18,6 +18,8 @@ In the same transaction, grouping and moving news items reassign comments from f
 
 Analyst grouping and ungrouping require write access to every affected Story and the reviewed `stories` list of IDs and revisions. Grouping also requires the detail response’s `revision_id` for each Story so a deleted and reimported Story cannot match an old selection. Article ungrouping also requires `expected_owners` keyed by article ID. Versioned story updates precede transfers, which check ownership and append each source’s articles in saved order. A stale revision or changed article owner rolls back the request with HTTP 409. Bot batches commit together. PostgreSQL refreshes each affected story’s search vector once per article statement.
 
+Native Cluster and Open failures redirect to a full grouping page with the submitted order and bookmark context. Retry reads bypass the detail cache and show current stories for review before resubmission. HTMX failures keep the dialog open.
+
 ## Coverage
 
 `src/worker/tests/bots/test_bots.py::test_story_bot_clusters_via_library` covers real prompts/parsing with mocked responses, reduced inputs, original IDs, empty/singleton results, and timeouts. `tests/bots/test_bot_tasks.py::test_llm_bot_failure_is_safe` covers persisted failures. Neither establishes live model quality. Core report membership during grouping/moving is covered by `src/core/tests/application/user_workspace/assessment/test_story_report_membership.py`.

@@ -673,10 +673,24 @@ class StoryView(BaseView):
         story_ids = request.args.getlist("story_ids")
         bookmark_id = cls._get_bookmark_id()
         logger.debug(f"Opening cluster dialog for stories {story_ids}")
-        stories = [DataPersistenceLayer().get_object(Story, s) for s in story_ids]
-        stories.sort(key=lambda story: len(story.news_items or []) if story else 0, reverse=True)
+        retry = request.args.get("retry") == "1"
+        persistence = DataPersistenceLayer()
+        stories = [persistence.get_object(Story, sid, use_cache=not retry) for sid in story_ids]
+        if not retry:
+            stories.sort(key=lambda story: len(story.news_items or []) if story else 0, reverse=True)
+        if not is_htmx_request():
+            context = cls._common_context()
+            context.update(_show_sidebar=False, stories=stories, bookmark_id=bookmark_id)
+            return render_template("assess/story_grouping.html", **context), 200
         target = cls._get_story_action_target(story_ids)
         return render_template("assess/story_grouping_dialog.html", stories=stories, target=target, bookmark_id=bookmark_id), 200
+
+    @classmethod
+    def _cluster_error(cls, story_ids: list[str], error: dict, status: int) -> ResponseReturnValue:
+        if is_htmx_request():
+            return make_response(cls.render_response_notification(error), status)
+        cls.add_flash_notification(error)
+        return redirect(url_for("assess.cluster_story", story_ids=story_ids, bookmark_id=cls._get_bookmark_id() or None, retry=1))
 
     @classmethod
     @auth_required()
@@ -684,10 +698,7 @@ class StoryView(BaseView):
         story_ids = request.form.getlist("story_ids")
         open_primary_story = request.form.get("open_primary") == "true"
         if len(story_ids) < 2:
-            notification_html = cls.render_response_notification({"error": "At least two stories must be selected for clustering."})
-            if is_htmx_request():
-                return make_response(notification_html, 400)
-            return cls.rerender_list(notification=notification_html)
+            return cls._cluster_error(story_ids, {"error": "At least two stories must be selected for clustering."}, 400)
         logger.debug(f"Clustering {story_ids[1:]} into {story_ids[0]}")
         try:
             reviewed = [
@@ -695,19 +706,22 @@ class StoryView(BaseView):
                 for sid in story_ids
             ]
         except KeyError, ValueError:
-            return cls.render_response_notification({"error": "Reopen the grouping dialog to review the selected stories."}), 400
-        response = CoreApi().api_post("/assess/stories/group", json_data={"stories": reviewed})
-        notification_html = cls.get_notification_from_response(response)
+            return cls._cluster_error(story_ids, {"error": "Review the selected stories before grouping."}, 400)
+        try:
+            response = CoreApi().api_post("/assess/stories/group", json_data={"stories": reviewed})
+        except RequestException:
+            logger.exception("Unable to group stories")
+            return cls._cluster_error(story_ids, {"error": "Unable to group stories. Check the selection and try again."}, 503)
+        if not response.ok:
+            error = cls._response_payload(response) or {"error": "Unable to group stories."}
+            return cls._cluster_error(story_ids, error, response.status_code or 500)
 
-        if open_primary_story and getattr(response, "ok", False):
+        if open_primary_story or not is_htmx_request():
             primary_story_id = story_ids[0]
             cls.add_flash_notification(response)
             return cls.redirect_htmx(url_for("assess.story", story_id=primary_story_id))
 
-        if not response.ok:
-            return make_response(notification_html, response.status_code or 500)
-
-        return cls.rerender_list(notification=notification_html)
+        return cls.rerender_list(notification=cls.get_notification_from_response(response))
 
     @classmethod
     @auth_required()
