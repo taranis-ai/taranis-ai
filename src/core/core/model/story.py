@@ -1613,6 +1613,11 @@ class Story(BaseModel):
         return leaders[0] if len(leaders) == 1 else "mixed"
 
     def remove_empty_story(self) -> bool:
+        """Delete this story if it has no news items left.
+
+        Callers must detach the story from its reports first (ReportStorySyncService.delete_empty_stories or a
+        confirmed ungroup); the RESTRICT foreign key on report_item_story.story_id enforces this (#1258).
+        """
         if len(self.news_items) == 0:
             StoryOperationsService.delete_votes_for_story_ids([self.id])
             NewsItemTag.remove_by_story(self)
