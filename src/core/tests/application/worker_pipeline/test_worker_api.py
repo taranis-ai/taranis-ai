@@ -816,6 +816,40 @@ class TestWorkerApi:
         deletion["news_items_to_delete"] = [Story.get(stories[1]).news_items[0].id]
         assert client.post(f"{self.base_uri}/stories", json=deletion, headers=api_header).status_code == 409
 
+    def test_rt_ticket_import_keeps_attachments_distinct_across_updates(self, client, api_header, session):
+        from core.model.osint_source import OSINTSource
+        from core.model.story import Story
+
+        source = OSINTSource(name="RT tickets", description="", type="RT_COLLECTOR", enabled=False)
+        session.add(source)
+        session.commit()
+        article = {"osint_source_id": source.id, "title": "attachment", "link": "https://rt.example/Ticket/Display.html?id=7"}
+        first = article | {"content": "Message", "attributes": [{"key": "rt_attachment_id", "value": "11"}]}
+        second = article | {"content": "Reply", "attributes": [{"key": "rt_attachment_id", "value": "12"}]}
+        ticket = {
+            "id": str(uuid.uuid4()),
+            "title": "Ticket",
+            "news_items": [article | {"content": "Message"}, article | {"content": "Reply"}],
+        }
+        endpoint = f"{self.base_uri}/stories"
+        assert client.post(endpoint, json=ticket, headers=api_header).status_code == 200
+        story = Story.get(ticket["id"])
+        original = {item.content: item.id for item in story.news_items}
+        assert original.keys() == {"Message", "Reply"}
+
+        ticket["news_items"] = [first, second]
+        assert client.post(endpoint, json=ticket, headers=api_header).status_code == 200
+        assert {item.content: item.id for item in story.news_items} == original
+
+        third = article | {"content": "Reply", "attributes": [{"key": "rt_attachment_id", "value": "13"}]}
+        ticket["news_items"] = [second, first | {"content": "Edited"}, third]
+        for _ in range(2):
+            assert client.post(endpoint, json=ticket, headers=api_header).status_code == 200
+            assert len(story.news_items) == 3
+            by_id = {item.id: item.content for item in story.news_items}
+            assert by_id[original["Message"]] == "Edited"
+            assert by_id[original["Reply"]] == "Reply"
+
     def test_story_import_matches_by_hash_and_preserves_newer_source_changes(self, client, api_header, session):
         from core.model.news_item import NewsItem
         from core.model.story import Story

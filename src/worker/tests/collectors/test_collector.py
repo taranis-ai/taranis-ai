@@ -516,6 +516,7 @@ def test_rt_collector_collect(rt_mock, rt_collector, requests_mock):
     assert result is None
     assert rt_collector.affected_story_ids == {"rt-story-1"}
     published = requests_mock.request_history[-1].json()
+    assert published["news_items"][0]["attributes"] == [{"key": "rt_attachment_id", "value": "1"}]
     assert published["attributes"] == [
         {"key": "Status", "value": "new"},
         {"key": "Subject", "value": "Test Ticket 1"},

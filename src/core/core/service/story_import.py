@@ -1,11 +1,14 @@
 """Reconcile worker stories and approved reviews in one transaction per destination."""
 
+import hashlib
+import json
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 
 from models.assess import MispNewsItem
 from models.assess import NewsItem as AssessNewsItem
+from models.types import COLLECTOR_TYPES
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -89,9 +92,21 @@ class ImportArticles:
         return cls(items, matches)
 
 
+def rt_attachment_id(payload: AssessNewsItem) -> str | None:
+    for attr in payload.attributes or []:
+        if isinstance(attr, dict) and attr.get("key") == "rt_attachment_id" and attr.get("value"):
+            return str(attr["value"])
+    return None
+
+
 def import_hash(payload: AssessNewsItem, source: OSINTSource | None, local: NewsItem | None = None) -> str:
     if isinstance(payload, MispNewsItem):
         return payload.hash
+    if source and source.type == COLLECTOR_TYPES.RT_COLLECTOR:
+        # All attachments link to their ticket. Older workers only sent the attachment text.
+        attachment_id = rt_attachment_id(payload)
+        identity = ["id", attachment_id] if attachment_id else ["content", payload.content or ""]
+        return hashlib.sha256(json.dumps(["rt", source.id, payload.link, *identity]).encode()).hexdigest()
     item = local or payload
     title, link, content = item.title or "", item.link or "", item.content or ""
     if source and source.key != "manual":
@@ -100,16 +115,25 @@ def import_hash(payload: AssessNewsItem, source: OSINTSource | None, local: News
 
 
 def find_candidates(items: list[AssessNewsItem]) -> list[set[NewsItem]]:
-    """MISP identifies articles by producer hash alone. Other workers can also match by link."""
+    """Only ordinary articles may fall back to a title/link hash or an exact link."""
     if not items:
         return []
     sources = {key: OSINTSource.get(key) for key in {item.osint_source_id for item in items if not isinstance(item, MispNewsItem)}}
     hashes = defaultdict(list)
+    linked_articles = {}
+    attachments = {}
     for index, item in enumerate(items):
-        digest = import_hash(item, sources.get(item.osint_source_id))
+        source = sources.get(item.osint_source_id)
+        digest = import_hash(item, source)
         hashes[digest].append(index)
+        if not item.link or isinstance(item, MispNewsItem):
+            continue
+        if source and source.type == COLLECTOR_TYPES.RT_COLLECTOR:
+            attachments[index] = (source.id, item.link, item.content or "")
+            continue
+        linked_articles[index] = item.link
         # Older linked articles may use the manual hash. Without a link it can be title-only.
-        if item.link and item.hash and item.hash != digest:
+        if item.hash and item.hash != digest:
             hashes[item.hash].append(index)
 
     matches: list[set[NewsItem]] = [set() for _ in items]
@@ -118,10 +142,26 @@ def find_candidates(items: list[AssessNewsItem]) -> list[set[NewsItem]]:
         for index in hashes[row.hash]:
             matches[index].add(row)
 
+    # A legacy attachment has no RT ID. Never reuse an identified sibling with the same body.
+    legacy = defaultdict(list)
+    for index, key in attachments.items():
+        if not matches[index]:
+            legacy[key].append(index)
+    if legacy:
+        query = select(NewsItem).options(load_only(NewsItem.id, NewsItem.story_id, NewsItem.osint_source_id, NewsItem.link, NewsItem.content))
+        query = query.where(
+            NewsItem.osint_source_id.in_({key[0] for key in legacy}),
+            NewsItem.link.in_({key[1] for key in legacy}),
+            ~NewsItem.attributes.any(NewsItemAttribute.key == "rt_attachment_id"),
+        )
+        for row in db.session.scalars(query):
+            for index in legacy.get((row.osint_source_id, row.link, row.content), []):
+                matches[index].add(row)
+
     links = defaultdict(list)
-    for index, item in enumerate(items):
-        if not matches[index] and item.link and not isinstance(item, MispNewsItem):
-            links[item.link].append(index)
+    for index, link in linked_articles.items():
+        if not matches[index]:
+            links[link].append(index)
     if links:
         query = select(NewsItem).options(load_only(NewsItem.id, NewsItem.story_id, NewsItem.link))
         for row in db.session.scalars(query.where(NewsItem.link.in_(links.keys()))):
@@ -274,11 +314,22 @@ def apply_import(story: Story, data: dict, articles: ImportArticles, user: User 
                 if status != 200:
                     db.session.rollback()
                     return result, status
-            elif changes := source_changes(local, payload):
+                continue
+            changes = source_changes(local, payload)
+            attachment_id = rt_attachment_id(payload) if not isinstance(payload, MispNewsItem) else None
+            identify_attachment = (
+                attachment_id
+                and local.osint_source
+                and local.osint_source.type == COLLECTOR_TYPES.RT_COLLECTOR
+                and local.hash != import_hash(payload, local.osint_source)
+            )
+            if changes or identify_attachment:
                 if payload.published and local.published and payload.published < local.published:
                     db.session.rollback()
                     return {"error": "A newer article is already stored."}, 409
                 check_import_version(local)
+                if identify_attachment:
+                    local.add_attribute(NewsItemAttribute(key="rt_attachment_id", value=attachment_id))
                 for name, value in changes.items():
                     setattr(local, name, value)
                 local.published = payload.published or local.published
