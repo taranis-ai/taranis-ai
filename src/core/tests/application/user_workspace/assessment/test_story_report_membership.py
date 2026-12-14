@@ -608,6 +608,23 @@ def test_worker_deletion_without_new_items_updates_the_story(
     assert Story.get(story.id).news_item_order == [kept_id]
 
 
+@pytest.mark.usefixtures("app")
+def test_worker_update_keeps_a_news_item_edited_elsewhere(
+    session, story_relevance_news_item_payload_factory, story_relevance_story_payload_factory
+):
+    item = story_relevance_news_item_payload_factory("manual")
+    story = create_story(story_relevance_story_payload_factory([item], title="MISP story"))
+    # MISP sends the item with its ID but an edited title, so its recomputed hash no longer matches.
+    edited_item = {**item, "title": "Edited in MISP"}
+
+    response, status = Story.add_or_update({"id": story.id, "title": "Updated in MISP", "news_items": [edited_item]})
+
+    assert status == 200, response
+    db.session.expire_all()
+    assert Story.get(story.id).title == "Updated in MISP"
+    assert [news_item.id for news_item in Story.get(story.id).news_items] == [item["id"]]
+
+
 @pytest.fixture
 def committed_report_story(
     app, story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, story_relevance_report_payload_factory

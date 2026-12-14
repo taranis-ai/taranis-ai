@@ -740,6 +740,10 @@ class Story(BaseModel):
         skipped = []
         added = []
         for news_item in data.get("news_items", []):
+            # An item edited elsewhere keeps its ID but not its hash; treat it as existing, like an unchanged item.
+            if (item_id := news_item.get("id")) and (existing := NewsItem.get(item_id)):
+                skipped.append(existing.story_id)
+                continue
             result, code = cls.add_single_news_item(news_item, commit=False)
             logger.debug(f"News item {news_item.get('id')} added with result: {result}")
             if skipped_id := result.get("skipped_news_item_story_id"):
