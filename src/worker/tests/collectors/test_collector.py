@@ -27,7 +27,7 @@ def test_base_web_collector_conditional_request(base_web_collector_mock, base_we
     last_attempted = base_web_collector.get_last_attempted({"last_attempted": "2020-03-20T14:00:00+02:00"})
     with pytest.raises(NoChangeError) as exception:
         response = base_web_collector.send_get_request("https://test.org/304", last_attempted)
-    assert str(exception.value) == "https://test.org/304 was not modified"
+    assert str(exception.value) == "Source was not modified"
     assert requests_mock.request_history[-1].headers["If-Modified-Since"] == "Fri, 20 Mar 2020 12:00:00 GMT"
 
     with pytest.raises(requests.exceptions.HTTPError) as exception:
@@ -140,14 +140,13 @@ def test_rss_collector_get_feed(rss_collector_mock, rss_collector):
     from tests.testdata import (
         rss_collector_source_data_no_content,
         rss_collector_source_data_not_modified,
-        rss_collector_url_not_modified,
     )
     from worker.collectors.base_web_collector import NoChangeError
     from worker.collectors.rss_collector import RSSCollectorError
 
     with pytest.raises(NoChangeError) as exception:
         rss_collector.collect(rss_collector_source_data_not_modified)
-    assert str(exception.value) == f"{rss_collector_url_not_modified} was not modified"
+    assert str(exception.value) == "Source was not modified"
 
     with pytest.raises(RSSCollectorError) as exception:
         rss_collector.collect(rss_collector_source_data_no_content)

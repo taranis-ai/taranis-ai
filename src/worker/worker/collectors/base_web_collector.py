@@ -33,7 +33,7 @@ class HTTPNotModifiedError(NoChangeError):
     status_code = 304
 
     def __init__(self, url: str, primary_resource: bool):
-        super().__init__(f"{url} was not modified")
+        super().__init__("Source was not modified")
         self.url = url
         self.primary_resource = primary_resource
 

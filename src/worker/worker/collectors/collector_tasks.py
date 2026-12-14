@@ -206,10 +206,7 @@ def collector_task(osint_source_id: str, manual: bool = False):
                 data=_collector_result_data(osint_source_id, manual, collector_impl),
             )
         except NoChangeError as e:
-            message = (
-                "RSS feed was not modified" if isinstance(e, HTTPNotModifiedError) and isinstance(collector_impl, RSSCollector) else e.message
-            )
-            result_message = f"No changes: {message}"
+            result_message = f"No changes: {e.message}"
             if isinstance(collector_impl, BaseWebCollector) and (collection_warning := collector_impl.collection_warning):
                 reason, warning = collection_warning
                 return _persist_and_return_result(

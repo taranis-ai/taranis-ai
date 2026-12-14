@@ -212,31 +212,38 @@ def test_mastodon_failure_result_uses_curated_message_and_recovers(current_job, 
     assert collector_tasks.collector_preview("source-1") == []
 
 
-def test_collector_task_no_change_persists_not_modified_status(current_job, requests_mock):
-    feed_url = "https://example.com/feed?signature=private-feed"
-    validators = {"url": feed_url, "etag": 'W/"opaque-etag"', "last_modified": "Tue, 11 Aug 2026 09:07:03 GMT"}
+@pytest.mark.parametrize(("collector_type", "url_parameter"), [("rss_collector", "FEED_URL"), ("simple_web_collector", "WEB_URL")])
+def test_collector_task_persists_http_not_modified_result(current_job, requests_mock, collector_type, url_parameter):
+    source_url = "https://example.com/source?signature=private-source"
+    validators = {"url": source_url, "etag": 'W/"opaque-etag"', "last_modified": "Tue, 11 Aug 2026 09:07:03 GMT"}
+    source = {
+        "id": "source-1",
+        "type": collector_type,
+        "parameters": {url_parameter: source_url},
+        "http_validators": validators,
+    }
+    status, reason, expected_message = "NOT_MODIFIED", "collector_not_modified", "No changes: Source was not modified"
     requests_mock.get(
         f"{Config.TARANIS_CORE_URL}/worker/osint-sources/source-1",
-        json={"id": "source-1", "type": "rss_collector", "parameters": {"FEED_URL": feed_url}, "http_validators": validators},
+        json=source,
     )
-    requests_mock.get(feed_url, status_code=304)
+    requests_mock.get(source_url, status_code=304)
     tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
 
     result = collector_tasks.collector_task("source-1", False)
 
-    assert result == "No changes: RSS feed was not modified"
-    assert current_job.meta["status"] == "NOT_MODIFIED"
-    assert current_job.meta["message"] == result
+    assert result == current_job.meta["message"] == expected_message
+    assert current_job.meta["status"] == status
 
     assert tasks.call_count == 1
     assert tasks.last_request.json() == {
         "id": "test-job-123",
         "task": "collector_task",
         "worker_id": "source-1",
-        "worker_type": "rss_collector",
+        "worker_type": collector_type,
         "result": {
             "message": result,
-            "reason": "collector_not_modified",
+            "reason": reason,
             "retryable": False,
             "data": {
                 "source_id": "source-1",
@@ -244,7 +251,7 @@ def test_collector_task_no_change_persists_not_modified_status(current_job, requ
                 "http_validators": validators,
             },
         },
-        "status": "NOT_MODIFIED",
+        "status": status,
     }
 
 
