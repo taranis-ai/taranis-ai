@@ -20,6 +20,8 @@ Analyst grouping and ungrouping require write access to every affected Story and
 
 Native Cluster and Open failures redirect to a full grouping page with the submitted order and bookmark context. Retry reads bypass the detail cache and show current stories for review before resubmission. HTMX failures keep the dialog open.
 
+Direct bot grouping skips a source story already absorbed by another merge. Staged bot submissions check every submitted story revision first and return HTTP 409 if any story has disappeared or changed.
+
 ## Coverage
 
 `src/worker/tests/bots/test_bots.py::test_story_bot_clusters_via_library` covers real prompts/parsing with mocked responses, reduced inputs, original IDs, empty/singleton results, and timeouts. `tests/bots/test_bot_tasks.py::test_llm_bot_failure_is_safe` covers persisted failures. Neither establishes live model quality. Core report membership during grouping/moving is covered by `src/core/tests/application/user_workspace/assessment/test_story_report_membership.py`.

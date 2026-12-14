@@ -2378,6 +2378,16 @@ paths:
           description: Invalid selection or story assigned to a report
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Write access required for all selected stories, including restrictions on RT-managed stories
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error:
+                    type: string
         '409':
           description: A reviewed story changed or disappeared
   /asset-groups:
@@ -4802,7 +4812,7 @@ paths:
     delete:
       tags:
       - config
-      description: delete multiple OSINT sources
+      description: Delete the selected OSINT sources and pending reviews containing articles from any of them.
       operationId: config.config_osint_sources.delete
       parameters:
       - name: ids
@@ -4863,7 +4873,7 @@ paths:
     delete:
       tags:
       - config
-      description: delete OSINT source
+      description: Delete the OSINT source and pending reviews containing articles from it.
       operationId: config.config_osint_source.delete
       parameters:
       - name: force
