@@ -440,9 +440,15 @@ class StoryService:
         if access_status != 200:
             return access_response, access_status
 
-        if revision := db.session.execute(
+        revision = db.session.execute(
             db.select(StoryRevision).filter(StoryRevision.story_id == story_id).filter(StoryRevision.revision == revision_number)
-        ).scalar_one_or_none():
-            return cls._serialize_revision(revision, include_data=True), 200
+        ).scalar_one_or_none()
+        if revision is None:
+            return {"error": "Revision not found"}, 404
 
-        return {"error": "Revision not found"}, 404
+        # A removed item can have a higher TLP than the surviving story.
+        allowed = current_user.get_highest_tlp().get_accessible_levels()
+        snapshot = revision.data
+        if snapshot.get("tlp_level") not in allowed or any(item.get("tlp_level") not in allowed for item in snapshot["news_items"]):
+            return {"error": "Revision not found"}, 404
+        return cls._serialize_revision(revision, include_data=True), 200

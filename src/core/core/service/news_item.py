@@ -1,10 +1,12 @@
 from core.log import logger
 from core.managers.db_manager import db
 from core.model.news_item import NewsItem
+from core.model.report_item import ReportItem
 from core.model.revision import advance_revision
 from core.model.story import Story
 from core.model.user import User
 from core.service.misp_auto_update import refresh_misp_auto_update_jobs
+from core.service.report_story_sync import ReportStorySyncService
 
 
 class NewsItemService:
@@ -112,6 +114,8 @@ class NewsItemService:
                 advance_revision(story)
 
             ids = [story.id for story in batch]
+            # Deleting an empty story also removes its report links.
+            ReportStorySyncService.clear_product_renders(ReportItem.get_for_stories(ids))
             db.session.execute(db.delete(NewsItem).where(source_items, NewsItem.story_id.in_(ids)))
             emptied = db.delete(Story).where(Story.id.in_(ids), ~Story.news_items.any()).returning(Story.id)
             deleted.update(db.session.scalars(emptied))

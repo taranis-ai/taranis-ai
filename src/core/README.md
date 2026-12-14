@@ -91,6 +91,8 @@ kubectl exec -it deploy/core -- taranis-cli set-roles user Admin User
 
 Collection updates, bot edits, forced source deletions and news item reordering check and advance story revisions in the same transaction as the change. Multi-story bot runs and source deletions advance revisions in story ID order. A conflicting edit returns HTTP 409. Reload the story before retrying.
 
+Reading a revision requires access to the current story and clearance for the story and news items in the saved snapshot. Forced source deletion clears stored Product renders for reports linked to affected stories. Existing public copies stay available.
+
 ## Frontend Cache Invalidation
 
 Core owns frontend cache invalidation for write operations.

@@ -453,13 +453,27 @@ def test_administrative_story_deletion_cancels_jobs(monkeypatch):
 
 
 @pytest.mark.usefixtures("session")
-def test_forced_source_deletion_refreshes_survivors_and_cancels_deleted_stories(client, auth_header, monkeypatch):
+def test_forced_source_deletion_refreshes_survivors_and_cancels_deleted_stories(
+    client, auth_header, auth_header_user_permissions, monkeypatch
+):
     from core.model.osint_source import OSINTSource
+    from core.model.product import Product
+    from core.model.product_type import ProductType
+    from core.model.role import Role, TLPLevel
 
     source = create_osint_source(rank=0)
+    source.parameters = source.parameters | {"TLP_LEVEL": "red"}
+    Role.filter_by_name("User").tlp_level = TLPLevel.CLEAR
     deleted_story_id = create_story(news_items=[build_news_item_payload(source.id)]).id
     manual = build_news_item_payload()
     story = create_story(news_items=[build_news_item_payload(source.id), manual])
+    assert story.tlp_level == TLPLevel.RED
+    report = ReportItem("Mixed sources", None, stories=[story.id])
+    db.session.add(report)
+    product = Product("Restricted render", ProductType.filter_by_title("Default TEXT Presenter").id, report_items=[report.id])
+    product.render_result = "cmVk"
+    db.session.add(product)
+    db.session.commit()
     revision = story.revision
     refreshed = []
     cancelled = []
@@ -471,8 +485,11 @@ def test_forced_source_deletion_refreshes_survivors_and_cancels_deleted_stories(
     assert Story.get(deleted_story_id) is None
     assert story.revision == revision + 1
     url = f"/api/assess/stories/{story.id}"
-    snapshot = client.get(f"{url}/revisions/{story.revision}", headers=auth_header).json
+    snapshot = client.get(f"{url}/revisions/{story.revision}", headers=auth_header_user_permissions).json
     assert [item["id"] for item in snapshot["data"]["news_items"]] == [manual["id"]]
+    assert client.get(f"{url}/revisions/{revision}", headers=auth_header_user_permissions).status_code == 404
+    assert client.get(f"{url}/revisions/{revision}", headers=auth_header).status_code == 200
+    assert product.render_result is None
     assert client.patch(url, json={"revision": revision, "title": "Stale edit"}, headers=auth_header).status_code == 409
     assert refreshed == [story.id]
     assert cancelled == [deleted_story_id]
