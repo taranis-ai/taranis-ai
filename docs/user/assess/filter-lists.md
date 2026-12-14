@@ -1,21 +1,17 @@
 ---
 title: "Filter Lists and Saved Filters"
-description: Filter Stories in Assess and save searches for reuse.
+description: Filter Stories in Assess and save searches.
 weight: 15
 ---
 
-In the Assess sidebar, combine search text, Tags, dates, Sources, Source Groups and Languages. Filter by Read, Important, In Reports, Relevance, Changed by or Cybersecurity status, then choose a sort order.
+Combine text, dates, Sources, Source Groups, Tags and Languages in the Assess sidebar. Narrow results by Read, Important, In Reports, Relevance, Changed by or Classification.
 
 ![Assess filter lists](../images/assess-filter-lists.png)
 
-Source, Source Group, Tag and Language options come from `/api/assess/filter-lists`. Assess changes clear the per-user cache automatically.
-
 ## Saved filters
 
-Apply at least one filter, then open **Save & manage searches**. Save the current search and sort order under a new name or reuse a name to update it. Identical searches cannot have different names.
+Open **Save & manage searches** to save or [share a search](../dashboard/_index.md#sharing-and-pinning). Saving requires an active filter and includes the sort order. Reuse a name to update a search. Duplicate criteria under another name are rejected.
 
 ![Saved filters dialog](../images/assess-saved-filters.png)
 
-Choose **Use as default** to open one saved search at `/assess`. Use `/assess?reset=true` to bypass it. Your searches also appear as [Dashboard shortcuts](../dashboard/_index.md#saved-filters).
-
-Searches start private. Use **Sharing** to [share a search](../dashboard/_index.md#sharing-and-pinning). Opening a pinned search applies the owner’s latest filters to your Assess view.
+**Use as default** applies one search at `/assess`. Open `/assess?reset=true` to bypass it. Your searches also appear as [Dashboard shortcuts](../dashboard/_index.md#saved-filters).

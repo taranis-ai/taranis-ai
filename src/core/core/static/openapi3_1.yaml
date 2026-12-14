@@ -2310,93 +2310,86 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: Group News Items to an Story
+      description: Merge the selected stories into the first story in the submitted order.
       operationId: assess.group_action.put
       requestBody:
+        required: true
         content:
           application/json:
             schema:
-              type: array
-              minItems: 2
-              items:
-                type: string
+              $ref: '#/components/schemas/StoryGrouping'
       responses:
         '200':
-          description: successfully grouped news items to an story
-          content:
-            application/json:
-              schema:
-                items:
-                  type: string
+          description: Stories grouped
         '400':
-          description: no newsitem_ids provided
+          description: Invalid selection
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Write access required for all selected stories
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: A reviewed story changed or disappeared
     post:
       security:
       - UserAuth: []
       tags:
       - assess
-      description: handle stories group
+      description: Merge the selected stories into the first story in the submitted order.
       operationId: assess.group_action.post
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
+              $ref: '#/components/schemas/StoryGrouping'
       responses:
         '200':
-          description: success
-          content:
-            application/json:
-              schema:
-                type: object
-        '201':
-          description: created
-          content:
-            application/json:
-              schema:
-                type: object
+          description: Stories grouped
         '400':
-          description: invalid request
+          description: Invalid selection
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
-          description: forbidden
+          description: Write access required for all selected stories
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: A reviewed story changed or disappeared
   /assess/stories/ungroup:
     put:
       security:
       - UserAuth: []
       tags:
       - assess
-      description: Remove News Items from an story
+      description: Split the reviewed stories into individual articles in one transaction.
       operationId: assess.ungroup_stories.put
       requestBody:
+        required: true
         content:
           application/json:
             schema:
-              type: array
-              items:
-                type: integer
+              $ref: '#/components/schemas/StorySelection'
       responses:
         '200':
-          description: successfully removed news items from an story
+          description: Stories ungrouped
+        '400':
+          description: Invalid selection or story assigned to a report
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Write access required for all selected stories, including restrictions on RT-managed stories
           content:
             application/json:
               schema:
-                items:
-                  type: string
-        '400':
-          description: no newsitem_ids provided
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
-        '404':
-          $ref: '#/components/responses/404NotFound'
+                type: object
+                required: [error]
+                properties:
+                  error:
+                    type: string
+        '409':
+          description: A reviewed story changed or disappeared
   /asset-groups:
     get:
       security:
@@ -2646,7 +2639,7 @@ paths:
     post:
       security:
       - APIKey: []
-      description: create stories
+      description: Create or update one story atomically. An optional revision guards updates.
       operationId: worker.stories_worker.post
       requestBody:
         required: true
@@ -2667,6 +2660,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          description: The story or conflict changed. Reload before retrying.
         '400':
           description: invalid request
         '401':
@@ -4817,7 +4812,7 @@ paths:
     delete:
       tags:
       - config
-      description: delete multiple OSINT sources
+      description: Delete the selected OSINT sources and pending reviews containing articles from any of them.
       operationId: config.config_osint_sources.delete
       parameters:
       - name: ids
@@ -4878,7 +4873,7 @@ paths:
     delete:
       tags:
       - config
-      description: delete OSINT source
+      description: Delete the OSINT source and pending reviews containing articles from it.
       operationId: config.config_osint_source.delete
       parameters:
       - name: force
@@ -5747,17 +5742,10 @@ paths:
       operationId: dashboard.dashboard_library.navigation.get
       tags: [dashboard]
       summary: List personal dashboards and live pins.
-      security:
-      - UserAuth: []
+      security: [{UserAuth: []}]
       responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DashboardLibraryListing'
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
+        '200': {$ref: '#/components/responses/DashboardListing'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
   /dashboard/library/directory:
     parameters:
     - name: q
@@ -5768,32 +5756,21 @@ paths:
       in: query
       required: false
       schema: {type: string, enum: [search, bookmark, dashboard]}
-    - name: page
-      in: query
-      required: false
-      schema: {type: integer, minimum: 1}
+    - $ref: '#/components/parameters/DashboardPage'
     get:
       operationId: dashboard.dashboard_library.directory.get
       tags: [dashboard]
       summary: Search discoverable items by name or owner.
-      security:
-      - UserAuth: []
+      security: [{UserAuth: []}]
       responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DashboardLibraryListing'
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
+        '200': {$ref: '#/components/responses/DashboardListing'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
   /dashboard/library/options:
     get:
       operationId: dashboard.dashboard_library.options.get
       tags: [dashboard]
       summary: List the card keys available to this dashboard editor.
-      security:
-      - UserAuth: []
+      security: [{UserAuth: []}]
       responses:
         '200':
           description: Success
@@ -5801,202 +5778,103 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DashboardCardOptions'
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
+        '401': {$ref: '#/components/responses/401Unauthorized'}
   /dashboard/library/items:
     post:
       operationId: dashboard.dashboard_library.write_dashboard.post
       tags: [dashboard]
       summary: Create a personal dashboard.
-      security:
-      - UserAuth: []
+      security: [{UserAuth: []}]
       requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/DashboardLayoutInput'
+        $ref: '#/components/requestBodies/DashboardLayout'
       responses:
-        '201':
-          description: Success
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [id]
-                properties:
-                  id: {type: string, format: uuid}
-        '400':
-          description: The layout or one of its card references is invalid.
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
-        '409':
-          description: Concurrent edit. Reload the item before retrying.
+        '201': {$ref: '#/components/responses/DashboardSaved'}
+        '400': {$ref: '#/components/responses/InvalidDashboardLayout'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '409': {$ref: '#/components/responses/DashboardConflict'}
   /dashboard/library/items/{item_id}:
     parameters:
-    - name: item_id
-      in: path
-      required: true
-      schema: {type: string}
-    - name: page
-      in: query
-      required: false
-      schema: {type: integer, minimum: 1}
+    - $ref: '#/components/parameters/DashboardItemId'
+    - $ref: '#/components/parameters/DashboardPage'
     get:
       operationId: dashboard.dashboard_library.open_item.get
       tags: [dashboard]
       summary: Read a dashboard, saved search, or visible page of a bookmark collection.
-      security:
-      - UserAuth: []
+      security: [{UserAuth: []}]
       parameters:
-      - name: If-None-Match
-        in: header
-        schema: {type: string}
+      - $ref: '#/components/parameters/IfNoneMatch'
       responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DashboardLibraryDetail'
-        '304':
-          description: The authorized representation still matches If-None-Match.
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
-        '404':
-          $ref: '#/components/responses/404NotFound'
+        '200': {$ref: '#/components/responses/DashboardDetail'}
+        '304': {$ref: '#/components/responses/DashboardNotModified'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '404': {$ref: '#/components/responses/404NotFound'}
     put:
       operationId: dashboard.dashboard_library.write_dashboard.put
       tags: [dashboard]
       summary: Replace the owned dashboard layout and sharing setting.
-      security:
-      - UserAuth: []
+      security: [{UserAuth: []}]
       requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/DashboardLayoutInput'
+        $ref: '#/components/requestBodies/DashboardLayout'
       responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [id]
-                properties:
-                  id: {type: string, format: uuid}
-        '400':
-          description: The layout or one of its card references is invalid.
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
-        '404':
-          $ref: '#/components/responses/404NotFound'
-        '409':
-          description: Concurrent edit. Reload the item before retrying.
+        '200': {$ref: '#/components/responses/DashboardSaved'}
+        '400': {$ref: '#/components/responses/InvalidDashboardLayout'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '404': {$ref: '#/components/responses/404NotFound'}
+        '409': {$ref: '#/components/responses/DashboardConflict'}
     delete:
       operationId: dashboard.dashboard_library.delete_dashboard.delete
       tags: [dashboard]
       summary: Delete the owned dashboard and its pins.
-      security:
-      - UserAuth: []
+      security: [{UserAuth: []}]
       responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                type: object
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
-        '404':
-          $ref: '#/components/responses/404NotFound'
-        '409':
-          description: Concurrent edit. Reload the item before retrying.
+        '200': {$ref: '#/components/responses/DashboardEmpty'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '404': {$ref: '#/components/responses/404NotFound'}
+        '409': {$ref: '#/components/responses/DashboardConflict'}
   /dashboard/library/items/{item_id}/card:
     parameters:
-    - name: item_id
-      in: path
-      required: true
-      schema: {type: string}
+    - $ref: '#/components/parameters/DashboardItemId'
     - name: key
       in: query
       required: true
       schema: {type: string}
-    - name: page
-      in: query
-      required: false
-      schema: {type: integer, minimum: 1}
+    - $ref: '#/components/parameters/DashboardPage'
     get:
       operationId: dashboard.dashboard_library.open_card.get
       tags: [dashboard]
       summary: Open a referenced Assess item through a readable dashboard.
-      security:
-      - UserAuth: []
+      security: [{UserAuth: []}]
       parameters:
-      - name: If-None-Match
-        in: header
-        schema: {type: string}
+      - $ref: '#/components/parameters/IfNoneMatch'
       responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DashboardLibraryDetail'
-        '304':
-          description: The authorized representation still matches If-None-Match.
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
-        '403':
-          description: Assess access is required.
-        '404':
-          $ref: '#/components/responses/404NotFound'
+        '200': {$ref: '#/components/responses/DashboardDetail'}
+        '304': {$ref: '#/components/responses/DashboardNotModified'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '403': {$ref: '#/components/responses/AssessAccessRequired'}
+        '404': {$ref: '#/components/responses/404NotFound'}
   /dashboard/library/items/{item_id}/pin:
     parameters:
-    - name: item_id
-      in: path
-      required: true
-      schema: {type: string}
+    - $ref: '#/components/parameters/DashboardItemId'
     put:
       operationId: dashboard.dashboard_library.pin_item.put
       tags: [dashboard]
       summary: Pin this shared item for the current user.
-      security:
-      - UserAuth: []
+      security: [{UserAuth: []}]
       responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                type: object
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
-        '404':
-          $ref: '#/components/responses/404NotFound'
-        '409':
-          description: Concurrent edit. Reload the item before retrying.
+        '200': {$ref: '#/components/responses/DashboardEmpty'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '404': {$ref: '#/components/responses/404NotFound'}
+        '409': {$ref: '#/components/responses/DashboardConflict'}
     delete:
       operationId: dashboard.dashboard_library.pin_item.delete
       tags: [dashboard]
       summary: Remove the current user’s pin.
-      security:
-      - UserAuth: []
+      security: [{UserAuth: []}]
       responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                type: object
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
-        '404':
-          $ref: '#/components/responses/404NotFound'
-        '409':
-          description: Concurrent edit. Reload the item before retrying.
+        '200': {$ref: '#/components/responses/DashboardEmpty'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '404': {$ref: '#/components/responses/404NotFound'}
+        '409': {$ref: '#/components/responses/DashboardConflict'}
   /dashboard/library/sources/{kind}/{source_id}:
     parameters:
     - name: kind
@@ -6011,63 +5889,34 @@ paths:
       operationId: dashboard.dashboard_library.share_source.get
       tags: [dashboard]
       summary: Read sharing status for an owned Assess item.
-      security:
-      - UserAuth: []
+      security: [{UserAuth: []}]
       responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DashboardSourceSharing'
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
-        '403':
-          description: Assess access is required.
-        '404':
-          $ref: '#/components/responses/404NotFound'
+        '200': {$ref: '#/components/responses/DashboardSharing'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '403': {$ref: '#/components/responses/AssessAccessRequired'}
+        '404': {$ref: '#/components/responses/404NotFound'}
     put:
       operationId: dashboard.dashboard_library.share_source.put
       tags: [dashboard]
       summary: List the owned item in the shared directory.
-      security:
-      - UserAuth: []
+      security: [{UserAuth: []}]
       responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DashboardSourceSharing'
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
-        '403':
-          description: Assess access is required.
-        '404':
-          $ref: '#/components/responses/404NotFound'
-        '409':
-          description: Concurrent edit. Reload the item before retrying.
+        '200': {$ref: '#/components/responses/DashboardSharing'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '403': {$ref: '#/components/responses/AssessAccessRequired'}
+        '404': {$ref: '#/components/responses/404NotFound'}
+        '409': {$ref: '#/components/responses/DashboardConflict'}
     delete:
       operationId: dashboard.dashboard_library.share_source.delete
       tags: [dashboard]
       summary: Withdraw standalone sharing and remove dependent pins.
-      security:
-      - UserAuth: []
+      security: [{UserAuth: []}]
       responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DashboardSourceSharing'
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
-        '403':
-          description: Assess access is required.
-        '404':
-          $ref: '#/components/responses/404NotFound'
-        '409':
-          description: Concurrent edit. Reload the item before retrying.
+        '200': {$ref: '#/components/responses/DashboardSharing'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '403': {$ref: '#/components/responses/AssessAccessRequired'}
+        '404': {$ref: '#/components/responses/404NotFound'}
+        '409': {$ref: '#/components/responses/DashboardConflict'}
   /dashboard/trending-clusters:
     get:
       operationId: dashboard.trending-clusters.get
@@ -6870,7 +6719,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: update news items ungroup
+      description: Ungroup selected articles from their reviewed parent stories.
       operationId: assess.ungroup_news_items.put
       parameters:
       - name: confirm
@@ -6884,7 +6733,17 @@ paths:
         content:
           application/json:
             schema:
-              type: object
+              allOf:
+              - $ref: '#/components/schemas/StorySelection'
+              - type: object
+                required: [expected_owners]
+                properties:
+                  expected_owners:
+                    type: object
+                    minProperties: 1
+                    description: Selected news item IDs mapped to their reviewed parent story IDs.
+                    additionalProperties:
+                      type: string
       responses:
         '200':
           description: success
@@ -7119,6 +6978,12 @@ paths:
             application/json:
               schema:
                 type: object
+                properties:
+                  revision:
+                    type: integer
+                  revision_id:
+                    type: [string, 'null']
+                    description: ID of the current revision snapshot. Required when grouping stories.
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -7236,8 +7101,12 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [news_item_ids, expected_news_item_ids]
+              required: [revision, news_item_ids, expected_news_item_ids]
               properties:
+                revision:
+                  type: integer
+                  minimum: 0
+                  description: Story revision shown when editing began.
                 news_item_ids:
                   type: array
                   uniqueItems: true
@@ -7261,7 +7130,7 @@ paths:
         '404':
           $ref: '#/components/responses/404NotFound'
         '409':
-          description: Item membership or order changed; reload before saving
+          description: The story revision, membership, or order changed
   /assess/stories/{story_id}/cti:
     parameters:
     - name: story_id
@@ -9252,7 +9121,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: get conflicts news items
+      description: One review per incoming story, including reviews with no remaining local matches.
       operationId: connectors.news_item_conflicts.get
       responses:
         '200':
@@ -9261,6 +9130,36 @@ paths:
             application/json:
               schema:
                 type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [incoming_story_id, version, incoming_story, matches, local_story_ids, unique_count]
+                      properties:
+                        incoming_story_id:
+                          type: string
+                        version:
+                          type: string
+                        incoming_story:
+                          type: object
+                        matches:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              incoming_index:
+                                type: integer
+                              news_item_id:
+                                type: string
+                              existing_story_id:
+                                type: string
+                        local_story_ids:
+                          type: array
+                          items:
+                            type: string
+                        unique_count:
+                          type: integer
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -9272,7 +9171,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: handle conflicts news items
+      description: Keep local stories and add unique articles, or discard the incoming story without importing anything.
       operationId: connectors.news_item_conflicts.post
       requestBody:
         required: true
@@ -9280,6 +9179,16 @@ paths:
           application/json:
             schema:
               type: object
+              required: [incoming_story_id, version]
+              properties:
+                incoming_story_id:
+                  type: string
+                version:
+                  type: string
+                action:
+                  type: string
+                  enum: [add_unique, discard]
+                  default: add_unique
       responses:
         '200':
           description: success
@@ -9293,6 +9202,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          description: The story or conflict changed. Reload before retrying.
         '400':
           description: invalid request
         '401':
@@ -9306,7 +9217,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: update conflicts news items
+      description: Replace reviewed stories using incoming_story_id and version from the conflict list.
       operationId: connectors.news_item_conflicts.put
       requestBody:
         required: true
@@ -9314,6 +9225,12 @@ paths:
           application/json:
             schema:
               type: object
+              required: [incoming_story_id, version]
+              properties:
+                incoming_story_id:
+                  type: string
+                version:
+                  type: string
       responses:
         '200':
           description: success
@@ -9321,6 +9238,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          description: The story or conflict changed. Reload before retrying.
         '400':
           description: invalid request
         '401':
@@ -9410,7 +9329,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: update conflicts stories
+      description: Submit resolution and version from the reviewed conflict.
       operationId: connectors.story_conflict.put
       requestBody:
         required: true
@@ -9425,6 +9344,19 @@ paths:
             application/json:
               schema:
                 type: object
+        '202':
+          description: Resolution saved. Continue with the pending news item review.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  incoming_story_id:
+                    type: string
+                  message:
+                    type: string
+        '409':
+          description: The story or conflict changed. Reload before retrying.
         '400':
           description: invalid request
         '401':
@@ -10581,14 +10513,32 @@ paths:
     post:
       security:
       - APIKey: []
-      description: handle misp stories
+      description: Import MISP stories. Each article must carry its original SHA-256 hash. An explicit article list replaces story membership. Batch responses include committed story IDs in details.story_ids even when another event fails.
       operationId: worker.misp_stories_worker.post
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
+              type: array
+              items:
+                type: object
+                required: [id]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  news_items:
+                    type: array
+                    items:
+                      type: object
+                      required: [osint_source_id, hash]
+                      properties:
+                        osint_source_id:
+                          type: string
+                        hash:
+                          type: string
+                          pattern: '^(content:)?[0-9a-f]{64}$'
       responses:
         '200':
           description: success
@@ -10610,6 +10560,8 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: One or more events conflicted. Other events may have committed.
     put:
       security:
       - APIKey: []
@@ -11086,6 +11038,42 @@ components:
           uniqueItems: true
           maxItems: 100
           items: {type: string}
+    ReviewedStory:
+      type: object
+      required: [id, revision]
+      properties:
+        id:
+          type: string
+          minLength: 1
+        revision:
+          type: integer
+          minimum: 0
+    StoryGrouping:
+      type: object
+      required: [stories]
+      properties:
+        stories:
+          type: array
+          minItems: 2
+          items:
+            allOf:
+            - $ref: '#/components/schemas/ReviewedStory'
+            - type: object
+              required: [revision_id]
+              properties:
+                revision_id:
+                  type: string
+                  minLength: 1
+                  description: Snapshot ID returned by the story detail endpoint.
+    StorySelection:
+      type: object
+      required: [stories]
+      properties:
+        stories:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ReviewedStory'
     BulkGatherError:
       type: object
       required: [error]
@@ -12975,7 +12963,70 @@ components:
       type: apiKey
       in: header
       name: X-Realtime-Proxy-Key
+  parameters:
+    DashboardItemId:
+      name: item_id
+      in: path
+      required: true
+      schema: {type: string}
+    DashboardPage:
+      name: page
+      in: query
+      required: false
+      schema: {type: integer, minimum: 1}
+    IfNoneMatch:
+      name: If-None-Match
+      in: header
+      schema: {type: string}
+  requestBodies:
+    DashboardLayout:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/DashboardLayoutInput'
   responses:
+    DashboardListing:
+      description: Success
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/DashboardLibraryListing'
+    DashboardDetail:
+      description: Success
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/DashboardLibraryDetail'
+    DashboardSharing:
+      description: Success
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/DashboardSourceSharing'
+    DashboardSaved:
+      description: Success
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [id]
+            properties:
+              id: {type: string, format: uuid}
+    DashboardEmpty:
+      description: Success
+      content:
+        application/json:
+          schema:
+            type: object
+    InvalidDashboardLayout:
+      description: The layout or one of its card references is invalid.
+    DashboardNotModified:
+      description: The authorized representation still matches If-None-Match.
+    DashboardConflict:
+      description: Concurrent edit. Reload the item before retrying.
+    AssessAccessRequired:
+      description: Assess access is required.
     LLMEndpointSaved:
       description: Endpoint saved. A failed health-check submission sets probe_queued to false.
       content:

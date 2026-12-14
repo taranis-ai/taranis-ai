@@ -516,6 +516,7 @@ def test_rt_collector_collect(rt_mock, rt_collector, requests_mock):
     assert result is None
     assert rt_collector.affected_story_ids == {"rt-story-1"}
     published = requests_mock.request_history[-1].json()
+    assert published["news_items"][0]["attributes"] == [{"key": "rt_attachment_id", "value": "1"}]
     assert published["attributes"] == [
         {"key": "Status", "value": "new"},
         {"key": "Subject", "value": "Test Ticket 1"},
@@ -562,13 +563,31 @@ def test_rt_collector_malformed_json_error(rt_mock, rt_collector):
     assert str(exception.value) == error_msg
 
 
-def test_misp_collector_collect(misp_collector_mock, misp_collector):
+def test_misp_partial_import_dispatches_committed_stories(misp_collector_mock, misp_collector, requests_mock):
+    from tests.misp_collector_test_data import source
+
+    requests_mock.post(
+        f"{Config.TARANIS_CORE_URL}/worker/misp/stories",
+        status_code=409,
+        json={"error": "Some stories could not be added", "details": {"story_ids": ["committed-story"]}},
+    )
+    bots = requests_mock.put(f"{Config.TARANIS_CORE_URL}/worker/post-collection-bots", json={})
+    with pytest.raises(RuntimeError, match="Cannot import MISP stories"):
+        misp_collector.collect(source)
+    assert bots.call_count == 1
+    assert bots.last_request.json()["story_ids"] == ["committed-story"]
+
+
+def test_misp_collector_collect(misp_collector_mock, misp_collector, requests_mock):
     from tests.misp_collector_test_data import source
 
     result = misp_collector.collect(source)
 
     assert result is None
     assert misp_collector.affected_story_ids == {"misp-story-1"}
+    articles = requests_mock.last_request.json()[0]["news_items"]
+    assert articles[0]["hash"] == "446f77f9a65c7d45f31dd813d5da4589541a2cf9013373897910dc84fc148d53"
+    assert articles[0]["osint_source_id"] == source["id"]
 
 
 @pytest.mark.parametrize("input_news_items", [news_items, news_items[2:], news_items[:: len(news_items) - 1], [news_items[-1]]])

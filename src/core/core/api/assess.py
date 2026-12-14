@@ -9,12 +9,15 @@ from models.assess import (
     ASSESS_FILTER_MULTI_KEYS,
     AnalystReviewActionPayload,
     AssessSearchFilters,
+    NewsItemUngroupPayload,
     StoryBookmarkCreatePayload,
     StoryBookmarkMembershipPayload,
     StoryBookmarkOrderPayload,
     StoryBookmarkStoryPayload,
     StoryBookmarkUpdatePayload,
+    StoryGroupPayload,
     StoryNewsItemOrderPayload,
+    StorySelection,
     StoryUpdatePayload,
 )
 from pydantic import ValidationError
@@ -28,6 +31,7 @@ from core.managers.decorators import extract_args, validate_json
 from core.managers.realtime_publisher import realtime_publisher
 from core.model import bot, connector, news_item, news_item_tag, osint_source, report_item, story
 from core.model.filter_data import FilterData
+from core.model.revision import check_edit_revision
 from core.model.story_conflict import StoryConflict
 from core.service.analyst_review import AnalystReviewService
 from core.service.cache_invalidation import (
@@ -172,6 +176,12 @@ class UpdateNewsItemTags(MethodView):
             item.story and not item.story.allowed_to_update(current_user)
         ):
             return {"error": "User does not have write access to this news item"}, 403
+
+        if "revision" in request.args:
+            if not item.story or item.story_id != request.args.get("story_id"):
+                return {"error": "Article ownership changed. Reload the story."}, 409
+            if conflict := check_edit_revision(item.story, {"revision": request.args.get("revision", type=int)}):
+                return conflict
 
         tags = request.json
         if not isinstance(tags, (list, dict)):
@@ -344,7 +354,9 @@ class StoryNewsItemOrder(MethodView):
             payload = StoryNewsItemOrderPayload.model_validate(request.json)
         except ValidationError as exc:
             return _validation_error_response(exc)
-        response, code = StoryService.order_news_items(story_id, payload.news_item_ids, payload.expected_news_item_ids, current_user)
+        response, code = StoryService.order_news_items(
+            story_id, payload.news_item_ids, payload.expected_news_item_ids, current_user, payload.revision
+        )
         if code == 200:
             realtime_publisher.assess_changed()
         invalidate_frontend_cache_on_success(code, scopes=(SCOPE_STORY_REPORT_VIEWS,), object_ids={"story": story_id})
@@ -361,11 +373,12 @@ class UnGroupNewsItem(MethodView):
     @auth_required("ASSESS_UPDATE")
     @validate_json
     def put(self):
-        if not (newsitem_ids := request.json):
-            return {"error": "No news item ids provided"}, 400
-        actor = story.Story.last_change_for_user(current_user)
+        try:
+            payload = NewsItemUngroupPayload.model_validate(request.json)
+        except ValidationError as exc:
+            return _validation_error_response(exc)
         confirm = request.args.get("confirm", "").lower() == "true"
-        response, code = StoryService.ungroup_news_items(newsitem_ids, current_user, actor=actor, confirm=confirm)
+        response, code = StoryService.ungroup_news_items(payload.expected_owners, current_user, confirm=confirm, revisions=payload.revisions)
         if 200 <= code < 300:
             realtime_publisher.assess_changed()
         invalidate_frontend_cache_on_success(code, scopes=(SCOPE_STORY_VIEWS, SCOPE_REPORT_VIEWS))
@@ -376,9 +389,11 @@ class UnGroupStories(MethodView):
     @auth_required("ASSESS_UPDATE")
     @validate_json
     def put(self):
-        if not (story_ids := request.json):
-            return {"error": "No story ids provided"}, 400
-        response, code = StoryService.ungroup_stories(story_ids, current_user)
+        try:
+            selection = StorySelection.model_validate(request.json)
+        except ValidationError as exc:
+            return _validation_error_response(exc)
+        response, code = StoryService.ungroup_stories(selection.revisions, current_user)
         if 200 <= code < 300:
             realtime_publisher.assess_changed()
         invalidate_frontend_cache_on_success(code, scopes=(SCOPE_STORY_VIEWS,))
@@ -388,27 +403,20 @@ class UnGroupStories(MethodView):
 class GroupAction(MethodView):
     @auth_required("ASSESS_UPDATE")
     @validate_json
-    def put(self):
-        if not (story_ids := request.json):
-            return {"error": "No story ids provided"}, 400
-        actor = story.Story.last_change_for_user(current_user)
-        response, code = StoryService.group_stories(story_ids, current_user, actor=actor)
+    def post(self):
+        try:
+            payload = StoryGroupPayload.model_validate(request.json)
+        except ValidationError as exc:
+            return _validation_error_response(exc)
+        expected_revisions = {s.id: (s.revision, s.revision_id) for s in payload.stories}
+        story_ids = list(expected_revisions)
+        response, code = StoryService.group_stories(story_ids, current_user, expected_revisions=expected_revisions)
         if 200 <= code < 300:
             realtime_publisher.assess_changed()
         invalidate_frontend_cache_on_success(code, scopes=(SCOPE_STORY_VIEWS, SCOPE_REPORT_VIEWS))
         return response, code
 
-    @auth_required("ASSESS_UPDATE")
-    @validate_json
-    def post(self):
-        if not (story_ids := request.json):
-            return {"error": "No story ids provided"}, 400
-        actor = story.Story.last_change_for_user(current_user)
-        response, code = StoryService.group_stories(story_ids, current_user, actor=actor)
-        if 200 <= code < 300:
-            realtime_publisher.assess_changed()
-        invalidate_frontend_cache_on_success(code, scopes=(SCOPE_STORY_VIEWS, SCOPE_REPORT_VIEWS))
-        return response, code
+    put = post
 
 
 class BotActions(MethodView):

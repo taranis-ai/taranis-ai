@@ -1,21 +1,17 @@
 ---
 title: "Bookmarks"
-description: Save Stories in collections and share them for follow-up.
+description: Save Stories in collections for follow-up.
 weight: 20
 ---
 
-Bookmark collections start private. Saving or removing a bookmark leaves the Story unchanged.
-
-![Bookmark collections](../images/bookmarks-page.png)
-
 ## From Assess
 
-Choose **Bookmark** on a Story to save it to your default collection. If you have none, Taranis AI creates `Bookmarks`. For several Stories, select them and use **Bookmark** in the toolbar to choose or create collections.
-
-The bookmark bar shows your first six collections. Select **All bookmarks** to manage them.
+**Bookmark** saves a Story to your default collection, creating `Bookmarks` if needed. For several Stories, select them and use **Bookmark** in the toolbar to choose or create collections.
 
 ## Bookmarks page
 
-Create, rename, delete or drag collections to reorder them. Choose **Use for quick-save** to set your personal default. Inside a collection, choose **Remove selected** to remove Stories from it.
+The bookmark bar shows your first six collections. Open **All bookmarks** to create, rename, delete or [share collections](../dashboard/_index.md#sharing-and-pinning). Drag to reorder them. **Use for quick-save** sets your default.
 
-Use **Sharing** to [share a collection](../dashboard/_index.md#sharing-and-pinning). Only you can change its contents.
+![Bookmark collections](../images/bookmarks-page.png)
+
+Inside a collection, **Remove selected** removes bookmarks. Removing bookmarks or deleting a collection leaves Stories intact.

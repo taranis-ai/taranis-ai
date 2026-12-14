@@ -1,11 +1,9 @@
 # Dashboard roadmap
 
-See the [Dashboard guide](user/dashboard/_index.md) for current features.
+Open questions for future [Dashboard](user/dashboard/_index.md) cards and layouts.
 
-| Planned feature | Open decisions |
-| --- | --- |
-| Grafana dashboards and panels | Define approved instances, authentication and embedding rules that preserve Grafana permissions. |
-| IntelOwl CVEs | Choose a time window and ranking for stored enrichment visible to the reader. |
-| Asset findings | Adopt the Asset feature’s visibility rules once defined. |
-| Maps and trends | Reuse Country and Location maps. Explore charts for [topic clusters](https://github.com/taranis-ai/taranis-ai/issues/43) and [top stories](https://github.com/taranis-ai/taranis-ai/issues/1202). |
-| Freeform layout | Evaluate dragging, resizing and custom widths after feedback on ordered cards. Preserve keyboard and mobile reading order. |
+- **Grafana** — Which instances, sign-in and embedding options preserve panel permissions?
+- **IntelOwl** — How should we rank visible CVEs, and over what period?
+- **Assets** — Which visibility rules will apply to findings?
+- **Trends** — Can we reuse Country and Location maps and chart [topic clusters](https://github.com/taranis-ai/taranis-ai/issues/43) and [top stories](https://github.com/taranis-ai/taranis-ai/issues/1202)?
+- **Layout** — Do users need dragging or resizing? Preserve keyboard and mobile reading order.
