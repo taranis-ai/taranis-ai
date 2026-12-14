@@ -6,6 +6,7 @@ from frontend.views import (
     ACLView,
     AdminDashboardView,
     AdminNotificationView,
+    AdminTokenUsageView,
     AttributeView,
     BotView,
     ConnectorView,
@@ -146,6 +147,7 @@ def init(app: Flask):
 
     admin_bp.add_url_rule("/", view_func=AdminDashboardView.as_view("dashboard"))
     admin_bp.add_url_rule("/notifications", view_func=AdminNotificationView.as_view("notifications"))
+    admin_bp.add_url_rule("/token-usage", view_func=AdminTokenUsageView.as_view("token_usage"))
 
     admin_bp.add_url_rule("/attributes", view_func=AttributeView.as_view("attributes"))
     admin_bp.add_url_rule("/attributes/<string:attribute_id>", view_func=AttributeView.as_view("edit_attribute"))

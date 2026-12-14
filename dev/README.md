@@ -223,6 +223,9 @@ source .venv/bin/activate
 uv sync --all-extras --frozen --python 3.14 --no-install-package taranis-models
 uv pip install -e ../models
 
+# Write the plotly.js asset for the charts (same step as in build_tailwindcss.sh; rerun after a plotly upgrade)
+uv run --frozen python -c 'from pathlib import Path; from plotly.offline import get_plotlyjs, get_plotlyjs_version; Path(f"frontend/static/vendor/plotly-{get_plotlyjs_version()}.min.js").write_text(get_plotlyjs(), encoding="utf-8")'
+
 # Run the frontend dev server
 flask run
 ```
@@ -248,7 +251,7 @@ See the [Playwright recording guide](../src/frontend/tests/playwright/README.md#
 
 ## Optional local signoff
 
-Run `./dev/testpipeline.sh` for audits, lint, unit tests, and fast frontend E2E. Choose `--full-e2e` or `FULL_E2E=1` for all headless tests, or `--skip-e2e` or `SKIP_E2E=1` to omit E2E. Both signoff scripts always run at least fast E2E and accept `--full-e2e`. See the [Playwright guide](../src/frontend/tests/playwright/README.md#run-headless-tests) for standalone runs.
+Run `./dev/testpipeline.sh` for audits, lint, unit tests, and fast frontend E2E on SQLite. Choose `--full-e2e` or `FULL_E2E=1` for all headless tests on disposable PostgreSQL, or `--skip-e2e` or `SKIP_E2E=1` to omit E2E. Both signoff scripts always run at least fast E2E and accept `--full-e2e`. See the [Playwright guide](../src/frontend/tests/playwright/README.md#run-headless-tests) for standalone runs.
 
 PR CI uses fast E2E. After approval, the Compose smoke workflow checks the deployment and runs full E2E on a separate isolated stack. A manual source-build smoke run checks both as well. The published-images-only option starts one Core and the workers together using Compose from the revision recorded on the published Core image. Source builds also exercise replica startup.
 

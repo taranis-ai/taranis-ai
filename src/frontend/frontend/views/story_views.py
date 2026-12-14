@@ -677,10 +677,24 @@ class StoryView(BaseView):
         story_ids = request.args.getlist("story_ids")
         bookmark_id = cls._get_bookmark_id()
         logger.debug(f"Opening cluster dialog for stories {story_ids}")
-        stories = [DataPersistenceLayer().get_object(Story, s) for s in story_ids]
-        stories.sort(key=lambda story: len(story.news_items or []) if story else 0, reverse=True)
+        retry = request.args.get("retry") == "1"
+        persistence = DataPersistenceLayer()
+        stories = [persistence.get_object(Story, sid, use_cache=not retry) for sid in story_ids]
+        if not retry:
+            stories.sort(key=lambda story: len(story.news_items or []) if story else 0, reverse=True)
+        if not is_htmx_request():
+            context = cls._common_context()
+            context.update(_show_sidebar=False, stories=stories, bookmark_id=bookmark_id)
+            return render_template("assess/story_grouping.html", **context), 200
         target = cls._get_story_action_target(story_ids)
         return render_template("assess/story_grouping_dialog.html", stories=stories, target=target, bookmark_id=bookmark_id), 200
+
+    @classmethod
+    def _cluster_error(cls, story_ids: list[str], error: dict, status: int) -> ResponseReturnValue:
+        if is_htmx_request():
+            return make_response(cls.render_response_notification(error), status)
+        cls.add_flash_notification(error)
+        return redirect(url_for("assess.cluster_story", story_ids=story_ids, bookmark_id=cls._get_bookmark_id() or None, retry=1))
 
     @classmethod
     @auth_required()
@@ -688,23 +702,30 @@ class StoryView(BaseView):
         story_ids = request.form.getlist("story_ids")
         open_primary_story = request.form.get("open_primary") == "true"
         if len(story_ids) < 2:
-            notification_html = cls.render_response_notification({"error": "At least two stories must be selected for clustering."})
-            if is_htmx_request():
-                return make_response(notification_html, 400)
-            return cls.rerender_list(notification=notification_html)
+            return cls._cluster_error(story_ids, {"error": "At least two stories must be selected for clustering."}, 400)
         logger.debug(f"Clustering {story_ids[1:]} into {story_ids[0]}")
-        response = CoreApi().api_post("/assess/stories/group", json_data=story_ids)
-        notification_html = cls.get_notification_from_response(response)
+        try:
+            reviewed = [
+                {"id": sid, "revision": int(request.form[f"revision-{sid}"]), "revision_id": request.form[f"revision-id-{sid}"]}
+                for sid in story_ids
+            ]
+        except KeyError, ValueError:
+            return cls._cluster_error(story_ids, {"error": "Review the selected stories before grouping."}, 400)
+        try:
+            response = CoreApi().api_post("/assess/stories/group", json_data={"stories": reviewed})
+        except RequestException:
+            logger.exception("Unable to group stories")
+            return cls._cluster_error(story_ids, {"error": "Unable to group stories. Check the selection and try again."}, 503)
+        if not response.ok:
+            error = cls._response_payload(response) or {"error": "Unable to group stories."}
+            return cls._cluster_error(story_ids, error, response.status_code or 500)
 
-        if open_primary_story and getattr(response, "ok", False):
+        if open_primary_story or not is_htmx_request():
             primary_story_id = story_ids[0]
             cls.add_flash_notification(response)
             return cls.redirect_htmx(url_for("assess.story", story_id=primary_story_id))
 
-        if not response.ok and is_htmx_request():
-            return make_response(notification_html, response.status_code or 500)
-
-        return cls.rerender_list(notification=notification_html)
+        return cls.rerender_list(notification=cls.get_notification_from_response(response))
 
     @classmethod
     @auth_required()
@@ -869,10 +890,7 @@ class StoryView(BaseView):
     @classmethod
     @auth_required()
     def submit_search_dialog(cls) -> ResponseReturnValue:
-        story_ids = request.form.getlist("story_ids")
-        logger.debug(f"Submitting cluster dialog for stories {story_ids}")
-        response = CoreApi().api_post("/assess/stories/group", json_data=story_ids)
-        return cls.rerender_list(notification=cls.get_notification_from_response(response))
+        return cls.submit_cluster_dialog()
 
     @classmethod
     @auth_required()
@@ -1094,6 +1112,7 @@ class StoryView(BaseView):
     @auth_required("ASSESS_UPDATE")
     def news_item_order(cls, story_id: str):
         message = None
+        saved_revision = None
         if request.method == "POST":
             try:
                 response = CoreApi().api_put(
@@ -1101,9 +1120,12 @@ class StoryView(BaseView):
                     json_data={
                         "news_item_ids": request.form.getlist("news_item_ids"),
                         "expected_news_item_ids": request.form.getlist("expected_news_item_ids"),
+                        "revision": request.form.get("revision", type=int),
                     },
                 )
                 status = response.status_code
+                if status == 200:
+                    saved_revision = response.json().get("revision")
             except RequestException:
                 logger.exception("Unable to save news item order")
                 status = 503
@@ -1128,7 +1150,13 @@ class StoryView(BaseView):
         context = cls.get_item_context(story_id)
         if not context.get("story"):
             abort(404)
-        return render_template("assess/news_item_order.html", **context, order_message=message)
+        return render_template(
+            "assess/news_item_order.html",
+            **context,
+            order_message=message,
+            saved_revision=saved_revision,
+            previous_revision=request.form.get("revision", type=int),
+        )
 
     @staticmethod
     def _format_sentiment_status(status: str | None) -> str:
@@ -1384,8 +1412,12 @@ class StoryView(BaseView):
         form_data = parse_formdata(request.form)
         story_id = str(form_data.get("story_id") or "")
         tags = cls._normalize_news_item_tags(form_data.get("tags") or [])
+        revision = request.form.get("revision", type=int)
+        endpoint = f"/assess/news-items/{news_item_id}/tags"
+        if "revision" in request.form:
+            endpoint += "?" + urlencode({"story_id": story_id, "revision": revision})
         try:
-            core_response = CoreApi().api_put(f"/assess/news-items/{news_item_id}/tags", json_data=tags)
+            core_response = CoreApi().api_put(endpoint, json_data=tags)
         except HTTPException:
             raise
         except Exception:
@@ -1398,7 +1430,11 @@ class StoryView(BaseView):
             return make_response(notification_html, status)
 
         content = cls._get_news_item_tag_update_content(story_id, news_item_id)
-        return make_response(notification_html + content, status)
+        response = make_response(notification_html + content, status)
+        saved_revision = (cls._response_payload(core_response) or {}).get("revision")
+        if revision is not None and saved_revision == revision + 1:
+            response.headers["HX-Trigger"] = json.dumps({"tags-saved": {"previous": revision, "revision": saved_revision}})
+        return response
 
     @staticmethod
     def _normalize_news_item_tags(tags: Any) -> list[dict[str, str]]:
@@ -1428,7 +1464,7 @@ class StoryView(BaseView):
         if not story_id:
             return ""
 
-        story = StoryView.get_object_by_id(story_id)
+        story = DataPersistenceLayer().get_object(Story, story_id, use_cache=False)
         if not isinstance(story, Story):
             logger.warning(f"Story {story_id} not found")
             return render_template("partials/404.html")
@@ -1678,11 +1714,12 @@ class StoryView(BaseView):
     @classmethod
     @auth_required()
     def ungroup(cls, story_id: str):
+        selection = {"stories": [{"id": story_id, "revision": request.form.get("revision", type=int)}]}
         if news_item_ids := request.form.getlist("news_item_ids[]"):
             confirm = request.form.get("confirm") == "true"
             try:
                 endpoint = "/assess/news-items/ungroup?confirm=true" if confirm else "/assess/news-items/ungroup"
-                response = CoreApi().api_put(endpoint, json_data=news_item_ids)
+                response = CoreApi().api_put(endpoint, json_data={**selection, "expected_owners": dict.fromkeys(news_item_ids, story_id)})
                 if response.status_code == 409 and (reports := (cls._response_payload(response) or {}).get("reports")):
                     return cls._ungroup_confirm_dialog(story_id, news_item_ids, reports)
                 if not response.ok:
@@ -1701,7 +1738,7 @@ class StoryView(BaseView):
                 return cls.render_response_notification({"error": "Failed to ungroup news item."}), 500
         else:
             try:
-                core_response = CoreApi().api_put("/assess/stories/ungroup", json_data=[story_id])
+                core_response = CoreApi().api_put("/assess/stories/ungroup", json_data=selection)
                 if not core_response.ok:
                     return cls.get_notification_from_response(core_response, oob=False), core_response.status_code
                 return cls._after_story_removed(core_response)
@@ -1727,6 +1764,7 @@ class StoryView(BaseView):
             "assess/ungroup_confirm_dialog.html",
             story_id=story_id,
             news_item_ids=news_item_ids,
+            revision=request.form.get("revision", type=int),
             reports=reports,
         )
         response = make_response(dialog, 200)
