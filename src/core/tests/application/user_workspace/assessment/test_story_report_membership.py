@@ -515,6 +515,21 @@ def test_forced_source_deletion_deletes_emptied_report_stories(session, story_re
 
 
 @pytest.mark.usefixtures("app")
+def test_forced_source_deletion_deletes_news_items_without_story(session):
+    source = create_osint_source(rank=0)
+    story = create_story(news_items=[build_news_item_payload(source.id)])
+    item_id = story.news_items[0].id
+    # Deleting all stories leaves their news items without a story (ON DELETE SET NULL).
+    db.session.execute(db.update(NewsItem).where(NewsItem.id == item_id).values(story_id=None))
+    db.session.execute(db.delete(Story).where(Story.id == story.id))
+    db.session.commit()
+
+    assert OSINTSource.delete(source.id, force=True)[1] == 200
+
+    assert db.session.get(NewsItem, item_id) is None
+
+
+@pytest.mark.usefixtures("app")
 def test_deleting_all_stories_removes_report_links(
     session,
     story_relevance_news_item_payload_factory,

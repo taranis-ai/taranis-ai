@@ -803,7 +803,8 @@ class OSINTSource(BaseModel):
                 deleted_from = db.session.execute(
                     db.delete(NewsItem).where(NewsItem.osint_source_id.in_(source_ids)).returning(NewsItem.story_id)
                 )
-                if not set(deleted_from.scalars()).issubset(affected_story_ids):
+                # News items without a story, e.g. left by deleting all stories, need no lock.
+                if not {story_id for story_id in deleted_from.scalars() if story_id}.issubset(affected_story_ids):
                     # A news item arrived in a story created after the lock; that story was never locked.
                     db.session.rollback()
                     return {"error": "The OSINT source received new news items. Try again."}, 409
