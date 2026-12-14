@@ -142,3 +142,26 @@ def test_resolution_rejects_report_stories_before_deleting_news_items(client, au
     db.session.expire_all()
     assert all(db.session.get(NewsItem, item_id) for item_id in item_ids)
     assert incoming_story_id in NewsItemConflict.story_index
+
+
+# #1258: every story keeps at least one news item, also one that loses them without being one of the existing stories.
+@pytest.mark.usefixtures("session")
+def test_resolution_deletes_stories_it_empties(client, auth_header, conflict_store):
+    existing_story = create_story(news_items=[build_news_item_payload()])
+    emptied_story = create_story(news_items=[build_news_item_payload()])
+    incoming_story_id = str(uuid.uuid4())
+    NewsItemConflict.register(incoming_story_id, emptied_story.news_items[0].id, emptied_story.id, {"id": incoming_story_id})
+
+    response = client.put(
+        "/api/connectors/conflicts/news-items",
+        json={
+            "existing_story_ids": [existing_story.id],
+            "incoming_news_item_ids": [emptied_story.news_items[0].id],
+            "incoming_story": {"id": incoming_story_id, "title": "Incoming", "news_items": [build_news_item_payload()]},
+        },
+        headers=auth_header,
+    )
+
+    assert response.status_code == 200
+    db.session.expire_all()
+    assert Story.get(emptied_story.id) is None

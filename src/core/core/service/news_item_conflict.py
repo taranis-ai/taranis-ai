@@ -7,6 +7,7 @@ from core.model.news_item_conflict import NewsItemConflict
 from core.model.story import Story
 from core.model.user import User
 from core.service.misp_auto_update import cancel_misp_auto_update_jobs
+from core.service.report_story_sync import ReportStorySyncService
 
 
 class NewsItemConflictService:
@@ -57,8 +58,12 @@ class NewsItemConflictService:
                 if code == 200:
                     response, code = Story.add(incoming_story, commit=False)
                 if code == 200:
+                    # Every story keeps at least one news item: delete locked stories that lost their last one.
+                    deleted_ids, _ = ReportStorySyncService.delete_empty_stories(locked_ids)
                     db.session.commit()
-                    cancel_misp_auto_update_jobs(story_id for story_id in story_ids if Story.get(story_id) is None)
+                    cancel_misp_auto_update_jobs(
+                        dict.fromkeys([*deleted_ids, *(story_id for story_id in story_ids if Story.get(story_id) is None)])
+                    )
                 else:
                     # Keep the conflict, so the user can retry.
                     db.session.rollback()
