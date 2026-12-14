@@ -551,7 +551,7 @@ def test_rss_digest_skips_incomplete_entries_and_articles(current_job, requests_
     good_url = "https://example.com/good"
     links = '<a href="/empty">Empty article</a><a href="/blank">Blank article</a><a href="/broken">Broken link</a>'
     if has_usable_article:
-        links += '<a href="/good">Usable article</a>'
+        links += '<a href="/good"><img src="/image.png" alt=""></a>'
         requests_mock.get(good_url, text="<html><title>Usable article</title><p>Usable article body.</p></html>")
     source = {
         "id": "source-1",
@@ -566,6 +566,8 @@ def test_rss_digest_skips_incomplete_entries_and_articles(current_job, requests_
             "<rss version='2.0'><channel>"
             "<item><title>Missing summary</title></item>"
             "<item><title>Blank summary</title><description>  </description></item>"
+            "<item><description><![CDATA[<p>&nbsp;</p>]]></description></item>"
+            "<item><description><![CDATA[<p>Text without an article link.</p>]]></description></item>"
             f"<item><description><![CDATA[{links}]]></description></item>"
             "</channel></rss>"
         ),
@@ -581,7 +583,7 @@ def test_rss_digest_skips_incomplete_entries_and_articles(current_job, requests_
         assert publish.call_count == 1
         assert [item["link"] for item in publish.last_request.json()] == [good_url]
     else:
-        with pytest.raises(RuntimeError, match=r"No usable articles remained in the digest \(5 failed\)"):
+        with pytest.raises(RuntimeError, match=r"No usable articles remained in the digest \(6 failed\)"):
             collector_tasks.collector_task(source["id"])
         assert publish.call_count == 0
 
@@ -590,7 +592,7 @@ def test_rss_digest_skips_incomplete_entries_and_articles(current_job, requests_
     assert task["status"] == ("WARNING" if has_usable_article else "FAILURE")
     assert task["result"]["reason"] == "digest_article_fetch_failed"
     if has_usable_article:
-        assert "Some RSS digest entries or linked articles could not be collected (5 skipped)." in task["result"]["message"]
+        assert "Some RSS digest entries or linked articles could not be collected (6 skipped)." in task["result"]["message"]
 
 
 @pytest.mark.parametrize(

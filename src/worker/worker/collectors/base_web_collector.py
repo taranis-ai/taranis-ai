@@ -367,10 +367,7 @@ class BaseWebCollector(BaseCollector):
         max_elements = min(len(self.split_digest_urls), self.digest_splitting_limit)
         for split_digest_url in self.split_digest_urls[:max_elements]:
             try:
-                item = self.news_item_from_article(split_digest_url, published_fallback=published_fallback)
-                if count_unusable and not ((item.title or "").strip() or (item.content or "").strip()):
-                    raise ValueError("No title or usable content could be extracted")
-                news_items.append(item)
+                news_items.append(self.news_item_from_article(split_digest_url, published_fallback=published_fallback))
             except (requests.exceptions.RequestException, HTTPNotModifiedError) as e:
                 self.failed_articles += 1
                 logger.warning(f"Failed to fetch linked digest article ({type(e).__name__})")

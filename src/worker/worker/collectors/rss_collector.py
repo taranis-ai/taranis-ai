@@ -322,13 +322,14 @@ class RSSCollector(BaseWebCollector):
 
     def get_digest_url_list(self, feed_entries: list[feedparser.FeedParserDict]) -> list[str]:
         urls = []
-        for entry in feed_entries:
+        for index, entry in enumerate(feed_entries, start=1):
             summary = entry.get("summary")
-            if isinstance(summary, str) and summary.strip():
-                urls.extend(self.get_urls(self.feed_url, summary))
-            else:
+            summary = summary if isinstance(summary, str) else ""
+            entry_urls = self.get_urls(self.feed_url, summary)
+            if not entry_urls and not BeautifulSoup(summary, "html.parser").get_text(strip=True):
                 self.failed_articles += 1
-                logger.warning("Skipping RSS digest entry with a missing or blank summary")
+                logger.debug(f"Skipping RSS digest entry {index} with a missing or blank summary")
+            urls.extend(entry_urls)
         return urls
 
     def get_feed(self) -> feedparser.FeedParserDict:
