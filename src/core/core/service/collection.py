@@ -224,6 +224,8 @@ class CollectionService:
 
         # Preserve the actual pre-change state, including items moved into this story.
         story.record_revision(note="before_collection_update")
+        # A concurrent move can hold the item while its search trigger waits for our story revision.
+        db.session.execute(db.select(NewsItem.id).where(NewsItem.id == item.id).with_for_update(nowait=True))
         update = update.values(**incoming, fuzzy_hash=NewsItem.get_fuzzy_hash(incoming["content"]), published=published, updated=now)
         if db.session.scalar(update) is None:
             raise StaleDataError
