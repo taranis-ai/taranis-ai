@@ -2,6 +2,7 @@ import pytest
 from flask import url_for
 from lxml import html
 from models.dashboard import TokenUsageSummary
+from plotly.offline import get_plotlyjs_version
 
 from frontend.cache import add_user_to_cache
 from frontend.config import Config
@@ -10,6 +11,10 @@ from frontend.views.dashboard_views import DashboardView
 
 
 TOKEN_USAGE_URL = f"{Config.TARANIS_CORE_URL}/config/token-usage"
+
+
+def _plotly_js_url():
+    return url_for("static", filename=f"vendor/plotly-{get_plotlyjs_version()}.min.js")
 
 
 def _summary(buckets):
@@ -53,7 +58,7 @@ def test_token_usage_page_renders_daily_chart_and_feature_table(authenticated_cl
     assert tree.xpath('//a[@data-testid="admin-menu-Token usage"]')
 
     assert tree.xpath('//div[@data-testid="token-usage-chart"]//div[contains(@class, "plotly-graph-div")]')
-    assert tree.xpath(f'//script[@src="{url_for("base.plotly_js")}"]')
+    assert tree.xpath(f'//script[@src="{_plotly_js_url()}"]')
     assert "cdn.plot.ly" not in response.get_data(as_text=True)
 
     rows = [
@@ -78,18 +83,11 @@ def test_token_usage_chart_stacks_daily_input_and_output():
     assert figure.layout.barmode == "relative"
 
 
-def test_plotly_js_is_served_locally_with_long_cache(app, monkeypatch):
-    monkeypatch.setitem(app.config, "DEBUG", False)  # security headers, including CSP, apply outside DEBUG only
+def test_country_chart_loads_plotly_js_from_static_assets(app):
+    country_chart = html.fromstring(DashboardView.render_country_chart([{"name": "Austria", "size": 3}]))
 
-    response = app.test_client().get(url_for("base.plotly_js"))
-
-    assert response.status_code == 200
-    assert response.mimetype == "text/javascript"
-    assert response.headers["Cache-Control"] == "public, max-age=31536000"
-    assert "script-src 'self'" in response.headers["Content-Security-Policy"]
-    assert b"plotly" in response.data[:2000].lower()
-    response.close()
-    assert "cdn.plot.ly" not in DashboardView.render_country_chart([{"name": "Austria", "size": 3}])
+    assert country_chart.xpath(f'//script[@src="{_plotly_js_url()}"]')
+    assert not country_chart.xpath('//script[contains(@src, "cdn.plot.ly")]')
 
 
 @pytest.mark.parametrize(

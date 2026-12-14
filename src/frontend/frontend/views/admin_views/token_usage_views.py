@@ -4,10 +4,11 @@ from typing import Any, ClassVar
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
-from flask import abort, render_template
+from flask import abort, render_template, url_for
 from flask.typing import ResponseReturnValue
 from models.dashboard import Dashboard, TokenUsageBucket, TokenUsageSummary
 from models.llm import LLM_FEATURES
+from plotly.offline import get_plotlyjs_version
 from pydantic import ValidationError
 
 from frontend.auth import auth_required
@@ -124,7 +125,9 @@ class AdminTokenUsageView(AdminBaseView):
         context: dict[str, Any] = {"unavailable": summary is None, "chart_html": None, "rows": [], "calls_without_usage": 0}
         if summary and summary.buckets:
             context |= {
-                "chart_html": build_chart_figure(summary).to_html(full_html=False, include_plotlyjs=False),
+                "chart_html": build_chart_figure(summary).to_html(
+                    full_html=False, include_plotlyjs=url_for("static", filename=f"vendor/plotly-{get_plotlyjs_version()}.min.js")
+                ),
                 "rows": build_feature_rows(summary),
                 "calls_without_usage": sum(bucket.calls_without_usage for bucket in summary.buckets),
             }

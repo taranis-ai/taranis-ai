@@ -13,6 +13,16 @@ deno install --allow-scripts
 deno task vendor:bundle
 deno task vendor:bundle:codemirror
 
+uv run --frozen python - <<'PY'
+from pathlib import Path
+from plotly.offline import get_plotlyjs, get_plotlyjs_version
+
+version = get_plotlyjs_version()
+Path(f"frontend/static/vendor/plotly-{version}.min.js").write_text(
+    get_plotlyjs(), encoding="utf-8"
+)
+PY
+
 if [ -n "$WATCH_MODE" ]; then
   deno task tw:watch
 else
