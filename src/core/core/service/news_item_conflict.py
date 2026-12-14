@@ -1,6 +1,8 @@
 from collections.abc import Iterable
 
 from core.log import logger
+from core.managers.db_manager import db
+from core.model.news_item import NewsItem
 from core.model.news_item_conflict import NewsItemConflict
 from core.model.story import Story
 from core.model.user import User
@@ -41,15 +43,36 @@ class NewsItemConflictService:
             if not story_ids or not news_item_ids or not incoming_story:
                 response, code = {"error": "Missing story_ids or news_item_ids or incoming story"}, 400
             else:
+                # Lock every story that loses news items before the report check: a report story keeps its items (#1258).
+                locked_ids = Story.lock_many([*story_ids, *cls._story_ids_of(news_item_ids)]).keys()
+                if not cls._story_ids_of(news_item_ids) <= locked_ids:
+                    db.session.rollback()
+                    return {"error": "News items changed. Reload the conflict and try again."}, 409
+                if Story.is_assigned_to_report(list(locked_ids)):
+                    db.session.rollback()
+                    return Story.in_report_response()
+                # One transaction: a failed ungroup or add keeps every news item.
                 Story.delete_news_items(news_item_ids)
-                Story.ungroup_multiple_stories(story_ids, user)
-                response, code = Story.add(incoming_story)
-                cancel_misp_auto_update_jobs(story_id for story_id in story_ids if Story.get(story_id) is None)
+                response, code = Story.ungroup_multiple_stories(story_ids, user, commit=False)
+                if code == 200:
+                    response, code = Story.add(incoming_story, commit=False)
+                if code == 200:
+                    db.session.commit()
+                    cancel_misp_auto_update_jobs(story_id for story_id in story_ids if Story.get(story_id) is None)
+                else:
+                    # Keep the conflict, so the user can retry.
+                    db.session.rollback()
+                    return response, code
 
         removed_count = NewsItemConflict.remove_story(incoming_story_id)
         logger.debug(f"Cleared {removed_count} conflicts and snapshot for story {incoming_story_id}")
         cls.reevaluate_conflicts(story_to_skip=incoming_story_id)
         return response, code
+
+    @staticmethod
+    def _story_ids_of(news_item_ids: list[str]) -> set[str]:
+        query = db.select(NewsItem.story_id).where(NewsItem.id.in_(news_item_ids), NewsItem.story_id.is_not(None))
+        return set(db.session.execute(query).scalars())
 
     @classmethod
     def add_news_items_and_clear_from_store(cls, data_json: dict) -> tuple[dict, int]:

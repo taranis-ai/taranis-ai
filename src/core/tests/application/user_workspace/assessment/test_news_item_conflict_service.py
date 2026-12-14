@@ -3,9 +3,11 @@ import uuid
 import pytest
 
 from core.managers.db_manager import db
+from core.model.news_item import NewsItem
 from core.model.news_item_conflict import NewsItemConflict
+from core.model.report_item import ReportItem
 from core.model.story import Story
-from tests.application.support.builders import build_news_item_payload, create_story
+from tests.application.support.builders import build_news_item_payload, create_report, create_story
 
 
 @pytest.fixture
@@ -70,17 +72,16 @@ def test_inbound_resolution_only_cancels_deleted_candidates(
 
     monkeypatch.setattr(Story, "delete_news_items", lambda news_item_ids: None)
 
-    def ungroup(story_ids, user):
+    def ungroup(story_ids, user, commit):
         ungrouped_by.append(user.id)
         db.session.delete(deleted_story)
-        db.session.commit()
         return {"message": "Ungrouping Stories successful"}, 200
 
     monkeypatch.setattr(Story, "ungroup_multiple_stories", ungroup)
     monkeypatch.setattr(
         Story,
         "add",
-        lambda incoming_story: ({"message": "Story added successfully", "story_id": incoming_story["id"]}, 200),
+        lambda incoming_story, commit: ({"message": "Story added successfully", "story_id": incoming_story["id"]}, 200),
     )
     monkeypatch.setattr("core.service.news_item_conflict.cancel_misp_auto_update_jobs", cancelled.extend)
     monkeypatch.setattr("core.service.story.refresh_misp_auto_update_jobs", refreshed.extend)
@@ -103,3 +104,41 @@ def test_inbound_resolution_only_cancels_deleted_candidates(
     assert ungrouped_by == [admin_user.id]
     assert surviving_story.id not in NewsItemConflict.story_index
     assert not NewsItemConflict.conflict_store
+
+
+@pytest.fixture
+def report_and_free_story(app, admin_user, story_relevance_report_payload_factory):
+    """A committed story in a report and one outside, for a path that rolls back the transaction; deleted afterwards."""
+    free_story = create_story(news_items=[build_news_item_payload()])
+    report_story = create_story(news_items=[build_news_item_payload()])
+    report = create_report(story_relevance_report_payload_factory())
+    assert ReportItem.add_stories(report.id, [report_story.id], admin_user)[1] == 200
+    story_ids = [free_story.id, report_story.id]
+    yield story_ids, [free_story.news_items[0].id, report_story.news_items[0].id]
+    db.session.rollback()
+    ReportItem.delete(report.id)
+    for story_id in story_ids:
+        Story.delete_by_id(story_id, admin_user)
+
+
+# #1258: resolving a conflict must not empty a report story, and a rejection must not delete any news item.
+def test_resolution_rejects_report_stories_before_deleting_news_items(client, auth_header, conflict_store, report_and_free_story):
+    story_ids, item_ids = report_and_free_story
+    incoming_story_id = str(uuid.uuid4())
+    NewsItemConflict.register(incoming_story_id, item_ids[1], story_ids[1], {"id": incoming_story_id})
+
+    response = client.put(
+        "/api/connectors/conflicts/news-items",
+        json={
+            "existing_story_ids": story_ids,
+            "incoming_news_item_ids": item_ids,
+            "incoming_story": {"id": incoming_story_id, "news_items": [build_news_item_payload()]},
+        },
+        headers=auth_header,
+    )
+
+    assert response.status_code == 409
+    assert response.get_json() == {"error": "Story is used in a report"}
+    db.session.expire_all()
+    assert all(db.session.get(NewsItem, item_id) for item_id in item_ids)
+    assert incoming_story_id in NewsItemConflict.story_index

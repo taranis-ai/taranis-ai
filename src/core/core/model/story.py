@@ -1381,9 +1381,9 @@ class Story(BaseModel):
             return {"error": "Grouping Stories Failed"}, 500
 
     @classmethod
-    def ungroup_multiple_stories(cls, story_ids: list[str], user: User | None = None):
+    def ungroup_multiple_stories(cls, story_ids: list[str], user: User | None = None, commit: bool = True):
         # A rejected story stays locked until the next commit; ascending order keeps the locks deadlock-free.
-        results = [cls.ungroup_story(story_id, user) for story_id in sorted(story_ids, key=str)]
+        results = [cls.ungroup_story(story_id, user, commit=commit) for story_id in sorted(story_ids, key=str)]
         if errors := [res[0].get("error") for res in results if res[1] != 200 and res[0].get("error") is not None]:
             error_message = "; ".join(filter(None, errors))
             logger.error(f"Errors ungrouping stories: {error_message}")
@@ -1391,7 +1391,8 @@ class Story(BaseModel):
         return {"message": "Ungrouping Stories successful"}, 200
 
     @classmethod
-    def ungroup_story(cls, story_id: str, user: User | None = None, actor: str | None = None):
+    def ungroup_story(cls, story_id: str, user: User | None = None, actor: str | None = None, commit: bool = True):
+        """Ungroup the story. Without `commit`, ungroup it in the caller's transaction; a failure rolls it back."""
         actor = cls.resolve_actor(user=user, actor=actor)
         try:
             # Lock before the report check, so the emptied story cannot be assigned before it is deleted.
@@ -1411,7 +1412,8 @@ class Story(BaseModel):
             StoryBookmark.replace_story_after_ungroup(story, new_story_ids)
             story.update_status(change=actor)
             story.record_revision(user, note="ungroup_story")
-            db.session.commit()
+            if commit:
+                db.session.commit()
             return {"message": "Ungrouping Stories successful"}, 200
         except TRANSACTION_ERRORS:
             raise
