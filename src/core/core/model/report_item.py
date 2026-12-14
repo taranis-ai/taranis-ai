@@ -273,8 +273,13 @@ class ReportItem(BaseModel):
 
     @classmethod
     def lock_select(cls, report_ids: list[str] | Select) -> Select:
-        """Lock report rows in id order, after the story locks (#1258). PostgreSQL rejects FOR UPDATE with DISTINCT."""
-        return db.select(cls).where(cls.id.in_(report_ids)).order_by(cls.id).with_for_update().execution_options(populate_existing=True)
+        """Lock report rows in id order, after the story locks (#1258). PostgreSQL rejects FOR UPDATE with DISTINCT.
+
+        FOR NO KEY UPDATE (`key_share`) lets foreign-key checks of new links to the report, such as a product's, proceed;
+        callers lock the report explicitly before linking stories.
+        """
+        query = db.select(cls).where(cls.id.in_(report_ids)).order_by(cls.id).with_for_update(key_share=True)
+        return query.execution_options(populate_existing=True)
 
     @classmethod
     def lock_for_stories(cls, story_ids: list[str]) -> list[ReportItem]:

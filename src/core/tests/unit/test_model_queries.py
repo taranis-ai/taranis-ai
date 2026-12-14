@@ -10,7 +10,7 @@ import psycopg
 import pytest
 from flask import Flask
 from models.task import TaskSubmission
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, insert, select, text
 from sqlalchemy.dialects import postgresql
 from yoyo import get_backend, read_migrations
 
@@ -19,6 +19,8 @@ from core.model.bot import Bot
 from core.model.news_item import NewsItem
 from core.model.organization import Organization
 from core.model.osint_source import OSINTSource
+from core.model.product import Product, ProductReportItem
+from core.model.product_type import ProductType
 from core.model.report_item import ReportItem, ReportItemCpe
 from core.model.revision import ReportRevision
 from core.model.story import ReportItemStory, Story
@@ -60,14 +62,14 @@ def test_row_locks_compile_for_postgres(session):
     # SQLite ignores FOR UPDATE, and PostgreSQL rejects it together with DISTINCT.
     report_ids = select(ReportItemStory.report_item_id).where(ReportItemStory.story_id.in_(["story-a"]))
     statements = [
-        ("story", Story.lock_select(["story-b", "story-a"])),
-        ("report_item", ReportItem.lock_select(["report-a"])),
-        ("report_item", ReportItem.lock_select(report_ids)),
+        ("story.id FOR UPDATE", Story.lock_select(["story-b", "story-a"])),
+        ("report_item.id FOR NO KEY UPDATE", ReportItem.lock_select(["report-a"])),
+        ("report_item.id FOR NO KEY UPDATE", ReportItem.lock_select(report_ids)),
     ]
 
-    for table, statement in statements:
+    for lock, statement in statements:
         sql = str(statement.compile(dialect=postgresql.dialect()))
-        assert sql.endswith(f"ORDER BY {table}.id FOR UPDATE"), sql
+        assert sql.endswith(f"ORDER BY {lock}"), sql
         assert "DISTINCT" not in sql, sql
 
 
@@ -264,6 +266,29 @@ def test_postgres_report_attachment_waits_for_a_report_rename(postgres_story_and
     assert report_tag is not None and report_tag.value == "T1258-pg-lock-revised"
     latest = select(ReportRevision.data).filter_by(report_item_id=report_id).order_by(ReportRevision.revision.desc()).limit(1)
     assert db.session.execute(latest).scalar_one()["title"] == "T1258-pg-lock-revised"
+
+
+# #1258: a report lock must not block foreign-key checks of new links to the report; a product transaction that links the
+# report while clear_product_renders waits for its product would otherwise deadlock.
+def test_postgres_report_lock_lets_product_links_be_added(postgres_story_and_report):
+    _, _, _, _, report_id = postgres_story_and_report
+    product_type_id = db.session.execute(select(ProductType.id)).scalars().first()
+    assert product_type_id is not None
+    product = Product("T1258-pg-product", product_type_id)
+    db.session.add(product)
+    db.session.commit()
+    product_id = product.id
+    try:
+        db.session.execute(ReportItem.lock_select([report_id])).all()
+        # The helper asserts that the second connection waits; here it must not, so a lock timeout fails the test instead.
+        with db.engine.connect() as other:
+            other.execute(text("SET LOCAL lock_timeout = '2s'"))
+            other.execute(insert(ProductReportItem).values(product_id=product_id, report_item_id=report_id))
+            other.rollback()
+    finally:
+        db.session.rollback()
+        db.session.execute(delete(Product).where(Product.id == product_id))
+        db.session.commit()
 
 
 def test_postgres_report_story_restrict_migration_round_trip(postgres_story_and_report):
