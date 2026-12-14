@@ -4,7 +4,13 @@ Load for: Worker-backed actions, queue warnings/priority, task results, `/health
 
 ## Queue and Result Contracts
 
+Task request models are annotated on the Flask handlers and validated after authentication. The Core route tests generate Task submission and query schemas from those annotations. Swagger and oasdiff use the manually maintained OpenAPI spec. History uses integer paging with the existing bounds and skips paging validation only for `fetch_all=true`. See the [OpenAPI compatibility checks](../../dev/README.md#openapi-contract-check).
+
 Task entry points and RQ failure hooks own their HTTP session scope, including result persistence on error. See [HTTP Client Lifetimes](http-clients.md) for cleanup and no-retry service behavior.
+
+Task submission returns HTTP 200 with a full task result or `{"message": "Preview superseded."}`. The shared `validate_json_object` decorator checks for a JSON object after API-key authentication and before Flask-OpenAPI model validation, preserving the existing 400 error for non-object bodies.
+
+Core's shared Flask-OpenAPI callback in `core/managers/api_manager.py` preserves Task submission and query error messages. Other routes using Flask-OpenAPI validation receive the shared `Validation failed` format.
 
 - With `QUEUE_ENABLED=false`, core skips queue connections and scheduling; broker/worker health is `n/a` and queue actions are unavailable (503). Source collection/preview and bot execution/chains reject disabled queues before source/bot validation or graph construction. Enabled queues require Redis at startup.
 - Accepted jobs report queue success. Only cached core health `services.workers == "down"` changes this to a queued-but-no-worker warning; failed/missing health checks retain the original notice. Do not change queue endpoint status codes or poll for final failures through this notification.

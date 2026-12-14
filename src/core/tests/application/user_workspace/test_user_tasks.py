@@ -61,7 +61,9 @@ def test_story_task_lifecycle_is_visible_only_to_its_owner(
             return fetch_many(job_ids, **kwargs)
 
         reads.setattr(Job, "fetch_many", fetch_owned)
-        own = client.get("/api/tasks/user", query_string={"search": story_id}, headers=auth_header_user_permissions).json
+        response = client.get("/api/tasks/user", query_string={"search": story_id}, headers=auth_header_user_permissions)
+        assert response.status_code == 200
+        own = response.json
         # Legacy jobs are projected once, then subsequent polls read only the owner field.
         redis_client.hdel(other.key, "taranis_user_id")
         assert manager.get_user_live_tasks(user_id)
@@ -297,7 +299,7 @@ def test_user_tasks_supports_search_sorting_and_paging(app, client, api_header, 
         )
         invalid = client.get(
             "/api/tasks/user",
-            query_string={"page": "not-an-int", "limit": -1, "order": "not_valid"},
+            query_string={"page": "not-an-int", "limit": -1, "order": "not_valid", "offset": 99},
             headers=auth_header_user_permissions,
         )
 
@@ -357,7 +359,7 @@ def test_completed_runs_includes_background_jobs_and_filters_without_exposing_pa
 
         # Exact selections are independent of broad searches and apply before pagination.
         selected_ids = job_ids[:3]
-        selected = client.get("/api/tasks/runs", query_string={"job_ids": selected_ids, "limit": 1}, headers=api_header)
+        selected = client.get("/api/tasks/runs", query_string={"job_ids": selected_ids, "limit": 1, "offset": 99}, headers=api_header)
         assert selected.json["total_count"] == 2
         assert selected.json["items"] == response.json["items"]
         selected_next = client.get("/api/tasks/runs", query_string={"job_ids": selected_ids, "limit": 1, "page": 2}, headers=api_header)
@@ -373,7 +375,8 @@ def test_completed_runs_includes_background_jobs_and_filters_without_exposing_pa
             assert unmatched.status_code == 200
             assert unmatched.json == {"items": [], "total_count": 0, "live_tasks_available": True}
 
-        assert client.get("/api/tasks/runs", query_string={"job_ids": selected_ids}, headers=auth_header_user_permissions).status_code == 403
+        forbidden = client.get("/api/tasks/runs", query_string={"job_ids": selected_ids}, headers=auth_header_user_permissions)
+        assert forbidden.status_code == 403
         assert client.get("/api/tasks/runs").status_code == 401
     finally:
         _delete_tasks(app, job_ids)

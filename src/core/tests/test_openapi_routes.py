@@ -1,14 +1,23 @@
 import re
 from collections import Counter, defaultdict
-from pathlib import Path
 
+import pytest
 import yaml
+from flask_openapi.models import Operation
+from flask_openapi.utils import parse_parameters
+from jsonschema_rs import Draft202012Validator
 
-from core.__init__ import create_app
+from core.api.task import CompletedRuns, Task, UserTasks
 
 
-OPENAPI_PATH = Path(__file__).resolve().parents[1] / "core" / "static" / "openapi3_1.yaml"
 IGNORED_PATHS = {"/"}
+
+
+@pytest.fixture(scope="module")
+def published_openapi(client):
+    response = client.get("/api/static/openapi3_1.yaml")
+    assert response.status_code == 200
+    return yaml.safe_load(response.data)
 
 
 def _canonical_path(path: str) -> str:
@@ -17,10 +26,7 @@ def _canonical_path(path: str) -> str:
     return re.sub(r"\{[^}]+\}", "{}", path)
 
 
-def _load_openapi_paths() -> dict[str, set[str]]:
-    with OPENAPI_PATH.open("r", encoding="utf-8") as handle:
-        spec = yaml.safe_load(handle)
-
+def _load_openapi_paths(spec) -> dict[str, set[str]]:
     paths: dict[str, set[str]] = defaultdict(set)
     for path, operations in spec["paths"].items():
         canonical = _canonical_path(path)
@@ -32,10 +38,7 @@ def _load_openapi_paths() -> dict[str, set[str]]:
     return paths
 
 
-def _load_openapi_operations() -> tuple[dict[tuple[str, str], str], list[str], list[tuple[str, str]]]:
-    with OPENAPI_PATH.open("r", encoding="utf-8") as handle:
-        spec = yaml.safe_load(handle)
-
+def _load_openapi_operations(spec) -> tuple[dict[tuple[str, str], str], list[str], list[tuple[str, str]]]:
     operations: dict[tuple[str, str], str] = {}
     operation_ids: list[str] = []
     missing_operation_ids: list[tuple[str, str]] = []
@@ -52,27 +55,6 @@ def _load_openapi_operations() -> tuple[dict[tuple[str, str], str], list[str], l
                 missing_operation_ids.append((canonical, method.upper()))
 
     return operations, operation_ids, missing_operation_ids
-
-
-def _load_routes(app) -> dict[str, set[str]]:
-    routes: dict[str, set[str]] = defaultdict(set)
-    for rule in app.url_map.iter_rules():
-        if not rule.rule.startswith("/api/"):
-            continue
-        if rule.rule.startswith("/api/static/"):
-            continue
-        if rule.rule.startswith("/api/admin/"):
-            continue
-        canonical = _canonical_path(rule.rule.removeprefix("/api"))
-        if canonical in IGNORED_PATHS:
-            continue
-
-        for method in rule.methods:
-            if method in {"HEAD", "OPTIONS"}:
-                continue
-            routes[canonical].add(method.upper())
-
-    return routes
 
 
 def _load_route_endpoints(app) -> dict[tuple[str, str], str]:
@@ -96,10 +78,11 @@ def _load_route_endpoints(app) -> dict[tuple[str, str], str]:
     return endpoints
 
 
-def test_openapi_covers_app_routes():
-    app = create_app(initial_setup=False)
-    spec_paths = _load_openapi_paths()
-    app_routes = _load_routes(app)
+def test_openapi_covers_app_routes(app, published_openapi):
+    spec_paths = _load_openapi_paths(published_openapi)
+    app_routes: dict[str, set[str]] = defaultdict(set)
+    for path, method in _load_route_endpoints(app):
+        app_routes[path].add(method)
 
     missing_paths = sorted(path for path in app_routes if path not in spec_paths)
     missing_operations = sorted(
@@ -118,9 +101,8 @@ def test_openapi_covers_app_routes():
     )
 
 
-def test_openapi_operation_ids_match_view_funcs():
-    app = create_app(initial_setup=False)
-    spec_operations, operation_ids, missing_operation_ids = _load_openapi_operations()
+def test_openapi_operation_ids_match_view_funcs(app, published_openapi):
+    spec_operations, operation_ids, missing_operation_ids = _load_openapi_operations(published_openapi)
     route_endpoints = _load_route_endpoints(app)
 
     mismatches = sorted(
@@ -140,6 +122,51 @@ def test_openapi_operation_ids_match_view_funcs():
         duplicates,
         missing_operation_ids,
     )
+
+
+def test_task_submission_generates_request_body():
+    operation = Operation()
+    components = {}
+    parse_parameters(Task.post, operation=operation, components_schemas=components)
+
+    request_body = operation.model_dump(mode="json", by_alias=True, exclude_none=True)["requestBody"]
+    assert request_body["required"]
+    schema = request_body["content"]["application/json"]["schema"]
+    schema["components"] = {
+        "schemas": {name: model.model_dump(mode="json", by_alias=True, exclude_none=True) for name, model in components.items()}
+    }
+    validator = Draft202012Validator(schema)
+    result = {"status": "SUCCESS", "result": {"message": "Completed"}}
+    assert validator.is_valid({**result, "id": "job"})
+    assert validator.is_valid({**result, "task_id": "job"})
+    assert not validator.is_valid({**result, "id": "job", "task_id": "job"})
+    assert not validator.is_valid(result)
+    assert not validator.is_valid({**result, "id": "job", "result": {}})
+
+
+@pytest.mark.parametrize(
+    ("path", "handler"),
+    [("/tasks", Task.get), ("/tasks/runs", CompletedRuns.get), ("/tasks/user", UserTasks.get)],
+)
+def test_task_lists_generate_documented_query_parameters(published_openapi, path, handler):
+    operation = Operation()
+    parse_parameters(handler, operation=operation)
+
+    parameters = operation.model_dump(mode="json", by_alias=True, exclude_none=True)["parameters"]
+    generated = {parameter["name"]: parameter for parameter in parameters}
+    published = {parameter["name"]: parameter for parameter in published_openapi["paths"][path]["get"]["parameters"]}
+    assert generated.keys() == published.keys()
+    for name, parameter in generated.items():
+        expected = published[name]
+        assert parameter["in"] == expected["in"] == "query"
+        assert parameter["required"] == expected["required"]
+        schema = parameter["schema"]
+        # A nullable query field is optional on the wire.
+        value_schema = next((variant for variant in schema.get("anyOf", []) if variant.get("type") != "null"), schema)
+        assert value_schema["type"] == expected["schema"]["type"]
+        if path != "/tasks":
+            for key, value in expected["schema"].items():
+                assert schema.get(key, value_schema.get(key)) == value
 
 
 def _format_failure(

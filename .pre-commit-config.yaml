@@ -20,6 +20,27 @@ repos:
 
   - repo: local
     hooks:
+      - id: openapi-contract
+        name: OpenAPI contract
+        language: system
+        always_run: true
+        pass_filenames: false
+        entry: |
+          bash -ec '
+            spec=src/core/core/static/openapi3_1.yaml
+            if git diff --cached --quiet -- "$spec" .oasdiff.yaml .pre-commit-config.yaml; then
+              exit 0
+            elif [[ $? -ne 1 ]]; then
+              exit 1
+            fi
+            oasdiff_version=1.42.0
+            if [[ "$(oasdiff --version)" != "oasdiff version $oasdiff_version" ]]; then
+              echo "Install oasdiff v$oasdiff_version and put it on PATH to check Task API compatibility." >&2
+              exit 1
+            fi
+            uvx --from openapi-spec-validator==0.9.0 openapi-spec-validator "$spec"
+            oasdiff breaking --config .oasdiff.yaml "origin/master:$spec" "$spec"
+          '
       - id: djlint-reformat-jinja
         name: djlint
         language: system
