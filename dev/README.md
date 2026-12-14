@@ -285,6 +285,8 @@ If Pango is not installed, run `brew install pango` first (the automated setup i
 
 Run `uv run --frozen --all-extras ty check` inside a component directory. Each component uses its own Python environment and checks its application package and entry points. Tests, migrations and generated stubs are outside this scope.
 
+ty infers return types for ordinary unannotated helpers and treats potentially unbound names as errors. Annotate async functions and generators explicitly.
+
 Pre-commit checks the affected component. Changes to shared Models also check Core, Frontend and Worker. The local pipeline and CI check all four components.
 
 ### Migration Test Harness

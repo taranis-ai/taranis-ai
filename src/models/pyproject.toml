@@ -83,5 +83,9 @@ required-environments = [
 [tool.ty.src]
 include = ["models"]
 
+[tool.ty.analysis]
+return-type-inference = "always"
+
 [tool.ty.rules]
+possibly-unresolved-reference = "error"
 pydantic-discarded-extra-argument = "error"

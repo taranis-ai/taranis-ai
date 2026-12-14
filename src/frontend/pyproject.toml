@@ -128,5 +128,9 @@ taranis-models = { path = "../models", editable = true }
 [tool.ty.src]
 include = ["frontend", "app.py"]
 
+[tool.ty.analysis]
+return-type-inference = "always"
+
 [tool.ty.rules]
+possibly-unresolved-reference = "error"
 pydantic-discarded-extra-argument = "error"

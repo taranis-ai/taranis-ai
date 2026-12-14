@@ -2,7 +2,7 @@ import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Self
 
 from models.assess import NewsItem as AssessNewsItem
 from models.assess import Story as StoryPayload
@@ -1542,7 +1542,7 @@ class NewsItemVote(BaseModel):
         self.dislike = dislike
 
     @classmethod
-    def get_by_filter(cls, item_id: str, user_id: str):
+    def get_by_filter(cls, item_id: str, user_id: str) -> Self | None:
         return cls.get_first(db.select(cls).filter_by(item_id=item_id, user_id=user_id))
 
     @classmethod

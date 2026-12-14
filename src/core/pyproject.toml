@@ -134,7 +134,11 @@ taranis-models = { path = "../models", editable = true }
 [tool.ty.src]
 include = ["core", "app.py"]
 
+[tool.ty.analysis]
+return-type-inference = "always"
+
 [tool.ty.rules]
+possibly-unresolved-reference = "error"
 pydantic-discarded-extra-argument = "error"
 
 # ORM subclasses specialize BaseModel CRUD and serialization signatures per resource.
