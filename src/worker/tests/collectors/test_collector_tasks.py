@@ -213,7 +213,8 @@ def test_mastodon_failure_result_uses_curated_message_and_recovers(current_job, 
 
 
 @pytest.mark.parametrize(("collector_type", "url_parameter"), [("rss_collector", "FEED_URL"), ("simple_web_collector", "WEB_URL")])
-def test_collector_task_persists_http_not_modified_result(current_job, requests_mock, collector_type, url_parameter):
+@pytest.mark.parametrize("previous_failure", [None, "legacy", "curated"])
+def test_collector_task_persists_http_not_modified_result(current_job, requests_mock, collector_type, url_parameter, previous_failure):
     source_url = "https://example.com/source?signature=private-source"
     validators = {"url": source_url, "etag": 'W/"opaque-etag"', "last_modified": "Tue, 11 Aug 2026 09:07:03 GMT"}
     source = {
@@ -223,6 +224,14 @@ def test_collector_task_persists_http_not_modified_result(current_job, requests_
         "http_validators": validators,
     }
     status, reason, expected_message = "NOT_MODIFIED", "collector_not_modified", "No changes: Source was not modified"
+    if previous_failure:
+        status, reason = "FAILURE", "collection_failed"
+        expected_message = "Got Response 429 Too Many Requests. Schedule collection less frequently."
+        previous_message = expected_message
+        if previous_failure == "legacy":
+            previous_message = f"Error: Request failed for {source_url}"
+            expected_message = FAILURE_MESSAGES[reason]
+        source["status"] = {"status": status, "result": {"reason": reason, "message": previous_message}}
     requests_mock.get(
         f"{Config.TARANIS_CORE_URL}/worker/osint-sources/source-1",
         json=source,
@@ -704,16 +713,19 @@ def test_rss_parse_failure_is_not_reclassified_as_not_modified(current_job, requ
     previous_message = f"No parseable RSS or Atom feed was detected at {feed_url}"
     if alternate_feed:
         previous_message += ". Suggested feed URL: https://example.com/alternate?signature=private-alternate"
-    source["status"] = {"status": "FAILURE", "result": {**first_result["result"], "message": previous_message}}
     source["http_validators"] = first_result["result"]["data"]["http_validators"]
 
-    collector_tasks.collector_task("source-1", False)
+    for legacy_message in (previous_message, f"Error: {previous_message}"):
+        source["status"] = {"status": "FAILURE", "result": {**first_result["result"], "message": legacy_message}}
+        assert collector_tasks.collector_task("source-1", False) == expected_message
 
-    feed_requests = [request for request in requests_mock.request_history if request.method == "GET" and request.url == feed_url]
-    assert feed_requests[-1].headers["If-None-Match"] == '"invalid-feed"'
-    task_requests = [request for request in requests_mock.request_history if request.method == "POST"]
-    assert task_requests[-1].json()["status"] == "FAILURE"
-    assert task_requests[-1].json()["result"]["message"] == expected_message
+        feed_requests = [request for request in requests_mock.request_history if request.method == "GET" and request.url == feed_url]
+        assert feed_requests[-1].headers["If-None-Match"] == '"invalid-feed"'
+        task_requests = [request for request in requests_mock.request_history if request.method == "POST"]
+        retained = task_requests[-1].json()
+        assert retained["status"] == current_job.meta["status"] == "FAILURE"
+        assert retained["result"] == first_result["result"]
+        assert current_job.meta["message"] == expected_message
 
     source["parameters"]["USE_FEED_CONTENT"] = True
     requests_mock.get(

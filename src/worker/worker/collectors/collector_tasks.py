@@ -241,11 +241,18 @@ def collector_task(osint_source_id: str, manual: bool = False):
                     result_data = dict(previous_data)
                     result_data.update(_collector_result_data(osint_source_id, manual, collector_impl))
                     previous_message = str(previous_result.get("message") or result_message)
+                    unprefixed_message = previous_message.removeprefix("Error: ")
                     if preserve_empty_feed:
                         previous_message = EmptyRSSFeedError.public_message
-                    elif isinstance(collector_impl, RSSCollector) and previous_message.startswith(f"{RSS_INVALID_FEED_MESSAGE} at "):
-                        alternate_detected = ". Suggested feed URL: " in previous_message
+                    elif isinstance(collector_impl, RSSCollector) and unprefixed_message.startswith(f"{RSS_INVALID_FEED_MESSAGE} at "):
+                        alternate_detected = ". Suggested feed URL: " in unprefixed_message
                         previous_message = RSS_INVALID_FEED_MESSAGE + (RSS_ALTERNATE_FEED_MESSAGE if alternate_detected else "")
+                    elif (
+                        preserve_http_failure
+                        and previous_result.get("reason") == "collection_failed"
+                        and previous_message != unprefixed_message
+                    ):
+                        previous_message = FAILURE_MESSAGES["collection_failed"]
                     return _persist_and_return_result(
                         job,
                         core_api,
