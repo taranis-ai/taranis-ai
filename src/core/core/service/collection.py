@@ -7,8 +7,8 @@ from typing import Literal
 
 from models.assess import CollectedNewsItem
 from models.assess import NewsItem as AssessNewsItem
+from models.image_capture import capture_url_for_log
 from models.news_image import MAX_RETAINED_IMAGES, CapturedImage
-from PIL import Image
 from psycopg.errors import SerializationFailure
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -155,7 +155,9 @@ class CollectionService:
         for capture in payload.captured_images:
             try:
                 image = NewsItemImage.from_capture(CapturedImage.model_validate(capture))
-            except (ValueError, OSError, EOFError, SyntaxError, IndexError, Image.DecompressionBombError):
+            except Exception as exc:
+                url = capture.get("source_url") if isinstance(capture, dict) else None
+                logger.warning(f"Skipping invalid image capture {capture_url_for_log(url)} ({type(exc).__name__})")
                 skipped += 1
                 continue
             match = by_digest.get(image.digest)

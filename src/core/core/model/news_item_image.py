@@ -32,7 +32,7 @@ class NewsItemImage(BaseModel):
         image.aliases = []
         image.description = capture.alt_text
         image.digest = hashlib.sha256(data).hexdigest()
-        image.mime_type = capture_mime_type(data, decode=True)
+        image.mime_type = capture_mime_type(data)
         image.data = data
         return image
 

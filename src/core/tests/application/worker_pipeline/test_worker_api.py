@@ -3,7 +3,7 @@ import importlib.util
 import json
 import sys
 import uuid
-from base64 import b64encode
+from base64 import b64decode, b64encode
 from datetime import datetime, timedelta
 from io import BytesIO
 from pathlib import Path
@@ -1895,6 +1895,31 @@ def _image_capture(color=0, fmt="PNG"):
     return {"source_url": f"https://example.org/{color}", "data": b64encode(buf.getvalue()).decode()}
 
 
+def test_bad_capture_does_not_interrupt_collection(client, savepoint_session, api_header, caplog):
+    from core.model.news_item import NewsItem
+    from tests.application.support.builders import build_news_item_payload, create_osint_source
+
+    source = create_osint_source(rank=0)
+    first = build_news_item_payload(source.id)
+    second = build_news_item_payload(source.id)
+    valid = _image_capture()
+    png = b64decode(valid["data"])
+    # Leave the PNG header intact and truncate the pixel data.
+    broken = {
+        "source_url": "https://example.org/broken.png?token=private-token",
+        "data": b64encode(png[: png.index(b"IDAT") + 5]).decode(),
+    }
+    first["captured_images"] = [broken, valid]
+    response = client.post("/api/worker/news-items", json=[first, second], headers=api_header)
+    assert response.status_code == 200
+    assert response.json["skipped_images"] == 1
+    first_id, second_id = response.json["news_item_ids"]
+    assert [image.data for image in NewsItem.get(first_id).images] == [png]
+    assert NewsItem.get(second_id).link == second["link"]
+    assert "https://example.org/broken.png" in caplog.text
+    assert "private-token" not in caplog.text
+
+
 def test_image_captions_share_a_revision_and_preserve_story_publication_date(client, savepoint_session, api_header, auth_header):
     from core.model.bot import Bot
     from core.model.story import Story
@@ -1952,6 +1977,7 @@ def test_image_captions_share_a_revision_and_preserve_story_publication_date(cli
 
 
 def test_capture_retains_distinct_images_and_checks_access(client, savepoint_session, api_header, auth_header, auth_header_user_permissions):
+    import struct
     from unittest.mock import patch
 
     from PIL import PngImagePlugin, WebPImagePlugin
@@ -1975,7 +2001,7 @@ def test_capture_retains_distinct_images_and_checks_access(client, savepoint_ses
         return response.json
 
     assert ingest([], defer_images=True)["needs_images"] == [0]
-    with patch.object(WebPImagePlugin.WebPImageFile, "load", side_effect=EOFError):
+    with patch.object(WebPImagePlugin.WebPImageFile, "load", side_effect=struct.error):
         initial = ingest(
             [
                 captures[0],

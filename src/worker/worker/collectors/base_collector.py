@@ -5,10 +5,10 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from models.assess import NewsItem
-from models.image_capture import capture_mime_type
-from PIL import Image
+from models.image_capture import capture_mime_type, capture_url_for_log
 from pydantic import Field
 from pydantic.json_schema import SkipJsonSchema
+from rq.timeouts import JobTimeoutException
 
 from worker.core_api import CoreApi
 from worker.log import logger
@@ -108,7 +108,10 @@ class BaseCollector:
             if data is None:
                 return None
             capture_mime_type(data)
-        except (ValueError, OSError, EOFError, SyntaxError, IndexError, Image.DecompressionBombError):
+        except JobTimeoutException:
+            raise
+        except Exception as exc:
+            logger.warning(f"Skipping invalid image capture {capture_url_for_log(url)} ({type(exc).__name__})")
             return None
         image = {"source_url": url, "alt_text": alt}
         size = 4 * ((len(data) + 2) // 3) + len(json.dumps(image)) + 64

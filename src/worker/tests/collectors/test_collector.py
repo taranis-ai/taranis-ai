@@ -729,7 +729,7 @@ def test_parse_parameters_error_cases(parameters, missing_field, expected_messag
     assert expected_message in str(excinfo.value)
 
 
-def test_article_capture_follows_selected_content(rss_collector, requests_mock):
+def test_article_capture_follows_selected_content(rss_collector, requests_mock, caplog):
     import base64
     from io import BytesIO
 
@@ -765,7 +765,7 @@ def test_article_capture_follows_selected_content(rss_collector, requests_mock):
     files = {}
     for image_url, color in ((cover_url, "navy"), (chart_url, "red")):
         buffer = BytesIO()
-        Image.new("RGB", (2, 3), color).save(buffer, "JPEG")
+        Image.new("RGB", (2, 3), color).save(buffer, "PNG" if image_url == cover_url else "JPEG")
         files[image_url] = buffer.getvalue()
         requests_mock.get(image_url, content=files[image_url])
     endpoint = f"{Config.TARANIS_CORE_URL}/worker/news-items"
@@ -782,12 +782,21 @@ def test_article_capture_follows_selected_content(rss_collector, requests_mock):
         result = rss_collector.publish_articles([item], source)
         assert duplicate.called and "Skipped 2 images from duplicate articles" in result["warning"]
 
+        # A readable header alone must not send corrupt image data to Core.
+        png = files[cover_url]
+        requests_mock.get(cover_url, content=png[: png.index(b"IDAT") + 5])
+        published = requests_mock.post(endpoint, json={"story_ids": ["story"]})
+        rss_collector.publish([item], source)
+        assert rss_collector.skipped_images == 1
+        assert [c["source_url"] for c in published.last_request.json()[0]["captured_images"]] == [chart_url]
+        assert cover_url in caplog.text
+
         # An unchanged article completes in one POST, before even selecting an image.
         repeat = requests_mock.post(f"{endpoint}/prepare", json={"counts": {"unchanged": 1}})
         item.select_images = Mock(side_effect=AssertionError("Selected images for an unchanged article"))
         assert rss_collector.publish_articles([item], source)["news_item_ids"] == []
         assert repeat.call_count == 1
-        assert duplicate.call_count == 1
+        assert published.call_count == 1
         assert "captured_images" not in repeat.last_request.json()[0]
 
     source["parameters"]["USE_FEED_CONTENT"] = False
