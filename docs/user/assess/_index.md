@@ -71,6 +71,6 @@ Bookmark collections are private per user. A story can be bookmarked from its ac
 
 The Assess page shows up to six bookmark collections in a compact bar. Use **All bookmarks** to open the full bookmark page, rename or delete collections, reorder them, and remove stories from a collection. Removing a story from a bookmark collection does not delete the story from Assess. See [Bookmarks](bookmarks.md).
 
-### Story Edit Advanced View
+### Story editor
 
-The Story Edit view can expose AI assisted actions when advanced story options are enabled in user settings. Available actions include generating a summary and title, and running sentiment analysis. When sentiment attributes are present, the advanced view shows the story sentiment status.
+Open **Edit Story** to edit the title and summary, run AI assisted actions, or view classification and sentiment under **Story status**.

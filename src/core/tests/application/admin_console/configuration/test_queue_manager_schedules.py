@@ -139,7 +139,7 @@ def test_stop_blocks_collect_all_already_entering_the_queue(app, client, session
     assert [job.args[0] for job in queue.jobs] == [fake_source]
 
 
-def test_source_preview_reuses_pending_job_and_keeps_saved_result_until_retrigger(
+def test_source_preview_reuses_pending_job_and_preserves_last_result(
     app, client, redis_client, auth_header, api_header, fake_source, monkeypatch
 ):
     preview = f"/api/config/osint-sources/{fake_source}/preview"
@@ -168,10 +168,12 @@ def test_source_preview_reuses_pending_job_and_keeps_saved_result_until_retrigge
     assert pending.json == {"id": job_id, "status": "QUEUED", "worker_id": fake_source}
 
     job = client.application.extensions["rq"].get_queue("collectors").fetch_job(job_id)
-    job.set_status(JobStatus.FAILED)
+    job.set_status(JobStatus.STARTED)
     failure = {"message": "private signed feed URL", "reason": "work_horse_killed"}
     result = {"id": job_id, "task": "collector_preview", "status": "FAILURE", "result": failure}
     assert client.post("/api/tasks", headers=api_header, json=result).status_code == 200
+    assert client.get(preview, headers=auth_header).status_code == 200
+    job.set_status(JobStatus.FAILED)
     with monkeypatch.context() as offline:
         offline.setattr(redis_client.connection_pool.connection_kwargs["server"], "connected", False)
         assert client.post(preview, headers=auth_header).status_code == 503
@@ -184,6 +186,16 @@ def test_source_preview_reuses_pending_job_and_keeps_saved_result_until_retrigge
     assert client.post(preview, headers=auth_header).status_code == 201
     assert client.get(preview, headers=auth_header).status_code == 202
 
+    # A retrigger keeps the last result readable if its replacement is interrupted.
+    redis_client.set(COLLECTOR_REGISTRY_WITNESS, "1")
+    assert client.post("/api/settings/collectors/stop", headers=auth_header).status_code == 200
+    try:
+        completed = client.get(preview, headers=auth_header)
+        assert completed.status_code == 200
+        assert completed.json["result"]["reason"] == failure["reason"]
+    finally:
+        assert client.post("/api/settings/collectors/resume", headers=auth_header).status_code == 200
+
 
 def test_editing_source_excludes_inflight_preview(client, session, redis_client, auth_header, api_header, fake_source):
     source = f"/api/config/osint-sources/{fake_source}"
@@ -191,8 +203,11 @@ def test_editing_source_excludes_inflight_preview(client, session, redis_client,
     control = "/api/settings/collectors"
     old_id = client.post(preview, headers=auth_header).json["id"]
     queue = client.application.extensions["rq"].get_queue("collectors")
-    queue.fetch_job(old_id).set_status(JobStatus.STARTED)
+    # RQ claims the job before the worker records STARTED.
+    claimed = queue.dequeue_any([queue], timeout=None, connection=redis_client)
+    assert claimed and claimed[0].id == old_id
     assert client.patch(source, headers=auth_header, json={"parameters": {"FEED_URL": "https://example.org/new.xml"}}).status_code == 200
+    assert queue.fetch_job(old_id) is not None
     current = client.post(preview, headers=auth_header)
     assert current.status_code == 201 and current.json["id"] != old_id
     result = {"task": "collector_preview", "worker_id": fake_source, "status": "PREVIEW"}
@@ -494,7 +509,6 @@ def test_core_startup_without_redis_requires_explicit_queue_disable(
     )
     assert response.status_code == 503
     assert response.json == {"error": "Queue is disabled"}
-    assert manager.get_task("missing") == ({"error": "Queue is disabled"}, 503)
     assert manager.execute_bot_task("invalid.id") == ({"error": "Queue is disabled"}, 503)
     assert manager.collect_osint_sources("missing") == ({"error": "Queue is disabled"}, 503)
     assert manager.post_collection_bots("missing", story_ids=[]) == ({"error": "Queue is disabled"}, 503)

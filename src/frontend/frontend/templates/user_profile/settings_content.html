@@ -97,23 +97,6 @@
                    {% if profile.infinite_scroll %}checked{% endif %}>
           </div>
         </label>
-
-        <label class="flex items-start justify-between gap-4 rounded-xl border border-base-300 bg-base-200 p-4 hover:border-base-200"
-               for="advanced-story-toggle">
-          <div>
-            <p class="font-semibold text-base-content">{{ _("Advanced story edit options") }}</p>
-            <p class="mt-1 text-sm text-base-content/70">{{ _("Expose additional actions in story edit view.") }}</p>
-          </div>
-          <div class="shrink-0">
-            <input type="hidden" name="advanced_story_options" value="false">
-            <input id="advanced_story_options"
-                   name="advanced_story_options"
-                   type="checkbox"
-                   value="true"
-                   class="toggle toggle-primary"
-                   {% if profile.advanced_story_options %}checked{% endif %}>
-          </div>
-        </label>
       </div>
 
       <div class="grid gap-4 md:grid-cols-2">

@@ -264,10 +264,9 @@ class OSINTSource(BaseModel):
             bases.append(f"source_preview_{self.key}")
         return bases
 
-    def saved_previews(self) -> Iterator[TaskModel]:
+    def saved_previews(self, bases: list[str]) -> Iterator[TaskModel]:
         # Older requests could use a source key instead of its UUID in the RQ ID.
         identities = (self.id, self.key) if self.key else (self.id,)
-        bases = self.preview_bases
         pattern = "^(" + "|".join(re.escape(base) for base in bases) + ")(--[0-9]{20})?$"
         job_id = TaskModel.job_id
         generation = case((job_id.in_(bases), ""), else_=func.substr(job_id, func.length(job_id) - 19))
@@ -749,7 +748,7 @@ class OSINTSource(BaseModel):
         db.session.flush()  # Serialize concurrent edits before rotating this source's revision.
         old_bases = self.preview_bases
         owners = set()
-        for task in self.saved_previews():
+        for task in self.saved_previews(old_bases):
             if task.user_id:
                 owners.add(task.user_id)
             db.session.delete(task)

@@ -5,7 +5,7 @@ from htmx_helpers import install_htmx_support, wait_for_htmx_settled, with_htmx_
 from playwright.sync_api import Browser, Page
 
 
-pytestmark = pytest.mark.e2e_ci
+pytestmark = [pytest.mark.e2e_ci, pytest.mark.e2e_fast]
 
 
 @pytest.fixture

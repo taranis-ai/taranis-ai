@@ -47,13 +47,21 @@ def check_database() -> HealthStatus:
 
 
 def check_seed_data() -> HealthStatus:
+    if check_manual_source() == "down":
+        return "down"
     try:
-        from core.model.osint_source import OSINTSource
         from core.model.product_type import ProductType
 
-        manual_source_exists = OSINTSource.get_by_key("manual") is not None
-        product_type_exists = ProductType.get_first(db.select(ProductType)) is not None
-        return "up" if manual_source_exists and product_type_exists else "down"
+        return "up" if ProductType.get_first(db.select(ProductType)) is not None else "down"
+    except SQLAlchemyError:
+        return "down"
+
+
+def check_manual_source() -> HealthStatus:
+    try:
+        from core.model.osint_source import OSINTSource
+
+        return "up" if OSINTSource.get_by_key("manual") is not None else "down"
     except SQLAlchemyError:
         return "down"
 

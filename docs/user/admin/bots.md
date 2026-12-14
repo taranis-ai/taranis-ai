@@ -65,7 +65,7 @@ The Sentiment Analysis Bot writes these News Item attributes:
 - `sentiment_score`
 - `sentiment_category`
 
-The Story Edit advanced view displays the sentiment status when these attributes are present.
+The story editor displays the sentiment status when these attributes are present.
 
 ## IntelOwl enrichment
 

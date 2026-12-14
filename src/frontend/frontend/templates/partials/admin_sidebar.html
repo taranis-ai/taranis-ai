@@ -48,7 +48,7 @@
     {% set badges = namespace(values={}) %}
     {% for view_name in view_names %}
       {% set view = admin_views[view_name] %}
-      {% set badge = view.get_admin_menu_badge() if view.get_admin_menu_badge else 0 %}
+      {% set badge = view.get_admin_menu_badge() if view.get_admin_menu_badge and current_user and "CONFIG_ACCESS" in current_user.permissions else 0 %}
       {% set badges.values = dict(badges.values, **{view_name: badge}) %}
     {% endfor %}
     <li>

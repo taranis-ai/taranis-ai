@@ -19,6 +19,7 @@ from rq.results import Result
 from tests.core_requests import CoreRequestClient
 from tests.external_e2e import external_core_api_url, external_frontend_base_url
 from tests.playwright.e2e_harness import compose_logs
+from tests.playwright.htmx_helpers import with_htmx_wait
 from tests.playwright.notification_helpers import dismiss_notifications
 
 
@@ -458,10 +459,16 @@ def test_rq_wordlist_queue_flow(
     worker_process: None,
     rq_harness: RqE2EHarness,
     wordlist_server: str,
+    logged_in_page,
 ) -> None:
     wordlist_id = rq_harness.create_wordlist(name="E2E Wordlist", link=wordlist_server, usage=0)
-    payload = rq_harness.gather_wordlist(wordlist_id)
-    assert (payload.get("entry_count") or 0) > 0
+    page = logged_in_page
+    page.goto(url_for("admin.word_lists", _external=True))
+    with_htmx_wait(page, lambda: page.get_by_role("button", name="Update Wordlists", exact=True).click())
+    expect(page.get_by_test_id("word_list-table-container")).to_have_count(1)
+    rq_harness.wait_for_job_result(f"gather_word_list_{wordlist_id}")
+    payload = rq_harness.core_client.json_request("GET", f"/config/word-lists/{wordlist_id}")
+    assert payload["entry_count"] == 2
 
 
 @pytest.mark.e2e_ci
@@ -483,32 +490,32 @@ def test_rq_cleanup_token_blacklist(
 @pytest.mark.skipif(bool(external_core_api_url() or external_frontend_base_url()), reason="Collector stop requires an isolated instance")
 def test_emergency_collector_stop(logged_in_page, worker_process, rq_harness: RqE2EHarness, rss_server: str):
     page = logged_in_page
-    dashboard = page.context.new_page()
+    scheduler = page.context.new_page()
     editor = page.context.new_page()
     # The isolated stack omits Centrifugo. Pass its publication envelope through the browser subscriber.
-    dashboard.add_init_script("""
+    scheduler.add_init_script("""
         window.EventSource = class extends EventTarget {
             constructor() { super(); window.collectorEvents = this; }
             close() {}
         };
     """)
-    dashboard_url = url_for("admin.dashboard", _external=True)
+    scheduler_url = url_for("admin.scheduler", _external=True)
 
     def enable_realtime(route):
         response = route.fetch()
         route.fulfill(response=response, body=response.text().replace('data-realtime-enabled="false"', 'data-realtime-enabled="true"'))
 
-    dashboard.route(dashboard_url, enable_realtime)
+    scheduler.route(scheduler_url, enable_realtime)
 
     def deliver_change(event_type):
-        dashboard.evaluate(
+        scheduler.evaluate(
             """type => window.collectorEvents.dispatchEvent(new MessageEvent("message", {
             data: JSON.stringify({pub: {data: {v: 1, type, change: "updated"}}})
         }))""",
             event_type,
         )
 
-    dashboard.goto(url_for("admin.dashboard", _external=True))
+    scheduler.goto(scheduler_url)
     editor.goto(url_for("assess.get_news_item", news_item_id="0", _external=True))
     editor.get_by_role("button", name="From URL", exact=True).click()
     editor.locator("#create-from-url").fill("https://example.invalid/article")
@@ -539,9 +546,9 @@ def test_emergency_collector_stop(logged_in_page, worker_process, rq_harness: Rq
                 assert time.monotonic() < deadline, "The URL request was not admitted before Stop"
                 page.wait_for_timeout(50)
             # The sources page still shows running controls until its user refreshes.
-            dashboard.get_by_role("button", name="Stop collectors", exact=True).click()
-            expect(dashboard.locator(".swal2-popup")).to_contain_text("until an administrator selects Resume collectors")
-            dashboard.locator(".swal2-confirm").click()
+            scheduler.get_by_role("button", name="Stop collectors", exact=True).click()
+            expect(scheduler.locator(".swal2-popup")).to_contain_text("until an administrator selects Resume collectors")
+            scheduler.locator(".swal2-confirm").click()
         assert submission.value.status == 409
         active.latest_result(timeout=15)
         assert active.is_stopped
@@ -550,18 +557,18 @@ def test_emergency_collector_stop(logged_in_page, worker_process, rq_harness: Rq
             execution = Execution.create(active, ttl=60, pipeline=pipe)
             pipe.execute()
         try:
-            dashboard.evaluate("window.originalDashboard = document.querySelector('#dashboard')")
+            scheduler.evaluate("window.originalScheduler = document.querySelector('#scheduler-dashboard')")
             deliver_change("collectors.changed")
-            expect(dashboard.locator("#collector-status")).to_contain_text("Active jobs may still fetch")
-            page.get_by_role("button", name="Refresh status").click()
-            expect(page.locator("#collector-status")).to_contain_text("Active jobs may still fetch")
+            expect(scheduler.locator("#collector-status")).to_contain_text("still fetch articles")
+            page.reload()
+            expect(page.locator("#collector-status")).to_contain_text("still fetch articles")
         finally:
             with collectors.connection.pipeline() as pipe:
                 execution.delete(active, pipe)
                 pipe.execute()
         deliver_change("scheduler.changed")
-        expect(dashboard.get_by_role("button", name="Resume collectors", exact=True)).to_be_visible()
-        page.get_by_role("button", name="Refresh status").click()
+        expect(scheduler.get_by_role("button", name="Resume collectors", exact=True)).to_be_visible()
+        page.reload()
         expect(page.get_by_role("button", name="Resume collectors", exact=True)).to_be_visible()
         rq_harness.update_osint_source(source_id, {"parameters": {"FEED_URL": rss_server, "REFRESH_INTERVAL": "0 5 1 1 *"}})
 
@@ -574,26 +581,26 @@ def test_emergency_collector_stop(logged_in_page, worker_process, rq_harness: Rq
         page.locator(".swal2-confirm").click()
         expect(page.get_by_role("button", name="Stop collectors", exact=True)).to_be_visible()
         deliver_change("collectors.changed")
-        expect(dashboard.get_by_role("button", name="Stop collectors", exact=True)).to_be_visible()
-        expect(dashboard.locator("#collector-status")).not_to_contain_text("status unavailable")
-        assert dashboard.evaluate("window.originalDashboard === document.querySelector('#dashboard')")
+        expect(scheduler.get_by_role("button", name="Stop collectors", exact=True)).to_be_visible()
+        expect(scheduler.locator("#collector-status")).to_have_count(0)
+        assert scheduler.evaluate("window.originalScheduler === document.querySelector('#scheduler-dashboard')")
         stop_url = url_for("admin.change_collector_state", action="stop", force="true", _external=True)
-        dashboard.route(
+        scheduler.route(
             stop_url,
             lambda route: route.fulfill(
                 status=400, content_type="text/html", body='<section id="notification-bar">Invalid collector action.</section>'
             ),
             times=1,
         )
-        dashboard.get_by_role("button", name="Stop collectors", exact=True).click()
-        dashboard.locator(".swal2-confirm").click()
-        expect(dashboard.locator("#notification-bar")).to_have_text("Invalid collector action.")
-        expect(dashboard.get_by_role("button", name="Stop collectors", exact=True)).to_be_visible()
+        scheduler.get_by_role("button", name="Stop collectors", exact=True).click()
+        scheduler.locator(".swal2-confirm").click()
+        expect(scheduler.locator("#notification-bar")).to_have_text("Invalid collector action.")
+        expect(scheduler.get_by_role("button", name="Stop collectors", exact=True)).to_be_visible()
         rq_harness.assert_cron_registration(f"osint_source_{source_id}", expected_cron="0 5 1 1 *")
     finally:
         rq_harness.core_client.post("/settings/collectors/resume", raise_for_status=False)
         rq_harness.core_client.delete(f"/config/osint-sources/{source_id}", params={"force": "true"})
-        dashboard.close()
+        scheduler.close()
         editor.close()
         preview.close()
 
