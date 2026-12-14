@@ -20,6 +20,12 @@ Always required:
 - When multiple deployments share a domain, set a unique `JWT_COOKIE_SUFFIX` such as `_q` for each deployment and keep it aligned between core and frontend. Helm exposes the same setting as `config.jwtCookieSuffix`.
 - The raw manifest keeps the public realtime endpoint at `/sse`; ingress rewrites it to Centrifugo's `/connection/uni_sse`.
 
+## Pending import reviews
+
+Resolve in-memory drafts before restarting older Core processes or replay the affected imports after upgrading. Upgrade Core and frontend together for the grouped conflict list and Story grouping. API clients grouping Stories must include each Story’s `revision_id` from the detail response alongside its `id` and `revision`. Core creates the review tables on startup. Older images cannot see pending database reviews, so finish them before rollback.
+
+**Breaking change for experimental MISP sync.** Upgrade Core and the collector together. Older collectors discarded the original MISP article hash, so there is no automatic migration. If the stored hash differs from the event’s `taranis-news-item` hash, replaying the same article ID can return HTTP 409 without creating a review. Retrying won’t fix the mismatch. Keep affected sources paused until you can reconcile their articles against the original MISP events.
+
 ## Report revision history upgrade
 
 Stop older Core writers and back up PostgreSQL before starting the upgraded Core. On startup it converts embedded Stories to IDs and removes metadata from Story choices in saved report revisions. To roll back to the old snapshot format, restore the pre-upgrade backup with the previous Core and frontend images. Use a fresh database for SQLite tests across this upgrade.

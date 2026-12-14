@@ -138,6 +138,7 @@ class RTCollector(BaseWebCollector):
             review=source.get("review", ""),
             source=self.base_url,
             link=self.base_url + self.ticket_path + str(ticket_id),
+            attributes=[{"key": "rt_attachment_id", "value": str(attachment["id"])}] if attachment.get("id") is not None else [],
         )
 
     def get_attachment_values(self, attachment_url: str) -> dict:

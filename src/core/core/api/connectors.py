@@ -5,42 +5,34 @@ from flask_jwt_extended import current_user
 from core.config import Config
 from core.log import logger
 from core.managers.auth_manager import auth_required
+from core.managers.db_manager import db
 from core.managers.decorators import validate_json
 from core.managers.realtime_publisher import realtime_publisher
 from core.model.news_item_conflict import NewsItemConflict
 from core.model.story import Story
 from core.model.story_conflict import StoryConflict
 from core.service.cache_invalidation import SCOPE_ASSESS_VIEWS, SCOPE_STORY_REPORT_VIEWS, invalidate_frontend_cache_on_success
-from core.service.news_item_conflict import NewsItemConflictService
+from core.service.news_item_conflict import NewsItemConflictService, resolve_story_conflict, visible_story_conflicts
 
 
 class StoryConflicts(MethodView):
     @auth_required("ASSESS_ACCESS")
     def get(self, story_id=None):
-        if story_id and (conflict := StoryConflict.conflict_store.get(story_id)):
-            return conflict.to_dict(), 200
-        conflicts = [conflict.to_dict() for conflict in StoryConflict.conflict_store.values()]
+        conflicts = [
+            draft.editor_form(story.to_worker_dict(), version) for draft, story, version in visible_story_conflicts(current_user, story_id)
+        ]
+        if story_id:
+            return (conflicts[0], 200) if conflicts else ({"error": "No conflict found"}, 404)
         return {"conflicts": conflicts}, 200
 
     @auth_required("ASSESS_UPDATE")
     @validate_json
-    def put(self, story_id):
-        if not request.json:
-            return {"error": "Invalid JSON payload"}, 400
-        if not story_id:
-            return {"error": "No story_id provided"}, 400
-        resolved_story = request.json.get("resolution", {})
-        incoming_story_original = request.json.get("incoming_story_original", {})
-        conflict = StoryConflict.conflict_store.get(story_id)
-        if conflict is None:
-            logger.error(f"No conflict found for story {story_id}")
-            return {"error": "No conflict found"}, 404
-
-        response, code = conflict.resolve(resolved_story, user=current_user)
-        if code != 200:
-            Story.add_or_update(incoming_story_original)
-        else:
-            NewsItemConflictService.reevaluate_conflicts()
+    def put(self, story_id=None):
+        if not story_id or not isinstance(request.json, dict) or not isinstance(resolution := request.json.get("resolution"), dict):
+            return {"error": "Invalid story resolution"}, 400
+        response, code = resolve_story_conflict(story_id, resolution, request.json.get("version"), current_user)
+        if code == 200:
+            realtime_publisher.assess_changed()
         invalidate_frontend_cache_on_success(code, scopes=(SCOPE_ASSESS_VIEWS, SCOPE_STORY_REPORT_VIEWS), object_ids={"story": story_id})
         return response, code
 
@@ -48,32 +40,23 @@ class StoryConflicts(MethodView):
 class NewsItemConflicts(MethodView):
     @auth_required("ASSESS_ACCESS")
     def get(self):
-        conflicts = [conflict.to_dict() for conflict in NewsItemConflict.conflict_store.values()]
-        return {"items": conflicts}, 200
+        return {"items": NewsItemConflictService.visible(current_user)}, 200
 
-    @auth_required("ASSESS_CREATE")
+    @auth_required("ASSESS_UPDATE")
     @validate_json
     def post(self):
-        data_json = request.json
-        if not data_json:
-            return {"error": "No NewsItems in JSON Body"}, 422
-
-        result, code = NewsItemConflictService.add_news_items_and_clear_from_store(data_json)
-        if code != 200:
-            return result, code
-
-        realtime_publisher.assess_changed()
-        invalidate_frontend_cache_on_success(code, scopes=(SCOPE_ASSESS_VIEWS, SCOPE_STORY_REPORT_VIEWS))
-        return result, 200
+        return self.resolve(replace=False)
 
     @auth_required("ASSESS_UPDATE")
     @validate_json
     def put(self):
-        data = request.json
-        if not data:
-            return {"error": "Missing story_ids or news_item_ids"}, 400
-        result, code = NewsItemConflictService.ingest_incoming_ungroup_internal_clear_store(data, current_user)
-        if 200 <= code < 300:
+        return self.resolve(replace=True)
+
+    def resolve(self, replace: bool):
+        if not isinstance(request.json, dict):
+            return {"error": "Invalid conflict resolution"}, 400
+        result, code = NewsItemConflictService.resolve(request.json, current_user, replace)
+        if code == 200:
             realtime_publisher.assess_changed()
         invalidate_frontend_cache_on_success(code, scopes=(SCOPE_ASSESS_VIEWS, SCOPE_STORY_REPORT_VIEWS))
         return result, code
@@ -83,7 +66,9 @@ class StoryInfo(MethodView):
     @auth_required("ASSESS_ACCESS")
     def get(self, story_id):
         stories, _ = Story.get_visible_bulk([story_id], current_user)
-        if story := next(iter(stories), None):
+        if (story := next(iter(stories), None)) and all(
+            item.tlp_level.value in current_user.get_highest_tlp().get_accessible_levels() for item in story.news_items
+        ):
             is_misp_story = any(attribute.key == "misp_event_uuid" for attribute in story.attributes)
             news_item_data = [{"title": item.title, "id": item.id} for item in story.news_items if hasattr(item, "title")]
             return {
@@ -98,10 +83,11 @@ class StoryInfo(MethodView):
 
 
 class ConflictStore(MethodView):
-    @auth_required("ASSESS_UPDATE")
+    @auth_required("ADMIN_OPERATIONS")
     def post(self):
-        StoryConflict.flush_store()
-        NewsItemConflict.flush_store()
+        db.session.execute(db.delete(StoryConflict))
+        db.session.execute(db.delete(NewsItemConflict))
+        db.session.commit()
         logger.info("Cleared all conflicts from the store.")
         return {"message": "All conflicts cleared"}, 200
 

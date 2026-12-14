@@ -94,6 +94,7 @@ class TestStoryConflictSorting:
         assert normalized_original == normalized_updated, (
             "Stories with same content but different order should normalize to identical strings"
         )
+        assert json.loads(normalized_original)["attributes"] == original_story["attributes"]
         assert original_story == original
         assert [item["id"] for item in json.loads(normalized_original)["news_items"]] == ["a", "b"]
         updated_story["news_items"][0]["title"] = "Edited"

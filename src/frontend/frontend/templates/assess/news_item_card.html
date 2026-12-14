@@ -41,12 +41,12 @@
           </h4>
         </div>
         <div class="flex flex-wrap gap-2">
-          {% if story.news_items | length > 1 %}
+          {% if story.news_items | length > 1 or story.in_reports_count %}
             <button type="button"
                     class="btn btn-sm btn-outline"
                     data-testid="ungroup-newsitem-{{ news_item.id }}"
                     hx-disable="this"
-                    hx-vals='{"news_item_ids[]": "{{ news_item.id }}"}'
+                    hx-vals='{{ {"news_item_ids[]": news_item.id, "revision": story.revision | default(none)} | tojson }}'
                     hx-post="{{ url_for('assess.ungroup', story_id=news_item.story_id) }}"
                     hx-target="#story-{{ news_item.story_id }}"
                     hx-select="#story-{{ news_item.story_id }}"
@@ -119,6 +119,7 @@
               x-show="tagEditorOpen"
               x-cloak
               hx-post="{{ url_for('assess.update_news_item_tags', news_item_id=news_item.id) }}"
+              hx-include="#news-item-order-revision"
               hx-target="#news-item-card-{{ news_item.id }}"
               hx-swap="outerHTML"
               hx-status:400="target:#notification-bar" hx-status:4xx="target:#notification-bar" hx-status:5xx="target:#notification-bar">
