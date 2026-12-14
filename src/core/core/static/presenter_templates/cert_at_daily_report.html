@@ -37,7 +37,7 @@ This Template needs exactly one Report
                 {% if story.summary|length -%}
                   {{ story.summary }}
                 {% else -%}
-                  {{ story.news_items[0].content }}
+                  {{ story.news_items[0].content if story.news_items else "" }}
                 {%- endif %}
               </p>
 
