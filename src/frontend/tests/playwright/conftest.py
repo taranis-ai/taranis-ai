@@ -19,6 +19,7 @@ import responses
 from flask import json, url_for
 from models.user import ADMIN_ADVANCED_TOUR_ID, ADMIN_WELCOME_TOUR_ID, ONBOARDING_COMPLETED_STATUS, USER_PRODUCT_OVERVIEW_TASK_ID
 from playwright.sync_api import Browser, BrowserContext, Page, expect
+from plotly.offline import get_plotlyjs_version
 
 from tests.core_requests import CoreRequestClient
 from tests.external_e2e import (
@@ -163,6 +164,11 @@ def docker_compose_project_name() -> str:
 
 @pytest.fixture(scope="session")
 def docker_setup(docker_compose_command: str, e2e_stack: str):
+    if docker_compose_command.startswith("podman"):
+        volume_create = ["podman", "volume", "create", "--ignore"]
+    else:
+        volume_create = ["docker", "volume", "create"]
+    subprocess.run([*volume_create, "taranis-e2e-uv-cache"], check=True, stdout=subprocess.DEVNULL)
     services = () if e2e_stack == "full" else ("core",)
     return docker_setup_commands(docker_compose_command, *services)
 
@@ -225,11 +231,13 @@ def build_tailwindcss(app):
     def assets_need_rebuild() -> bool:
         vendor_bundle = Path("frontend/static/vendor/vendor.bundle.js")
         vendor_css = Path("frontend/static/vendor/vendor.bundle.css")
+        plotly_js = Path(f"frontend/static/vendor/plotly-{get_plotlyjs_version()}.min.js")
         return (
             os.getenv("TARANIS_E2E_TEST_TAILWIND_REBUILD") == "true"
             or not os.path.isfile("frontend/static/css/tailwind.css")
             or not vendor_bundle.is_file()
             or not vendor_css.is_file()
+            or not plotly_js.is_file()
         )
 
     try:
@@ -242,7 +250,7 @@ def build_tailwindcss(app):
 
 @pytest.fixture(scope="class")
 def e2e_ci(request):
-    request.cls.ci_run = request.config.getoption("--e2e-ci") == "e2e_ci"
+    request.cls.ci_run = bool(request.config.getoption("--e2e-ci"))
     request.cls.wait_duration = float(request.config.getoption("--highlight-delay"))
 
     if request.cls.ci_run:

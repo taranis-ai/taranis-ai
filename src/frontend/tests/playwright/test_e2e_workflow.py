@@ -92,6 +92,7 @@ class TestUserWorkflow(BaseE2ETest):
         expect(page.get_by_role("searchbox", name="Select sources")).to_be_visible()
 
     @pytest.mark.e2e_ci
+    @pytest.mark.e2e_fast
     def test_analyst_review_guides_triage_into_report_and_publish(
         self,
         non_admin_logged_in_page: Page,
@@ -386,6 +387,7 @@ class TestUserWorkflow(BaseE2ETest):
         self.wait_for_htmx_settled(page)
 
     @pytest.mark.e2e_ci
+    @pytest.mark.e2e_fast
     def test_chat(
         self,
         demo_chat_provider: list[str],

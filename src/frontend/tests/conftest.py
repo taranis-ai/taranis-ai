@@ -243,7 +243,8 @@ def htmx_header():
 
 def pytest_addoption(parser):
     group = parser.getgroup("e2e")
-    group.addoption("--e2e-ci", action="store_const", const="e2e_ci", default=None, help="run e2e tests for CI")
+    group.addoption("--e2e-ci", action="store_const", const="fast", help="run fast headless E2E tests")
+    group.addoption("--full-e2e", action="store_const", const="full", dest="e2e_ci", help="run all headless E2E tests")
     group.addoption("--e2e-timeout", action="store", default="5000", help="milliseconds to wait for e2e tests")
     group.addoption("--highlight-delay", action="store", default="0", help="delay for highlighting elements in e2e tests")
     group.addoption("--record-video", action="store_true", default=False, help="create screenshots and record video")
@@ -275,6 +276,13 @@ def pytest_addoption(parser):
         default="warning,pageerror",
         help="Console types to forward as pytest warnings (comma-separated).",
     )
+
+
+def pytest_configure(config):
+    if suite := config.getoption("--e2e-ci"):
+        # An explicit marker expression can select the extended group.
+        selection = config.option.markexpr or ("e2e_fast" if suite == "fast" else "")
+        config.option.markexpr = f"e2e_ci and ({selection})" if selection else "e2e_ci"
 
 
 def _is_vscode(config) -> bool:

@@ -97,6 +97,8 @@ class Settings(BaseSettings):
     OSINT_SOURCE_ICON_MAX_BYTES: int = 5 * 1024 * 1024
     OSINT_SOURCE_ICON_PIXELS: int = 64
     OSINT_SOURCE_ICON_FORMAT: str = "PNG"
+    TEMPLATE_CHECK_TIMEOUT: Annotated[float, Field(gt=0)] = 3.0
+    TEMPLATE_CHECK_MEMORY_LIMIT_MB: Annotated[int, Field(gt=0)] = 256
 
     @model_validator(mode="after")  # type: ignore
     def set_sqlalchemy_uri(self) -> "Settings":

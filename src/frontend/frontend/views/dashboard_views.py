@@ -8,6 +8,7 @@ from flask.typing import ResponseReturnValue
 from flask_jwt_extended import current_user
 from models.dashboard import Cluster, Dashboard, NewsItemConflict, PizzintStatus, StoryConflict, TrendingCluster
 from models.user import ProfileSettingsDashboard
+from plotly.offline import get_plotlyjs_version
 from werkzeug.exceptions import HTTPException
 
 from frontend.auth import auth_required, update_current_user_cache
@@ -479,8 +480,8 @@ class DashboardView(BaseView):
         fig.update_traces(marker={"sizemode": "area", "sizemin": 4})
         fig.update_layout(margin={"l": 0, "r": 0, "t": 0, "b": 0})
 
-        # Return only the div/JS part so it can be used in Jinja directly
-        return fig.to_html(full_html=False, include_plotlyjs="cdn")
+        # Return only the div/JS part; plotly.js comes from the static asset built by build_tailwindcss.sh.
+        return fig.to_html(full_html=False, include_plotlyjs=url_for("static", filename=f"vendor/plotly-{get_plotlyjs_version()}.min.js"))
 
     def get(self, **kwargs: Any) -> ResponseReturnValue:
         return self.static_view()
