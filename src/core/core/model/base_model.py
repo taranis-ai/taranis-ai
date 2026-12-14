@@ -20,7 +20,7 @@ DB_INTEGER_MAX = (2**63) - 1
 UUID_STR_LENGTH = 36
 
 
-class BaseModel(db.Model):
+class BaseModel(db.Model):  # ty: ignore[unsupported-base]  # Flask-SQLAlchemy creates the model class at runtime.
     __allow_unmapped__ = True
     __abstract__ = True
 

@@ -1,7 +1,7 @@
 """HTTP connections owned by one task, with separate service and source policies."""
 
 import errno
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -16,7 +16,7 @@ _sessions: ContextVar[dict[str, niquests.Session] | None] = ContextVar("http_ses
 
 
 @contextmanager
-def http_session_scope() -> Iterator[None]:
+def http_session_scope() -> Generator[None]:
     """Reuse connections in nested calls and close them when the outer task exits."""
     if _sessions.get() is not None:
         yield

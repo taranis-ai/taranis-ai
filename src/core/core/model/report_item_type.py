@@ -301,7 +301,7 @@ class ReportItemType(BaseModel):
         if ReportItem.query.filter_by(report_item_type_id=item_id).first():
             return {"error": "Report type is used in a report"}, 409
 
-        if ProductType.query.filter(ProductType.report_types.any(id=item_id)).first():  # type: ignore
+        if ProductType.query.filter(ProductType.report_types.any(id=item_id)).first():
             return {"error": "Report type is used in a product type"}, 409
 
         db.session.delete(report_type)

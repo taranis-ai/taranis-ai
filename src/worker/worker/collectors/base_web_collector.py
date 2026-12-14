@@ -264,7 +264,7 @@ class BaseWebCollector(BaseCollector):
         if get_content:
             return first_element.text_content()
 
-        return lxml.html.tostring(first_element).decode()  # type: ignore   TODO: set encoding='unicode'
+        return lxml.html.tostring(first_element).decode()  # TODO: set encoding='unicode'
 
     def clean_url(self, url: str) -> str:
         return url.split("?")[0].split("#")[0]

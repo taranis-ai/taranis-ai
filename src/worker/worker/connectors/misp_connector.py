@@ -119,9 +119,9 @@ class MispConnector:
         return new_report
 
     def get_event_by_uuid(self, misp: PyMISP, story: dict, event_uuid: str) -> MISPEvent | None:
-        if results := misp.search(controller="events", uuid=event_uuid, pythonify=True):
-            logger.debug(f"Event to update exists: {results}")
-            return results[0]  # type: ignore
+        results = misp.search(controller="events", uuid=event_uuid, pythonify=True)
+        if isinstance(results, list) and results and isinstance(results[0], MISPEvent):
+            return results[0]
         logger.error(f"Requested event to update with UUID: {event_uuid} does not exist")
         return None
 
@@ -317,7 +317,7 @@ class MispConnector:
             new_event.sharing_group_id = self.sharing_group_id
         try:
             created = misp.add_event(new_event, pythonify=True)
-            return None if isinstance(created, dict) and created.get("errors") else created  # type: ignore
+            return created if isinstance(created, MISPEvent) else None
         except exceptions.PyMISPError:
             return None
 
@@ -367,7 +367,7 @@ class MispConnector:
             extension_event = self._create_extension_event(existing_event, hashes_to_add, misp)
         if not extension_event:
             return None
-        extension_event_id = extension_event.id  # type: ignore
+        extension_event_id = extension_event.id
         self._delete_stale_objects(hashes_to_remove, misp)
         self._add_new_objects(extension_event_id, incoming_items, hashes_to_add, misp)
         return extension_event_id
@@ -387,8 +387,8 @@ class MispConnector:
             return None
 
         for ev in candidates:
-            if getattr(ev, "extends_uuid", None) == parent_event.uuid and str(ev.org_id) == str(self.org_id):  # type: ignore
-                return ev  # type: ignore
+            if isinstance(ev, MISPEvent) and getattr(ev, "extends_uuid", None) == parent_event.uuid and str(ev.org_id) == str(self.org_id):
+                return ev
 
         return None
 

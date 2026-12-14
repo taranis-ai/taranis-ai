@@ -36,7 +36,7 @@ class TemplateView(AdminBaseView):
 
     @classmethod
     def get_extra_context(cls, base_context: dict) -> dict[str, Any]:
-        template: Template = base_context.get(cls._get_object_key())  # type: ignore
+        template = base_context.get(cls._get_object_key())
         if not isinstance(template, Template):
             return base_context
 

@@ -36,13 +36,18 @@ requires = [
 ]
 build-backend = "setuptools.build_meta"
 
+[dependency-groups]
+dev = [
+    "ty>=1.2.0",
+]
+
 [tool.setuptools_scm]
 local_scheme = "no-local-version"
 fallback_version = "0.0.0"
 root = "../.."
 
 [project.optional-dependencies]
-dev = ["ruff", "pytest", "wheel", "pyrefly>=1.1.1"]
+dev = ["ruff", "pytest", "wheel"]
 
 [project.urls]
 "Source Code" = "https://github.com/taranis-ai/taranis-ai"
@@ -80,11 +85,8 @@ required-environments = [
   "sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
 
-[tool.pyright]
-reportUnknownVariableType = "none"
+[tool.ty.src]
+include = ["models"]
 
-[tool.pyrefly]
-infer-with-first-use = false
-project-excludes = [
-  "typings/**",
-]
+[tool.ty.rules]
+pydantic-discarded-extra-argument = "error"
