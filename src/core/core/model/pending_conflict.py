@@ -1,5 +1,6 @@
 from datetime import datetime
 from typing import ClassVar
+from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -8,6 +9,7 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from core.managers.db_manager import db
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
+from core.model.osint_source import OSINTSource
 from core.model.settings import Settings
 
 
@@ -26,6 +28,23 @@ class PendingConflict(BaseModel):
     def __mapper_args__(cls):
         return {"version_id_col": cls.version, "version_id_generator": lambda _: cls.uuid7_str()}
 
+    @staticmethod
+    def source_refs(incoming: dict) -> set[str]:
+        refs = set()
+        for item in incoming.get("news_items", []):
+            key = item.get("osint_source_id") or ""
+            try:
+                refs.add(str(UUID(key)))
+            except ValueError:
+                refs.add(key)
+        return refs
+
+    @classmethod
+    def delete_for_sources(cls, refs: set[str]) -> None:
+        for draft in db.session.scalars(select(cls).execution_options(yield_per=50)):
+            if refs.intersection(cls.source_refs(draft.incoming_story)):
+                db.session.delete(draft)
+
     @classmethod
     def save(cls, story_id: str, **fields) -> bool:
         limit = int(Settings.get_settings().get(cls.retention_setting, "200"))
@@ -35,6 +54,15 @@ class PendingConflict(BaseModel):
         draft = cls.get(story_id)
         if draft is not None and all(getattr(draft, key) == value for key, value in fields.items()):
             return True
+        # JSON references have no foreign key. Keep a concurrent source deletion
+        # from finishing its draft cleanup before this insert commits.
+        if refs := cls.source_refs(fields["incoming_story"]):
+            sources = select(OSINTSource.id, OSINTSource.key).where(OSINTSource.id.in_(refs) | OSINTSource.key.in_(refs))
+            for source_id, key in db.session.execute(sources.with_for_update(read=True, key_share=True)):
+                refs.discard(source_id)
+                refs.discard(key)
+            if refs:
+                raise StaleDataError("Source removed during import")
         if draft is None:
             draft = cls()
             draft.id = story_id

@@ -42,11 +42,11 @@ def can_access_incoming(incoming: dict, user: User, write: bool = False, source_
     for item in incoming.get("news_items", []):
         if not isinstance(item, dict) or not permitted(item):
             return False
-        key = item.get("osint_source_id") or "manual"
-        if not isinstance(key, str):
+        key = item.get("osint_source_id")
+        if not isinstance(key, str) or not key:
             return False
         if key not in source_access:
-            source = OSINTSource.get(key) or OSINTSource.get_by_key("manual")
+            source = OSINTSource.get(key)
             source_access[key] = bool(
                 source
                 and source.tlp_level.value in levels
