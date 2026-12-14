@@ -726,8 +726,9 @@ class Story(BaseModel):
             response, status = cls.group_stories([story_id, *added_story_ids], commit=False)
             if status != 200:
                 return response, status
-        elif removed:
-            # Grouping records the report revisions; without it, the reports still lost the removed items.
+        elif removed and story.news_items:
+            # Grouping updates the story and records the report revisions; without it, do both for the removed items.
+            story.update_status()
             ReportStorySyncService.record_report_revisions(ReportItem.lock_for_stories([story_id]), None, "update")
         if not story.news_items:
             return {"error": "A story needs at least one news item"}, 409

@@ -592,6 +592,22 @@ def test_worker_replacement_keeps_the_story_and_its_report_link(
     assert _report_story_ids(report.id) == [story.id]
 
 
+@pytest.mark.usefixtures("app")
+def test_worker_deletion_without_new_items_updates_the_story(
+    session, story_relevance_news_item_payload_factory, story_relevance_story_payload_factory
+):
+    story = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Shrunk story", item_count=2)
+    kept_id, deleted_id = [item.id for item in story.news_items]
+    story.news_item_order = [kept_id, deleted_id]
+    db.session.commit()
+
+    response, status = Story.add_or_update({"id": story.id, "news_items": [], "news_items_to_delete": [deleted_id]})
+
+    assert status == 200, response
+    db.session.expire_all()
+    assert Story.get(story.id).news_item_order == [kept_id]
+
+
 @pytest.fixture
 def committed_report_story(
     app, story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, story_relevance_report_payload_factory
