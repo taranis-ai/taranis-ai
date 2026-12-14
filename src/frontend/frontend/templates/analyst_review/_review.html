@@ -73,6 +73,12 @@
               {% for item in story.news_items %}
                 <section class="border-t border-base-200 pt-3 first:border-0 first:pt-0">
                   <h3 class="font-semibold">{{ item.title or "Untitled news item" }}</h3>
+                  {% if item.published %}
+                    <div class="mt-1 flex flex-wrap gap-2 text-xs text-base-content/60">
+                      <span class="badge badge-outline badge-sm"
+                            data-test-id="news-item-published">Published · {{ item.published | format_datetime }}</span>
+                    </div>
+                  {% endif %}
                   {% if item.link %}<a href="{{ item.link }}"
                                        target="_blank"
                                        rel="noopener"

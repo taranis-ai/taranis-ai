@@ -16,6 +16,16 @@ mkdir -p frontend/static/vendor/leaflet
 cp -R node_modules/leaflet/dist/leaflet.css node_modules/leaflet/dist/images node_modules/leaflet/LICENSE frontend/static/vendor/leaflet/
 deno task vendor:bundle:geography
 
+uv run --frozen python - <<'PY'
+from pathlib import Path
+from plotly.offline import get_plotlyjs, get_plotlyjs_version
+
+version = get_plotlyjs_version()
+Path(f"frontend/static/vendor/plotly-{version}.min.js").write_text(
+    get_plotlyjs(), encoding="utf-8"
+)
+PY
+
 if [ -n "$WATCH_MODE" ]; then
   deno task tw:watch
 else
