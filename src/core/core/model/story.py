@@ -892,7 +892,7 @@ class Story(BaseModel):
             story.summary = data["summary"]
 
         if "attributes" in data:
-            story.set_attributes(data["attributes"] or [])
+            story.set_attributes(data["attributes"] or [], preserve_bot_execution=external)
 
         if "relevance_override" in data:
             story.relevance_override = data["relevance_override"] or 0
@@ -913,19 +913,23 @@ class Story(BaseModel):
         story.record_revision(user, note="update", number=number)
         return {"message": "Story updated successfully", "id": story.id}, 200
 
-    def set_attributes(self, attributes: list[dict]):
+    def set_attributes(self, attributes: list[dict], preserve_bot_execution: bool = False):
         """
         Synchronize story attributes to match the provided list.
         Calls patch_attributes() for add/update,
         remove_attributes() for deletions.
         """
         parsed_attributes = NewsItemAttribute.parse_attributes(attributes)
-        input_keys = set(parsed_attributes.keys())
         existing_keys = {attr.key for attr in self.attributes}
+        if preserve_bot_execution:
+            # Imported attributes cannot mark local bots complete or undo their progress.
+            for bot_type in BOT_TYPES:
+                parsed_attributes.pop(bot_type.name, None)
+                existing_keys.discard(bot_type.name)
 
         self.patch_attributes(list(parsed_attributes.values()))
 
-        keys_to_remove = existing_keys - input_keys
+        keys_to_remove = existing_keys - parsed_attributes.keys()
         self.remove_attributes(list(keys_to_remove))
 
     def patch_attributes(self, attributes: list[NewsItemAttribute] | dict[str, dict]):

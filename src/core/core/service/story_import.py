@@ -5,6 +5,7 @@ import json
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
+from operator import attrgetter
 
 from models.assess import MispNewsItem
 from models.assess import NewsItem as AssessNewsItem
@@ -27,6 +28,9 @@ from core.model.story import Story
 from core.model.story_conflict import StoryConflict
 from core.model.user import User
 from core.service.report_story_sync import ReportStorySyncService
+
+
+article_content = attrgetter("title", "content", "author", "language", "link", "source")
 
 
 @dataclass
@@ -306,16 +310,22 @@ def apply_import(story: Story, data: dict, articles: ImportArticles, user: User 
         return {"error": "A story requires at least one article"}, 400
     try:
         changed = False
+        invalidate_bots = bool(fresh or removed)
         for index, local in articles.matches.items():
             payload = articles.items[index]
             if user:
                 changed = True
+                before = article_content(local)
                 result, status = apply_resolution(local, payload, user)
                 if status != 200:
                     db.session.rollback()
                     return result, status
+                if before != article_content(local):
+                    invalidate_bots = True
                 continue
             changes = source_changes(local, payload)
+            if changes:
+                invalidate_bots = True
             attachment_id = rt_attachment_id(payload) if not isinstance(payload, MispNewsItem) else None
             identify_attachment = (
                 attachment_id
@@ -357,6 +367,8 @@ def apply_import(story: Story, data: dict, articles: ImportArticles, user: User 
             story.refresh_tag_summaries_for_news_items(added + deleted)
             db.session.flush()
             db.session.expire(story, ["news_items"])
+        if invalidate_bots:
+            story.clear_bot_execution_attributes()
         result, status = Story.apply_update(story, data, user=user, external=True)
         if status != 200:
             db.session.rollback()

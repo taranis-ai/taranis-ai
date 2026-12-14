@@ -852,6 +852,7 @@ class TestWorkerApi:
 
     def test_story_import_matches_by_hash_and_preserves_newer_source_changes(self, client, api_header, session):
         from core.model.news_item import NewsItem
+        from core.model.news_item_attribute import NewsItemAttribute
         from core.model.story import Story
         from tests.application.support.builders import build_news_item_payload, create_osint_source
 
@@ -865,23 +866,33 @@ class TestWorkerApi:
         revision = story.revision
         article = NewsItem.get(first["id"])
         article.review = "Keep this review"
+        story.upsert_attribute(NewsItemAttribute("SUMMARY_BOT", "completed"))
         session.commit()
 
         corrected = first | {"id": second["id"], "title": "Correction", "content": "Updated text"}
-        distinct = second | {"id": str(uuid.uuid4()), "content": "Another article with the same headline"}
-        update = {"id": story.id, "revision": revision, "news_items": [corrected, distinct]}
+        update = {"id": story.id, "revision": revision, "news_items": [corrected]}
         assert client.post(endpoint, json=update, headers=api_header).status_code == 200
         assert story.revision == revision + 1
-        assert {item.id for item in story.news_items} == {first["id"], second["id"], distinct["id"]}
+        assert story.find_attribute_by_key("SUMMARY_BOT") is None
         assert NewsItem.get(second["id"]).content == second["content"]
         assert (article.title, article.content, article.review) == ("Correction", "Updated text", "Keep this review")
 
+        story.upsert_attribute(NewsItemAttribute("SUMMARY_BOT", "completed-again"))
+        session.commit()
         latest = article.published + timedelta(hours=2)
-        update = {"id": story.id, "news_items": [corrected | {"published": latest.isoformat()}]}
+        update = {"id": story.id, "news_items": [corrected | {"published": latest.isoformat()}], "attributes": {}}
         assert client.post(endpoint, json=update, headers=api_header).status_code == 200
         assert article.published == latest
-        update["news_items"] = [first | {"published": (latest - timedelta(hours=1)).isoformat()}]
-        response = client.post(endpoint, json=update, headers=api_header)
+        assert story.find_attribute_by_key("SUMMARY_BOT").value == "completed-again"
+
+        distinct = second | {"id": str(uuid.uuid4()), "content": "Another article with the same headline"}
+        update = {"id": story.id, "news_items": [distinct], "attributes": {"SUMMARY_BOT": "stale"}}
+        assert client.post(endpoint, json=update, headers=api_header).status_code == 200
+        assert {item.id for item in story.news_items} == {first["id"], second["id"], distinct["id"]}
+        assert story.find_attribute_by_key("SUMMARY_BOT") is None
+
+        stale = first | {"published": (latest - timedelta(hours=1)).isoformat()}
+        response = client.post(endpoint, json={"id": story.id, "news_items": [stale]}, headers=api_header)
         assert response.status_code == 409
         assert response.json["error"] == "A newer article is already stored."
 
