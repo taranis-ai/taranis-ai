@@ -30,7 +30,7 @@ For natural-language questions and summaries, use [Chat](../chat/_index.md) when
 
 Filter by text, source or group, tag, language, read or important status, report membership, relevance, topic, editor or date. **First Day** uses the story creation date, usually the oldest publication date. **Last Day** uses the last update, initially the entry date for manual stories.
 
-Use [Saved filters](filter-lists.md) to set a default or reopen a search from the dashboard.
+Use [Saved filters](filter-lists.md#saved-filters) to share a search, set a default or reopen a search from the dashboard.
 
 ### Items
 
@@ -62,7 +62,7 @@ Stories from a [Taranis AI connector](../admin/connectors.md#taranis-ai-connecto
 
 ### Bookmarks
 
-[Collections](bookmarks.md) are private. The first bookmark creates a default collection if needed. Assess shows six collections. Use **All bookmarks** to manage them. Removing a bookmark keeps the story.
+[Collections](bookmarks.md) are private by default. The first bookmark creates a default collection if needed. Assess shows up to six collections. Use **All bookmarks** to manage or share them. Removing a bookmark keeps the story.
 
 ### Story editor
 

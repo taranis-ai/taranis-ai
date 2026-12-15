@@ -145,6 +145,14 @@ class DataPersistenceLayer:
         logger.warning(f"Failed to fetch object from: {endpoint}")
         return None
 
+    def get_required_object(self, object_model: type[T], object_id: str | None = None, params: dict | None = None) -> T:
+        """Read directly from Core and preserve HTTP errors."""
+        endpoint = self.get_endpoint(object_model)
+        path = endpoint if object_id is None else f"{endpoint}/{object_id}"
+        response = self.api.api_get_response(path, params=params)
+        response.raise_for_status()
+        return object_model.model_validate(response.json())
+
     def get_core_health(self) -> CoreHealth | None:
         cache_key = self.make_detail_cache_key(CoreHealth)
         cached_object = self._load_cached_object(cache_key, CoreHealth)
@@ -239,9 +247,9 @@ class DataPersistenceLayer:
         endpoint = self.get_endpoint(object_model)
         return self.api.api_delete(f"{endpoint}/{object_id}", params=params)
 
-    def update_object(self, object: TaranisBaseModel, object_id: str) -> Response:
+    def update_object(self, object: TaranisBaseModel | type[TaranisBaseModel], object_id: str) -> Response:
         endpoint = self.get_endpoint(object)
-        payload = object.model_dump(mode="json")
+        payload = {} if isinstance(object, type) else object.model_dump(mode="json")
         if getattr(object, "_parameter_patch", False):
             return self.api.api_patch(f"{endpoint}/{object_id}", json_data=payload)
         return self.api.api_put(f"{endpoint}/{object_id}", json_data=payload)

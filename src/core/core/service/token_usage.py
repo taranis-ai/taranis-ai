@@ -4,7 +4,7 @@ from datetime import datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from models.dashboard import TokenUsageFilter, TokenUsageSummary
+from models.dashboard import TokenUsageBucket, TokenUsageFilter, TokenUsageSummary
 from sqlalchemy import and_, case, func, select
 
 from core.managers.db_manager import db
@@ -89,5 +89,5 @@ def get_token_usage_summary(filters: TokenUsageFilter) -> dict[str, Any]:
         .group_by(day, group_column)
         .order_by(day, key)
     )
-    buckets = [dict(row) for row in db.session.execute(statement).mappings()]
+    buckets = [TokenUsageBucket.model_validate(row) for row in db.session.execute(statement).mappings()]
     return TokenUsageSummary(start=filters.start, end=filters.end, group_by=filters.group_by, buckets=buckets).model_dump(mode="json")
