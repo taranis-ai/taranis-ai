@@ -405,13 +405,20 @@ class NewsItem(BaseModel):
         if attributes is None:
             return {"error": "Invalid attributes"}, 400
 
-        for attribute in attributes:
-            news_item.upsert_attribute(attribute)
-        news_item._update_status(actor or "internal")
+        news_item.apply_attributes(attributes, actor or "internal")
         if story := news_item.story:
             story.record_revision(note="update_news_item_attributes")
         db.session.commit()
         return {"message": "News item attributes updated"}, 200
+
+    def apply_attributes(self, attributes: list[NewsItemAttribute], actor: str) -> None:
+        for attribute in attributes:
+            self.upsert_attribute(attribute)
+        # Enrichment belongs to the story revision. Keep the article's last collector or analyst edit.
+        if actor == "bot" and self.story:
+            self.story.update_status(change=actor)
+        else:
+            self._update_status(actor)
 
     def add_attribute(self, attribute: NewsItemAttribute) -> None:
         if not self.has_attribute(attribute.key):

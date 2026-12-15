@@ -258,14 +258,16 @@ def test_news_item_service_update_rejects_duplicate_identity(admin_user):
 
 
 @pytest.mark.usefixtures("session")
-def test_news_item_attribute_update_creates_story_revisions():
+def test_news_item_attribute_update_creates_story_revisions(admin_user):
     story = _create_story()
     news_item = story.news_items[0]
+    actor = Story.last_change_for_user(admin_user)
 
-    response, status = NewsItem.update_attributes(news_item.id, [{"key": "threat_actor", "value": "APT29"}])
+    response, status = NewsItem.update_attributes(news_item.id, [{"key": "threat_actor", "value": "APT29"}], actor=actor)
 
     assert status == 200
     assert "updated" in response["message"]
+    assert news_item.last_change == actor
     db.session.refresh(story)
     revisions = _fetch_story_revisions(story.id)
     assert story.revision == 2

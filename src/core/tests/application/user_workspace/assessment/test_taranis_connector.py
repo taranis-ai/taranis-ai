@@ -119,6 +119,10 @@ def test_provider_window_publication_and_independent_subscribers(client, session
     added = NewsItem(title="Genuinely new article", osint_source_id=source.id, last_change=Story.last_change_for_source(source))
     earlier.news_items.append(added)
     session.commit()
+    # A standalone bot can finish before the collector chain does.
+    collected_update = added.updated
+    assert NewsItem.update_attributes(added.id, [{"key": "sentiment_category", "value": "positive"}], actor="bot")[1] == 200
+    assert added.updated == collected_update
     history, _ = _pull_history(client, tokens[1], 7)
     assert {str(article.id) for row in history if row.kind == "story" for article in row.articles} == {item.id for item in items}
     # Even if the bot job misses a moved article, the feed releases it after the grace period.

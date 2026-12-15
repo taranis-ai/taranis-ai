@@ -29,6 +29,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         other_source = create_osint_source(rank=1)
         unrelated = create_story(news_items=[build_news_item_payload(other_source.id, title="Unrelated source story")])
         first_item_id = first.news_items[0].id
+        first_item_actor = first.news_items[0].last_change
         second_item_id = second.news_items[0].id
         third_item_id = third.news_items[0].id
         bot_ids = {bot_type: Bot.filter_by_type(bot_type.lower()).id for bot_type in ("NLP_BOT", "STORY_BOT", "SUMMARY_BOT", "IOC_BOT")}
@@ -101,6 +102,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
                     "message": "Summarized",
                     "changes": {
                         "story_updates": {first.id: {"summary": "Combined summary", "title": "Combined title"}},
+                        "item_attributes": {first_item_id: [{"key": "sentiment_category", "value": "positive"}]},
                     },
                 },
             },
@@ -164,6 +166,8 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         assert {item.id for item in merged.news_items} == {first_item_id, second_item_id, third_item_id}
         assert merged.title == "Combined title"
         assert merged.summary == "Combined summary"
+        assert NewsItem.get(first_item_id).get_sentiment() == "positive"
+        assert NewsItem.get(first_item_id).last_change == first_item_actor
         assert image.description == "Chart from the second story"
         assert all(merged.find_attribute_by_key(bot_type) for bot_type in bot_ids)
         assert "|count=0|" in merged.find_attribute_by_key("IOC_BOT").value

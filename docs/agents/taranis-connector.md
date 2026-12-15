@@ -8,7 +8,8 @@ See [setup and recovery](../user/admin/connectors.md#taranis-ai-connector) for s
 
 ## Publication
 
-- Allow five minutes after a collector write to an unpublished article. Publish sooner when every configured [collector bot](bot-run-order-dag.md) type has marked the story complete, or immediately if none are configured. Ignore markers from worker imports. Bot jobs carry no feed state.
+- Allow five minutes after a collector write to an unpublished article. Publish sooner when every configured [collector bot](bot-run-order-dag.md) type has marked the story complete, or immediately if none are configured. Ignore markers from worker imports. Attribute enrichment preserves the article’s collector and timestamp. Bot jobs carry no feed state.
+- A dedicated provider shares report tags and attributes as ordinary metadata, including report titles and IDs. Report membership stays local.
 - `taranis_feed.py` commits a page and its head together. Keep article IDs through deletion and regrouping. Invalid stories consume a sequence without a payload. Recheck group membership on download and skip restricted snapshots without requeuing them.
 - The first response fixes the collection window. For positive lookback, match against articles in that window even while enrichment delays publication. Zero excludes history. Group changes replay eligible records.
 - Limit source ranks to 0–5 and catalog keys to 64 characters. Export invalid legacy ranks as zero and overlong keys as null. Omit invalid IOC enrichments and keep only absolute HTTP(S) article links.
