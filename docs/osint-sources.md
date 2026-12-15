@@ -10,6 +10,10 @@ Use the period control (**Day**, **Week**, **Month**) on the source's detail pag
 
 Changing the period does not change the lifetime total. Recent activity uses the time each news item was collected by Taranis, not the publication time supplied by the source.
 
+## Deleting sources
+
+Deleting a source also discards pending story and article reviews that contain incoming articles from it. This removes the whole review, even when it includes other sources. If the source has saved articles, deletion requires **Force** and removes those articles and any stories left empty.
+
 ## Collection updates and fuzzy grouping
 
 Articles are identified by their sanitized URL within the same OSINT source. A repeated URL with changed title, body, author, or language updates the existing news item, preserving its ID, original collection date, analyst review, tags, and story/report membership. Story titles and analyst summaries remain unchanged. The history view shows before/after content and title differences. Unchanged normalized content and metadata create no revision.

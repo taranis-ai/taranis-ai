@@ -55,6 +55,8 @@ Charts:
 
 Story actions include marking read/unread, marking important, sharing to connectors, ungrouping, version history, deleting, editing, adding to reports, and bookmarking. Bulk actions are available after selecting stories; visible shortcuts include `Shift+R` for adding to a report and `Shift+B` for bookmarking.
 
+Grouping and ungrouping require edit access to every affected Story. If a selected Story changes or is replaced, reopen the grouping dialog and review the selection again.
+
 ### Story import and export
 
 Use **Share → Export to JSON** to transfer an individual Story or a selection of Stories. Import either an Assess or Admin export through **Create manual news item → Create from file** or **Admin → Settings → Import Stories**. Both import screens accept complete Stories, including exports with metadata.

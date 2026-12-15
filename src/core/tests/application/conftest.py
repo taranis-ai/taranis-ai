@@ -14,6 +14,16 @@ def _load_story_list() -> list[dict]:
     return json.loads(_STORY_LIST_PATH.read_text(encoding="utf-8"))
 
 
+@pytest.fixture
+def isolated_commits(session):
+    """Let request rollbacks preserve setup and earlier commits inside the test transaction."""
+    connection = session.get_bind()
+    if connection.dialect.name == "sqlite" and not connection.connection.driver_connection.in_transaction:
+        connection.exec_driver_sql("BEGIN")
+    session().join_transaction_mode = "create_savepoint"
+    return session
+
+
 @pytest.fixture(scope="class")
 def fake_source(app):
     with app.app_context():
@@ -803,6 +813,7 @@ def story_relevance_report_payload_factory(sample_report_type):
 @pytest.fixture(scope="class")
 def misp_story_from_news_items_id(app, news_items):
     from core.model.story import NewsItem, Story, StoryNewsItemAttribute
+    from core.service.misp_import import import_misp_stories
 
     story_data = [
         {
@@ -814,7 +825,7 @@ def misp_story_from_news_items_id(app, news_items):
     ]
     story_ids = []
     with app.app_context():
-        result, _ = Story.add_or_update_for_misp(story_data)
+        result, _ = import_misp_stories(story_data)
         story_ids = result.get("details", {}).get("story_ids", [])
         assert story_ids, f"Should be story ids, got {result.get('details', {}).get('errors')}"
         assert len(story_ids) == 1
