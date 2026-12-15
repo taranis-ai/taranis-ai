@@ -345,7 +345,7 @@ def test_rss_collector_digest_splitting(rss_collector_mock, rss_collector, reque
     feed = (
         "<rss version='2.0'><channel><title>Digest feed</title><link>https://cert.at/</link>"
         f"<item><description><![CDATA[<a href='{article_url}'>Article</a>]]></description></item>"
-        "<item><description>Second digest</description></item>"
+        "<item><title>Digest without a summary</title></item>"
         "<item><description>Third digest</description></item></channel></rss>"
     )
     requests_mock.get(rss_collector_url, text=feed)

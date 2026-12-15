@@ -52,12 +52,14 @@ run_models() {
   run_step "src/models"
   run_audit "src/models"
   run_in_dir src/models uv run --frozen --no-sync ruff check
+  run_in_dir src/models uv run --frozen --no-sync ty check
 }
 
 run_core() {
   run_step "src/core"
   run_audit "src/core"
   run_in_dir src/core uv run --frozen --no-sync ruff check
+  run_in_dir src/core uv run --frozen --no-sync ty check
   run_in_dir src/core uv run --frozen --no-sync pytest
 }
 
@@ -65,6 +67,7 @@ run_frontend() {
   run_step "src/frontend"
   run_audit "src/frontend"
   run_in_dir src/frontend uv run --frozen --no-sync ruff check
+  run_in_dir src/frontend uv run --frozen --no-sync ty check
   run_in_dir src/frontend uv run --frozen --no-sync djlint --profile=jinja --check frontend/templates
   run_in_dir src/frontend uv run --frozen --no-sync pytest -p no:cacheprovider --ignore=tests/playwright
 }
@@ -79,6 +82,7 @@ run_worker() {
   run_step "src/worker"
   run_audit "src/worker"
   run_in_dir src/worker uv run --frozen --no-sync ruff check
+  run_in_dir src/worker uv run --frozen --no-sync ty check
   run_in_dir src/worker uv run --frozen --no-sync pytest
 }
 

@@ -135,7 +135,7 @@ class Connector(BaseModel):
             return {"error": "Deleting Connector failed"}, 500
 
     @staticmethod
-    def _update_last_change(model_class: builtins.type, data: dict[str, str]) -> tuple[dict[str, str], int]:
+    def _update_last_change(model_class: builtins.type[NewsItem | Story], data: dict[str, str]) -> tuple[dict[str, str], int]:
         if not data:
             return {"error": "No data provided"}, 400
 

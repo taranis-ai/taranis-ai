@@ -141,11 +141,11 @@ class RoleBasedAccessService:
             return query
 
         if item_type in {ItemType.REPORT_ITEM_TYPE, ItemType.PRODUCT_TYPE, ItemType.WORD_LIST}:
-            id_field = cast(model_class.id, String)  # type: ignore
+            id_field = cast(model_class.id, String)
         else:
             id_field = model_class.id
 
-        return query.where(id_field.in_(access_check_query))  # type: ignore
+        return query.where(id_field.in_(access_check_query))
 
     @classmethod
     def _filter_osint_source_query_with_acl(cls, query: Select, role_ids: list[str], require_write_access: bool) -> Select:
