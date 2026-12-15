@@ -76,6 +76,9 @@ dev = [
     "playwright",
 ]
 
+[dependency-groups]
+e2e = ["psycopg[binary]"]
+
 [project.urls]
 "Source Code" = "https://github.com/taranis-ai/taranis-ai"
 
