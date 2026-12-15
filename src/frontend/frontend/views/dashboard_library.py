@@ -31,7 +31,9 @@ def library_unavailable(error):
         return current_app.handle_http_exception(default_exceptions[error.response.status_code]())
 
     logger.warning(f"Dashboard library request failed ({type(error).__name__})")
-    return render_template("notification/index.html", notification={"message": "Dashboard library unavailable.", "error": True}), 502
+    notification = {"message": "Dashboard library unavailable.", "error": True}
+    inline_pin = request.endpoint == "base.library.pin" and is_htmx_request()
+    return render_template("notification/index.html", notification=notification, oob=not inline_pin), 502
 
 
 def _navigation():

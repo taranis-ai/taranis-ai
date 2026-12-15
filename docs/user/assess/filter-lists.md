@@ -4,13 +4,13 @@ description: Filter Stories in Assess and save searches.
 weight: 15
 ---
 
-Combine [Assess filters](_index.md#filters) in the sidebar to narrow your search.
+Apply at least one [sidebar filter](_index.md#filters) to save a search.
 
 ![Assess filter lists](../images/assess-filter-lists.png)
 
 ## Saved filters
 
-After filtering, open **Save & manage searches** to save your criteria and sort order or manage [sharing and pins](../dashboard/_index.md#sharing-and-pinning). Reuse a name to update a search. New names require different criteria.
+Open **Save & manage searches** to save filters and sort order or manage [sharing and pins](../dashboard/_index.md#sharing-and-pinning). Reuse a name to update a search. New and updated searches must differ from your other saved searches in at least one criterion.
 
 ![Saved filters dialog](../images/assess-saved-filters.png)
 
