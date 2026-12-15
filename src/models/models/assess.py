@@ -14,7 +14,18 @@ from pydantic_core import PydanticCustomError
 from models.base import TaranisBaseModel
 from models.classification import Classification
 from models.news_image import IMAGE_MIME_TYPES, MAX_IMAGE_CANDIDATES
+from models.product import validate_linkable_url
 from models.types import CONNECTOR_TYPES, TLPLevel
+
+
+def article_link(value: str | None) -> str | None:
+    """Keep only absolute HTTP(S) links for imported and displayed articles."""
+    if not isinstance(value, str) or not value or value.startswith("/") or re.search(r"\s", value):
+        return None
+    try:
+        return validate_linkable_url(value)
+    except ValueError:
+        return None
 
 
 def validate_attribute(value: Any) -> Any:

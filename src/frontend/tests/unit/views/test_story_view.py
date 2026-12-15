@@ -253,6 +253,7 @@ def test_story_card_shows_distinct_top_source_icons(authenticated_client, respon
             "osint_source_id": source_id,
             "source": f"Original source {source_id}",
             "content": "News content",
+            "link": "data:text/plain,unexpected",
         }
         for index, source_id in enumerate(source_ids)
     ]
@@ -276,6 +277,7 @@ def test_story_card_shows_distinct_top_source_icons(authenticated_client, respon
 
     assert response.status_code == 200
     tree = html.fromstring(response.text)
+    assert not tree.xpath('//a[@href="https://[malformed" or @href="data:text/plain,unexpected"]')
     expected_item_sources = [
         f"Source · Source {source_id}" if source_id in "abcdef" else f"Source · Original source {source_id}" for source_id in source_ids
     ]
@@ -284,6 +286,7 @@ def test_story_card_shows_distinct_top_source_icons(authenticated_client, respon
     responses_mock.get(f"{Config.TARANIS_CORE_URL}/assess/stories", json={"items": [story_payload]})
     details = authenticated_client.get(url_for("assess.story_details", story_id=story_payload["id"]))
     assert details.status_code == 200
+    assert 'href="data:text/plain,unexpected"' not in details.text
     detail_sources = html.fromstring(details.text).xpath('//*[@data-test-id="news-item-source"]')
     assert [badge.text_content().strip() for badge in detail_sources] == expected_item_sources
 

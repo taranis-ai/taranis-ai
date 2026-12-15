@@ -43,7 +43,7 @@
                 {{ item.title or 'Untitled news item' }}
               </h3>
             </div>
-            {% if item.link %}
+            {% if item.link | article_link %}
               <a href="{{ item.link }}"
                  target="_blank"
                  rel="noopener"

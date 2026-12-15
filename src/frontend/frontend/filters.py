@@ -10,13 +10,14 @@ from heroicons.jinja import heroicon_outline
 from jinja2 import pass_context
 from markupsafe import Markup, escape
 from models.admin import OSINTSource
-from models.assess import Story
+from models.assess import Story, article_link
 from models.types import BOT_TYPES
 from models.worker_parameters import get_worker_definition
 
 
 __all__ = [
     "admin_action",
+    "article_link",
     "b64decode",
     "badge_class",
     "badge_label",
