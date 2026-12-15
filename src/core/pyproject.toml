@@ -52,9 +52,6 @@ requires = [
 ]
 build-backend = "setuptools.build_meta"
 
-[dependency-groups]
-e2e = ["psycopg[binary]"]
-
 [project.scripts]
 taranis-ai = "core.granian:main"
 taranis-core-healthcheck = "core.healthcheck:main"
@@ -78,6 +75,9 @@ dev = [
     "pytest-playwright",
     "playwright",
 ]
+
+[dependency-groups]
+e2e = ["psycopg[binary]"]
 
 [project.urls]
 "Source Code" = "https://github.com/taranis-ai/taranis-ai"

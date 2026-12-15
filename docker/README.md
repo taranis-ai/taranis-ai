@@ -231,6 +231,12 @@ Taranis AI supports Sentry monitoring in `core` and `frontend`, plus OpenTelemet
 [OpenTelemetry Flask instrumentation](https://opentelemetry-python-contrib.readthedocs.io/en/latest/instrumentation/flask/flask.html) for the web services.
 Set `OTEL_EXPORTER_OTLP_ENDPOINT` to one OTLP/HTTP base URL. Taranis sends traces to `/v1/traces` and metrics to `/v1/metrics`; leaving the base endpoint unset disables OpenTelemetry.
 
+Set `TARANIS_CORE_SENTRY_DSN` and `TARANIS_FRONTEND_SENTRY_DSN` independently to enable Sentry errors, tracing and trace-based profiling. An empty DSN disables Sentry for that service. The default Compose file supports three optional flags, all disabled by default.
+
+- `SENTRY_ENABLE_LOGS` forwards Python logs at INFO and above. Review log content for sensitive data before enabling it.
+- `SENTRY_SEND_DEFAULT_PII` enables automatic user information collection. Request bodies, cookies, headers, query parameters, SQL parameters and stack frame variables remain excluded from automatic collection.
+- `SENTRY_ENABLE_DB_QUERY_SOURCE` adds source locations to eligible Core database spans.
+
 Every Compose configuration includes an optional [Grafana OpenTelemetry LGTM](https://grafana.com/docs/opentelemetry/docker-lgtm/) service. Start the application and the bundled telemetry stack with:
 
 ```bash
