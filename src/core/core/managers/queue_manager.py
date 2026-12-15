@@ -245,10 +245,6 @@ class QueueManager:
             from core.service.endpoint_health import schedule_all
 
             schedule_all()
-            if Config.HRAG_ENABLED:
-                from core.service.hrag.indexing import restore_pending_wakeups
-
-                return restore_pending_wakeups()
             return True
         except Exception:
             logger.exception("Failed to restore queue runtime state")
@@ -363,11 +359,12 @@ class QueueManager:
         return {spec.job_id: spec for spec in specs}
 
     @staticmethod
-    def _get_hrag_cron_spec() -> CronSpec | None:
+    def _get_hrag_cron_spec(minutes: int | None = None) -> CronSpec | None:
         if not Config.HRAG_ENABLED:
             return None
 
-        minutes = Settings.get_settings()["hrag_index_interval_minutes"]
+        if minutes is None:
+            minutes = Settings.get_settings()["hrag_index_interval_minutes"]
         if not minutes:
             return None
         return CronSpec(
@@ -380,11 +377,18 @@ class QueueManager:
         )
 
     def schedule_hrag_indexing(self) -> bool:
+        from core.managers.db_manager import db
+
         if not Config.QUEUE_ENABLED or self.error or self._redis is None:
             return False
-        if spec := self._get_hrag_cron_spec():
-            return self.register_cron_job(spec)
-        return self.unregister_cron_job("hrag_reconcile")
+        # Redis cannot check a SQL revision. Serialize publication with saves and read the committed interval under their lock.
+        entry = Settings.get_settings_entry(for_update=True)
+        if entry is None:
+            return False
+        spec = self._get_hrag_cron_spec(entry.settings["hrag_index_interval_minutes"])
+        applied = self.register_cron_job(spec) if spec else self.unregister_cron_job("hrag_reconcile")
+        db.session.commit()
+        return applied
 
     def purge_job_artifacts(
         self,

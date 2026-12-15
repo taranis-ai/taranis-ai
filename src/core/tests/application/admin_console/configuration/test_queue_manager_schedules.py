@@ -560,6 +560,7 @@ def test_hrag_indexing_schedule_settings(app, client, auth_header, redis_client,
         unavailable.setattr(manager, "register_cron_job", lambda spec: False)
         response = client.patch(settings_url, json={"settings": {"hrag_index_interval_minutes": "90"}}, headers=auth_header)
         assert response.status_code == 503 and response.json["saved"]
+        assert client.get(settings_url, headers=auth_header).json["items"][0]["settings"]["hrag_index_interval_minutes"] == 90
     response = client.patch(settings_url, json={"settings": {"hrag_index_interval_minutes": "90"}}, headers=auth_header)
     assert response.status_code == 200
     assert response.json["settings"]["hrag_index_interval_minutes"] == 90

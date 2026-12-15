@@ -168,7 +168,7 @@ class Settings(BaseModel):
                     continue
                 if feature == "extraction_verification" and (not provider.enabled or not provider.supports(feature)):
                     return {"error": "HRAG relationship verification requires an enabled realtime Decisions endpoint."}, 400
-                if not provider.supports(feature) or (provider.for_feature(feature) or {}).get("processing_mode") != "realtime":
+                if (provider.for_feature(feature) or {}).get("processing_mode") != "realtime":
                     return {"error": "HRAG requires a compatible realtime endpoint"}, 400
         assignments = {**current_settings, **update_data}
         if cls._chat_uses_batch(assignments):
@@ -194,15 +194,15 @@ class Settings(BaseModel):
                     return {
                         "error": f"Assign {LLM_FEATURES[feature].lower()} to an enabled Decisions endpoint before changing its default."
                     }, 400
-        # Clearing the default is allowed. Replacing it must preserve capabilities that features inherit.
-        if Config.HRAG_ENABLED and update_data.get("llm_default_endpoint"):
+        # A changed default and a cleared override can both switch a working feature to a new endpoint.
+        if Config.HRAG_ENABLED and (default_id := assignments["llm_default_endpoint"]):
             for feature in HRAG_FEATURES:
-                if (
-                    not assignments[f"llm_{feature}_endpoint"]
-                    and (cls.get_llm_endpoint(feature, current_settings) or {}).get("processing_mode") == "realtime"
-                    and (cls.get_llm_endpoint(feature, assignments) or {}).get("processing_mode") != "realtime"
-                ):
-                    return {"error": f"Assign {LLM_FEATURES[feature].lower()} explicitly before changing the endpoint it inherits."}, 400
+                if assignments[f"llm_{feature}_endpoint"] or cls.get_llm_endpoint_id(feature, current_settings) == default_id:
+                    continue
+                previous = cls.get_llm_endpoint(feature, current_settings) or {}
+                inherited = cls.get_llm_endpoint(feature, assignments) or {}
+                if previous.get("processing_mode") == "realtime" and inherited.get("processing_mode") != "realtime":
+                    return {"error": f"Assign a compatible realtime endpoint to {LLM_FEATURES[feature]} before using this default."}, 400
         if "chat_max_stories" in update_data:
             try:
                 value = cls._validate_non_negative_int(update_data["chat_max_stories"])
@@ -254,7 +254,7 @@ class Settings(BaseModel):
 
         if "collector_state" in update_data:
             return {"error": "Manage the collector stop on OSINT Sources"}, 400
-        previous_extraction_endpoint = current_settings.get("llm_extraction_endpoint") or current_settings.get("llm_default_endpoint")
+        previous_extraction_endpoint = cls.get_llm_endpoint_id("extraction", current_settings)
         if update_data:
             onboarding_changed = (
                 "onboarding_enabled" in update_data and update_data["onboarding_enabled"] != current_settings["onboarding_enabled"]
@@ -270,25 +270,29 @@ class Settings(BaseModel):
             from core.model.bot import Bot
 
             Bot.schedule_all_bots()
-        if "hrag_extraction_reasoning_effort" in update_data or any(
-            key in update_data for key in ("llm_default_endpoint", "llm_extraction_endpoint")
-        ):
+        probe_failure = {}
+        probe_keys = {"hrag_extraction_reasoning_effort", "llm_default_endpoint", "llm_extraction_endpoint"}
+        if Config.HRAG_ENABLED and probe_keys.intersection(update_data):
             from core.service.endpoint_health import schedule_check
 
             # Recheck the previous endpoint too, so a failure caused by its former extraction role clears.
-            endpoint_id = current_settings.get("llm_extraction_endpoint") or current_settings.get("llm_default_endpoint")
+            endpoint_id = cls.get_llm_endpoint_id("extraction", current_settings)
             for checked_id in dict.fromkeys((previous_extraction_endpoint, endpoint_id)):
-                if checked_id and checked_id in current_settings["llm_endpoints"]:
-                    schedule_check("llm", checked_id)
+                if not checked_id or not current_settings["llm_endpoints"].get(checked_id, {}).get("enabled"):
+                    continue
+                if not schedule_check("llm", checked_id):
+                    probe_failure = {"probe_queued": False}
         if "hrag_index_interval_minutes" in update_data and Config.HRAG_ENABLED:
             from core.managers.queue_manager import queue_manager
 
             if not queue_manager.schedule_hrag_indexing():
                 return {
+                    **probe_failure,
                     "saved": True,
                     "error": "Settings saved, but the indexing schedule could not be applied. Retry saving the interval.",
                 }, 503
-        return {"message": "Successfully updated settings", "settings": settings.to_dict()["settings"]}, 200
+        message = "Settings saved, but an extraction health check could not be queued." if probe_failure else "Successfully updated settings"
+        return {"message": message, "settings": settings.to_dict()["settings"], **probe_failure}, 200
 
     @classmethod
     def _validate_llm_settings(cls, values: dict) -> None:

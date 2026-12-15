@@ -92,6 +92,8 @@ def demo_chat_provider(core_request_client, with_hrag):
         yield story_ids
     finally:
         try:
+            # Retire the demo provider before restoring the disabled development default.
+            core_request_client.post(f"/settings/llm-endpoints/{endpoint['id']}", json_data={"enabled": False})
             core_request_client.patch(
                 "/settings/settings",
                 json_data={
