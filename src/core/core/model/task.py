@@ -105,8 +105,8 @@ class Task(BaseModel):
                     logger.warning("Task %s has a non-object result payload", self.job_id)
                     result = self.DEFAULT_RESULT.copy()
                 else:
-                    # Results stored before renders were dropped on write may still contain them.
-                    result = self._without_render(result)
+                    # Older rows may still contain restricted content.
+                    result = self._history_result(result)
         return result
 
     def to_dict(self):
@@ -140,19 +140,31 @@ class Task(BaseModel):
             return json.dumps(cls.DEFAULT_RESULT)
         if not isinstance(result, dict):
             result = {"message": "Task result was recorded", "reason": None, "retryable": False, "data": result}
-        return json.dumps(cls._without_render(result))
+        return json.dumps(cls._history_result(result))
 
     @staticmethod
-    def _without_render(result: dict[str, Any]) -> dict[str, Any]:
-        """Drop presenter render bytes from a task result.
-
-        Core applies the render to its Product when the result arrives, and only Product endpoints may serve it:
-        they hide renders of restricted content, while task reads only check task permissions.
-        """
+    def _history_result(result: dict[str, Any]) -> dict[str, Any]:
+        """Task readers may lack access to the Product render or the Story's image captions."""
         data = result.get("data")
-        if not isinstance(data, dict) or "render_result" not in data:
+        if not isinstance(data, dict):
             return result
-        return {**result, "data": {key: value for key, value in data.items() if key != "render_result"}}
+
+        def without_captions(entry: Any) -> Any:
+            if not isinstance(entry, dict) or not isinstance(output := entry.get("result"), dict):
+                return entry
+            changes = output.get("changes")
+            if not isinstance(changes, dict) or "image_descriptions" not in changes:
+                return entry
+            changes = changes.copy()
+            del changes["image_descriptions"]
+            return {**entry, "result": {**output, "changes": changes}}
+
+        data = data.copy()
+        data.pop("render_result", None)
+        if isinstance(stages := data.get("bot_stages"), list):
+            data["bot_stages"] = [without_captions(stage) for stage in stages]
+        # Standalone bots also include their output alongside the stages.
+        return {**result, "data": without_captions(data)}
 
     @classmethod
     def get_failed(cls, task_id: str) -> "Task | None":

@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from core.managers.db_manager import db
 from core.model.attribute import AttributeType
+from core.model.revision import advance_revision
 from core.service.misp_auto_update import refresh_misp_auto_update_jobs
 from core.service.story import StoryService
 
@@ -28,6 +29,12 @@ class ReportStorySyncService:
     @staticmethod
     def refresh_auto_update_jobs(stories: Iterable[Story]) -> None:
         refresh_misp_auto_update_jobs(story.id for story in stories)
+
+    @staticmethod
+    def advance_story_revisions(stories: Iterable[Story]) -> dict[str, int]:
+        # Source deletion updates stories in ID order before cascading to report links.
+        # Match that order before changing the collection, since a flush writes its links.
+        return {story.id: advance_revision(story) for story in sorted(set(stories), key=lambda story: story.id)}
 
     @classmethod
     def _clear_detached_story_attributes(cls, report: ReportItem, stories: Iterable[Story]) -> None:
@@ -64,6 +71,7 @@ class ReportStorySyncService:
         action: ReportStoryAction,
         user: User | None = None,
         record_revision: bool = True,
+        revisions: dict[str, int] | None = None,
     ) -> None:
         stories = list(stories)
         if not stories:
@@ -81,7 +89,9 @@ class ReportStorySyncService:
         for story in stories:
             story.recompute_relevance()
             if record_revision:
-                story.record_revision(user, note=f"report_{action}")
+                # Bulk deletion may detach the same story from several reports.
+                number = revisions.pop(story.id, None) if revisions is not None else None
+                story.record_revision(user, note=f"report_{action}", number=number)
 
     @classmethod
     def keep_memberships_after_merge(
