@@ -22,7 +22,7 @@ Always required:
 
 ## Enabling the Taranis AI connector
 
-Upgrade all Core instances and workers together. Drain older collection and bot jobs before [enabling Provider](../docs/user/admin/connectors.md#taranis-ai-connector) to avoid publishing incomplete snapshots. Before rolling back to a version without this connector, save **Off** and delete its catalog entry to revoke credentials.
+Upgrade Core and workers together. Drain old collection and bot jobs before [enabling Provider](../docs/user/admin/connectors.md#taranis-ai-connector) to avoid incomplete snapshots. Before rollback to a version without the connector, switch it **Off** and delete it to revoke credentials.
 
 ## Pending import reviews
 
