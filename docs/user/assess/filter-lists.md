@@ -10,8 +10,8 @@ Combine text, dates, Sources, Source Groups, Tags and Languages in the Assess si
 
 ## Saved filters
 
-Open **Save & manage searches** to save or [share a search](../dashboard/_index.md#sharing-and-pinning). Saving requires an active filter and includes the sort order. Reuse a name to update a search. Duplicate criteria under another name are rejected.
+Apply a filter, then open **Save & manage searches** to save the search and sort order, [share a search](../dashboard/_index.md#sharing-and-pinning) or view pins. Reuse a name to update a search. Each search needs distinct criteria.
 
 ![Saved filters dialog](../images/assess-saved-filters.png)
 
-**Use as default** applies one search at `/assess`. Open `/assess?reset=true` to bypass it. Your searches also appear as [Dashboard shortcuts](../dashboard/_index.md#saved-filters).
+**Use as default** applies the search at `/assess`. Bypass it with `/assess?reset=true`.
