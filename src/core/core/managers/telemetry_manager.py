@@ -1,4 +1,4 @@
-from typing import Any
+import logging
 from uuid import uuid4
 
 import sentry_sdk
@@ -11,6 +11,7 @@ from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import SERVICE_NAME, Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from sentry_sdk.integrations.logging import LoggingIntegration
 
 from core.config import Config
 
@@ -24,19 +25,27 @@ def _initialize_sentry():
     if not (dsn := Config.TARANIS_CORE_SENTRY_DSN):
         return
 
-    sentry_options: dict[str, Any] = {
-        "dsn": dsn,
-        "traces_sample_rate": 1.0,
-        "profiles_sample_rate": 1.0,
-    }
-    if Config.SENTRY_ENABLE_LOGS:
-        sentry_options["enable_logs"] = True
-    if Config.SENTRY_SEND_DEFAULT_PII:
-        sentry_options["send_default_pii"] = True
-    if Config.SENTRY_ENABLE_DB_QUERY_SOURCE:
-        sentry_options["enable_db_query_source"] = True
-
-    sentry_sdk.init(**sentry_options)
+    sentry_sdk.init(
+        dsn=dsn,
+        traces_sample_rate=1.0,
+        profile_session_sample_rate=1.0,
+        profile_lifecycle="trace",
+        integrations=[LoggingIntegration(level=logging.INFO if Config.SENTRY_ENABLE_LOGS else None, event_level=logging.ERROR)],
+        enable_db_query_source=Config.SENTRY_ENABLE_DB_QUERY_SOURCE,
+        data_collection={
+            "user_info": Config.SENTRY_SEND_DEFAULT_PII,
+            "cookies": {"mode": "off"},
+            "http_headers": {"request": {"mode": "off"}},
+            "url_query_params": {"mode": "off"},
+            "http_bodies": [],
+            "stack_frame_variables": False,
+            "database_query_data": False,
+            "queues": False,
+            "gen_ai": {"inputs": False, "outputs": False},
+            "mcp": {"inputs": False, "outputs": False},
+            "graphql": {"document": False, "variables": False},
+        },
+    )
 
 
 def _initialize_opentelemetry(app: Flask):
