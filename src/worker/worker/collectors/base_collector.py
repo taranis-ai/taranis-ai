@@ -42,7 +42,8 @@ class LinkedArticleFetchError(Exception):
         self, reason: str, failed_articles: int, entry_limit_warning: str | None = None, message: str = "Could not fetch any linked articles"
     ):
         self.reason = reason
-        self.public_message = f"{message} ({failed_articles} failed)."
+        detail = f"{failed_articles} failed" if failed_articles else "no articles were attempted"
+        self.public_message = f"{message} ({detail})."
         if entry_limit_warning:
             self.public_message = f"{self.public_message} {entry_limit_warning}"
         super().__init__(self.public_message)

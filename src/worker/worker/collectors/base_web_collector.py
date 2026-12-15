@@ -417,7 +417,6 @@ class BaseWebCollector(BaseCollector):
                 yield item
 
         if not has_articles:
-            self.failed_articles += max_elements == 0
             raise LinkedArticleFetchError(
                 DIGEST_ARTICLE_FETCH_FAILED, self.failed_articles, entry_limit_warning, message="No usable articles remained in the digest"
             )

@@ -556,6 +556,29 @@ def test_digest_fails_without_publishing_when_every_link_fails(current_job, requ
     assert "private upstream detail" not in task["result"]["message"]
 
 
+def test_rss_digest_counts_missing_summary_once(current_job, requests_mock):
+    feed_url = "https://example.com/digest"
+    source = {
+        "id": "source-1",
+        "type": "rss_collector",
+        "http_validators": {"url": feed_url},
+        "parameters": {"FEED_URL": feed_url, "DIGEST_SPLITTING": True},
+    }
+    requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/osint-sources/source-1", json=source)
+    requests_mock.get(feed_url, text="<rss version='2.0'><channel><item><title>Missing summary</title></item></channel></rss>")
+    publish = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={})
+    tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
+
+    with pytest.raises(RuntimeError) as error:
+        collector_tasks.collector_task(source["id"])
+
+    assert not publish.called
+    task = tasks.last_request.json()
+    assert task["status"] == "FAILURE"
+    assert task["result"]["reason"] == "digest_article_fetch_failed"
+    assert task["result"]["message"] == str(error.value) == "No usable articles remained in the digest (1 failed)."
+
+
 def test_rss_digest_skips_incomplete_entries_and_articles(current_job, requests_mock):
     feed_url = "https://example.com/digest"
     good_url = "https://example.com/good"
@@ -818,6 +841,8 @@ def test_fetch_single_news_item_persists_failure_result(current_job, requests_mo
     assert saved["status"] == "FAILURE"
     assert saved["result"]["reason"] == ("digest_article_fetch_failed" if linked else "collection_failed")
     assert saved["result"]["message"] == str(error.value)
+    if linked:
+        assert saved["result"]["message"] == "No usable articles remained in the digest (no articles were attempted)."
     assert saved["result"]["data"] == {"source_id": "https://example.com/story"}
 
 
