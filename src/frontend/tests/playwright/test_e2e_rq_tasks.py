@@ -276,7 +276,7 @@ def test_spawned_worker_publishes_started_and_finished_states(
         ],
         capture_output=True,
         text=True,
-        timeout=120,
+        timeout=60,
         check=False,
     )
     assert result.returncode == 0, f"Spawned-worker lifecycle check failed:\n{result.stdout}\n{result.stderr}"

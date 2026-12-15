@@ -96,8 +96,6 @@ From `src/frontend` folder run:
 pytest tests/playwright/test_e2e_rq_tasks.py --full-e2e
 ```
 
-The spawned-worker notification check allows 120 seconds for `docker compose exec`.
-
 ### Run the signoff pipeline
 
 At the end of feature development, run the complete push-and-signoff pipeline from the repository root:
