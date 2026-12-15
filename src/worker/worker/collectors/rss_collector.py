@@ -12,6 +12,7 @@ from models.assess import NEWS_ITEM_MISSING_TEXT, NewsItem
 from pydantic import ValidationError
 
 from worker.collectors.base_collector import (
+    DIGEST_ARTICLE_FETCH_FAILED,
     RSS_ARTICLE_FETCH_FAILED,
     CollectedArticle,
     ImageSelection,
@@ -107,18 +108,21 @@ class RSSCollector(BaseWebCollector):
     def collection_warning(self) -> tuple[str, str] | None:
         entry_limit = self.entry_limit_warning
         empty_warning = self.empty_entries_warning
-        if warning := super().collection_warning:
-            reason, message = warning
+        article_warning = None
+        if self.failed_articles:
             if self.digest_splitting:
-                message = f"Some RSS digest entries or linked articles could not be collected ({self.failed_articles} skipped)."
+                reason = DIGEST_ARTICLE_FETCH_FAILED
+                article_warning = f"Some RSS digest entries or linked articles could not be collected ({self.failed_articles} skipped)."
             else:
                 reason = RSS_ARTICLE_FETCH_FAILED
-            return reason, " ".join(filter(None, (message, empty_warning, entry_limit)))
-        if empty_warning:
-            return "rss_empty_entries", " ".join(filter(None, (empty_warning, entry_limit)))
-        if entry_limit:
-            return "rss_entry_limit", entry_limit
-        return None
+                article_warning = f"Some linked articles could not be fetched ({self.failed_articles} skipped)."
+        elif empty_warning:
+            reason = "rss_empty_entries"
+        elif entry_limit:
+            reason = "rss_entry_limit"
+        else:
+            return None
+        return reason, " ".join(filter(None, (article_warning, empty_warning, entry_limit)))
 
     def collect(self, source: dict, manual: bool = False):
         with self.open_source(source):
