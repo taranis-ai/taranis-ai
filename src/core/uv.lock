@@ -1995,7 +1995,7 @@ requires-dist = [
     { name = "rq" },
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "schemathesis", marker = "extra == 'dev'", specifier = ">=4,<5" },
-    { name = "sentry-sdk", extras = ["flask"], specifier = ">=3,<4" },
+    { name = "sentry-sdk", extras = ["flask"] },
     { name = "setuptools" },
     { name = "setuptools-scm", marker = "extra == 'dev'" },
     { name = "sqlalchemy" },

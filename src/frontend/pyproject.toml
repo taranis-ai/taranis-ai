@@ -29,7 +29,7 @@ dependencies = [
     "opentelemetry-exporter-otlp-proto-http",
     "opentelemetry-instrumentation-flask",
     "opentelemetry-instrumentation-requests",
-    "sentry-sdk[flask]>=3,<4",
+    "sentry-sdk[flask]",
     "setuptools",
     "polyfactory",
     "filetype",
