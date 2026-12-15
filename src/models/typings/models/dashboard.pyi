@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any, ClassVar, Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -86,7 +86,6 @@ DASHBOARD_LIBRARY_ENDPOINT: str
 class DashboardLibraryResource(TaranisBaseModel):
     _model_name = ...
     _cache_timeout = ...
-    _cache_revalidate: ClassVar[bool] = ...
 
 class DashboardLibrarySummary(BaseModel):
     id: str
@@ -132,7 +131,7 @@ class DashboardBookmarkStory(BaseModel):
 
 class DashboardLibraryDetail(DashboardLibraryResource):
     _core_endpoint = ...
-    _cache_revalidate = ...
+    _cache_timeout = ...
     kind: Literal["dashboard", "search", "bookmark"]
     name: str
     id: str | None = ...

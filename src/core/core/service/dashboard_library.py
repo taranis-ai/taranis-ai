@@ -68,43 +68,56 @@ class DashboardLibraryService:
         items = self._summaries(query.limit(31).offset((page - 1) * 30))
         return DashboardDirectory(items=items[:30], more=len(items) > 30, page=page)
 
-    @staticmethod
-    def _source(owner: User | None, key: str) -> dict[str, Any] | None:
-        if owner is None:
-            return None
-        kind, _, source_id = key.partition(":")
-        if kind == "search":
-            for search in owner.get_profile().assess_saved_filters:
-                if search.id == source_id:
-                    return {"kind": kind, "name": search.name, "filters": search.filters}
-        if kind == "bookmark":
-            name = db.session.scalar(select(StoryBookmark.name).filter_by(user_id=owner.id, id=source_id))
-            if name is not None:
-                return {"kind": kind, "name": name, "bookmark_id": source_id}
-        return None
-
-    def _resolve(self, owner: User | None, key: str):
+    def _sources(self, owner_id: str, keys: list[str]) -> dict[str, dict[str, Any]]:
         if not self.can_assess:
-            return None
-        if key.startswith("shared:"):
-            item = db.session.get(LibraryItem, key.removeprefix("shared:"))
-            if item is None or not item.shared or item.kind == "dashboard":
-                return None
-            owner = db.session.get(User, item.owner_id)
-            key = f"{item.kind}:{item.source_id}"
-        return self._source(owner, key)
+            return {}
 
-    def _bookmark_stories(self, bookmark_id: str):
-        return Story.visible_query(
-            self.viewer,
-            select(Story.id, Story.title)
-            .join(StoryBookmarkStory, StoryBookmarkStory.story_id == Story.id)
-            .where(StoryBookmarkStory.bookmark_id == bookmark_id),
-        ).distinct()
+        # Direct cards belong to the dashboard owner. Only a live share can point to another owner.
+        refs = {key: (owner_id, key) for key in keys if key.startswith(("search:", "bookmark:"))}
+        shared_ids = [key.removeprefix("shared:") for key in keys if key.startswith("shared:")]
+        if shared_ids:
+            shares = select(LibraryItem).where(LibraryItem.id.in_(shared_ids), LibraryItem.shared, LibraryItem.kind != "dashboard")
+            for item in db.session.scalars(shares):
+                refs[f"shared:{item.id}"] = (item.owner_id, f"{item.kind}:{item.source_id}")
 
-    def _source_detail(self, source, page: int):
+        sources = {}
+        search_owners = {user_id for user_id, key in refs.values() if key.startswith("search:")}
+        if search_owners:
+            for owner in User.get_bulk(list(search_owners)):
+                for search in owner.get_profile().assess_saved_filters:
+                    sources[owner.id, f"search:{search.id}"] = {"kind": "search", "name": search.name, "filters": search.filters}
+
+        bookmark_ids = [key.removeprefix("bookmark:") for _, key in refs.values() if key.startswith("bookmark:")]
+        if bookmark_ids:
+            bookmarks = select(StoryBookmark.user_id, StoryBookmark.id, StoryBookmark.name).where(StoryBookmark.id.in_(bookmark_ids))
+            for user_id, bookmark_id, name in db.session.execute(bookmarks):
+                sources[user_id, f"bookmark:{bookmark_id}"] = {"kind": "bookmark", "name": name, "bookmark_id": bookmark_id}
+        return {key: sources[ref] for key, ref in refs.items() if ref in sources}
+
+    def _bookmark_counts(self, sources):
+        ids = [source["bookmark_id"] for source in sources.values() if source["kind"] == "bookmark"]
+        if not ids:
+            return {}
+        query = (
+            select(StoryBookmarkStory.bookmark_id, func.count())
+            .join(Story, Story.id == StoryBookmarkStory.story_id)
+            .where(StoryBookmarkStory.bookmark_id.in_(ids))
+            .group_by(StoryBookmarkStory.bookmark_id)
+        )
+        return dict(db.session.execute(Story.visible_query(self.viewer, query)).all())
+
+    def _source_detail(self, owner_id: str, key: str, page: int):
+        source = self._sources(owner_id, [key]).get(key)
+        if not source:
+            raise NotFound()
         if source["kind"] == "bookmark":
-            query = self._bookmark_stories(source["bookmark_id"]).order_by(Story.title, Story.id)
+            query = Story.visible_query(
+                self.viewer,
+                select(Story.id, Story.title)
+                .join(StoryBookmarkStory, StoryBookmarkStory.story_id == Story.id)
+                .where(StoryBookmarkStory.bookmark_id == source["bookmark_id"])
+                .order_by(Story.title, Story.id),
+            )
             rows = db.session.execute(query.limit(51).offset((page - 1) * 50)).mappings().all()
             return DashboardLibraryDetail.model_validate(
                 {
@@ -143,12 +156,13 @@ class DashboardLibraryService:
         return DashboardCardOptions.model_validate({"items": cards})
 
     def share_source(self, kind: str, source_id: str, shared: bool | None):
-        # Serialize publication against owner edits/deletion of the source.
-        if kind == "bookmark" and shared is not None:
-            db.session.execute(select(StoryBookmark.id).filter_by(id=source_id, user_id=self.viewer.id).with_for_update()).first()
-        elif shared is not None:
-            db.session.refresh(self.viewer, with_for_update=True)
-        source = self._source(self.viewer, f"{kind}:{source_id}")
+        if shared is not None:
+            # Match bookmark deletion and quick-save lock order.
+            db.session.refresh(self.viewer, ["profile"], with_for_update=True)
+            if kind == "bookmark":
+                db.session.scalar(select(StoryBookmark.id).filter_by(id=source_id, user_id=self.viewer.id).with_for_update())
+        key = f"{kind}:{source_id}"
+        source = self._sources(self.viewer.id, [key]).get(key)
         if not source:
             raise NotFound()
         item = LibraryItem.owned_source(self.viewer.id, kind, source_id)
@@ -177,20 +191,15 @@ class DashboardLibraryService:
         board = self._visible_item(item_id)
         if board.kind != "dashboard" or key not in board.cards:
             raise NotFound()
-        source = self._resolve(db.session.get(User, board.owner_id), key)
-        if not source:
-            raise NotFound()
-        return self._source_detail(source, page)
+        return self._source_detail(board.owner_id, key, page)
 
     def open_item(self, item_id: str, page: int):
         item = self._visible_item(item_id)
-        owner = db.session.get(User, item.owner_id)
         if item.kind != "dashboard":
-            source = self._source(owner, f"{item.kind}:{item.source_id}")
-            if not source:
-                raise NotFound()
-            return self._source_detail(source, page)
+            return self._source_detail(item.owner_id, f"{item.kind}:{item.source_id}", page)
 
+        sources = self._sources(item.owner_id, item.cards)
+        counts = self._bookmark_counts(sources)
         clusters = {}
         if any(key.startswith("tag:") for key in item.cards):
             days = self.viewer.get_profile().dashboard.trending_cluster_days
@@ -202,12 +211,10 @@ class DashboardLibraryService:
             elif key.startswith("tag:"):
                 tag = key.removeprefix("tag:")
                 card = {"kind": "tag", "name": tag, "cluster": clusters.get(tag)}
-            elif source := self._resolve(owner, key):
+            elif source := sources.get(key):
                 card = {"kind": source["kind"], "name": source["name"]}
                 if source["kind"] == "bookmark":
-                    card["count"] = db.session.scalar(
-                        select(func.count()).select_from(self._bookmark_stories(source["bookmark_id"]).subquery())
-                    )
+                    card["count"] = counts.get(source["bookmark_id"], 0)
             elif item.owner_id == self.viewer.id:
                 card = {"kind": "unavailable", "name": "Unavailable card"}
             else:
@@ -236,12 +243,12 @@ class DashboardLibraryService:
 
     def save_dashboard(self, item_id: str | None, layout: DashboardLayoutInput) -> DashboardSaved:
         board = self._owned_dashboard(item_id) if item_id else LibraryItem(kind="dashboard", owner_id=self.viewer.id)
-        tag_types = set(NewsItemTagService.get_tag_types()) if any(key.startswith("tag:") for key in layout.cards) else set()
-        for key in layout.cards:
-            if key in BUILTIN_CARDS or key in (board.cards or []) or (key.startswith("tag:") and key[4:] in tag_types):
-                continue
-            if not self._resolve(self.viewer, key):
-                raise BadRequest("Choose an available dashboard card.")
+        new_cards = [key for key in layout.cards if key not in board.cards and key not in BUILTIN_CARDS]
+        available = set(self._sources(self.viewer.id, new_cards))
+        if any(key.startswith("tag:") for key in new_cards):
+            available.update(f"tag:{name}" for name in NewsItemTagService.get_tag_types())
+        if not available.issuperset(new_cards):
+            raise BadRequest("Choose an available dashboard card.")
         board.name, board.cards, board.shared = layout.name, layout.cards, layout.shared
         if item_id and not board.shared:
             db.session.execute(delete(LibraryPin).where(LibraryPin.item_id == item_id))

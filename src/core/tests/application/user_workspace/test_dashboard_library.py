@@ -39,14 +39,11 @@ def test_board_sharing_resolves_cards_as_viewer_and_revokes_access(client, sessi
         {"id": visible.id, "title": visible.title}
     ]
     search_url = board + "/card?key=search:watch"
-    search_response = client.get(search_url, headers=viewer)
-    assert search_response.json["filters"] == criteria
-    conditional = viewer | {"If-None-Match": search_response.headers["ETag"]}
-    assert client.get(search_url, headers=conditional).status_code == 304
+    assert client.get(search_url, headers=viewer).json["filters"] == criteria
     assert client.get(f"{bookmarks}/{collection}", headers=viewer).status_code == 404
     assert not client.get(f"{ROOT}/directory?kind=search", headers=viewer).json["items"]
     assert client.put(board, headers=owner, json=layout | {"shared": True, "cards": [key]}).status_code == 200
-    assert client.get(search_url, headers=conditional).status_code == 404
+    assert client.get(search_url, headers=viewer).status_code == 404
     cache = fakeredis.FakeRedis(decode_responses=True)
     monkeypatch.setattr(cache_invalidation_service, "_client", cache)
     monkeypatch.setattr(Config, "CACHE_ENABLED", True)

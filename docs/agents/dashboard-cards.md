@@ -11,8 +11,8 @@ Load for sharing, [admin health](frontend-development.md#rendering-and-state), w
 ## Dashboard library
 
 - Profiles configure Overview. Personal dashboards store ordered card keys ([roadmap](../dashboard-roadmap.md)). Sync directory renames and deletions in the source transaction.
-- Before ETag validation, `DashboardLibraryService` checks [sharing rules](../user/dashboard/_index.md#sharing-and-pinning), card membership and `ASSESS_ACCESS` for searches and collections. Require active shares for other owners’ cards. Filter bookmark counts and Stories by viewer ACL/TLP.
-- `DataPersistenceLayer` caches reads by viewer, endpoint and query for 30 seconds. Invalidate on sharing, pin, layout, profile, bookmark, tag or access changes. Log Redis failures without failing committed writes.
+- On every item and card read, `DashboardLibraryService` checks [sharing rules](../user/dashboard/_index.md#sharing-and-pinning), card membership and `ASSESS_ACCESS` for searches and collections. Require active shares for other owners’ cards. Filter bookmark counts and Stories by viewer ACL/TLP.
+- `DataPersistenceLayer` caches navigation, directory, options and sharing status by viewer, endpoint and query for 30 seconds. Invalidate on sharing, pin, layout, profile, bookmark, tag or access changes. Log Redis failures without failing committed writes.
 - Statistics failures leave other cards visible. Library writes preserve Core’s 401, 403, 404 and 409 responses. HTMX pin and refresh errors use `oob=False` so the search dialog can select `#notification-message` without replacing the list.
 
 ## Token usage

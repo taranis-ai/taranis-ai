@@ -150,28 +150,16 @@ class DataPersistenceLayer:
         path = self.get_endpoint(object_model)
         if object_id is not None:
             path = f"{path}/{object_id}"
-        cache_key = self.make_detail_cache_key(object_model, self._make_filter_key([path, params or {}]))
-        cached = None
-        etag = None
-        if entry := cache.get(cache_key):
-            try:
-                cached = object_model.model_validate(entry["value"])
-                if not getattr(object_model, "_cache_revalidate", False):
-                    return cached
-                etag = entry.get("etag")
-            except KeyError, TypeError, ValidationError:
-                cache.delete(cache_key)
-
-        response = self.api.api_get_response(path, params=params, etag=etag)
-        if response.status_code == 304 and etag and cached is not None:
+        timeout = getattr(object_model, "_cache_timeout", None)
+        cache_key = self.make_detail_cache_key(object_model, self._make_filter_key([path, params or {}])) if timeout else None
+        if cache_key and (cached := self._load_cached_object(cache_key, object_model)) is not None:
             return cached
+
+        response = self.api.api_get_response(path, params=params)
         response.raise_for_status()
         value = object_model.model_validate(response.json())
-        cache.set(
-            key=cache_key,
-            value={"value": value.model_dump(mode="json"), "etag": response.headers.get("ETag")},
-            timeout=getattr(object_model, "_cache_timeout", None),
-        )
+        if cache_key:
+            cache.set(cache_key, value.model_dump(mode="json"), timeout=timeout)
         return value
 
     def get_core_health(self) -> CoreHealth | None:

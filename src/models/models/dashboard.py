@@ -1,5 +1,5 @@
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, ClassVar, Literal, Self
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -158,7 +158,6 @@ DASHBOARD_LIBRARY_ENDPOINT = "/dashboard/library"
 class DashboardLibraryResource(TaranisBaseModel):
     _model_name = "dashboard_library"
     _cache_timeout = 30
-    _cache_revalidate: ClassVar[bool] = False
 
 
 class DashboardLibrarySummary(BaseModel):
@@ -214,7 +213,7 @@ class DashboardBookmarkStory(BaseModel):
 class DashboardLibraryDetail(DashboardLibraryResource):
     _core_endpoint = f"{DASHBOARD_LIBRARY_ENDPOINT}/items"
     # Card access, search criteria and visible stories are authorized anew on every open.
-    _cache_revalidate = True
+    _cache_timeout = 0
     kind: Literal["dashboard", "search", "bookmark"]
     name: str
     id: str | None = None

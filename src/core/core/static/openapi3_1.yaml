@@ -5841,11 +5841,8 @@ paths:
       tags: [dashboard]
       summary: Read a dashboard, saved search, or visible page of a bookmark collection.
       security: [{UserAuth: []}]
-      parameters:
-      - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200': {$ref: '#/components/responses/DashboardDetail'}
-        '304': {$ref: '#/components/responses/DashboardNotModified'}
         '401': {$ref: '#/components/responses/401Unauthorized'}
         '404': {$ref: '#/components/responses/404NotFound'}
     put:
@@ -5884,11 +5881,8 @@ paths:
       tags: [dashboard]
       summary: Open a referenced Assess item through a readable dashboard.
       security: [{UserAuth: []}]
-      parameters:
-      - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200': {$ref: '#/components/responses/DashboardDetail'}
-        '304': {$ref: '#/components/responses/DashboardNotModified'}
         '401': {$ref: '#/components/responses/401Unauthorized'}
         '403': {$ref: '#/components/responses/AssessAccessRequired'}
         '404': {$ref: '#/components/responses/404NotFound'}
@@ -13165,10 +13159,6 @@ components:
       in: query
       required: false
       schema: {type: integer, minimum: 1}
-    IfNoneMatch:
-      name: If-None-Match
-      in: header
-      schema: {type: string}
   requestBodies:
     DashboardLayout:
       required: true
@@ -13212,8 +13202,6 @@ components:
             type: object
     InvalidDashboardLayout:
       description: The layout or one of its card references is invalid.
-    DashboardNotModified:
-      description: The authorized representation still matches If-None-Match.
     DashboardConflict:
       description: Concurrent edit. Reload the item before retrying.
     AssessAccessRequired:

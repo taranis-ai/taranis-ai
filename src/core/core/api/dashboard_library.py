@@ -1,4 +1,4 @@
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, request
 from flask_jwt_extended import current_user
 from models.dashboard import DashboardLayoutInput, DashboardLibraryResource
 from pydantic import ValidationError
@@ -69,22 +69,17 @@ def pin_item(item_id):
     return {}, 200
 
 
-def _detail_response(detail):
-    response = jsonify(detail.model_dump(mode="json", exclude_unset=True, exclude_none=False))
-    response.add_etag()
-    return response.make_conditional(request)
-
-
 @library.get("/items/<item_id>/card")
 @auth_required("ASSESS_ACCESS")
 def open_card(item_id):
-    return _detail_response(_service().open_card(item_id, request.args.get("key", ""), _page()))
+    detail = _service().open_card(item_id, request.args.get("key", ""), _page())
+    return detail.model_dump(mode="json", exclude_unset=True, exclude_none=False)
 
 
 @library.get("/items/<item_id>")
 @auth_required()
 def open_item(item_id):
-    return _detail_response(_service().open_item(item_id, _page()))
+    return _service().open_item(item_id, _page()).model_dump(mode="json", exclude_unset=True, exclude_none=False)
 
 
 @library.post("/items")
