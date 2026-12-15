@@ -131,7 +131,7 @@ def test_durable_index_lifecycle_cutoffs_retries_and_generations(configured_inde
 
     item.content = "a" * 10000 + "changed inside extraction"
     db.session.commit()
-    indexing.reconcile()
+    indexing.reconcile(user_id="admin")
     assert embedding.fingerprint == original["embedding"]
     assert extraction.fingerprint != original["extraction"]
     assert indexing.submit(extraction.id, result)[1] == 409
@@ -144,7 +144,7 @@ def test_durable_index_lifecycle_cutoffs_retries_and_generations(configured_inde
     item.content += " edited during extraction"
     db.session.commit()
     stale = IndexSubmission(token=fresh["token"], fingerprint=fresh["fingerprint"], extraction=ExtractionResult())
-    assert indexing.submit(extraction.id, stale, user_id="admin")[1] == 409
+    assert indexing.submit(extraction.id, stale)[1] == 409
     assert extraction.status == "pending" and extraction.lease_until <= HragIndex.utcnow()
     assert queue_manager.enqueue_at.call_args.kwargs["index_id"] == extraction.id
     assert queue_manager.enqueue_at.call_args.kwargs["meta"]["user_id"] == "admin"
@@ -308,7 +308,7 @@ def test_backfill_drains_dispatch_batches_and_continues_scans(configured_index, 
         assert sum(record.news_item_id in item_ids for record in records) == 51
         for _ in records:
             record = next(record for record in records if record.status == "queued")
-            job = indexing.claim(record.id, user_id="admin")
+            job = indexing.claim(record.id)
             if job is None:
                 assert record.status == "ready"
                 continue
@@ -317,36 +317,31 @@ def test_backfill_drains_dispatch_batches_and_continues_scans(configured_index, 
                 submission.extraction = ExtractionResult()
             else:
                 submission.chunks = [ChunkEmbedding(**span, embedding=[1, 0, 0]) for span in job["chunks"]]
-            assert indexing.submit(record.id, submission, user_id="admin")[1] == 200
+            assert indexing.submit(record.id, submission)[1] == 200
         assert all(record.status == "ready" for record in records)
-    assert all(call.kwargs["meta"]["user_id"] == "admin" for call in queue_manager.enqueue_task.call_args_list)
+    enqueue = queue_manager.enqueue_task
+    assert all(call.kwargs["meta"]["user_id"] == "admin" for call in enqueue.call_args_list)
     generation = next(generation for generation in generations if generation.pipeline == "embedding")
-    queue_manager.enqueue_task.return_value = False
+    enqueue.return_value = False
     assert indexing.reprocess(generation.id, "admin")[1] == 503
     ready = db.select(HragIndex.news_item_id).filter_by(generation_id=generation.id, status="ready")
     assert generation.scanned and set(item_ids) <= set(db.session.scalars(ready))
-    queue_manager.enqueue_task.return_value = True
+    enqueue.return_value = True
     assert indexing.reprocess(generation.id, "admin")[1] == 200
-    queued = queue_manager.enqueue_task.call_args.kwargs
+    queued = enqueue.call_args.kwargs
     assert queued["generation_id"] == generation.id and queued["reset"] and queued["meta"]["user_id"] == "admin"
     assert generation.scanned
-    monkeypatch.setattr(indexing, "SCAN_BATCH_SIZE", 25)
-    cursor = None
-    for number in range(2):
-        calls = len(queue_manager.enqueue_task.call_args_list)
-        if number == 0:
-            queue_manager.enqueue_task.side_effect = lambda _queue, task, **kw: task != "hrag_reconcile"
-            with pytest.raises(RuntimeError, match="continuation"):
-                indexing.reconcile(generation.id, reset=True)
-            queue_manager.enqueue_task.side_effect = None
-            calls = len(queue_manager.enqueue_task.call_args_list)
-            assert indexing.resume_pending()["queued"]
-        else:
-            indexing.reconcile(generation.id, cursor=cursor)
-        assert generation.cursor and not generation.scanned
-        continuation = next(call for call in queue_manager.enqueue_task.call_args_list[calls:] if call.args[1] == "hrag_reconcile")
-        assert continuation.kwargs["generation_id"] == generation.id
-        cursor = continuation.kwargs["cursor"]
+    monkeypatch.setattr(indexing, "SCAN_BATCH_SIZE", 50)
+    enqueue.return_value = False
+    with pytest.raises(indexing.DispatchError, match="continuation"):
+        indexing.reconcile(generation.id, reset=True, user_id="admin")
+    enqueue.reset_mock()
+    enqueue.return_value = True
+    assert indexing.resume_pending()["queued"] > 1
+    assert all(call.kwargs["meta"]["user_id"] == "admin" for call in enqueue.call_args_list)
+    continuation = next(call.kwargs for call in enqueue.call_args_list if call.args[1] == "hrag_reconcile")
+    cursor = continuation["cursor"]
+    assert continuation["generation_id"] == generation.id and cursor and not generation.scanned
     # A stale continuation cannot restart or advance the scan.
     indexing.reconcile(generation.id, cursor="stale")
     assert generation.cursor == cursor
@@ -360,7 +355,7 @@ def test_unreachable_graph_pauses_paid_extraction(configured_index, monkeypatch)
 
     monkeypatch.setattr(indexing, "graph_available", lambda: False)
     story = create_story(news_items=[build_news_item_payload(content="Acme reported an incident.")])
-    indexing.reconcile()
+    indexing.reconcile(scheduled=True)
     assert {call.args[0] for call in queue_manager.enqueue_task.call_args_list} == {"embeddings"}
     extraction = db.session.scalar(
         db.select(HragIndex)
@@ -378,4 +373,5 @@ def test_unreachable_graph_pauses_paid_extraction(configured_index, monkeypatch)
     assert extraction.status == "pending" and extraction.lease_until is None
     queue_manager.enqueue_task.return_value = True
     assert indexing.resume_pending()["queued"]
+    assert queue_manager.enqueue_task.call_args.kwargs["meta"]["user_id"] is None
     assert indexing.claim(extraction.id)["pipeline"] == "extraction"

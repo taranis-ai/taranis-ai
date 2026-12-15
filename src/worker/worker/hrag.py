@@ -38,13 +38,6 @@ class ExtractionBudgetExceeded(RuntimeError):
     """Extraction and verification exhausted the item's entire inference budget."""
 
 
-def _core_api() -> CoreApi:
-    core = CoreApi()
-    if user_id := core._get_current_job_user_id():
-        core.headers["X-Task-User-Id"] = user_id
-    return core
-
-
 @instrument_job
 @http_session_scope()
 @task_started
@@ -54,7 +47,9 @@ def reconcile_index(generation_id: str | None = None, reset: bool = False, curso
     payload = {"action": "scheduled" if scheduled else "reconcile"}
     if generation_id:
         payload.update(generation_id=generation_id, reset=reset, cursor=cursor)
-    core = _core_api()
+    core = CoreApi()
+    if user_id := core._get_current_job_user_id():
+        core.headers["X-Task-User-Id"] = user_id
     if core.api_post("/worker/hrag/reconcile", payload) is None:
         raise RuntimeError("HRAG reconciliation unavailable")
     if job and not cursor:
@@ -119,7 +114,7 @@ async def extract(job: IndexJob) -> ExtractionResult:
 @http_session_scope()
 @task_started
 def index_item(index_id: str):
-    core = _core_api()
+    core = CoreApi()
     route = f"/worker/hrag/index/{index_id}"
     payload = core.api_post(route)
     if payload is None:

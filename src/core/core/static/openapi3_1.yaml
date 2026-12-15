@@ -10428,10 +10428,6 @@ paths:
           description: Reconciliation or dispatch failed. Worker maintenance retries saved work.
   /worker/hrag/index/{index_id}:
     parameters:
-    - name: X-Task-User-Id
-      in: header
-      description: Original task owner for follow-up jobs and retries.
-      schema: {type: string}
     - name: index_id
       in: path
       required: true

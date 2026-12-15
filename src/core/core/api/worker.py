@@ -521,7 +521,7 @@ class HragIndex(MethodView):
         from core.service.hrag.indexing import claim
 
         try:
-            payload = claim(index_id, request.headers.get("X-Task-User-Id"))
+            payload = claim(index_id)
             response = make_response(payload or {"skip": True}, 200)
             response.headers["Cache-Control"] = "no-store"
             return response
@@ -538,7 +538,7 @@ class HragIndex(MethodView):
 
         data = request.get_json(silent=True)
         try:
-            result, status = submit(index_id, IndexSubmission.model_validate(data), request.headers.get("X-Task-User-Id"))
+            result, status = submit(index_id, IndexSubmission.model_validate(data))
             if status >= 400:
                 db.session.rollback()
             return result, status

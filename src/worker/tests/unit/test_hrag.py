@@ -30,7 +30,7 @@ def test_worker_claim_extraction_and_cached_retry(requests_mock, monkeypatch):
         "reasoning_effort": "none",
         "dimensions": 0,
     }
-    claim = requests_mock.post(route, json=job)
+    requests_mock.post(route, json=job)
     submitted = requests_mock.put(route, json={"message": "accepted"})
     compact = {
         "entities": [{"id": "a", "name": "Acme", "type": "ORG"}, {"id": "b", "name": "Beta", "type": "ORG"}],
@@ -50,8 +50,7 @@ def test_worker_claim_extraction_and_cached_retry(requests_mock, monkeypatch):
         }
     )
     monkeypatch.setattr("llm_bot.decisions_client.DecisionsClient.create_decision", verification)
-    Job.create(index_item, args=["test-index"], connection=connection, meta={"user_id": "admin"}).perform()
-    assert claim.last_request.headers["X-Task-User-Id"] == submitted.last_request.headers["X-Task-User-Id"] == "admin"
+    index_item("test-index")
     stored = submitted.last_request.json()["extraction"]
     assert stored["entities"][0]["evidence"] == {"start": 0, "end": 4, "quote": "Acme"}
     assert stored["relations"][0]["evidence"] == {"start": 0, "end": len(content), "quote": content}

@@ -37,7 +37,7 @@ PostgreSQL owns results, vectors, leases and cursors. Extraction and embedding g
 
 [Indexing](../../src/core/core/service/hrag/indexing.py) scans 500 items per page and queues up to 50 jobs per pipeline. Continuations check the cursor. Item callbacks dispatch more work. Misc workers resume unfinished scans and due items on RQ maintenance (normally every ten minutes), even with cron off. This recovers failed dispatches and expired 15-minute leases without starting new scans. Count crashes toward the eight paid attempts per input. Cached projections need no new inference. Queue reprocessing before clearing ready results.
 
-Manual scans and reprocessing carry the administrator's RQ `user_id` through continuations, item jobs and retries via the worker-only `X-Task-User-Id` header. Scheduled and maintenance passes have no owner.
+Manual scans and reprocessing receive the administrator's RQ `user_id` through the worker-only `X-Task-User-Id` header. Core stores the owner with each unfinished cursor and item so maintenance and retries preserve attribution. Scheduled scans have no owner.
 
 Graph citations bind to `index_id:revision`, which identifies the input fingerprint and accepted result. Only full passes repair or prune projections. Match the snapshot write ID before pruning documents and retry isolated entity cleanup on every full pass.
 

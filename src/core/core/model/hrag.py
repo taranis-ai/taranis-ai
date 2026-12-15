@@ -18,6 +18,7 @@ class HragGeneration(BaseModel):
     config: Mapped[dict] = db.Column(db.JSON, nullable=False)
     active: Mapped[bool] = db.Column(db.Boolean, nullable=False, default=False)
     cursor: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), nullable=False, default="")
+    scan_user_id: Mapped[str | None] = db.Column(db.String(UUID_STR_LENGTH))
     scanned: Mapped[bool] = db.Column(db.Boolean, nullable=False, default=False)
     created: Mapped[datetime] = db.Column(db.DateTime, nullable=False, default=BaseModel.utcnow)
 
@@ -35,6 +36,7 @@ class HragIndex(BaseModel):
     )
     fingerprint: Mapped[str] = db.Column(db.String(64), nullable=False)
     status: Mapped[str] = db.Column(db.String(16), nullable=False, default="pending", index=True)
+    user_id: Mapped[str | None] = db.Column(db.String(UUID_STR_LENGTH))
     token: Mapped[str | None] = db.Column(db.String(UUID_STR_LENGTH))
     lease_until: Mapped[datetime | None] = db.Column(db.DateTime)
     attempts: Mapped[int] = db.Column(db.Integer, nullable=False, default=0)
