@@ -234,7 +234,18 @@ def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_pers
             assert client.post(endpoint_url, json={"enabled": True}, headers=auth_header).status_code == 200
             assert redis_client.hexists(CRON_DEFS_KEY, bot.cron_job_id)
             assert bot_id in {item.id for item in Bot.get_collector_run_graph()[0]}
-            assert read_state("llm", endpoint_id)["check_id"] != current["check_id"]
+            check_id = read_state("llm", endpoint_id)["check_id"]
+            assert check_id != current["check_id"]
+            with monkeypatch.context() as hrag:
+                hrag.setattr(health.Config, "HRAG_ENABLED", True)
+                result = {"check_id": check_id, "healthy": True, "embedding_dimensions": 768}
+                assert client.post(route, json=result, headers=api_header).json["accepted"]
+                chat = {"chat_max_stories": 7, "hrag_extraction_reasoning_effort": "low"}
+                assert client.patch("/api/settings/settings", json={"settings": chat}, headers=auth_header).status_code == 200
+                assert read_state("llm", endpoint_id)["embedding_dimensions"] == 768
+                chat["hrag_extraction_reasoning_effort"] = "default"
+                assert client.patch("/api/settings/settings", json={"settings": chat}, headers=auth_header).status_code == 200
+                assert read_state("llm", endpoint_id)["check_id"] != check_id
             assert (
                 client.patch("/api/settings/settings", json={"settings": {"llm_default_endpoint": ""}}, headers=auth_header).status_code
                 == 200

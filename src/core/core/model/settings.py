@@ -250,6 +250,7 @@ class Settings(BaseModel):
         if "collector_state" in update_data:
             return {"error": "Manage the collector stop on OSINT Sources"}, 400
         previous_extraction_endpoint = cls.get_llm_endpoint_id("extraction", current_settings)
+        previous_effort = current_settings["hrag_extraction_reasoning_effort"]
         if update_data:
             onboarding_changed = (
                 "onboarding_enabled" in update_data and update_data["onboarding_enabled"] != current_settings["onboarding_enabled"]
@@ -272,10 +273,13 @@ class Settings(BaseModel):
 
             # Recheck the previous endpoint too, so a failure caused by its former extraction role clears.
             endpoint_id = cls.get_llm_endpoint_id("extraction", current_settings)
+            unchanged = (
+                endpoint_id == previous_extraction_endpoint and previous_effort == current_settings["hrag_extraction_reasoning_effort"]
+            )
             for checked_id in dict.fromkeys((previous_extraction_endpoint, endpoint_id)):
                 if not checked_id or not current_settings["llm_endpoints"].get(checked_id, {}).get("enabled"):
                     continue
-                if not schedule_check("llm", checked_id):
+                if not schedule_check("llm", checked_id, preserve_active=unchanged, preserve_success=unchanged):
                     probe_failure = {"probe_queued": False}
         if "hrag_index_interval_minutes" in update_data and Config.HRAG_ENABLED:
             from core.managers.queue_manager import queue_manager

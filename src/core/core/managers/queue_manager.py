@@ -1825,11 +1825,14 @@ class QueueManager:
         if self.error or not self._redis:
             logger.error("QueueManager not initialized, cannot register cron job")
             return False
+
+        def register(pipe):
+            saved = pipe.hget(CRON_DEFS_KEY, spec.job_id)
+            pipe.multi()
+            self._write_cron_job(pipe, spec, saved)
+
         try:
-            with self._redis.pipeline() as pipe:
-                saved = TypeAdapter(bytes | None).validate_python(self._redis.hget(CRON_DEFS_KEY, spec.job_id))
-                self._write_cron_job(pipe, spec, saved)
-                pipe.execute()
+            self._redis.transaction(register, CRON_DEFS_KEY)
             notify_task_change()
             return True
         except Exception:
