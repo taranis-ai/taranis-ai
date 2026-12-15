@@ -32,11 +32,10 @@ dependencies = [
     "niquests",
     "authlib",
     "setuptools",
-    "taranis-models",
+    "taranis-models[images]",
     "opentelemetry-exporter-otlp-proto-http",
     "opentelemetry-instrumentation-flask",
     "sentry-sdk[flask]",
-    "sentry-sdk[sqlalchemy]",
     "fuzzbite",
 ]
 dynamic = ["version"]
@@ -64,6 +63,7 @@ root = "../.."
 [project.optional-dependencies]
 dev = [
     "ruff",
+    "ty>=1.2.0",
     "pytest",
     "pytest-flask",
     "pytest-docker",
@@ -74,8 +74,6 @@ dev = [
     "setuptools-scm",
     "pytest-playwright",
     "playwright",
-    "pyright",
-    "pyrefly>=1.1.1",
 ]
 
 [project.urls]
@@ -113,42 +111,13 @@ disable = """
     missing-function-docstring
 """
 
-[tool.mypy]
-explicit_package_bases = true
-namespace-packages = true
-exclude = [
-    '__main__.py',
-    'tests/'
-]
-
-[tool.pyright]
-typeCheckingMode = "standard"
-reportUnknownVariableType = "none"
-reportConstantRedefinition = "error"
-reportDuplicateImport = "error"
-reportMissingTypeStubs = "warning"
-reportMissingParameterType = "none"
-reportMissingTypeArgument = "none"
-
-reportDeprecated = "warning"
-reportMatchNotExhaustive = "warning"
-reportUnnecessaryCast = "warning"
-reportUnreachable = "warning"
-reportUnusedClass = "warning"
-reportUnusedFunction = "warning"
-reportUnusedImport = "warning"
-
-reportIncompatibleVariableOverride = "none"
-reportIncompatibleMethodOverride = "none"
-
 [tool.uv]
 config-settings = { editable_mode = "compat" }
 # Keep Niquests' urllib3 fork from replacing the urllib3 used by Requests.
 no-binary-package = ["urllib3-future"]
 extra-build-variables = { "urllib3-future" = { URLLIB3_NO_OVERRIDE = "1" } }
 exclude-newer = "1 week"
-# Allow security updates to the certificate bundle and image decoders without the release delay.
-exclude-newer-package = { fuzzbite = "2026-09-15T00:00:00Z", certifi = false, pillow = false }
+exclude-newer-package = { fuzzbite = "2026-09-15T00:00:00Z" }
 
 required-environments = [
   "sys_platform == 'linux' and platform_machine == 'x86_64'",
@@ -160,12 +129,20 @@ required-environments = [
 [tool.uv.sources]
 taranis-models = { path = "../models", editable = true }
 
-[tool.pyrefly]
-project-excludes = [
-    "**/__main__.py",
-    "**/tests/",
-]
+[tool.ty.src]
+include = ["core", "app.py"]
 
-[tool.pyrefly.errors]
-bad-override = false
-bad-param-name-override = false
+[tool.ty.analysis]
+return-type-inference = "always"
+
+[tool.ty.rules]
+possibly-unresolved-reference = "error"
+pydantic-discarded-extra-argument = "error"
+
+# ORM subclasses specialize BaseModel CRUD and serialization signatures per resource.
+[[tool.ty.overrides]]
+include = ["core/model/**"]
+
+[tool.ty.overrides.rules]
+incompatible-method-override = "ignore"
+lost-keyword-for-regular-parameter = "ignore"

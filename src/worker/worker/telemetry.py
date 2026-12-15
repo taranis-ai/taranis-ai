@@ -1,7 +1,6 @@
 from collections.abc import Callable
 from functools import wraps
 from time import perf_counter
-from typing import ParamSpec, TypeVar
 from uuid import uuid4
 
 from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
@@ -19,9 +18,6 @@ from rq import get_current_job
 from worker.config import Config
 from worker.log import logger
 
-
-P = ParamSpec("P")
-R = TypeVar("R")
 
 _tracer_provider: TracerProvider | None = None
 _meter_provider: MeterProvider | None = None
@@ -86,7 +82,7 @@ def instrument_job[**P, R](func: Callable[P, R]) -> Callable[P, R]:
         job = get_current_job()
         queue = str(job.origin) if job and job.origin else "unknown"
         job_id = str(job.id) if job and job.id else "unknown"
-        task = job.func_name if job and job.func_name else f"{func.__module__}.{func.__name__}"
+        task = job.func_name if job and job.func_name else f"{wrapper.__module__}.{wrapper.__name__}"
         parent_context = extract(job.meta or {}) if job else None
         span_attributes = {
             "messaging.system": "redis",

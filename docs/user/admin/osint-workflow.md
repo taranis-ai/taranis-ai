@@ -15,69 +15,38 @@ weight: 2
 
 ## 1. Create OSINT Sources
 
-- Import/Export: Sources can be imported and exported as JSON
-- CRUD: Sources can be created, updated and deleted. For each source a collector, feed URL and the content location can be defined among other things.
+Create a source by choosing a collector, URL and content location, or import sources from JSON. See [initial setup](../getting-started/01_deployment.md#initial-setup) for starter feeds.
 
-> [!NOTE]
-> To get started there is list of RSS sources we worked with: [Initial setup](../getting-started/01_deployment.md#initial-setup)
+Enable **Optional settings → Collect images (experimental)** on RSS, Simple Web or Mastodon to [view and search images in Assess](../assess/_index.md#news-item-images).
 
 ![osint_sources](../images/osint/osint-sources.png)
 
 ## 2. Add word lists
 
-- Import/Export: Word lists can be imported and exported as json
-- CRUD: Word lists can be created, updated and deleted.
+Create word lists or import them from JSON.
 
 ![wordlists](../images/osint/wordlists.png)
 
 ## 3. Adapt word list's functionality
 
-Word lists can have the following functionalities (displayed under "usage"):
-
-- Collector Includelist: Collected news items using words of this word list will be accepted
-- Collector Excludelist: Collected news items using words of this word list will not be accepted
-- Tagging Bot: Collected news items will be tagged with words from these word lists
-- Collector Includelist & Tagging Bot: A word list can be used for tagging and include listing
+Choose **Collector Includelist** to accept matches, **Collector Excludelist** to reject them or **Tagging Bot** to tag them. The combined option both includes and tags matches.
 
 ![wordlist_usage](../images/osint/wordlist_usage.png)
 
 ## 4. Enable include/exclude list filtering
 
-To activate include or exclude lists, they need to be added to the default source group.
-
-It has to be mentioned, that this include/exclude filtering happens during the news item collection. Therefore, only filtered news items will be stored in the database and displayed in "Assess".
+Add lists to the default source group. Collectors store only items that pass the filters.
 
 ![source_groups](../images/osint/source_groups.png)
 
 ## 5. Bot selection
 
-After the collection, it is possible to adapt news items.
-
-Common bots include:
-
-- Wordlist Bot: Tags News Items by wordlist.
-- IOC Bot: Finds indicators of compromise in News Items.
-- NLP Bot: Tags News Items via named entity recognition.
-- Story Clustering Bot: Groups related Stories.
-- Summary Bot: Summarizes Stories and can generate Story titles.
-- Sentiment Analysis Bot: Adds sentiment attributes to News Items.
-- Cybersecurity Classifier Bot: Classifies whether content is cybersecurity related.
-
-CRUD: Bots can be created, updated and deleted.
-
-Index: Decides the order of bots
-
-RUN_AFTER_COLLECTOR: Indicates if bot is active after collection
-
-LLM-backed bots can use the optional [LLM Bot Service](../getting-started/08_llm-bot.md). Full bot configuration is documented in [Bots](bots.md).
-
-The optional IntelOwl Bot enriches indicators extracted by the IOC Bot. Configure IntelOwl and keep the IOC Bot before it in the run order; see [IntelOwl enrichment](intelowl.md).
+Choose [bots](bots.md) to enrich collected stories. Enable **Run after collector** and set the order in the run-order editor. For example, run IOC before [IntelOwl](intelowl.md) so it has indicators to enrich.
 
 ![bot_selection](../images/osint/bot_selection.png)
 
 ## 6. Collect Sources
 
-After all settings are made, sources can be collected.
-Either collect all sources by clicking on the "collect sources" button, or collect single sources.
+Collect one source or choose **Collect All**.
 
 ![collect_sources](../images/osint/collect-sources.png)

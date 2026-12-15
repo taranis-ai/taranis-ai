@@ -18,6 +18,7 @@ from pydantic import (
 )
 
 from models.base import TaranisBaseModel
+from models.news_image import MAX_RETAINED_IMAGES
 from models.task import CronTaskSpec, Task
 from models.types import (
     BOT_TYPES,
@@ -228,6 +229,7 @@ class TaranisConfig(TaranisBaseModel):
     default_collector_proxy: AnyUrl | Literal[""] = ""
     default_collector_interval: str = ""
     rss_collector_max_entries: int = Field(default=42, ge=1)
+    news_item_image_limit: int = Field(default=MAX_RETAINED_IMAGES, ge=1, le=MAX_RETAINED_IMAGES)
     collection_group_threshold: int = Field(default=85, ge=1, le=100)
     collection_lookback_days: int = Field(default=30, ge=1, le=36500)
     default_bot_lookback_days: int = Field(default=7, ge=0)
@@ -241,6 +243,7 @@ class TaranisConfig(TaranisBaseModel):
     llm_chat_endpoint: str = ""
     llm_clustering_endpoint: str = ""
     llm_summarization_endpoint: str = ""
+    llm_image2text_endpoint: str = ""
     llm_ner_endpoint: str = ""
     llm_sentiment_endpoint: str = ""
     llm_classification_endpoint: str = ""

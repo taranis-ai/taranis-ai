@@ -597,12 +597,14 @@ def pre_seed_default_user():
         )
 
     if not User.find_by_name(username="user"):
-        user_role = Role.filter_by_name("User").id  # type: ignore
+        user_role = Role.filter_by_name("User")
+        if user_role is None:
+            raise RuntimeError("The User role must exist before seeding the default user")
         User.add(
             {
                 "username": "user",
                 "name": "Default User",
-                "roles": [user_role],
+                "roles": [user_role.id],
                 "organization": {"id": default_organization.id},
                 "password": Config.PRE_SEED_PASSWORD_USER,
             }

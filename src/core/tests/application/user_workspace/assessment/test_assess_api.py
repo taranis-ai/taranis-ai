@@ -14,12 +14,24 @@ class TestAssessApi(BaseTest):
     @pytest.mark.parametrize("use_type", [True, False])
     def test_story_bot_actions_queue_configured_bot(self, app, client, auth_header, session, redis_client, bot_type, use_type):
         from core.model.bot import Bot
+        from core.model.settings import Settings
         from core.model.user import User
         from tests.application.support.builders import build_news_item_payload, create_story
 
         story = create_story(news_items=[build_news_item_payload()])
         bot = Bot.filter_by_type(bot_type)
         assert bot is not None
+        endpoint, status = Settings.save_llm_endpoint(
+            {
+                "name": "Assess actions",
+                "base_url": "https://llm.example/v1",
+                "api_formats": {"responses": {}, "systemone": {}},
+                "enabled": True,
+            }
+        )
+        assert status == 200
+        bot.parameters = {**bot.parameters, "LLM_ENDPOINT": endpoint["id"]}
+        session.commit()
         response = client.post(
             "/api/assess/stories/botactions",
             headers=auth_header,
@@ -32,6 +44,30 @@ class TestAssessApi(BaseTest):
         assert job.kwargs["bot_id"] == bot.id
         assert job.kwargs["filter"] == {"story_id": story.id}
         assert job.meta["user_id"] == User.find_by_name("admin").id
+
+    def test_regenerate_image_descriptions_queues_only_the_selected_story(self, app, client, auth_header, session, redis_client):
+        from core.model.bot import Bot
+        from tests.application.support.builders import build_news_item_payload, create_story
+
+        story = create_story(news_items=[build_news_item_payload()])
+        action = {"story_id": story.id, "bot_id": "regenerate_image_descriptions"}
+        url = f"{self.base_uri}/stories/botactions"
+        assert client.post(url, headers=auth_header, json=action).status_code == 404
+        bot = Bot(name="Image captions", type="image2text_bot")
+        session.add(bot)
+        session.commit()
+        assert client.post(url, headers=auth_header, json=action).status_code == 200
+        queue = app.extensions["rq"].get_queue("bots")
+        (job,) = queue.get_jobs()
+        assert job.kwargs == {
+            "bot_id": bot.id,
+            "filter": {"story_id": story.id, "missing_image_description": False},
+            "trigger_dependents": False,
+        }
+        bot.enabled = False
+        session.commit()
+        assert client.post(url, headers=auth_header, json=action).status_code == 400
+        assert queue.count == 1
 
     @pytest.mark.parametrize("unavailable", [None, "missing_bot", "disabled_bot", "disabled_endpoint", "queue_disabled"])
     def test_generate_tags_queues_one_scoped_pipeline(self, app, client, auth_header, session, redis_client, monkeypatch, unavailable):
@@ -81,6 +117,8 @@ class TestAssessApi(BaseTest):
 
     @pytest.mark.filterwarnings("error:Object of type <NewsItem> not in session:sqlalchemy.exc.SAWarning")
     def test_order_saves_without_changing_content_and_rejects_stale_or_invalid_requests(self, client, auth_header, isolated_commits):
+        from models.revision_diff import build_story_revision_diff_payload
+
         from core.managers.db_manager import db
         from tests.application.support.builders import build_news_item_payload, create_story
 
@@ -89,8 +127,9 @@ class TestAssessApi(BaseTest):
         desired_ids = list(reversed(original_ids))
         revision = story.revision
         before = (story.title, story.updated, story.last_change)
+        original = {"id": story.id, "revision": revision, "data": story.to_detail_dict()}
         endpoint = f"/api/assess/stories/{story.id}/news-item-order"
-        payload = {"news_item_ids": desired_ids, "expected_news_item_ids": original_ids, "revision": story.revision}
+        payload = {"news_item_ids": desired_ids, "expected_news_item_ids": original_ids, "revision": revision}
 
         response = client.put(endpoint, headers=auth_header, json=payload)
         assert response.status_code == 200
@@ -98,16 +137,20 @@ class TestAssessApi(BaseTest):
         assert [item.id for item in story.ordered_news_items] == desired_ids
         assert (story.title, story.updated, story.last_change) == before
         assert response.json["revision"] == story.revision == revision + 1
-        snapshot = client.get(f"/api/assess/stories/{story.id}/revisions/{story.revision}", headers=auth_header).json["data"]
-        assert [item["id"] for item in snapshot["news_items"]] == desired_ids
-        stale = {"news_item_ids": original_ids, "expected_news_item_ids": desired_ids, "revision": revision}
-        assert client.put(endpoint, headers=auth_header, json=stale).status_code == 409
+        snapshot = client.get(f"/api/assess/stories/{story.id}/revisions/{story.revision}", headers=auth_header).json
+        assert [item["id"] for item in snapshot["data"]["news_items"]] == desired_ids
+        diff = build_story_revision_diff_payload(story.id, story.title, original, snapshot)
+        assert [change.field for change in diff.changes] == ["News Item Order"]
+        unchanged = {**payload, "expected_news_item_ids": desired_ids, "revision": story.revision}
+        assert client.put(endpoint, headers=auth_header, json=unchanged).json["revision"] == revision + 1
         detail = client.get(f"/api/assess/stories/{story.id}", headers=auth_header).get_json()
         assert [item["id"] for item in detail["news_items"]] == desired_ids
         assert detail["links"] == [item["link"] for item in detail["news_items"]]
         assert "news_item_order" not in story.to_worker_dict()
 
         assert client.put(endpoint, headers=auth_header, json=payload).status_code == 409
+        stale = {"news_item_ids": original_ids, "expected_news_item_ids": desired_ids, "revision": revision}
+        assert client.put(endpoint, headers=auth_header, json=stale).status_code == 409
         for invalid in (desired_ids[:-1], [desired_ids[0]] * 3, [*desired_ids[:-1], "foreign-item"]):
             response = client.put(
                 endpoint,
@@ -299,34 +342,21 @@ class TestAssessNewsItems(BaseTest):
         story_response = self.assert_get_ok(client, f"story/{story_id}", auth_header)
         assert story_response.get_json()["relevance"] == 0
 
-    def test_post_news_item_fetch_uses_simple_web_collector_payload(self, client, session, auth_header, admin_user, monkeypatch):
-        from core.model.news_item import NewsItem
+    def test_post_news_item_fetch_uses_simple_web_collector_payload(self, client, redis_client, auth_header, auth_header_user_permissions):
+        from rq.job import Job
 
-        captured = {}
-        content = "An untitled article with useful text"
-
-        def fake_fetch_and_create_story(parameters, user_id=None):
-            captured["parameters"] = parameters
-            captured["user_id"] = user_id
-            return [{"osint_source_id": "manual", "content": content, "link": "https://example.com/story"}]
-
-        monkeypatch.setattr("core.service.story.queue_manager.queue_manager.fetch_single_news_item", fake_fetch_and_create_story)
-
-        payload = {
-            "id": "manual",
-            "type": "simple_web_collector",
-            "parameters": {"WEB_URL": "https://example.com/story", "XPATH": "//article"},
-        }
-
-        response = client.post(self.concat_url("news-items/fetch"), json=payload, headers=auth_header)
-
-        assert response.status_code == 200
-        assert NewsItem.get(response.json["news_item_ids"][0]).title == "An untitled article"
-        content = "A different opening on the same page"
-        repeated = client.post(self.concat_url("news-items/fetch"), json=payload, headers=auth_header)
-        assert repeated.status_code == 200 and repeated.json["news_item_ids"] == []
-        assert captured["parameters"] == payload
-        assert captured["user_id"] == admin_user.id
+        endpoint = self.concat_url("news-items/fetch")
+        payload = {"parameters": {"WEB_URL": "https://example.com/story", "XPATH": "//article"}}
+        response = client.post(endpoint, json=payload, headers=auth_header)
+        assert response.status_code == 202
+        fetch_id = response.json["id"]
+        status_url = f"{endpoint}/{fetch_id}"
+        job = Job.fetch(f"url_import_{fetch_id}", connection=redis_client)
+        assert job.args[0]["parameters"] == payload["parameters"]
+        assert client.get(status_url, headers=auth_header).status_code == 202
+        assert client.get(status_url, headers=auth_header_user_permissions).status_code == 404
+        job.cancel()
+        assert client.get(status_url, headers=auth_header).status_code == 409
 
     def test_post_news_item_fetch_rejects_non_object_parameters(self, client, auth_header):
         response = client.post(

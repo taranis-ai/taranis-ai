@@ -7,14 +7,12 @@ from sqlalchemy import select
 from tests.application.support.builders import build_news_item_payload, create_osint_source, create_story
 
 
-def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, client, api_header, session, monkeypatch):
+def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, client, api_header, isolated_commits, monkeypatch):
     with app.app_context():
-        if session.get_bind().dialect.name == "sqlite":
-            session.get_bind().exec_driver_sql("BEGIN")
-        session().join_transaction_mode = "create_savepoint"
         from core.managers.realtime_publisher import realtime_publisher
         from core.model.bot import Bot
         from core.model.news_item import NewsItem
+        from core.model.news_item_attachment import NewsItemAttachment
         from core.model.story import Story
         from core.model.taranis_connector import PendingEnrichment
         from core.model.task import Task
@@ -35,6 +33,11 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         second_item_id = second.news_items[0].id
         third_item_id = third.news_items[0].id
         bot_ids = {bot_type: Bot.filter_by_type(bot_type.lower()).id for bot_type in ("NLP_BOT", "STORY_BOT", "SUMMARY_BOT", "IOC_BOT")}
+        caption_bot = Bot(name="Caption bot", type="image2text_bot")
+        image = NewsItemAttachment(source_url="https://example.org/image", mime_type="image/png", data=b"image")
+        second.news_items[0].attachments.append(image)
+        isolated_commits.add(caption_bot)
+        bot_ids[caption_bot.type.name] = caption_bot.id
         nlp_bot = Bot.get(bot_ids["NLP_BOT"])
         previous = Task(
             id=f"old-{uuid.uuid4()}",
@@ -44,8 +47,8 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
             status="FAILURE",
             result={"message": "Previous run failed"},
         )
-        session.add(previous)
-        session.commit()
+        isolated_commits.add(previous)
+        isolated_commits.commit()
         assert nlp_bot.status["status"] == "FAILURE"
 
         filters = {
@@ -56,7 +59,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
             {"read": "false", "important": "true", "language": "en", "timeto": "2000-01-01", "offset": "999", "relevant": "true"}
         )
         PendingEnrichment.mark([first_item_id])
-        session.commit()
+        isolated_commits.commit()
         snapshot_response = client.post("/api/worker/bot-pipeline/stories", json={"filters": filters}, headers=api_header)
         assert snapshot_response.status_code == 200
         snapshot = snapshot_response.json
@@ -104,6 +107,12 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
                 },
             },
             {"bot_id": bot_ids["IOC_BOT"], "bot_type": "IOC_BOT", "story_ids": [first.id], "result": {}},
+            {
+                "bot_id": caption_bot.id,
+                "bot_type": caption_bot.type.name,
+                "story_ids": [first.id],
+                "result": {"changes": {"image_descriptions": {image.id: "Chart from the second story"}}},
+            },
         ]
         payload = {
             "id": str(uuid.uuid4()),
@@ -123,22 +132,15 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
             },
         }
 
-        invalid_payload = {
-            **payload,
-            "id": str(uuid.uuid4()),
-            "result": {
-                **payload["result"],
-                "data": {
-                    **payload["result"]["data"],
-                    "bot_stages": [stages[0], {**stages[1], "result": {"changes": {"groups": [[first.id, "unknown"]]}}}],
-                },
-            },
-        }
+        invalid_payload = payload | {"id": str(uuid.uuid4())}
         for invalid_stage in (
-            invalid_payload["result"]["data"]["bot_stages"][1],
-            {**stages[1], "story_ids": [unrelated.id]},
+            stages[1] | {"result": {"changes": {"groups": [[first.id, "unknown"]]}}},
+            stages[1] | {"story_ids": [unrelated.id]},
         ):
-            invalid_payload["result"]["data"]["bot_stages"] = [stages[0], invalid_stage]
+            invalid_payload["result"] = {
+                "message": "Invalid run",
+                "data": {"bot_stages": [stages[0], invalid_stage], "story_revisions": snapshot["revisions"]},
+            }
             invalid = client.post("/api/tasks", json=invalid_payload, headers=api_header)
             assert invalid.status_code == 400
             assert NewsItem.get(first_item_id).tags == []
@@ -155,7 +157,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         expected_events = [
             (
                 {
-                    first.id: ["NLP_BOT", "STORY_BOT", "SUMMARY_BOT", "IOC_BOT"],
+                    first.id: ["NLP_BOT", "STORY_BOT", "SUMMARY_BOT", "IOC_BOT", "IMAGE2TEXT_BOT"],
                     second.id: ["NLP_BOT", "STORY_BOT"],
                     third.id: ["STORY_BOT"],
                 },
@@ -170,6 +172,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         assert {item.id for item in merged.news_items} == {first_item_id, second_item_id, third_item_id}
         assert merged.title == "Combined title"
         assert merged.summary == "Combined summary"
+        assert image.description == "Chart from the second story"
         assert all(merged.find_attribute_by_key(bot_type) for bot_type in bot_ids)
         assert "|count=0|" in merged.find_attribute_by_key("IOC_BOT").value
         assert all(Story.get(unrelated.id).find_attribute_by_key(bot_type) is None for bot_type in bot_ids)
@@ -183,7 +186,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
             assert status["worker_type"] == bot_type
             assert status["last_run"] == pipeline.last_run.isoformat()
             assert status["last_success"] == pipeline.last_run.isoformat()
-        assert nlp_bot.id not in {bot.id for bot in session.execute(select(Bot).where(Bot.failure_condition())).scalars()}
+        assert nlp_bot.id not in {bot.id for bot in isolated_commits.execute(select(Bot).where(Bot.failure_condition())).scalars()}
         stage_job_id = f"{payload['id']}:bot:{nlp_bot.id}"
         assert Task.get_by_job_id(stage_job_id).name == payload["name"]
         stage_task_id = Task.get_by_job_id(stage_job_id).id
@@ -197,7 +200,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
 
         # Successful bots, including a zero-finding IOC run, are omitted from the next scoped snapshot.
         PendingEnrichment.mark([first_item_id])
-        session.commit()
+        isolated_commits.commit()
         repeated = client.post("/api/worker/bot-pipeline/stories", json={"filters": filters}, headers=api_header)
         assert repeated.status_code == 200
         assert repeated.json["stories"] == []
@@ -205,7 +208,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         # Manual processing already set every marker. The automatic run still releases the pending item.
         assert repeated.json["feed_generations"] == [PendingEnrichment.get(first_item_id).generation]
         empty_run = {
-            "bot_stages": [{**stages[-1], "story_ids": []}],
+            "bot_stages": [{**stages[-1], "story_ids": [], "result": {}}],
             "story_revisions": repeated.json["revisions"],
             "feed_generations": repeated.json["feed_generations"],
         }
@@ -231,10 +234,10 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
 
         # A failed run releases only its own snapshot, even after a newer collection.
         PendingEnrichment.mark([first_item_id, second_item_id])
-        session.commit()
+        isolated_commits.commit()
         generations = [PendingEnrichment.get(item_id).generation for item_id in (first_item_id, second_item_id)]
         PendingEnrichment.mark([second_item_id])
-        session.commit()
+        isolated_commits.commit()
         failure = {
             "id": str(uuid.uuid4()),
             "task": "bot_pipeline",

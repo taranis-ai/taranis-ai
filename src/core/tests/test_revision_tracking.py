@@ -442,12 +442,12 @@ def test_report_revisions_keep_story_ids_and_show_deleted_stories_by_id(sample_r
 
 @pytest.mark.usefixtures("session")
 def test_report_rename_updates_existing_story_attribute(sample_report_type, admin_user):
-    story = _create_story()
+    story, removed, added = _create_story(), _create_story(), _create_story()
     payload = {
         "title": "Initial Report",
         "completed": False,
         "report_item_type_id": sample_report_type.id,
-        "stories": [story.id],
+        "stories": [story.id, removed.id],
     }
     report_item, status = ReportItem.add(payload, admin_user)
     assert isinstance(report_item, ReportItem)
@@ -458,11 +458,18 @@ def test_report_rename_updates_existing_story_attribute(sample_report_type, admi
     attribute_id = attribute.id
     opened_revision = story.revision
 
-    assert ReportItem.update_report_item(report_item.id, {"title": "Renamed Report"}, admin_user)[1] == 200
+    change = {"title": "Renamed Report", "stories": [story.id, added.id]}
+    assert ReportItem.update_report_item(report_item.id, change, admin_user)[1] == 200
     db.session.expire_all()
     attribute = story.find_attribute_by_key(key)
     assert attribute is not None
     assert (attribute.id, attribute.value) == (attribute_id, "Renamed Report")
     assert story.revision == opened_revision + 1
+    detached = _fetch_story_revisions(removed.id)
+    attached = _fetch_story_revisions(added.id)
+    assert [entry.note for entry in detached] == ["created", "report_attach", "report_detach"]
+    assert detached[-1].data["in_reports_count"] == 0
+    assert [entry.note for entry in attached] == ["created", "report_attach"]
+    assert attached[-1].data["in_reports_count"] == 1
     assert Story.update(story.id, {"attributes": [], "revision": opened_revision}, admin_user)[1] == 409
     assert _fetch_report_revisions(report_item.id)[-1].data["title"] == "Renamed Report"

@@ -56,7 +56,7 @@ from core.service.template_service import (
     validate_template_content,
 )
 from core.service.token_usage import get_token_usage_summary
-from core.service.worker_parameters import reveal_parameter
+from core.service.worker_parameters import BotEndpointError, reveal_parameter
 
 
 def handle_integrity_error(error: IntegrityError):
@@ -586,6 +586,8 @@ class Bots(MethodView):
                 return jsonify({"message": "Bot updated", "id": f"{updated_bot.id}"}), 200
         except bot.BotIndexConflictError:
             return {"error": bot.BotIndexConflictError.public_message}, 400
+        except BotEndpointError as exc:
+            return {"error": exc.public_message}, 400
         except (TypeError, ValueError) as e:
             db.session.rollback()
             logger.warning("Invalid bot update payload: %s", e)
@@ -604,6 +606,8 @@ class Bots(MethodView):
                 return {"message": "Bot updated", "id": updated_bot.id}, 200
         except bot.BotIndexConflictError:
             return {"error": bot.BotIndexConflictError.public_message}, 400
+        except BotEndpointError as exc:
+            return {"error": exc.public_message}, 400
         except (TypeError, ValueError) as exc:
             db.session.rollback()
             logger.warning("Invalid bot patch payload: %s", exc)
@@ -626,6 +630,9 @@ class Bots(MethodView):
             if index is not None and bot.Bot.index_exists(index):
                 return {"error": bot.BotIndexConflictError.public_message}, 400
             raise
+        except BotEndpointError as exc:
+            db.session.rollback()
+            return {"error": exc.public_message}, 400
         except (TypeError, ValueError) as e:
             logger.warning("Invalid bot create payload: %s", e)
             return {"error": "Invalid bot create payload"}, 400
@@ -964,7 +971,7 @@ class CuratedOSINTSourceLists(MethodView):
     def get(self):
         try:
             return {"items": osint_source.OSINTSource.get_curated_list_summaries()}
-        except (OSError, ValueError, ValidationError):
+        except (OSError, ValueError):
             logger.exception("Invalid curated OSINT source catalog")
             return {"error": "Curated OSINT source catalog is unavailable"}, 500
 
@@ -1217,8 +1224,13 @@ class WorkerInstances(MethodView):
         return queue_manager.queue_manager.ping_workers()
 
 
+type ParameterResource = (
+    osint_source.OSINTSource | bot.Bot | connector.Connector | product_type.ProductType | publisher_preset.PublisherPreset
+)
+
+
 class ParameterSecrets(MethodView):
-    _RESOURCES: ClassVar[dict[str, tuple[type, str]]] = {
+    _RESOURCES: ClassVar[dict[str, tuple[type[ParameterResource], str]]] = {
         "sources": (osint_source.OSINTSource, "CONFIG_OSINT_SOURCE_UPDATE"),
         "bots": (bot.Bot, "CONFIG_BOT_UPDATE"),
         "connectors": (connector.Connector, "CONFIG_CONNECTOR_UPDATE"),

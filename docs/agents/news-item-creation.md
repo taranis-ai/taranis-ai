@@ -8,11 +8,11 @@ The new-item route starts with a three-way chooser (From file, From URL, Manuall
 
 Manual entries require a title on create and edit. Blank Published defaults to now (UTC). For untitled URL results, [check identity](fuzzy-deduplication.md) before deriving the title from content.
 
-From URL is disabled when collection is stopped or Core cannot report collector status. Submitting a stale form during a stop returns a 409 notification and preserves its draft. See [OSINT Source Management](osint-source-management.md#emergency-collector-stop).
+**From URL** requires confirmed collector availability. A [collector stop](osint-source-management.md#emergency-collector-stop) rejects stale forms with 409. Default to direct automatic extraction of one article. Only linked mode submits a required container XPath and positive limit. Normalize [parameters](worker-parameters.md) in the frontend and expand single-article defaults in the worker. Apply explicit TLP to every item and omit headers from task descriptions.
 
-URL collection defaults to direct, automatic extraction of one article. Only linked mode submits a positive item limit and requires a container XPath. The frontend normalizes [parameters](worker-parameters.md) before calling Core. The single-article worker expands defaults independently. Apply explicit TLP to every result and omit request headers from task descriptions.
+On 202, track the owner-scoped import ID. Read task history or retained RQ results on load, realtime events or **Check status**. Show partial warnings, open the first saved story and retain the draft if none saved. See [image capture](news-item-images.md).
 
-Validation failures target notifications without replacing the editor or clearing inputs. File uploads are validated by parsing JSON regardless of MIME type; invalid JSON/encoding returns 400, unexpected local failures return 500, and Core failures preserve its status. Successful imports return to Assess. See [Story Export](story-export.md) for formats and import semantics.
+Parse [file imports](story-export.md) as JSON regardless of MIME type. Return 400 for invalid encoding or JSON, 500 for local failures and Core’s status otherwise. Send errors to notifications without replacing the editor. Return to Assess on success.
 
 ## Code and Tests
 

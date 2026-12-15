@@ -678,11 +678,12 @@ class TestRBACAclBehavior:
         assert source_status == 200
         assert {source_a.id, source_b.id}.issubset({item["id"] for item in source_payload["items"]})
 
-    def test_inherited_group_acl_preserves_read_only_for_write_checks(self, isolated_commits):
+    def test_grouping_requires_source_write_access_and_current_tlp(self, client, isolated_commits, auth_header_user_permissions):
         from core.model.role import Role
         from core.model.role_based_access import ItemType
         from core.model.story import Story
         from core.model.user import User
+        from tests.application.support.builders import reviewed_stories
 
         source, original, item = create_rbac_source_story("group-write")
         target_source, target, _ = create_rbac_source_story("group-target")
@@ -705,8 +706,18 @@ class TestRBACAclBehavior:
         assert item.story_id == original.id
 
         acl.read_only = False
+        source.parameters = source.parameters | {"TLP_LEVEL": "red"}
+        user_role.tlp_level = TLPLevel.RED
         db.session.commit()
         assert item.allowed_with_acl(user, require_write_access=True)
+        selection = reviewed_stories(client, auth_header_user_permissions, target.id, original.id)
+        user_role.tlp_level = TLPLevel.GREEN
+        db.session.commit()
+        assert client.put("/api/assess/stories/group", json=selection, headers=auth_header_user_permissions).status_code == 403
+        assert item.story_id == original.id
+
+        user_role.tlp_level = TLPLevel.RED
+        db.session.commit()
         assert (
             Story.move_items_to_story(
                 target.id, {item.id: original.id}, {target.id: target.revision, original.id: original.revision}, user=user

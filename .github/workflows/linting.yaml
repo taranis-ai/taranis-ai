@@ -94,11 +94,20 @@ jobs:
           uv audit --preview-features audit-command --locked
           uv audit --preview-features audit-command --locked --directory ../models
 
+      - name: Type check shared models
+        working-directory: src/models
+        run: |
+          uv sync --all-extras
+          uv run ty check --output-format github
+
       - name: Install the project
         run: uv sync --all-extras
 
       - name: Lint with ruff
         run: uv run ruff check --output-format=github .
+
+      - name: Type check with ty
+        run: uv run ty check --output-format github
 
       - name: Run tests and capture output
         id: run-tests
@@ -145,6 +154,9 @@ jobs:
 
       - name: Lint with ruff
         run: uv run ruff check --output-format=github .
+
+      - name: Type check with ty
+        run: uv run ty check --output-format github
 
       - name: DJLint templates
         run: uv run djlint --profile=jinja --check frontend/templates
@@ -210,6 +222,9 @@ jobs:
 
       - name: Lint with ruff
         run: uv run ruff check --output-format=github .
+
+      - name: Type check with ty
+        run: uv run ty check --output-format github
 
       - name: Run tests and capture output
         id: run-tests

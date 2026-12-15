@@ -204,15 +204,7 @@ def test_provider_shares_only_the_selected_group(client, session, auth_header):
     assert not any(row.kind == "story" for row in _pull_history(client, token)[0])
 
 
-@pytest.fixture
-def subscriber_session(session):
-    # A rejected request must roll back only its own changes, not earlier requests.
-    session.remove()
-    session.configure(join_transaction_mode="create_savepoint")
-    session.get_bind().exec_driver_sql("BEGIN")
-
-
-@pytest.mark.usefixtures("subscriber_session")
+@pytest.mark.usefixtures("isolated_commits")
 def test_subscriber_configuration_and_scheduling(client, auth_header, api_header, redis_client, monkeypatch):
     token = str(uuid4())
     settings = {
@@ -272,7 +264,7 @@ def test_subscriber_configuration_and_scheduling(client, auth_header, api_header
 
 
 @pytest.fixture
-def subscriber(client, subscriber_session, auth_header, api_header, redis_client):
+def subscriber(client, isolated_commits, auth_header, api_header, redis_client):
     saved = _create(client, auth_header, {"MODE": "subscriber", "PROVIDER_URL": "https://provider.test", "TOKEN": str(uuid4())})
     assert saved.status_code == 201
 
