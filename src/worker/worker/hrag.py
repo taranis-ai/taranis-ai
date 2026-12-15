@@ -2,11 +2,13 @@
 
 import asyncio
 from dataclasses import replace
+from itertools import batched
 
 from llm_bot.schemas import EntityRelationshipExtractionRequest
 from llm_bot.tasks.entity_relationship_extraction import prepare_entity_relationship_extraction
 from llm_bot.tasks.llm_utils import InvalidLLMOutputError
 from models.hrag import (
+    EMBEDDING_BATCH_SIZE,
     ChunkEmbedding,
     CompactExtractionResult,
     ExtractionResult,
@@ -52,11 +54,9 @@ def infer(job: IndexJob) -> IndexSubmission:
         submission.extraction = ExtractionResult.model_validate(job.cached_result)
     elif job.pipeline == "embedding":
         submission.chunks = []
-        for offset in range(0, len(job.chunks), 32):
-            batch = job.chunks[offset : offset + 32]
-            passages = [job.content[span.start : span.end] for span in batch]
-            if job.title:
-                passages = [f"{job.title}\n\n{passage}" for passage in passages]
+        prefix = f"{job.title}\n\n" if job.title else ""
+        for batch in batched(job.chunks, EMBEDDING_BATCH_SIZE):
+            passages = [prefix + job.content[span.start : span.end] for span in batch]
             vectors = create_embeddings(passages, job.endpoint.model_dump(), job.dimensions)
             submission.chunks.extend(
                 ChunkEmbedding(start=span.start, end=span.end, embedding=vector) for span, vector in zip(batch, vectors, strict=True)

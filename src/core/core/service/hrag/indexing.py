@@ -3,12 +3,13 @@
 import hashlib
 import json
 from datetime import UTC, timedelta
+from math import ceil
 
 from flask import current_app
 from models.hrag import (
+    EMBEDDING_BATCH_SIZE,
     HRAG_EXTRACTION_SCHEMA_VERSION,
     HRAG_SCHEMA_VERSION,
-    EmbeddingSettings,
     IndexStatus,
     IndexSubmission,
     bounded_content,
@@ -33,6 +34,7 @@ PIPELINES = ("embedding", "extraction")
 SCAN_BATCH_SIZE = 500
 # Items that keep failing stop consuming provider calls until their content changes or an admin reprocesses.
 MAX_ATTEMPTS = 8
+INDEX_JOB_TIMEOUT = 720
 LEASE = timedelta(minutes=15)
 
 
@@ -48,8 +50,7 @@ def current_configuration(pipeline: str, settings: dict) -> dict | None:
     if pipeline == "embedding" and not vectors_supported():
         return None
     endpoint_id = settings.get(f"llm_{pipeline}_endpoint") or settings.get("llm_default_endpoint") or ""
-    embedding_settings = EmbeddingSettings.model_validate(settings)
-    limit = Config.HRAG_EXTRACTION_LIMIT if pipeline == "extraction" else embedding_settings.hrag_embedding_limit
+    limit = Config.HRAG_EXTRACTION_LIMIT if pipeline == "extraction" else settings["hrag_embedding_limit"]
     if not 1 <= limit <= 200_000:
         return None
     dimensions = 0
@@ -74,9 +75,9 @@ def current_configuration(pipeline: str, settings: dict) -> dict | None:
         configuration["title_limit"] = 256
         configuration["automatic_dimensions"] = endpoint.get("dimensions") is None
         configuration["chunking"] = {
-            "enabled": embedding_settings.hrag_chunking_enabled,
-            "size": embedding_settings.hrag_chunk_size,
-            "overlap": embedding_settings.hrag_chunk_overlap,
+            "enabled": settings["hrag_chunking_enabled"],
+            "size": settings["hrag_chunk_size"],
+            "overlap": settings["hrag_chunk_overlap"],
         }
     if pipeline == "extraction":
         configuration["topic_profiles"] = True
@@ -312,7 +313,9 @@ def _dispatch_pending(generation_ids: list[str], pipeline: str, limit: int = 50)
     db.session.commit()
     queue = "embeddings" if pipeline == "embedding" else "hrag"
     failed = [
-        index_id for index_id in jobs if not queue_manager.enqueue_task(queue, "hrag_index", index_id=index_id, job_timeout=720, result_ttl=0)
+        index_id
+        for index_id in jobs
+        if not queue_manager.enqueue_task(queue, "hrag_index", index_id=index_id, job_timeout=INDEX_JOB_TIMEOUT, result_ttl=0)
     ]
     if failed:
         db.session.execute(
@@ -376,8 +379,11 @@ def claim(index_id: str) -> dict | None:
     if generation.pipeline == "embedding":
         chunks = split_content(content, **generation.config["chunking"])
         # JSON needs up to 24 bytes per finite float plus comma and space, offsets and the submission envelope.
-        if 512 + len(chunks) * (64 + 26 * generation.config["dimensions"]) > current_app.config["MAX_CONTENT_LENGTH"]:
-            logger.warning("HRAG embeddings exceed the request limit. Increase chunk size or lower the indexed content limit.")
+        size = 512 + len(chunks) * (64 + 26 * generation.config["dimensions"])
+        # Reserve two minutes for the claim and result submission around the serial provider calls.
+        seconds = ceil(len(chunks) / EMBEDDING_BATCH_SIZE) * endpoint["timeout"]
+        if size > current_app.config["MAX_CONTENT_LENGTH"] or seconds > INDEX_JOB_TIMEOUT - 120:
+            logger.warning("HRAG embeddings exceed the request size or time budget. Increase chunk size or lower the indexed content limit.")
             _finish(index_record, generation, "failed")
             return None
     index_record.status, index_record.token = "running", HragIndex.uuid7_str()
@@ -415,7 +421,9 @@ def _retry_item(index_record: HragIndex, generation: HragGeneration, input_chang
     queue = "embeddings" if generation.pipeline == "embedding" else "hrag"
     index_id = index_record.id
     db.session.commit()
-    if not queue_manager.enqueue_at(queue, "hrag_index", retry_at.replace(tzinfo=UTC), index_id=index_id, job_timeout=720, result_ttl=0):
+    if not queue_manager.enqueue_at(
+        queue, "hrag_index", retry_at.replace(tzinfo=UTC), index_id=index_id, job_timeout=INDEX_JOB_TIMEOUT, result_ttl=0
+    ):
         return {"error": "Retry saved but could not be queued. Worker maintenance will resume it."}, 503
     if input_changed:
         return {"error": "Stale HRAG result"}, 409
@@ -546,13 +554,11 @@ def activate(generation_id: str) -> tuple[dict, int]:
         return {"error": "Generation backfill is incomplete"}, 409
     if not _index_endpoints(generation):
         return {"error": "Generation is unavailable; configure its endpoint or build a current extraction generation"}, 409
-    unsettled = db.session.scalar(
-        db.select(db.func.count())
-        .select_from(HragIndex)
-        .where(HragIndex.generation_id == generation.id, HragIndex.status.not_in(("ready", "failed")))
-    )
-    if unsettled:
+    states = set(db.session.scalars(select(HragIndex.status).where(HragIndex.generation_id == generation.id).distinct()))
+    if states - {"ready", "failed"}:
         return {"error": "Generation backfill is incomplete"}, 409
+    if states == {"failed"}:
+        return {"error": "Cannot activate this generation because every item failed"}, 409
     db.session.execute(db.update(HragGeneration).where(HragGeneration.pipeline == generation.pipeline).values(active=False))
     generation.active = True
     db.session.commit()

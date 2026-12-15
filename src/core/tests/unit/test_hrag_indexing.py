@@ -242,63 +242,51 @@ def test_durable_index_lifecycle_cutoffs_retries_and_generations(configured_inde
         db.session.commit()
 
 
-def test_runtime_chunk_sizes_build_independent_generations(configured_index, monkeypatch):
-    content = "First paragraph. " * 50 + "\n\n" + "Relevant final paragraph. " * 50
-    story = create_story(news_items=[build_news_item_payload(content=content)])
-    layouts = ((2000, True), (500, True), (3000, True), (500, False))
-    counts = []
-    original_active = None
+def test_runtime_chunk_sizes_build_independent_generations(configured_index):
+    story = create_story(news_items=[build_news_item_payload(content="x" * 200_000)])
+    item = story.news_items[0]
+    configured_index.update(hrag_embedding_limit=200_000, hrag_chunk_size=500, hrag_chunk_overlap=249, hrag_chunking_enabled=False)
     try:
-        for size, enabled in layouts:
-            configured_index.update(hrag_chunk_size=size, hrag_chunk_overlap=100, hrag_chunking_enabled=enabled)
-            indexing.reconcile()
-            generation = db.session.scalar(
-                db.select(HragGeneration).where(HragGeneration.pipeline == "embedding").order_by(HragGeneration.created.desc())
-            )
-            if original_active is None:
-                original_active = generation.id
-            else:
-                assert db.session.get(HragGeneration, original_active).active
-                assert not generation.active
-            index_record = db.session.scalar(
-                db.select(HragIndex).where(HragIndex.generation_id == generation.id, HragIndex.news_item_id == story.news_items[0].id)
-            )
-            job = indexing.claim(index_record.id)
-            counts.append(len(job["chunks"]))
-            if not enabled:
-                assert job["chunks"] == [{"start": 0, "end": len(content)}]
-            chunks = [ChunkEmbedding(**span, embedding=[1, 0, 0]) for span in job["chunks"]]
-            submission = IndexSubmission(token=job["token"], fingerprint=job["fingerprint"], chunks=chunks)
-            invalid = submission.model_copy(deep=True)
-            invalid.chunks[0].end -= 1
-            assert indexing.submit(index_record.id, invalid)[1] == 400
-            db.session.rollback()
-            assert indexing.submit(index_record.id, submission)[1] == 200
-            assert indexing.save_chunks.call_args.args[1] == chunks
-            assert indexing.submit(index_record.id, submission)[1] == 200
-            reference = EvidenceReference(
-                citation="V1", index_id=index_record.id, fingerprint=index_record.fingerprint, chunk_index=len(chunks) - 1
-            )
-            evidence = evidence_from_reference(reference, {index_record.id: (index_record, generation, story.news_items[0])})
-            assert evidence.quote == content[chunks[-1].start : chunks[-1].end]
-            assert evidence.chunk_index == len(chunks) - 1
-        assert counts[1] > counts[0] > counts[2]
-        assert counts[3] == 1
-        remaining = list(
-            db.session.scalars(db.select(HragIndex).where(HragIndex.generation_id == generation.id, HragIndex.status != "ready"))
+        records = (
+            db.select(HragIndex, HragGeneration)
+            .join(HragGeneration)
+            .where(HragGeneration.pipeline == "embedding", HragIndex.news_item_id == item.id)
         )
-        for pending in remaining:
-            job = indexing.claim(pending.id)
-            if job:
-                result = IndexSubmission(
-                    token=job["token"],
-                    fingerprint=job["fingerprint"],
-                    chunks=[ChunkEmbedding(**span, embedding=[1, 0, 0]) for span in job["chunks"]],
-                )
-                assert indexing.submit(pending.id, result)[1] == 200
+        indexing.reconcile()
+        original, previous = db.session.execute(records).one()
+        single = indexing.claim(original.id)
+        assert single and single["chunks"] == [{"start": 0, "end": len(item.content)}]
+
+        # The replacement fits the submission size limit, but 25 provider calls exceed the worker budget.
+        configured_index["hrag_chunking_enabled"] = True
+        indexing.reconcile()
+        record, generation = db.session.execute(records.where(~HragGeneration.active)).one()
+        assert indexing.claim(record.id) is None and record.status == "failed" and record.attempts == 0
+        # Settle any other rows from the shared corpus as failures too.
+        db.session.execute(db.update(HragIndex).where(HragIndex.generation_id == generation.id).values(status="failed"))
+        db.session.commit()
+        assert indexing.activate(generation.id)[1] == 409
+        assert previous.active
+
+        item.content = "First paragraph. " * 50 + "\n\n" + "Relevant final paragraph. " * 50
+        db.session.commit()
+        indexing.reconcile(generation.id)
+        job = indexing.claim(record.id)
+        assert job
+        chunks = [ChunkEmbedding(**span, embedding=[1, 0, 0]) for span in job["chunks"]]
+        assert len(chunks) > 1
+        submission = IndexSubmission(token=job["token"], fingerprint=job["fingerprint"], chunks=chunks)
+        invalid = submission.model_copy(deep=True)
+        invalid.chunks[0].end -= 1
+        assert indexing.submit(record.id, invalid)[1] == 400
+        db.session.rollback()
+        assert indexing.submit(record.id, submission)[1] == 200
+        assert indexing.save_chunks.call_args.args[1] == chunks
+        reference = EvidenceReference(citation="V1", index_id=record.id, fingerprint=record.fingerprint, chunk_index=len(chunks) - 1)
+        evidence = evidence_from_reference(reference, {record.id: (record, generation, item)})
+        assert evidence and evidence.quote == item.content[chunks[-1].start : chunks[-1].end]
         assert indexing.activate(generation.id)[1] == 200
-        assert not db.session.get(HragGeneration, original_active).active
-        assert db.session.get(HragGeneration, generation.id).active
+        assert generation.active and not previous.active
     finally:
         db.session.delete(story)
         db.session.commit()

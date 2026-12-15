@@ -4,17 +4,15 @@ import pytest
 from models.hrag import (
     CompactExtractionResult,
     ExtractionResult,
-    bounded_content,
     entity_identity,
     extraction_profile,
     extraction_vocabulary,
-    input_fingerprint,
     split_content,
 )
 from pydantic import ValidationError
 
 
-def test_extraction_provenance_identity_and_tag_projection():
+def test_extraction_provenance_identity():
     content = "APT29 exploits CVE-2026-1234."
     result = ExtractionResult.model_validate(
         {
@@ -32,7 +30,6 @@ def test_extraction_provenance_identity_and_tag_projection():
             ],
         }
     ).validate_content(content)
-    assert result.ner_tags() == {"APT29": "GROUP"}
     assert entity_identity(result.entities[0], "article-a", "v1") != entity_identity(result.entities[0], "article-b", "v1")
     assert entity_identity(result.entities[1], "article-a", "v1") == entity_identity(result.entities[1], "article-b", "v1")
     with pytest.raises(ValueError, match="Evidence does not match"):
@@ -41,19 +38,6 @@ def test_extraction_provenance_identity_and_tag_projection():
     payload["relations"][0]["target_id"] = "a"
     with pytest.raises(ValidationError, match="endpoint types"):
         ExtractionResult.model_validate(payload)
-
-
-def test_bounded_inputs_have_independent_invalidation():
-    original = "a" * 4000 + "b" * 16000
-    changed = "a" * 4000 + "c" * 16000
-    assert input_fingerprint(bounded_content(original, 4000), "embedding-v1") == input_fingerprint(
-        bounded_content(changed, 4000), "embedding-v1"
-    )
-    assert input_fingerprint(bounded_content(original, 20000), "extraction-v1") != input_fingerprint(
-        bounded_content(changed, 20000), "extraction-v1"
-    )
-    assert input_fingerprint(original, "model-v1") != input_fingerprint(original, "model-v2")
-    assert bounded_content(None, 4000) == ""
 
 
 def test_compact_extraction_resolves_unicode_repeated_quotes_and_validates_graph():

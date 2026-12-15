@@ -40,11 +40,11 @@ docker compose -f compose.yml -f compose.hrag.yml up -d
 
 1. In **Admin Settings → LLM Endpoints**, assign Chat, embeddings, graph planning and extraction. Optional relationship verification needs realtime Decisions.
 2. In **Admin Settings → Chat**, set chunking, retrieval limits and the indexing interval (60 minutes by default, 0 for manual). Run topic classification first for topic-specific extraction. Select **Start indexing**. If scheduling fails, save the interval again.
-3. After a model or indexing change, activate the ready replacement generation. Check a Chat answer for graph and passage citations.
+3. After a model or indexing change, check the failure count before activating the replacement. If every item failed, the current generation stays active. Verify graph and passage citations in Chat.
 
 **Start indexing** also rebuilds an empty FalkorDB from saved extractions. Keep a worker on the `misc` queue. Its maintenance pass resumes unfinished work even in manual mode.
 
-Core skips inference and marks an item failed if its chunk count and vector dimensions could exceed `MAX_CONTENT_LENGTH` (50 MiB by default). Increase chunk size or lower the indexed content limit, then start indexing again.
+Core skips inference and marks an item failed if its vectors could exceed `MAX_CONTENT_LENGTH` (50 MiB by default) or its embedding requests could exceed 600 seconds. Each batch of up to 32 chunks counts as one full endpoint timeout, leaving 120 seconds for the worker to claim the item and submit results. Increase chunk size or lower the indexed content limit, then start indexing again. If you only change the endpoint timeout, reprocess the generation.
 
 ### Settings preseeding
 

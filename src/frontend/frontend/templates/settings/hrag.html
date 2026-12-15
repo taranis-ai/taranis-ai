@@ -68,7 +68,11 @@
               <td title="{{ generation.id }}">{{ generation.id[:12] }} ({{ 'Active' if generation.active else 'Inactive' }})</td>
               <td>{% if generation.chunk_size is not none %}{{ generation.chunk_size if generation.chunking_enabled else 'Single passage' }}{% if generation.chunking_enabled %} chars / {{ generation.chunk_overlap }} overlap{% endif %}<br><span class="text-xs">{{ generation.content_limit }} character limit</span>{% else %}—{% endif %}</td>
               <td>
-                {% if not generation.active and generation.scanned and not generation.counts.get("pending", 0) and not generation.counts.get("queued", 0) and not generation.counts.get("running", 0) %}
+                {% set counts = generation.counts %}
+                {% set settled = generation.scanned and not (counts.get("pending") or counts.get("queued") or counts.get("running")) %}
+                {% if not generation.active and settled and counts.get("failed") and not counts.get("ready") %}
+                  Cannot activate because every item failed.
+                {% elif not generation.active and settled %}
                   <form method="post"
                         action="{{ url_for('admin_settings.hrag_indexing') }}"
                         hx-post="{{ url_for('admin_settings.hrag_indexing') }}"
@@ -85,12 +89,12 @@
                   </form>
                 {% endif %}
               </td>
-              {% for state in ['pending', 'queued', 'running', 'ready', 'failed'] %}<td>{{ generation.counts.get(state, 0) }}</td>{% endfor %}
+              {% for state in ['pending', 'queued', 'running', 'ready', 'failed'] %}<td>{{ counts.get(state, 0) }}</td>{% endfor %}
             </tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
-    <p class="mt-2 text-xs text-base-content/70">Pending items may be waiting for retry. Failed items stopped after repeated errors; they retry when their content changes or the generation is reprocessed. A manual start queues one indexing pass; further manual or scheduled runs continue larger backfills.</p>
+    <p class="mt-2 text-xs text-base-content/70">Items fail after repeated errors or when embeddings exceed the size or time budget. Try larger chunks or a lower content limit. Failed items retry when their content changes or the generation is reprocessed.</p>
   {% endif %}
 </section>

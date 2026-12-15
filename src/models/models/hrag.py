@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from models.llm import LLMEndpoint
 
 
+EMBEDDING_BATCH_SIZE = 32
 EMBEDDING_CONTENT_LIMIT = 10_000
 EXTRACTION_CONTENT_LIMIT = 20_000
 HRAG_SCHEMA_VERSION = "v2"
@@ -232,16 +233,6 @@ class ExtractionResult(HragContract):
         ):
             raise ValueError("Extraction contains types outside its topic profile")
         return self
-
-    def ner_tags(self) -> dict[str, str]:
-        """Project compatible tags; omit ambiguous names as standalone NER does."""
-        labels: dict[str, set[str]] = {}
-        mapping = {"CAMPAIGN": "EVENT", "INCIDENT": "EVENT"}
-        existing = {"PER", "ORG", "GPE", "PRODUCT", "EVENT", "GROUP", "MALWARE", "TOOL", "TACTIC", "TECHNIQUE", "SECTOR", "INDICATOR"}
-        for entity in self.entities:
-            label = mapping.get(entity.type, entity.type)
-            labels.setdefault(entity.name, set()).add(label)
-        return {name: next(iter(types)) for name, types in labels.items() if len(types) == 1 and types <= existing}
 
 
 class QuotedRelation(HragContract):
