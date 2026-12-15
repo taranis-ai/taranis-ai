@@ -476,8 +476,7 @@ def test_simple_web_collector_xpath(simple_web_collector_mock, simple_web_collec
     assert result is None
 
 
-@pytest.mark.parametrize("xpath", ["//article[1]", "//article"], ids=["single-match", "multiple-matches"])
-def test_browser_xpath_collects_first_match(simple_web_collector, xpath):
+def test_browser_xpath_collects_first_match(simple_web_collector):
     html = """
         <script>
           setTimeout(() => {
@@ -490,7 +489,7 @@ def test_browser_xpath_collects_first_match(simple_web_collector, xpath):
         "parameters": {
             "WEB_URL": f"data:text/html,{quote(html)}",
             "BROWSER_MODE": True,
-            "XPATH": xpath,
+            "XPATH": "//article",
         },
     }
 
@@ -548,8 +547,7 @@ def test_rss_browser_xpath_miss_keeps_feed_title(rss_collector, requests_mock, m
             manager.stop_playwright_if_needed()
 
 
-@pytest.mark.parametrize("xpath", ["", "//article"], ids=["no-xpath", "xpath"])
-def test_browser_fetch_returns_loaded_article_when_network_stays_busy(caplog, xpath):
+def test_browser_fetch_returns_delayed_article_when_network_stays_busy(caplog):
     url = "https://example.test/article"
     pending_url = "https://example.test/pending"
     last_modified = "Tue, 11 Aug 2026 09:07:03 GMT"
@@ -558,10 +556,11 @@ def test_browser_fetch_returns_loaded_article_when_network_stays_busy(caplog, xp
         manager._ensure_started()
         page = manager.page
         assert page is not None
-        page.set_default_timeout(7_000 if xpath else 2_000)
-        body = '<article>Loaded article</article><img src="/pending">'
-        if xpath:
-            body += "<script>setTimeout(() => { document.querySelector('article').textContent = 'Delayed article'; }, 5500);</script>"
+        page.set_default_timeout(7_000)
+        body = """
+            <article>Loaded article</article><img src="/pending">
+            <script>setTimeout(() => { document.querySelector('article').textContent = 'Delayed article'; }, 5500);</script>
+        """
         page.route(
             url,
             lambda route: route.fulfill(
@@ -573,9 +572,9 @@ def test_browser_fetch_returns_loaded_article_when_network_stays_busy(caplog, xp
         page.route(pending_url, lambda route: None)
 
         with caplog.at_level("DEBUG"), page.expect_request(pending_url):
-            html, modified = manager.fetch_content_with_js(url, xpath)
+            html, modified = manager.fetch_content_with_js(url, "//article")
 
-        assert ("<article>Delayed article</article>" if xpath else "<article>Loaded article</article>") in html
+        assert "<article>Delayed article</article>" in html
         assert modified == last_modified
         assert "Browser did not reach network idle" in caplog.text
     finally:

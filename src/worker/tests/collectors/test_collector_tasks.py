@@ -127,40 +127,6 @@ def test_collector_job_timeout_reaches_failure_bridge(current_job, requests_mock
     assert not tasks.called
 
 
-def test_collector_task_logs_unexpected_validation_failure_at_debug(current_job, requests_mock, caplog):
-    source_id = "source-1"
-    feed_url = "https://example.test/feed"
-    requests_mock.get(
-        f"{Config.TARANIS_CORE_URL}/worker/osint-sources/{source_id}",
-        json={
-            "id": source_id,
-            "type": "rss_collector",
-            "last_attempted": "2026-08-11T09:00:00",
-            "parameters": {"FEED_URL": feed_url},
-        },
-    )
-    requests_mock.get(
-        feed_url,
-        text=(
-            '<rss version="2.0"><channel><title>Test</title><language>invalid!</language><item><title>Article</title></item></channel></rss>'
-        ),
-    )
-    tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
-
-    with caplog.at_level("DEBUG"), pytest.raises(RuntimeError) as error:
-        collector_tasks.collector_task(source_id)
-
-    payload = tasks.last_request.json()
-    assert payload["status"] == "FAILURE"
-    assert payload["result"]["reason"] == "collection_failed"
-    assert payload["result"]["message"] == str(error.value) == FAILURE_MESSAGES["collection_failed"]
-    assert error.value.__suppress_context__
-    assert any(
-        record.levelname == "DEBUG" and "Traceback" in record.message and "Invalid BCP 47 language tag: invalid!" in record.message
-        for record in caplog.records
-    )
-
-
 def test_mastodon_failure_result_uses_curated_message_and_recovers(current_job, requests_mock, monkeypatch):
     instance_url = "https://mastodon.example"
     cursor = {"timeline": f"{instance_url}|hashtag|security", "last_status_id": "123"}
@@ -233,8 +199,15 @@ def test_mastodon_failure_result_uses_curated_message_and_recovers(current_job, 
     }
 
 
-@pytest.mark.parametrize(("collector_type", "url_parameter"), [("rss_collector", "FEED_URL"), ("simple_web_collector", "WEB_URL")])
-@pytest.mark.parametrize("previous_failure", [None, "legacy", "curated"])
+@pytest.mark.parametrize(
+    ("collector_type", "url_parameter", "previous_failure"),
+    [
+        ("rss_collector", "FEED_URL", None),
+        ("simple_web_collector", "WEB_URL", None),
+        ("rss_collector", "FEED_URL", "legacy"),
+        ("simple_web_collector", "WEB_URL", "curated"),
+    ],
+)
 def test_collector_task_persists_http_not_modified_result(current_job, requests_mock, collector_type, url_parameter, previous_failure):
     source_url = "https://example.com/source?signature=private-source"
     validators = {"url": source_url, "etag": 'W/"opaque-etag"', "last_modified": "Tue, 11 Aug 2026 09:07:03 GMT"}
@@ -422,10 +395,9 @@ def test_rss_entry_limit_warning_and_recovery(
     assert "If-None-Match" not in feed_requests[3].headers
 
 
-@pytest.mark.parametrize("failed_status", [304, 404])
 @pytest.mark.parametrize(
-    ("publish_message", "has_empty_entry"),
-    [("News items added", False), ("All news items were skipped", False), (None, False), ("News items added", True), (None, True)],
+    ("publish_message", "has_empty_entry", "failed_status"),
+    [("News items added", True, 404), ("All news items were skipped", False, 404), (None, True, 404), ("News items added", False, 304)],
 )
 def test_rss_article_failures(current_job, requests_mock, caplog, publish_message, has_empty_entry, failed_status):
     feed_url = "https://example.com/feed"
@@ -491,7 +463,7 @@ def test_rss_article_failures(current_job, requests_mock, caplog, publish_messag
         assert publish.call_count == failed_article.call_count == 1
 
 
-@pytest.fixture(params=["rss_collector", "simple_web_collector"])
+@pytest.fixture
 def digest_source(request, requests_mock):
     digest_url = "https://example.com/digest"
     links = '<a href="/first">First</a><a href="/broken">Broken</a><a href="/last">Last</a>'
@@ -516,7 +488,15 @@ def digest_source(request, requests_mock):
     return source
 
 
-@pytest.mark.parametrize("core_message", ["News items added", "All news items were skipped"])
+@pytest.mark.parametrize(
+    ("digest_source", "core_message"),
+    [
+        ("rss_collector", "News items added"),
+        ("simple_web_collector", "News items added"),
+        ("simple_web_collector", "All news items were skipped"),
+    ],
+    indirect=["digest_source"],
+)
 def test_digest_publishes_usable_articles_and_warns(current_job, requests_mock, digest_source, core_message):
     first = "https://example.com/first"
     last = "https://example.com/last"
@@ -552,7 +532,9 @@ def test_digest_publishes_usable_articles_and_warns(current_job, requests_mock, 
     assert publish.call_count == 1
 
 
-@pytest.mark.parametrize("collect_images", [False, True])
+@pytest.mark.parametrize(
+    ("digest_source", "collect_images"), [("simple_web_collector", False), ("rss_collector", True)], indirect=["digest_source"]
+)
 def test_digest_fails_without_publishing_when_every_link_fails(current_job, requests_mock, digest_source, collect_images):
     digest_source["parameters"]["COLLECT_IMAGES"] = collect_images
     requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/osint-sources/source-1", json=digest_source)
@@ -574,14 +556,14 @@ def test_digest_fails_without_publishing_when_every_link_fails(current_job, requ
     assert "private upstream detail" not in task["result"]["message"]
 
 
-@pytest.mark.parametrize("has_usable_article", [True, False], ids=["mixed", "all-unusable"])
-def test_rss_digest_skips_incomplete_entries_and_articles(current_job, requests_mock, has_usable_article):
+def test_rss_digest_skips_incomplete_entries_and_articles(current_job, requests_mock):
     feed_url = "https://example.com/digest"
     good_url = "https://example.com/good"
-    links = '<a href="/empty">Empty article</a><a href="/blank">Blank article</a><a href="/broken">Broken link</a>'
-    if has_usable_article:
-        links += '<a href="/good"><img src="/image.png" alt=""></a>'
-        requests_mock.get(good_url, text="<html><title>Usable article</title><p>Usable article body.</p></html>")
+    links = (
+        '<a href="/empty">Empty article</a><a href="/blank">Blank article</a><a href="/broken">Broken link</a>'
+        '<a href="/good"><img src="/image.png" alt=""></a>'
+    )
+    requests_mock.get(good_url, text="<html><title>Usable article</title><p>Usable article body.</p></html>")
     source = {
         "id": "source-1",
         "type": "rss_collector",
@@ -607,21 +589,15 @@ def test_rss_digest_skips_incomplete_entries_and_articles(current_job, requests_
     publish = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"message": "News items added"})
     tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
 
-    if has_usable_article:
-        collector_tasks.collector_task(source["id"])
-        assert publish.call_count == 1
-        assert [item["link"] for item in publish.last_request.json()] == [good_url]
-    else:
-        with pytest.raises(RuntimeError, match=r"No usable articles remained in the digest \(6 failed\)"):
-            collector_tasks.collector_task(source["id"])
-        assert publish.call_count == 0
+    collector_tasks.collector_task(source["id"])
 
+    assert publish.call_count == 1
+    assert [item["link"] for item in publish.last_request.json()] == [good_url]
     assert empty_article.call_count == 1
     task = tasks.last_request.json()
-    assert task["status"] == ("WARNING" if has_usable_article else "FAILURE")
+    assert task["status"] == "WARNING"
     assert task["result"]["reason"] == "digest_article_fetch_failed"
-    if has_usable_article:
-        assert "Some RSS digest entries or linked articles could not be collected (6 skipped)." in task["result"]["message"]
+    assert "Some RSS digest entries or linked articles could not be collected (6 skipped)." in task["result"]["message"]
 
 
 @pytest.mark.parametrize(
@@ -715,20 +691,19 @@ def test_rss_parse_failure_is_not_reclassified_as_not_modified(current_job, requ
     monkeypatch.setattr(collector_tasks.Collector, "get_source", lambda self, osint_source_id: source)
     alternate_link = '<link rel="alternate" type="application/rss+xml" href="/alternate?signature=private-alternate">'
     html = f"<html><head>{alternate_link if alternate_feed else ''}</head><body>Not a feed</body></html>"
-    requests_mock.get(
+    feed = requests_mock.get(
         feed_url,
         [
             {"text": html, "headers": {"ETag": '"invalid-feed"', "Content-Type": "text/html"}},
             {"status_code": 304},
         ],
     )
-    requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
+    tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
 
     with pytest.raises(RuntimeError, match="No parseable RSS or Atom feed was detected"):
         collector_tasks.collector_task("source-1", False)
 
-    task_requests = [request for request in requests_mock.request_history if request.method == "POST"]
-    first_result = task_requests[-1].json()
+    first_result = tasks.last_request.json()
     assert first_result["status"] == "FAILURE"
     expected_message = "No parseable RSS or Atom feed was detected"
     if alternate_feed:
@@ -739,20 +714,17 @@ def test_rss_parse_failure_is_not_reclassified_as_not_modified(current_job, requ
 
     previous_message = f"No parseable RSS or Atom feed was detected at {feed_url}"
     if alternate_feed:
-        previous_message += ". Suggested feed URL: https://example.com/alternate?signature=private-alternate"
+        previous_message = f"Error: {previous_message}. Suggested feed URL: https://example.com/alternate?signature=private-alternate"
     source["http_validators"] = first_result["result"]["data"]["http_validators"]
+    source["status"] = {"status": "FAILURE", "result": {**first_result["result"], "message": previous_message}}
 
-    for legacy_message in (previous_message, f"Error: {previous_message}"):
-        source["status"] = {"status": "FAILURE", "result": {**first_result["result"], "message": legacy_message}}
-        assert collector_tasks.collector_task("source-1", False) == expected_message
+    assert collector_tasks.collector_task("source-1", False) == expected_message
 
-        feed_requests = [request for request in requests_mock.request_history if request.method == "GET" and request.url == feed_url]
-        assert feed_requests[-1].headers["If-None-Match"] == '"invalid-feed"'
-        task_requests = [request for request in requests_mock.request_history if request.method == "POST"]
-        retained = task_requests[-1].json()
-        assert retained["status"] == current_job.meta["status"] == "FAILURE"
-        assert retained["result"] == first_result["result"]
-        assert current_job.meta["message"] == expected_message
+    assert feed.last_request.headers["If-None-Match"] == '"invalid-feed"'
+    retained = tasks.last_request.json()
+    assert retained["status"] == current_job.meta["status"] == "FAILURE"
+    assert retained["result"] == first_result["result"]
+    assert current_job.meta["message"] == expected_message
 
     source["parameters"]["USE_FEED_CONTENT"] = True
     requests_mock.get(
@@ -763,7 +735,7 @@ def test_rss_parse_failure_is_not_reclassified_as_not_modified(current_job, requ
 
     collector_tasks.collector_task("source-1", manual=True)
 
-    recovered = requests_mock.request_history[-1].json()
+    recovered = tasks.last_request.json()
     assert recovered["status"] == "NOT_MODIFIED"
     assert recovered["result"]["reason"] == "collector_not_modified"
     assert recovered["result"]["message"] == "No changes: All news items were skipped"

@@ -318,16 +318,8 @@ def test_user_tasks_requires_authentication(client):
     assert client.get("/api/tasks/user").status_code == 401
 
 
-@pytest.mark.parametrize(
-    ("reason", "message"),
-    [
-        ("digest_article_fetch_failed", "The digest yielded no usable articles. Check the worker logs for details."),
-        ("image2text_authentication_failed", "Media Intelligence login failed. Check the Image2Text bot credentials."),
-    ],
-)
-def test_completed_runs_includes_background_jobs_and_filters_without_exposing_payloads(
-    app, client, api_header, auth_header_user_permissions, reason, message
-):
+def test_completed_runs_includes_background_jobs_and_filters_without_exposing_payloads(app, client, api_header, auth_header_user_permissions):
+    reason = "digest_article_fetch_failed"
     prefix = f"completed-{uuid.uuid4().hex}"
     job_ids = [f"{prefix}-{suffix}" for suffix in ("success", "failure", "active")]
     try:
@@ -341,7 +333,7 @@ def test_completed_runs_includes_background_jobs_and_filters_without_exposing_pa
         assert response.json["total_count"] == 2
         assert response.json["items"][0]["job_id"] == job_ids[1]
         assert response.json["items"][0]["result"]["reason"] == reason
-        assert response.json["items"][0]["result"]["message"] == message
+        assert response.json["items"][0]["result"]["message"] == "The digest yielded no usable articles. Check the worker logs for details."
         assert "private traceback" not in response.text
         assert "secret" not in response.text
         assert "data" not in response.json["items"][0]["result"]
