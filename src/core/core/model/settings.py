@@ -87,12 +87,9 @@ class Settings(BaseModel):
         merged.setdefault("hrag_extraction_reasoning_effort", "low")
         merged.setdefault("hrag_index_interval_minutes", 60)
         merged.setdefault("hrag_relationship_verification_enabled", False)
-        for key, value in (
-            EmbeddingSettings(hrag_embedding_limit=Config.HRAG_EMBEDDING_LIMIT, hrag_vector_limit=Config.HRAG_VECTOR_LIMIT)
-            .model_dump()
-            .items()
-        ):
-            merged.setdefault(key, value)
+        merged.setdefault("hrag_embedding_limit", Config.HRAG_EMBEDDING_LIMIT)
+        merged.setdefault("hrag_vector_limit", Config.HRAG_VECTOR_LIMIT)
+        merged.update(EmbeddingSettings.model_validate(merged).model_dump())
         return merged
 
     def to_dict(self) -> dict[str, Any]:
@@ -194,15 +191,15 @@ class Settings(BaseModel):
                     return {
                         "error": f"Assign {LLM_FEATURES[feature].lower()} to an enabled Decisions endpoint before changing its default."
                     }, 400
-        # A changed default and a cleared override can both switch a working feature to a new endpoint.
-        if Config.HRAG_ENABLED and (default_id := assignments["llm_default_endpoint"]):
+        if Config.HRAG_ENABLED:
+            default_id = assignments["llm_default_endpoint"] or None
             for feature in HRAG_FEATURES:
                 if assignments[f"llm_{feature}_endpoint"] or cls.get_llm_endpoint_id(feature, current_settings) == default_id:
                     continue
                 previous = cls.get_llm_endpoint(feature, current_settings) or {}
                 inherited = cls.get_llm_endpoint(feature, assignments) or {}
                 if previous.get("processing_mode") == "realtime" and inherited.get("processing_mode") != "realtime":
-                    return {"error": f"Assign a compatible realtime endpoint to {LLM_FEATURES[feature]} before using this default."}, 400
+                    return {"error": f"Assign a compatible realtime endpoint to {LLM_FEATURES[feature]} before changing its default."}, 400
         if "chat_max_stories" in update_data:
             try:
                 value = cls._validate_non_negative_int(update_data["chat_max_stories"])
@@ -237,13 +234,11 @@ class Settings(BaseModel):
                 )
             except ValueError:
                 return {"error": "HRAG indexing interval must be between 0 and 525600 minutes"}, 400
-        embedding_keys = set(EmbeddingSettings.model_fields)
-        if embedding_keys.intersection(update_data):
+        if embedding_keys := EmbeddingSettings.model_fields.keys() & update_data.keys():
             try:
-                normalized = EmbeddingSettings.model_validate({**current_settings, **update_data}).model_dump()
+                update_data.update(EmbeddingSettings.model_validate(assignments).model_dump(include=embedding_keys))
             except ValueError:
                 return {"error": "Invalid semantic search settings. Use valid limits and overlap less than half the chunk size."}, 400
-            update_data.update({key: normalized[key] for key in embedding_keys.intersection(update_data)})
         if "hrag_extraction_reasoning_effort" in update_data:
             try:
                 update_data["hrag_extraction_reasoning_effort"] = TypeAdapter(ExtractionReasoningEffort).validate_python(
@@ -296,7 +291,6 @@ class Settings(BaseModel):
 
     @classmethod
     def _validate_llm_settings(cls, values: dict) -> None:
-        EmbeddingSettings.model_validate(values)
         values["hrag_relationship_verification_enabled"] = TypeAdapter(bool).validate_python(values["hrag_relationship_verification_enabled"])
         values["hrag_index_interval_minutes"] = TypeAdapter(HragIndexIntervalMinutes).validate_python(values["hrag_index_interval_minutes"])
         endpoints = {key: LLMProvider.model_validate(value).model_dump() for key, value in values["llm_endpoints"].items()}
