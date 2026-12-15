@@ -28,7 +28,6 @@ from core.model.publisher_preset import PublisherPreset
 from core.model.report_item import ReportItem
 from core.model.settings import Settings
 from core.model.story import Story
-from core.model.taranis_connector import PendingEnrichment
 from core.model.word_list import WordList
 from core.service.cache_invalidation import (
     SCOPE_ASSESS_VIEWS,
@@ -266,7 +265,7 @@ class Stories(MethodView):
 
     @api_key_required
     def post(self):
-        response, status = import_story(request.json, pending_enrichment=bool(Bot.get_collector_run_graph()[0]))
+        response, status = import_story(request.json)
         invalidate_frontend_cache_on_success(status, scopes=(SCOPE_ASSESS_VIEWS, SCOPE_STORY_REPORT_VIEWS))
         return make_response(jsonify(response), status)
 
@@ -280,35 +279,12 @@ class BotPipelineStories(MethodView):
             return {"error": "Invalid bot pipeline filters"}, 400
 
         selected: dict[str, list[str]] = {}
-        collection_ids: set[str] = set()
         try:
-            # Every bot must select against the same revisions and pending generations.
-            if db.engine.dialect.name == "postgresql":
-                db.session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-            elif db.engine.dialect.name == "sqlite":
-                # SQLite's legacy transaction mode does not start a transaction for SELECT.
-                connection = db.session.connection()
-                driver = connection.connection.driver_connection
-                assert driver is not None
-                if not driver.in_transaction:
-                    connection.exec_driver_sql("BEGIN")
-            # A queued article may have moved to another story before this snapshot.
-            owners = set()
-            if pending_ids := payload.pending_item_ids:
-                owner_query = (
-                    select(NewsItem.story_id).join(PendingEnrichment).where(NewsItem.id.in_(pending_ids), NewsItem.story_id.is_not(None))
-                )
-                owners = set(db.session.scalars(owner_query))
             for bot_id, raw_filter in payload.filters.items():
                 filter_args = Stories.supported_filters(raw_filter)
                 for key in ("source", "group", "story_ids"):
                     if key in filter_args and not isinstance(filter_args[key], list):
                         filter_args[key] = [filter_args[key]]
-                # A manual run may have completed every bot before this collection job started.
-                if filter_args.get("exclude_attr") and not filter_args.get("limit"):
-                    if owners and filter_args.get("story_ids"):
-                        filter_args["story_ids"] = list(owners.union(filter_args["story_ids"]))
-                    collection_ids.update(filter_args.get("story_ids", []))
                 if not filter_args.get("story_id") and not filter_args.get("story_ids") and "timefrom" not in filter_args:
                     days = Settings.get_settings()["default_bot_lookback_days"]
                     if days > 0:
@@ -323,14 +299,7 @@ class BotPipelineStories(MethodView):
 
         story_ids = list(dict.fromkeys(story_id for ids in selected.values() for story_id in ids))
         stories = {story.id: story for story in Story.get_bulk(story_ids)}
-        # A queued job may start after a newer collection. Acknowledge only the snapshot it processes.
-        generations = db.session.scalars(
-            db.select(PendingEnrichment.generation)
-            .join(NewsItem, NewsItem.id == PendingEnrichment.id)
-            .where(NewsItem.story_id.in_(collection_ids.union(story_ids)))
-        ).all()
         return {
-            "feed_generations": list(generations),
             "stories": [stories[story_id].to_worker_dict() for story_id in story_ids if story_id in stories],
             "selected": selected,
             "revisions": {story_id: stories[story_id].revision for story_id in story_ids if story_id in stories},
@@ -344,7 +313,7 @@ class MISPStories(MethodView):
             return {"error": "No data provided"}, 400
         if not isinstance(data, list):
             return {"error": "Expected a list of stories"}, 400
-        result, status = import_misp_stories(data, pending_enrichment=bool(Bot.get_collector_run_graph()[0]))
+        result, status = import_misp_stories(data)
         if result.get("details", {}).get("story_ids"):
             realtime_publisher.assess_changed()
             invalidate_frontend_cache_on_success(200, scopes=(SCOPE_ASSESS_VIEWS, SCOPE_STORY_REPORT_VIEWS))

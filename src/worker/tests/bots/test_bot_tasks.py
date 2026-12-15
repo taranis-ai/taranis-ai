@@ -323,12 +323,10 @@ def test_pipeline_downloads_union_once_and_summary_sees_merged_items(current_job
         }
         for number in (1, 2)
     ]
-    collection_filter = {"SOURCE": "source-1", "STORY_IDS": [story["id"] for story in stories], "skip_processed": True}
     download = requests_mock.post(
         f"{Config.TARANIS_CORE_URL}/worker/bot-pipeline/stories",
         json={
             "stories": stories,
-            "feed_generations": ["current-generation"],
             "selected": {bot_id: [story["id"] for story in stories] for bot_id in bot_types},
             "revisions": {story["id"]: 0 for story in stories},
         },
@@ -365,21 +363,21 @@ def test_pipeline_downloads_union_once_and_summary_sees_merged_items(current_job
                         "results": [{"custom_id": "1" if name == "title" else "0", "response": {"status_code": 200, "body": output}}],
                     },
                 )
-            assert isinstance(bot_pipeline_task(list(bot_types), collection_filter), Retry)
+            assert isinstance(bot_pipeline_task(list(bot_types), {"SOURCE": "source-1"}), Retry)
             assert submission.call_count == 0
             assert len(current_job.meta["bot_pipeline"]["stages"]) == 2
             cluster_input = batches.request_history[0].json()["requests"][0]["body"]["input"][1]["content"]
             current_job.meta = json.loads(json.dumps(current_job.meta))
-            assert isinstance(bot_pipeline_task(list(bot_types), collection_filter), Retry)
+            assert isinstance(bot_pipeline_task(list(bot_types), {"SOURCE": "source-1"}), Retry)
             assert submission.call_count == 0
             assert len(current_job.meta["bot_pipeline"]["stages"]) == 3
             summary_input = batches.request_history[1].json()["requests"][0]["body"]["input"][1]["content"]
             current_job.meta = json.loads(json.dumps(current_job.meta))
-            result = bot_pipeline_task(list(bot_types), collection_filter)
+            result = bot_pipeline_task(list(bot_types), {"SOURCE": "source-1"})
             assert provider.await_count == 2
             assert batches.call_count == 3
         else:
-            result = bot_pipeline_task(list(bot_types), collection_filter)
+            result = bot_pipeline_task(list(bot_types), {"SOURCE": "source-1"})
             assert provider.await_count == 5
             cluster_input = provider.call_args_list[2].args[2]
             summary_input = provider.call_args_list[3].args[2]
@@ -404,7 +402,6 @@ def test_pipeline_downloads_union_once_and_summary_sees_merged_items(current_job
         "STORY_BOT",
         "SUMMARY_BOT",
     ]
-    assert payload["result"]["data"]["feed_generations"] == ["current-generation"]
     assert payload["result"]["data"]["story_revisions"] == {"story-1": 1, "story-2": 1}
     assert [stage["story_ids"] for stage in payload["result"]["data"]["bot_stages"]] == [
         ["story-1", "story-2"],
@@ -606,25 +603,23 @@ def test_timeout_retries_stop_when_no_progress_is_made(current_job, requests_moc
     if pipeline:
         requests_mock.post(
             f"{Config.TARANIS_CORE_URL}/worker/bot-pipeline/stories",
-            json={"feed_generations": ["pending"], "stories": [story], "selected": {"ner": [story["id"]]}, "revisions": {story["id"]: 0}},
+            json={"stories": [story], "selected": {"ner": [story["id"]]}, "revisions": {story["id"]: 0}},
         )
     else:
         requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/stories", json=[story])
     submission = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"status": "FAILURE"})
     with patch.object(LLMClient, "create_response", autospec=True, side_effect=JobTimeoutException("private details")):
         for _ in range(2):
-            retry = bot_pipeline_task(["ner"], {"skip_processed": True}) if pipeline else bot_task("ner")
+            retry = bot_pipeline_task(["ner"]) if pipeline else bot_task("ner")
             assert isinstance(retry, Retry) and retry.intervals == [0]
             assert submission.call_count == 0
             current_job.number_of_retries += 1
             current_job.meta = json.loads(json.dumps(current_job.meta))
         with pytest.raises(JobTimeoutException):
-            bot_pipeline_task(["ner"], {"skip_processed": True}) if pipeline else bot_task("ner")
+            bot_pipeline_task(["ner"]) if pipeline else bot_task("ner")
     assert submission.call_count == 1
     result = submission.last_request.json()
     assert result["status"] == "FAILURE"
-    if pipeline:
-        assert result["result"]["data"]["feed_generations"] == ["pending"]
     assert result["result"]["reason"] == "job_timeout"
     assert "without progress" in result["result"]["message"]
     assert "private" not in str(result)

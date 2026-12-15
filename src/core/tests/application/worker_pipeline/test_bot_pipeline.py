@@ -14,7 +14,6 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         from core.model.news_item import NewsItem
         from core.model.news_item_attachment import NewsItemAttachment
         from core.model.story import Story
-        from core.model.taranis_connector import PendingEnrichment
         from core.model.task import Task
 
         completed = []
@@ -58,14 +57,11 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         filters[bot_ids["NLP_BOT"]].update(
             {"read": "false", "important": "true", "language": "en", "timeto": "2000-01-01", "offset": "999", "relevant": "true"}
         )
-        PendingEnrichment.mark([first_item_id])
-        isolated_commits.commit()
-        invalid = client.post("/api/worker/bot-pipeline/stories", json={"filters": filters, "pending_item_ids": [1]}, headers=api_header)
+        invalid = client.post("/api/worker/bot-pipeline/stories", json={"filters": {"bot": []}}, headers=api_header)
         assert invalid.status_code == 400
         snapshot_response = client.post("/api/worker/bot-pipeline/stories", json={"filters": filters}, headers=api_header)
         assert snapshot_response.status_code == 200
         snapshot = snapshot_response.json
-        assert snapshot["feed_generations"] == [PendingEnrichment.get(first_item_id).generation]
         assert {story["id"] for story in snapshot["stories"]} == {first.id, second.id, third.id}
         assert all(set(ids) == {first.id, second.id, third.id} for ids in snapshot["selected"].values())
         limited = client.post(
@@ -125,12 +121,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
             "status": "SUCCESS",
             "result": {
                 "message": "Pipeline complete",
-                "data": {
-                    "bot_stages": stages,
-                    "story_revisions": snapshot["revisions"],
-                    "trigger_dependents": False,
-                    "feed_generations": snapshot["feed_generations"],
-                },
+                "data": {"bot_stages": stages, "story_revisions": snapshot["revisions"], "trigger_dependents": False},
             },
         }
 
@@ -155,7 +146,6 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         assert task_changes == []
         committed = client.post("/api/tasks", json=payload, headers=api_header)
         assert committed.status_code == 200
-        assert PendingEnrichment.get(first_item_id) is None
         expected_events = [
             (
                 {
@@ -201,22 +191,10 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         assert nlp_bot.status["last_run"] == pipeline.last_run.isoformat()
 
         # Successful bots, including a zero-finding IOC run, are omitted from the next scoped snapshot.
-        PendingEnrichment.mark([first_item_id])
-        isolated_commits.commit()
         repeated = client.post("/api/worker/bot-pipeline/stories", json={"filters": filters}, headers=api_header)
         assert repeated.status_code == 200
         assert repeated.json["stories"] == []
         assert all(ids == [] for ids in repeated.json["selected"].values())
-        # Manual processing already set every marker. The automatic run still releases the pending item.
-        assert repeated.json["feed_generations"] == [PendingEnrichment.get(first_item_id).generation]
-        empty_run = {
-            "bot_stages": [{**stages[-1], "story_ids": [], "result": {}}],
-            "story_revisions": repeated.json["revisions"],
-            "feed_generations": repeated.json["feed_generations"],
-        }
-        finished = {**payload, "id": str(uuid.uuid4()), "result": {"message": "Already processed", "data": empty_run}}
-        assert client.post("/api/tasks", json=finished, headers=api_header).status_code == 200
-        assert PendingEnrichment.get(first_item_id) is None
         forced = client.get("/api/worker/stories", query_string={"story_id": first.id}, headers=api_header)
         assert forced.status_code == 200
         assert forced.json[0]["id"] == first.id
@@ -233,19 +211,3 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         stale = client.post("/api/tasks", json={**payload, "id": str(uuid.uuid4())}, headers=api_header)
         assert stale.status_code == 409
         assert Story.get(first.id).revision == revision
-
-        # A failed run releases only its own snapshot, even after a newer collection.
-        PendingEnrichment.mark([first_item_id, second_item_id])
-        isolated_commits.commit()
-        generations = [PendingEnrichment.get(item_id).generation for item_id in (first_item_id, second_item_id)]
-        PendingEnrichment.mark([second_item_id])
-        isolated_commits.commit()
-        failure = {
-            "id": str(uuid.uuid4()),
-            "task": "bot_pipeline",
-            "status": "FAILURE",
-            "result": {"message": "Pipeline failed", "data": {"feed_generations": generations}},
-        }
-        assert client.post("/api/tasks", json=failure, headers=api_header).status_code == 200
-        assert PendingEnrichment.get(first_item_id) is None
-        assert PendingEnrichment.get(second_item_id).generation not in generations

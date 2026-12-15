@@ -254,7 +254,7 @@ paths:
               - required: [failed]
       responses:
         '200':
-          description: A page returns the committed position and completion flag. A failure report returns an empty object.
+          description: A page returns the committed position and completion flag. Stories with duplicate IDs or article hashes are skipped. A failure report returns an empty object.
           content:
             application/json:
               schema:
@@ -2943,17 +2943,36 @@ paths:
               type: object
               required: [filters]
               properties:
-                pending_item_ids:
-                  type: array
-                  items: {type: string}
-                  description: Include the current stories of these collected articles.
                 filters:
                   type: object
+                  minProperties: 1
                   additionalProperties:
                     type: object
       responses:
         '200':
-          description: Selected stories, per-bot story IDs, story revisions and pending feed generations
+          description: Selected stories, per-bot story IDs and story revisions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stories, selected, revisions]
+                properties:
+                  stories:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, news_items]
+                      properties:
+                        id: {type: string}
+                        news_items: {type: array, items: {type: object}}
+                  selected:
+                    type: object
+                    description: Story IDs keyed by bot ID.
+                    additionalProperties: {type: array, items: {type: string}}
+                  revisions:
+                    type: object
+                    description: Revision numbers keyed by story ID.
+                    additionalProperties: {type: integer, minimum: 0}
         '400':
           description: Invalid filters
         '401':
@@ -5110,7 +5129,7 @@ paths:
         '404':
           $ref: '#/components/responses/404NotFound'
         '409':
-          description: related news items prevent deletion without force
+          $ref: '#/components/responses/SourceDeletionConflict'
         '500':
           description: deletion failed
   /config/osint-sources/{osint_source_id}:
@@ -5139,6 +5158,8 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          $ref: '#/components/responses/SourceEditConflict'
     delete:
       tags:
       - config
@@ -5162,7 +5183,7 @@ paths:
         '404':
           $ref: '#/components/responses/404NotFound'
         '409':
-          description: related news items prevent deletion without force
+          $ref: '#/components/responses/SourceDeletionConflict'
         '500':
           description: deletion failed
     get:
@@ -5226,6 +5247,8 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          $ref: '#/components/responses/SourceEditConflict'
   /config/osint-sources/{osint_source_id}/collect:
     parameters:
     - name: osint_source_id
@@ -5258,7 +5281,7 @@ paths:
               schema:
                 type: object
         '409':
-          description: Collection is stopped
+          $ref: '#/components/responses/SourceCollectionConflict'
         '401':
           $ref: '#/components/responses/401Unauthorized'
   /config/osint-sources/collect:
@@ -5621,6 +5644,11 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: Mirrored groups remain protected from deletion even when the subscription is off.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SourceConflict'}
     get:
       security:
       - UserAuth: []
@@ -8442,7 +8470,7 @@ paths:
               schema:
                 type: object
         '409':
-          description: Collection is stopped and no saved preview is available
+          $ref: '#/components/responses/SourceCollectionConflict'
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -8478,7 +8506,7 @@ paths:
         '400':
           description: invalid request
         '409':
-          description: Collection is stopped
+          $ref: '#/components/responses/SourceCollectionConflict'
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -11220,6 +11248,7 @@ components:
       - required: [parameters]
         properties:
           parameters:
+            minProperties: 1
             propertyNames:
               enum: [MODE, GENERATION, SOURCE_GROUP_ID, PROVIDER_URL, TOKEN, LOOKBACK_DAYS, INTERVAL_MINUTES]
     ConnectorEdit:
@@ -11311,6 +11340,7 @@ components:
         link:
           anyOf:
           - type: string
+            pattern: '^([Hh][Tt][Tt][Pp][Ss]?://[^/?#\s]\S*)?$'
           - type: 'null'
         language:
           anyOf:
@@ -11413,9 +11443,11 @@ components:
           type: string
         value:
           type: string
+          maxLength: 2048
         status:
           anyOf:
           - type: string
+            maxLength: 64
           - type: 'null'
         analyzers:
           items:
@@ -11463,6 +11495,7 @@ components:
         key:
           anyOf:
           - type: string
+            maxLength: 64
           - type: 'null'
         default:
           type: boolean
@@ -11486,23 +11519,20 @@ components:
           type: integer
         scope:
           type: string
-        initializing:
-          type: boolean
-        baseline:
-          minimum: 0
-          type: integer
         cutoff:
           anyOf:
           - format: date-time
             type: string
           - type: 'null'
-        skip_history:
-          type: boolean
+        history_until:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
         provider:
           format: uuid
           type: string
       required:
-      - baseline
       - provider
       type: object
     ConnectorPublishedStory:
@@ -11574,6 +11604,7 @@ components:
         key:
           anyOf:
           - type: string
+            maxLength: 64
           - type: 'null'
         groups:
           items:
@@ -11590,6 +11621,8 @@ components:
           - type: 'null'
         rank:
           type: integer
+          minimum: 0
+          maximum: 5
         type:
           $ref: '#/components/schemas/ConnectorCOLLECTOR_TYPES'
         tlp:
@@ -12766,19 +12799,24 @@ components:
           type: string
         name:
           type: string
+          maxLength: 255
         tag_type:
           type: string
+          maxLength: 255
     news_item_tags_update:
       oneOf:
         - type: array
           items:
             oneOf:
               - type: string
+                maxLength: 255
               - $ref: "#/components/schemas/news_item_tag"
         - type: object
+          propertyNames: {maxLength: 255}
           additionalProperties:
             oneOf:
               - type: string
+                maxLength: 255
               - $ref: "#/components/schemas/news_item_tag"
     story:
       type: object
@@ -12936,11 +12974,20 @@ components:
           type: string
         id:
           type: string
+    SourceConflict:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
     osint_source:
       type: object
       properties:
         id:
           type: string
+        connector_managed:
+          type: boolean
+          readOnly: true
+          description: True for sources managed by the Taranis AI connector. Local edits, collection, preview and deletion are unavailable for these sources.
         name:
           type: string
         description:
@@ -13605,6 +13652,21 @@ components:
       in: header
       name: X-Realtime-Proxy-Key
   responses:
+    SourceEditConflict:
+      description: Connector-managed sources are read-only. Edit them on the provider.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/SourceConflict'}
+    SourceDeletionConflict:
+      description: Exclude connector-managed sources even when the subscription is off. For other sources with related news items, use force=true to delete both.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/SourceConflict'}
+    SourceCollectionConflict:
+      description: Collect or preview connector-managed sources on the provider. If an administrator stopped collection, retry after it resumes. Preview GET can still return a saved preview during a stop.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/SourceConflict'}
     ConnectorConflict:
       description: Duplicate connector, stale generation or change to a fixed subscription setting.
     ConnectorSaved:

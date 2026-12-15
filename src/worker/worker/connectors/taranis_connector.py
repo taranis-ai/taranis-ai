@@ -8,6 +8,7 @@ from niquests.exceptions import RequestException
 
 from worker.core_api import CoreApi
 from worker.http_client import discard_redirect_location, http_session_scope
+from worker.task_events import task_started
 from worker.telemetry import instrument_job
 
 
@@ -39,6 +40,7 @@ def _fail_pull(core: CoreApi, endpoint: str, request_state: dict, failure: str |
 
 @instrument_job
 @http_session_scope()
+@task_started
 def pull():
     core = CoreApi()
     endpoint = "/taranis-connector/worker"

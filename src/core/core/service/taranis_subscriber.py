@@ -5,7 +5,9 @@ from html import escape
 
 from models.cti import CTIEnrichment
 from models.taranis_connector import Attribute, FeedPage, Group, PublishedStory, Source
+from sqlalchemy import or_
 
+from core.log import logger
 from core.managers.db_manager import db
 from core.model.ioc import IOC
 from core.model.news_item import NewsItem
@@ -111,10 +113,15 @@ def _attributes(attributes: list[Attribute]) -> list[NewsItemAttribute]:
     return rows
 
 
-def _story(record: PublishedStory, tag_keys: set[tuple[str, str]]):
+def _story(record: PublishedStory, tag_keys: set[tuple[str, str]]) -> bool:
     key = str(record.id)
-    if Story.get(key):
-        raise SyncConflict("story", key)
+    # Check the whole story before writing any part of it. Local copies win.
+    ids = [str(article.id) for article in record.articles]
+    hashes = [article.hash for article in record.articles]
+    duplicate = db.exists().where(or_(NewsItem.id.in_(ids), NewsItem.hash.in_(hashes)))
+    if Story.get(key) or db.session.scalar(db.select(duplicate)):
+        logger.warning("Skipping Taranis story %s that conflicts with local content", key)
+        return False
     story = Story(
         title=record.title or "",
         id=key,
@@ -128,8 +135,6 @@ def _story(record: PublishedStory, tag_keys: set[tuple[str, str]]):
     db.session.add(story)
     for article in record.articles:
         item_id = str(article.id)
-        if NewsItem.get(item_id) or NewsItem.get_by_hash(article.hash):
-            raise SyncConflict("news item", item_id)
         mapping = _mapping("source", article.osint_source_id) if article.osint_source_id else None
         source = OSINTSource.get(mapping.local_id) if mapping else None
         if article.osint_source_id and not source:
@@ -158,11 +163,12 @@ def _story(record: PublishedStory, tag_keys: set[tuple[str, str]]):
             item.attributes.append(NewsItemAttribute("TLP", article.tlp_level.value))
         item.tags = [NewsItemTag(tag.name, tag.tag_type) for tag in article.tags if not tag.tag_type.lower().startswith("report_")]
         tag_keys.update(item.get_tag_summary_keys())
-    story.news_item_order = [str(article.id) for article in record.articles]
+    story.news_item_order = ids
     db.session.add(MirroredObject("story", key, key))
     db.session.flush()
     story.recompute_relevance()
     story.record_revision(note="Provider import")
+    return True
 
 
 def apply_page(page: FeedPage):
@@ -173,8 +179,7 @@ def apply_page(page: FeedPage):
             _source(record)
         elif isinstance(record, Group):
             _group(record)
-        elif not _mapping(record.kind, record.id):
-            _story(record, tag_keys)
+        elif not _mapping(record.kind, record.id) and _story(record, tag_keys):
             enrichments.extend(record.enrichments)
         db.session.flush()
     NewsItemTagCluster.refresh_for_keys(tag_keys)

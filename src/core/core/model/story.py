@@ -30,7 +30,6 @@ from core.model.revision import StoryRevision, advance_revision, advance_revisio
 from core.model.role import TLPLevel
 from core.model.role_based_access import ItemType
 from core.model.settings import Settings
-from core.model.taranis_connector import PendingEnrichment
 from core.model.user import User
 from core.service.role_based_access import RBACQuery, RoleBasedAccessService
 from core.service.story_operations import NewsItemOwnershipChanged, StoryOperationsService, StoryWriteAccessDenied
@@ -731,16 +730,12 @@ class Story(BaseModel):
             news_item.last_change = cls.article_actor(news_item)
         return story
 
-    def save_new(self, user: User | None = None, pending_enrichment: bool = False) -> dict[str, Any]:
-        if pending_enrichment:
-            self.attributes[:] = [attr for attr in self.attributes if attr.key not in BOT_TYPES.__members__]
+    def save_new(self, user: User | None = None) -> dict[str, Any]:
         db.session.add(self)
         db.session.flush()
         self.refresh_tag_summaries_for_news_items(self.news_items)
         self.update_status(refresh_timestamps=False)
         self.record_revision(user, note="created")
-        if pending_enrichment:
-            PendingEnrichment.mark([item.id for item in self.news_items])
         return {
             "message": "Story added successfully",
             "story_id": self.id,
@@ -749,20 +744,14 @@ class Story(BaseModel):
 
     @classmethod
     def add(
-        cls,
-        data,
-        user: User | None = None,
-        actor: str | None = None,
-        captured_images: list[NewsItemAttachment] | None = None,
-        commit: bool = True,
+        cls, data, user: User | None = None, actor: str | None = None, captured_images: list[NewsItemAttachment] | None = None
     ) -> "tuple[dict[str, Any], int]":
         try:
             story = cls.new_story(data, user, actor)
             if captured_images:
                 story.news_items[0].attachments.extend(captured_images)
             result = story.save_new(user)
-            if commit:
-                db.session.commit()
+            db.session.commit()
             logger.info(f"Story added successfully: {story.id}")
             return result, 200
         except TRANSACTION_ERRORS:
@@ -802,7 +791,7 @@ class Story(BaseModel):
             "news_items": [news_item.to_core_dict()],
         }
 
-        return cls.add(data, user=user, captured_images=captured_images, commit=not collected)
+        return cls.add(data, user=user, captured_images=captured_images)
 
     @classmethod
     def check_news_item_data(cls, news_item: dict[str, Any]) -> tuple[AssessNewsItem | None, dict[str, str] | None]:

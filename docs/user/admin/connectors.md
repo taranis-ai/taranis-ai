@@ -32,7 +32,7 @@ You can create one Taranis AI connector per instance. It starts **Off** and requ
 1. Select **Provider** and save a non-default OSINT source group. **Every credential grants access to the entire published group, including restricted TLP material.** Check MISP events and Request Tracker tickets for sensitive or duplicate content.
 2. Reopen the connector and **Issue credential** for each subscriber. Copy it once and share it privately. Without JavaScript, retry a failed display within 60 seconds. After that, revoke and reissue.
 
-Every article’s source must belong to the group at publication and download. Regrouping or removing a source can temporarily hide stories. Deleting the group pauses downloads. Revocation leaves downloaded copies intact.
+Every article’s source must belong to the group at publication and download. Regrouping or deleting an article can hide the entire snapshot from later downloads. Deleting the group pauses downloads. Revocation leaves downloaded copies intact.
 
 Pulling MISP content is **best effort**. MISP synchronization and recovery are outside the scope of this connector. MISP articles may arrive incomplete or fail to transfer.
 
@@ -44,12 +44,16 @@ Pulling MISP content is **best effort**. MISP synchronization and recovery are o
 
 ### What arrives
 
-The provider releases new articles on the next pull after enrichment succeeds or fails, or after 24 hours of waiting. The history window uses collection dates even when enrichment delays delivery. Articles published together keep their order, dates, tags and enrichment. Later additions arrive separately. Provider edits and deletions leave local copies intact. Snapshots omit captured images, collector URLs, integration controls and tags with names or types over 255 characters.
+Delivery is **best effort**. With post-collection bots enabled, the provider gives each story up to five minutes after collection or an update for enrichment. Other stories can go out immediately. Slow or missed jobs can leave a copy partially enriched. The history window still uses collection dates.
+
+Articles published together keep their order and dates. Later additions arrive separately. Provider edits and deletions leave local copies intact. Snapshots keep HTTP and HTTPS article links. They omit captured images, collector URLs, integration controls, invalid enrichment records and tags with names or types over 255 characters.
+
+The provider skips stories it cannot validate. The subscriber skips a whole story if its ID or an article’s ID or hash already exists locally. Both log skipped story IDs and continue the pull.
 
 All history settings include the group and read-only sources. Subscribers cannot delete a mirrored group. Manual articles use local Manual permissions.
 
 ### Recovery and removal
 
 - After a queue outage, restore the queue and use **Sync now** for subscribers or save **Off** or **Provider** again.
-- If another write interrupts a pull, the next pull resumes from the last saved position. Resolve persistent ID, name, key or hash conflicts locally. For an oversized record, raise the limiting proxy or Core request size.
+- If another write interrupts a pull, the next pull resumes from the last saved position. Resolve source or group conflicts locally. For an oversized record, raise the limiting proxy or Core request size.
 - Save **Off** before deleting. Deletion revokes credentials and clears the subscriber secret but retains copies, publication history, URL and progress. Protect backups. Subscribers store the credential itself and providers store a digest.

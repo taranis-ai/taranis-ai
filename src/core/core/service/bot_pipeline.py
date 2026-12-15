@@ -18,7 +18,6 @@ from core.model.news_item_attachment import NewsItemAttachment
 from core.model.news_item_attribute import NewsItemAttribute
 from core.model.revision import advance_revisions
 from core.model.story import Story
-from core.model.taranis_connector import PendingEnrichment
 from core.model.task import Task
 from core.service.misp_auto_update import refresh_misp_auto_update_jobs
 
@@ -98,8 +97,6 @@ class BotPipelineService:
                 run = Task.get_by_job_id(submission.id)
                 assert run is not None
                 cls.record_stage_results(run)
-                if generations := data.get("feed_generations"):
-                    PendingEnrichment.release(generations)
             db.session.commit()
         except StaleBotRun:
             db.session.rollback()

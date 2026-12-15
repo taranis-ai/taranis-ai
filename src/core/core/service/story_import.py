@@ -9,7 +9,7 @@ from operator import attrgetter
 
 from models.assess import MispNewsItem
 from models.assess import NewsItem as AssessNewsItem
-from models.types import COLLECTOR_TYPES
+from models.types import BOT_TYPES, COLLECTOR_TYPES
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -26,7 +26,6 @@ from core.model.report_item import ReportItem
 from core.model.revision import check_edit_revision
 from core.model.story import Story
 from core.model.story_conflict import StoryConflict
-from core.model.taranis_connector import PendingEnrichment
 from core.model.user import User
 from core.service.report_story_sync import ReportStorySyncService
 
@@ -175,14 +174,14 @@ def find_candidates(items: list[AssessNewsItem]) -> list[set[NewsItem]]:
     return matches
 
 
-def import_story(data: dict, pending_enrichment: bool = False) -> tuple[dict, int]:
+def import_story(data: dict) -> tuple[dict, int]:
     if not isinstance(data, dict):
         return {"error": "Invalid story data"}, 400
     try:
         story_id = Story.normalize_uuid_id(data.get("id"))
     except ValueError:
         return {"error": "Invalid story ID"}, 409
-    return reconcile_story(Story.get(story_id), {**data, "id": story_id}, pending_enrichment=pending_enrichment)
+    return reconcile_story(Story.get(story_id), {**data, "id": story_id})
 
 
 def source_changes(item: NewsItem, payload: AssessNewsItem) -> dict[str, str]:
@@ -202,9 +201,7 @@ def requires_review(item: NewsItem, payload: AssessNewsItem) -> bool:
     return not source or source.key == "manual" or source.id != item.osint_source_id or (item.last_change or "").startswith("user_")
 
 
-def reconcile_story(
-    story: Story | None, data: dict, replace_membership: bool = False, proposal_url: str | None = None, pending_enrichment: bool = False
-) -> tuple[dict, int]:
+def reconcile_story(story: Story | None, data: dict, replace_membership: bool = False, proposal_url: str | None = None) -> tuple[dict, int]:
     if not isinstance(data.get("news_items", []), list):
         return {"error": "Invalid story data"}, 400
     try:
@@ -237,18 +234,19 @@ def reconcile_story(
     if story is None:
         if not articles.items:
             return {"error": "A new story requires at least one article"}, 400
-        return create_imported_story(data, articles.items, pending_enrichment=pending_enrichment)
-    return apply_import(story, data, articles, replace=replace_membership, pending_enrichment=pending_enrichment)
+        return create_imported_story(data, articles.items)
+    return apply_import(story, data, articles, replace=replace_membership)
 
 
-def create_imported_story(
-    data: dict, items: list[AssessNewsItem], user: User | None = None, commit: bool = True, pending_enrichment: bool = False
-) -> tuple[dict, int]:
+def create_imported_story(data: dict, items: list[AssessNewsItem], user: User | None = None, commit: bool = True) -> tuple[dict, int]:
     try:
         story = Story.new_story(data, user)
+        if user is None:
+            # Only local bots can mark their work complete.
+            story.attributes[:] = [attr for attr in story.attributes if attr.key not in BOT_TYPES.__members__]
         for item, payload in zip(story.news_items, items, strict=True):
             item.hash = import_hash(payload, item.osint_source, item)
-        result = story.save_new(user, pending_enrichment=pending_enrichment)
+        result = story.save_new(user)
         if commit:
             db.session.commit()
         return result, 200
@@ -295,9 +293,7 @@ def apply_resolution(item: NewsItem, payload: AssessNewsItem, user: User) -> tup
     return {"id": item.id}, 200
 
 
-def apply_import(
-    story: Story, data: dict, articles: ImportArticles, user: User | None = None, replace: bool = False, pending_enrichment: bool = False
-) -> tuple[dict, int]:
+def apply_import(story: Story, data: dict, articles: ImportArticles, user: User | None = None, replace: bool = False) -> tuple[dict, int]:
     """Apply reviewed edits and membership to the destination in one revision."""
     current = {item.id: item for item in story.ordered_news_items}
     retained = {item.id for item in articles.matches.values()}
@@ -380,8 +376,6 @@ def apply_import(
         if status != 200:
             db.session.rollback()
             return result, status
-        if invalidate_bots and pending_enrichment:
-            PendingEnrichment.mark([item.id for item in story.news_items])
         if changed or removed or fresh:
             reports = ReportItem.get_for_stories([story.id])
             ReportStorySyncService.record_report_revisions(reports, user, "import_story")

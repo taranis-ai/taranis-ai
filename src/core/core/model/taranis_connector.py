@@ -1,10 +1,7 @@
-from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import ClassVar
 
 from models.admin import CronSpec
-from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Mapped
 
 from core.managers.db_manager import db
@@ -37,8 +34,8 @@ class TaranisConnector(BaseModel):
     __mapper_args__: ClassVar[dict] = {"version_id_col": revision}
 
     @classmethod
-    def current(cls):
-        return db.session.get(cls, "instance")
+    def current(cls, refresh: bool = False):
+        return db.session.get(cls, "instance", populate_existing=refresh)
 
     def get_cron_spec(self) -> CronSpec:
         return CronSpec(
@@ -68,15 +65,12 @@ class FeedRecord(BaseModel):
     __table_args__ = (db.UniqueConstraint("kind", "object_id"),)
 
     seq: Mapped[int] = db.Column(db.BigInteger, primary_key=True, autoincrement=False)
-    # Withheld snapshots keep their original sequence for history cutoffs and article identity.
-    delivery_seq: Mapped[int | None] = db.Column(db.BigInteger, unique=True)
     kind: Mapped[str] = db.Column(db.String, nullable=False)
     object_id: Mapped[str] = db.Column(db.String(36), nullable=False)
     collected: Mapped[datetime | None] = db.Column(db.DateTime)
     payload: Mapped[dict | None] = db.Column(db.JSON(none_as_null=True))
 
     def __init__(self, seq: int, kind: str, object_id: str, collected: datetime | None = None, payload: dict | None = None):
-        self.delivery_seq = seq
         self.seq, self.kind, self.object_id = seq, kind, object_id
         self.collected, self.payload = collected, payload
 
@@ -88,25 +82,6 @@ class PublishedArticle(BaseModel):
     id: Mapped[str] = db.Column(db.String(36), primary_key=True)
 
     publication_seq: Mapped[int] = db.Column(db.BigInteger, db.ForeignKey("taranis_publication.seq"), nullable=False, index=True)
-
-
-class PendingEnrichment(BaseModel):
-    __tablename__ = "taranis_pending_enrichment"
-    MAX_AGE = timedelta(hours=24)
-    id: Mapped[str] = db.Column(db.String(36), db.ForeignKey("news_item.id", ondelete="CASCADE"), primary_key=True)
-    generation: Mapped[str] = db.Column(db.String(36), nullable=False)
-    marked_at: Mapped[datetime] = db.Column(db.DateTime, nullable=False, index=True)
-
-    @classmethod
-    def mark(cls, item_ids: list[str]) -> None:
-        insert = pg_insert(cls) if db.engine.dialect.name == "postgresql" else sqlite_insert(cls)
-        for item_id in sorted(set(item_ids)):
-            values = {"generation": cls.uuid7_str(), "marked_at": cls.utcnow()}
-            db.session.execute(insert.values(id=item_id, **values).on_conflict_do_update(index_elements=[cls.id], set_=values))
-
-    @classmethod
-    def release(cls, generations: Sequence[str]) -> None:
-        db.session.execute(db.delete(cls).where(cls.generation.in_(generations)))
 
 
 class MirroredObject(BaseModel):

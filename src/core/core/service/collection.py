@@ -16,14 +16,12 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from core.log import logger
 from core.managers.db_manager import TRANSACTION_ERRORS, db, handle_database_error
-from core.model.bot import Bot
 from core.model.news_item import NewsItem
 from core.model.news_item_attachment import NewsItemAttachment
 from core.model.osint_source import OSINTSource
 from core.model.revision import advance_revision
 from core.model.settings import Settings
 from core.model.story import Story
-from core.model.taranis_connector import PendingEnrichment
 from core.service.misp_auto_update import refresh_misp_auto_update_jobs
 
 
@@ -45,10 +43,9 @@ class CollectionService:
         images_at_capacity = 0
         images_on_duplicates = 0
         needs_images = []
-        pending_enrichment = bool(payloads and Bot.get_collector_run_graph()[0])
         try:
             for index, payload in enumerate(payloads):
-                result, status = CollectionService.ingest_item(payload, defer_images, pending_enrichment)
+                result, status = CollectionService.ingest_item(payload, defer_images)
                 skipped_images += result.get("skipped_images", 0)
                 if status >= 300:
                     db.session.rollback()
@@ -93,14 +90,12 @@ class CollectionService:
         }, status
 
     @classmethod
-    def ingest_item(cls, payload: CollectedNewsItem, defer_images: bool, pending_enrichment: bool) -> tuple[dict, int]:
+    def ingest_item(cls, payload: CollectedNewsItem, defer_images: bool) -> tuple[dict, int]:
         retried = False
         while True:
             try:
                 result, status = cls._collect_item(payload, defer_images)
                 if status < 300:
-                    if pending_enrichment and result.get("news_item_ids"):
-                        PendingEnrichment.mark(result["news_item_ids"])
                     db.session.commit()
                 return result, status
             except OperationalError as exc:

@@ -38,7 +38,7 @@ def subscriber_page():
 
     stamp = naive_utc_now_iso()
     source, group, story, item, provider = (str(uuid.uuid4()) for _ in range(5))
-    pos = {"scope": "", "initializing": False, "after": 3, "baseline": 3, "cutoff": None, "skip_history": False, "provider": provider}
+    pos = {"scope": "", "after": 3, "cutoff": None, "history_until": None, "provider": provider}
     article = {
         "id": item,
         "hash": "provider-hash",

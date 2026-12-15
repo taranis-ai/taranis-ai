@@ -317,7 +317,7 @@ class QueueManager:
             spec = bot.get_cron_spec()
             specs[spec.job_id] = spec
 
-        state = TaranisConnector.current()
+        state = TaranisConnector.current(refresh=True)
         if state and state.mode == "subscriber":
             spec = state.get_cron_spec()
             specs[spec.job_id] = spec
@@ -1337,10 +1337,7 @@ class QueueManager:
 
     def post_collection_bots(self, source_id: str, story_ids: list[str], user_id: str | None = None):
         """Run post-collection bots"""
-        from core.managers.db_manager import db
         from core.model.bot import Bot
-        from core.model.news_item import NewsItem
-        from core.model.taranis_connector import PendingEnrichment
 
         if error := self.queue_action_error():
             return error
@@ -1348,26 +1345,13 @@ class QueueManager:
         if not story_ids:
             return {"message": "No changed stories found"}, 200
 
-        pending = db.session.execute(
-            select(PendingEnrichment.id, PendingEnrichment.generation)
-            .join(NewsItem, NewsItem.id == PendingEnrichment.id)
-            .where(NewsItem.story_id.in_(story_ids))
-        ).all()
         post_collection_bots, _ = Bot.get_collector_run_graph()
         if not post_collection_bots:
-            if pending:
-                PendingEnrichment.release([row.generation for row in pending])
-                db.session.commit()
             return {"message": "No post collection bots found"}, 200
 
         if not self._enqueue_bot_graph(
             post_collection_bots,
-            filter={
-                "SOURCE": source_id,
-                "STORY_IDS": story_ids,
-                "skip_processed": True,
-            },
-            pending_item_ids=[row.id for row in pending],
+            filter={"SOURCE": source_id, "STORY_IDS": story_ids, "skip_processed": True},
             job_suffix=source_id,
             user_id=user_id,
         ):
@@ -1401,7 +1385,6 @@ class QueueManager:
         filter: dict | None,
         job_suffix: str,
         user_id: str | None,
-        pending_item_ids: list[str] | None = None,
     ) -> bool:
         from core.service.worker_parameters import effective_parameters
 
@@ -1415,7 +1398,6 @@ class QueueManager:
                 "bot_pipeline_task",
                 [bot.id for bot in bots],
                 filter=filter,
-                pending_item_ids=pending_item_ids,
                 job_id=self._build_unique_job_id("bot_pipeline", job_suffix),
                 job_timeout=timeout,
                 meta=self._build_task_meta(
@@ -1758,14 +1740,35 @@ class QueueManager:
         pipe.zrem(CRON_NEXT_KEY, job_id)
         pipe.xadd(CRON_EVENTS_KEY, {"op": "delete", "job_id": job_id})
 
-    def register_cron_job(self, spec: CronSpec, preserve_next: bool = False) -> bool:
+    def sync_pull_schedule(self) -> bool:
+        if self.error or self._redis is None:
+            return False
+
+        def reconcile(pipe):
+            # Read SQL after WATCH, including on retry if another save changed cron.
+            state = TaranisConnector.current(refresh=True)
+            saved = pipe.hget(CRON_DEFS_KEY, PULL_TASK)
+            pipe.multi()
+            if state and state.mode == "subscriber":
+                self._write_cron_job(pipe, state.get_cron_spec(), saved)
+            else:
+                self._delete_cron_job(pipe, PULL_TASK)
+
+        try:
+            self._redis.transaction(reconcile, CRON_DEFS_KEY, CRON_EVENTS_KEY)
+            notify_task_change()
+            return True
+        except Exception:
+            logger.exception("Failed to update the Taranis pull schedule")
+            return False
+
+    def register_cron_job(self, spec: CronSpec) -> bool:
         if self.error or not self._redis:
             logger.error("QueueManager not initialized, cannot register cron job")
             return False
         try:
             with self._redis.pipeline() as pipe:
-                saved = cast(bytes | None, self._redis.hget(CRON_DEFS_KEY, spec.job_id)) if preserve_next else None
-                self._write_cron_job(pipe, spec, saved)
+                self._write_cron_job(pipe, spec)
                 pipe.execute()
             notify_task_change()
             return True

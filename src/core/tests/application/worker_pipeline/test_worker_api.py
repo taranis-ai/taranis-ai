@@ -1005,11 +1005,8 @@ class TestWorkerApi:
             assert _tag_names(news_item.get("tags", [])) == _tag_names(expected_item.get("tags", []))
         assert len(story.get("attributes", {})) == len(full_story[0].get("attributes", [])) + 1  # TLP is automatically added
 
-    def test_worker_post_to_misp_endpoint(self, client, story_payload_factory, api_header, monkeypatch):
+    def test_worker_post_to_misp_endpoint(self, client, story_payload_factory, api_header):
         """MISP retains the producer hash even when a linkless article changes."""
-        from core.model.taranis_connector import PendingEnrichment
-
-        monkeypatch.setattr("core.api.worker.Bot.get_collector_run_graph", lambda: (["enrichment-bot"], {}))
         event = story_payload_factory(index=0)
         event["attributes"]["SUMMARY_BOT"] = "completed"
         story_id = event["id"]
@@ -1021,16 +1018,13 @@ class TestWorkerApi:
         result = response.get_json()
         assert result.get("message") == "Stories added or updated successfully"
         assert result.get("details").get("story_ids")[0] == story_id
-        assert PendingEnrichment.get(first["id"])
         created = client.get(f"{self.base_uri}/stories", headers=api_header, query_string={"story_id": story_id})
         assert "SUMMARY_BOT" not in created.json[0]["attributes"]
 
         second = first | {"id": str(uuid.uuid4()), "hash": "b" * 64, "content": "Another article"}
         event["news_items"] = [first | {"content": "Correction"}, second]
         assert client.post(endpoint, json=[event], headers=api_header).status_code == 200
-        generation = PendingEnrichment.get(second["id"]).generation
         assert client.post(endpoint, json=[event], headers=api_header).status_code == 200
-        assert PendingEnrichment.get(second["id"]).generation == generation
         invalid = event | {"news_items": [first | {"hash": "invalid"}]}
         assert client.post(endpoint, json=[invalid], headers=api_header).status_code == 400
 
@@ -1051,16 +1045,6 @@ class TestWorkerApi:
             assert _tag_names(news_item["tags"]) == _tag_names(first["tags"])
         assert "SUMMARY_BOT" not in story["attributes"]
         assert len(story["attributes"]) == len(event["attributes"])  # TLP replaces the imported bot marker.
-
-        def no_bots():
-            PendingEnrichment.mark([second["id"]])
-            return [], {}
-
-        monkeypatch.setattr("core.api.worker.Bot.get_collector_run_graph", no_bots)
-        scope = {"source_id": first["osint_source_id"], "story_ids": [story_id]}
-        assert client.put(f"{self.base_uri}/post-collection-bots", json=scope, headers=api_header).status_code == 200
-        assert PendingEnrichment.get(first["id"]) is None
-        assert PendingEnrichment.get(second["id"]).generation != generation
 
     def test_worker_put_tags(self, client, stories, api_header, monkeypatch):
         story_1_id = stories[0]

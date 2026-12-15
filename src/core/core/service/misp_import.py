@@ -5,7 +5,7 @@ from core.model.story import Story
 from core.service.story_import import reconcile_story
 
 
-def import_event(event: dict, pending_enrichment: bool = False) -> tuple[dict, int]:
+def import_event(event: dict) -> tuple[dict, int]:
     if not isinstance(event, dict) or not isinstance(event.get("id"), str) or not event["id"]:
         return {"error": "Missing story ID"}, 400
     try:
@@ -22,23 +22,17 @@ def import_event(event: dict, pending_enrichment: bool = False) -> tuple[dict, i
         proposals = NewsItemAttribute.parse_attributes(event.get("attributes") or {}).get("has_proposals")
     except (TypeError, ValueError):
         return {"error": "Invalid event attributes"}, 400
-    return reconcile_story(
-        story,
-        data,
-        replace_membership="news_items" in data,
-        proposal_url=proposals.value if proposals else None,
-        pending_enrichment=pending_enrichment,
-    )
+    return reconcile_story(story, data, replace_membership="news_items" in data, proposal_url=proposals.value if proposals else None)
 
 
-def import_misp_stories(events: list[dict], pending_enrichment: bool = False) -> tuple[dict, int]:
+def import_misp_stories(events: list[dict]) -> tuple[dict, int]:
     if not events:
         return {"error": "No data provided"}, 400
     errors = []
     story_ids = []
     status = 200
     for event in events:
-        result, code = import_event(event, pending_enrichment=pending_enrichment)
+        result, code = import_event(event)
         if code != 200:
             errors.append(result)
             status = max(status, code)

@@ -141,8 +141,14 @@ def save_connector(item: Connector, data: dict, creating: bool, patch: bool):
         raise
     _invalidate_cache()
     result = {"id": item.id, "generation": saved_generation, "message": "Connector created successfully" if creating else "Connector updated"}
-    if schedule_warning := _update_pull_schedule(previous_mode):
-        result["schedule_warning"] = schedule_warning
+    if state.provider_url:
+        scheduled = queue_manager.queue_manager.sync_pull_schedule()
+        if values.MODE == "subscriber":
+            started = previous_mode == "subscriber" or _enqueue_pull()
+            if not scheduled or not started:
+                result["schedule_warning"] = "Settings saved. The pull queue is unavailable. Restore the queue and use Sync now."
+        elif not scheduled:
+            result["schedule_warning"] = "Settings saved. Could not remove the pull schedule. Restore the queue and save again."
     if warning:
         result["warning"] = warning
     return result, 201 if creating else 200
@@ -152,20 +158,6 @@ def _enqueue_pull():
     return queue_manager.queue_manager.enqueue_task(
         "connectors", PULL_TASK, meta={"task": PULL_TASK, "name": "Pull Taranis AI Connector", "user_id": current_user.id}
     )
-
-
-def _update_pull_schedule(previous_mode: str | None) -> str | None:
-    state = TaranisConnector.current()
-    assert state is not None
-    queue = queue_manager.queue_manager
-    if state.mode == "subscriber":
-        scheduled = queue.register_cron_job(state.get_cron_spec(), preserve_next=True)
-        started = previous_mode == state.mode or _enqueue_pull()
-        if not scheduled or not started:
-            return "Settings saved. The pull queue is unavailable. Restore the queue and use Sync now."
-    elif state.provider_url and not queue.unregister_cron_job(PULL_TASK):
-        return "Settings saved. Could not remove the pull schedule. Restore the queue and save again."
-    return None
 
 
 def delete_connector(item: Connector):
@@ -191,7 +183,7 @@ def sync():
     if not state or state.mode != "subscriber":
         return {"error": "Subscriber mode is required."}, 409
     queue = queue_manager.queue_manager
-    if not queue.register_cron_job(state.get_cron_spec(), preserve_next=True) or not _enqueue_pull():
+    if not queue.sync_pull_schedule() or not _enqueue_pull():
         return {"error": "The connector queue is unavailable."}, 503
     return {"message": "Pull queued."}, 202
 

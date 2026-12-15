@@ -8,21 +8,25 @@ from models.assess import TAG_MAX_LENGTH
 from models.cti import normalize_ioc_type, normalize_ioc_value
 from models.taranis_connector import Article, Attribute, FeedPage, Group, Position, PublishedStory, Source
 from models.types import COLLECTOR_TYPES
-from sqlalchemy import or_
+from pydantic import ValidationError
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import selectinload
 
+from core.log import logger
 from core.managers.db_manager import db
 from core.model.base_model import BaseModel
+from core.model.bot import Bot
 from core.model.ioc import IOC
 from core.model.news_item import NewsItem
 from core.model.news_item_attribute import NewsItemAttribute
 from core.model.osint_source import OSINTSource, OSINTSourceGroup, OSINTSourceGroupOSINTSource
 from core.model.story import Story
-from core.model.taranis_connector import FeedRecord, PendingEnrichment, PublishedArticle, TaranisConnector
+from core.model.taranis_connector import FeedRecord, PublishedArticle, TaranisConnector
 
 
 INTEGRATION_COLLECTORS = (COLLECTOR_TYPES.MISP_COLLECTOR, COLLECTOR_TYPES.RT_COLLECTOR)
 INTEGRATION_ATTRIBUTES = ("rt_id", "misp_event_uuid", "misp_object_uuid", "has_proposals")
+ENRICHMENT_GRACE = timedelta(minutes=5)
 
 
 def _attributes(rows):
@@ -76,21 +80,13 @@ def _story_payload(story: Story, items: list[NewsItem], publication_id: str) -> 
         relevance_override=story.relevance_override if complete_story else 0,
         attributes=_attributes(attr for attr in story.attributes if complete_story or attr.key in {"TLP", "tlp_override"}),
         articles=articles,
-        enrichments=[row.to_cti_model() for row in IOC.get_for_iocs(iocs).values()],
+        enrichments=list(IOC.get_for_iocs(iocs).values()),
     )
 
 
 def _shareable_story(member_ids):
     # A summary can describe every article in a cluster.
     return ~Story.news_items.any(or_(NewsItem.osint_source_id.is_(None), NewsItem.osint_source_id.not_in(member_ids)))
-
-
-def _restricted_publications(member_ids):
-    return (
-        db.select(PublishedArticle.publication_seq)
-        .outerjoin(NewsItem, NewsItem.id == PublishedArticle.id)
-        .where(~NewsItem.story.has(_shareable_story(member_ids)))
-    )
 
 
 def _publish_new(head: int, group_id: str, member_ids, limit: int) -> int:
@@ -108,30 +104,11 @@ def _publish_new(head: int, group_id: str, member_ids, limit: int) -> int:
         if head == stop:
             return head
 
-    # Requeue a withheld snapshot once its articles are shareable again. Keep its original history boundary.
-    recovered = (
-        db.select(FeedRecord)
-        .where(
-            FeedRecord.delivery_seq.is_(None),
-            ~_restricted_publications(member_ids).where(PublishedArticle.publication_seq == FeedRecord.seq).exists(),
-        )
-        .order_by(FeedRecord.seq)
-        .limit(stop - head)
-    )
-    for row in db.session.scalars(recovered):
-        head += 1
-        row.delivery_seq = head
-    if head == stop:
-        return head
-
-    new_items = db.select(NewsItem.story_id).where(~db.exists().where(PublishedArticle.id == NewsItem.id))
+    unpublished = ~db.exists().where(PublishedArticle.id == NewsItem.id)
+    new_items = db.select(NewsItem.story_id).where(unpublished)
     stories = (
         db.select(Story)
-        .where(
-            Story.id.in_(new_items),
-            ~Story.news_items.any(NewsItem.id.in_(db.select(PendingEnrichment.id))),
-            _shareable_story(member_ids),
-        )
+        .where(Story.id.in_(new_items), _shareable_story(member_ids))
         .options(
             selectinload(Story.attributes).undefer(NewsItemAttribute.binary_data),
             selectinload(Story.news_items).options(
@@ -143,6 +120,13 @@ def _publish_new(head: int, group_id: str, member_ids, limit: int) -> int:
         .order_by(Story.id)
         .limit(stop - head)
     )
+    bots, _ = Bot.get_collector_run_graph()
+    if bots:
+        # A lost or partial bot run must never hold up the feed.
+        now = BaseModel.utcnow()
+        recent = NewsItem.last_change.startswith("collector_", autoescape=True) & NewsItem.updated.between(now - ENRICHMENT_GRACE, now)
+        completed = and_(*(Story.attributes.any(NewsItemAttribute.key == bot.type.name) for bot in bots))
+        stories = stories.where(or_(completed, ~Story.news_items.any(unpublished & recent)))
     for story in db.session.scalars(stories):
         ordered = story.ordered_news_items
         seen = set(
@@ -156,15 +140,20 @@ def _publish_new(head: int, group_id: str, member_ids, limit: int) -> int:
         publication_id = story.id
         if db.session.scalar(db.select(FeedRecord.seq).where(FeedRecord.kind == "story", FeedRecord.object_id == story.id)):
             publication_id = Story.uuid7_str()
-        payload = _story_payload(story, items, publication_id)
+        try:
+            payload = _story_payload(story, items, publication_id).model_dump(mode="json")
+        except ValidationError:
+            # Consume the slot even on a one-record page so the next pull can advance.
+            logger.warning("Skipping invalid Taranis feed story %s", story.id)
+            payload = None
         head += 1
         db.session.add(
             FeedRecord(
                 seq=head,
                 kind="story",
                 object_id=publication_id,
-                collected=max(item.collected for item in items),
-                payload=payload.model_dump(mode="json"),
+                collected=max(item.collected for item in items) if payload else None,
+                payload=payload,
             )
         )
         db.session.execute(db.insert(PublishedArticle), [{"id": item.id, "publication_seq": head} for item in items])
@@ -173,31 +162,26 @@ def _publish_new(head: int, group_id: str, member_ids, limit: int) -> int:
 
 def _records(rows: list[FeedRecord], group_id: str, member_ids, members: set[str]):
     # Recheck current provenance before releasing even an earlier, already enriched snapshot.
-    restricted = _restricted_publications(member_ids).where(PublishedArticle.publication_seq.in_([row.seq for row in rows]))
-    excluded = set()
-    deleted = set()
-    for seq, missing in db.session.execute(restricted.add_columns(NewsItem.id.is_(None)).distinct()):
-        excluded.add(seq)
-        if missing:
-            deleted.add(seq)
+    restricted = (
+        db.select(PublishedArticle.publication_seq)
+        .outerjoin(NewsItem, NewsItem.id == PublishedArticle.id)
+        .where(PublishedArticle.publication_seq.in_([row.seq for row in rows]), ~NewsItem.story.has(_shareable_story(member_ids)))
+    )
+    excluded = set(db.session.scalars(restricted))
     for row in rows:
-        if row.payload:
-            if row.seq in excluded:
-                # A deleted article cannot regain membership. Skip it on replay without queuing recovery on every pull.
-                if row.seq not in deleted:
-                    row.delivery_seq = None
-            elif all(article["osint_source_id"] in members for article in row.payload["articles"]):
+        if row.kind == "story":
+            if row.payload and row.seq not in excluded and all(article["osint_source_id"] in members for article in row.payload["articles"]):
                 yield PublishedStory.model_validate(row.payload)
         elif row.kind == "source":
             source = OSINTSource.get(row.object_id)
             if source and source.id in members:
                 yield Source(
                     id=source.id,
-                    key=source.key,
+                    key=source.key if len(source.key or "") <= 64 else None,
                     manual=source.key == "manual",
                     name=source.name,
                     description=source.description,
-                    rank=source.rank,
+                    rank=source.rank if 0 <= source.rank <= 5 else 0,
                     type=source.type,
                     tlp=source.tlp_level,
                     icon=b64encode(source.icon).decode() if source.icon else None,
@@ -205,12 +189,17 @@ def _records(rows: list[FeedRecord], group_id: str, member_ids, members: set[str
                 )
         elif row.object_id == group_id and (group := OSINTSourceGroup.get(group_id)):
             yield Group(
-                id=group.id, name=group.name, description=group.description, key=group.key, default=group.default, sources=sorted(members)
+                id=group.id,
+                name=group.name,
+                description=group.description,
+                key=group.key if len(group.key or "") <= 64 else None,
+                default=group.default,
+                sources=sorted(members),
             )
 
 
 def feed_page(state: TaranisConnector, position: Position | None, days: int | None, limit: int = 50) -> FeedPage:
-    if position and (str(position.provider) != state.identity or max(position.after, position.baseline) > state.head):
+    if position and (str(position.provider) != state.identity or position.after > state.head):
         raise ValueError("Invalid feed position")
     group_id = state.source_group_id
     if not group_id:
@@ -221,50 +210,42 @@ def feed_page(state: TaranisConnector, position: Position | None, days: int | No
     # Revisit previously withheld records if the operator edits the group. Imports are idempotent.
     scope = sha256("|".join([group_id, *sorted(members)]).encode()).hexdigest()
     if position is None:
-        cutoff = BaseModel.utcnow() - timedelta(days=days) if days is not None else None
+        # Save the original window before transferring any data, even if a page needs a retry.
+        now = BaseModel.utcnow()
         position = Position(
-            provider=state.identity, baseline=state.head, cutoff=cutoff, skip_history=days == 0, initializing=days is not None, scope=scope
+            provider=state.identity,
+            scope=scope,
+            cutoff=now - timedelta(days=days) if days is not None else None,
+            history_until=now if days else None,
         )
-        if days is None:
-            return FeedPage(version=1, records=[], position=position, caught_up=False)
-    elif position.scope != scope:
+        return FeedPage(version=1, records=[], position=position, caught_up=False)
+    if position.scope != scope:
         position = position.model_copy(update={"after": 0, "scope": scope})
 
-    checked_backlog = position.initializing or position.after == state.head
-    more = False
-    if checked_backlog:
-        db.session.execute(db.delete(PendingEnrichment).where(PendingEnrichment.marked_at <= BaseModel.utcnow() - PendingEnrichment.MAX_AGE))
+    caught_up = False
+    if position.after == state.head:
         start = state.head
         state.head = _publish_new(start, group_id, member_ids, limit)
-        more = state.head - start == limit
+        caught_up = state.head - start < limit
         db.session.flush()
-    if position.initializing:
-        # Keep the first request’s collection cutoff even as indexing advances the publication baseline.
-        position = position.model_copy(update={"baseline": state.head, "initializing": more})
-        return FeedPage(version=1, records=[], position=position, caught_up=False)
-    query = db.select(FeedRecord).where(FeedRecord.delivery_seq > position.after)
+    query = db.select(FeedRecord).where(FeedRecord.seq > position.after)
     if position.cutoff is not None:
-        # Enrichment can delay publication past the baseline. Only initial matches
-        # bring older publications of the same story into the collection window.
-        recent_stories = (
-            db.select(NewsItem.story_id)
-            .join(PublishedArticle, PublishedArticle.id == NewsItem.id)
-            .where(PublishedArticle.publication_seq <= position.baseline, NewsItem.collected >= position.cutoff)
-        )
-        related = (
-            db.select(PublishedArticle.publication_seq)
-            .join(NewsItem, NewsItem.id == PublishedArticle.id)
-            .where(PublishedArticle.publication_seq <= position.baseline, NewsItem.story_id.in_(recent_stories))
-        )
-        query = query.where(or_(FeedRecord.kind != "story", FeedRecord.collected >= position.cutoff, FeedRecord.seq.in_(related)))
-    elif position.skip_history:
-        query = query.where(or_(FeedRecord.kind != "story", FeedRecord.seq > position.baseline))
-    rows = list(db.session.scalars(query.order_by(FeedRecord.delivery_seq).limit(limit)))
-    end = len(rows) < limit or rows[-1].delivery_seq == state.head
-    position = position.model_copy(update={"after": state.head if end else rows[-1].delivery_seq})
+        included = or_(FeedRecord.kind != "story", FeedRecord.collected >= position.cutoff)
+        if position.history_until:
+            # A matching article can still be waiting for enrichment.
+            recent_stories = db.select(NewsItem.story_id).where(NewsItem.collected.between(position.cutoff, position.history_until))
+            related = (
+                db.select(PublishedArticle.publication_seq)
+                .join(NewsItem, NewsItem.id == PublishedArticle.id)
+                .where(NewsItem.story_id.in_(recent_stories))
+            )
+            included = or_(included, FeedRecord.seq.in_(related))
+        query = query.where(included)
+    rows = list(db.session.scalars(query.order_by(FeedRecord.seq).limit(limit)))
+    position = position.model_copy(update={"after": rows[-1].seq if len(rows) == limit else state.head})
     return FeedPage(
         version=1,
         records=list(_records(rows, group_id, member_ids, members)),
         position=position,
-        caught_up=end and checked_backlog and not more,
+        caught_up=caught_up,
     )

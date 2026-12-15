@@ -302,11 +302,10 @@ def _apply_context(stories: dict[str, dict], aliases: dict[str, str], bot_type: 
 @instrument_job
 @http_session_scope()
 @task_started
-def bot_pipeline_task(bot_ids: list[str], filter: dict | None = None, pending_item_ids: list[str] | None = None):
+def bot_pipeline_task(bot_ids: list[str], filter: dict | None = None):
     """Run a configured DAG with one story snapshot and one successful submission."""
     job = get_current_job()
     run_id = job.id if job else "bot_pipeline"
-    feed_generations = []
     core_api = CoreApi()
     try:
         state: dict[str, Any] | None = job.meta.get("bot_pipeline") if job and isinstance(job.meta, dict) else None
@@ -327,7 +326,7 @@ def bot_pipeline_task(bot_ids: list[str], filter: dict | None = None, pending_it
             uses_batch = any((config.get("llm_endpoint") or {}).get("processing_mode") == "openrouter_batch" for config in configs)
             if uses_batch and not job:
                 raise RuntimeError("Batch processing requires a queued job")
-            snapshot = core_api.get_pipeline_stories(filters, pending_item_ids)
+            snapshot = core_api.get_pipeline_stories(filters)
             if snapshot is None:
                 raise RuntimeError("Bot stories could not be loaded")
             state = {
@@ -343,8 +342,6 @@ def bot_pipeline_task(bot_ids: list[str], filter: dict | None = None, pending_it
                 job.save_meta()
 
         snapshot = state["snapshot"]
-        if filter and filter.get("skip_processed"):
-            feed_generations = snapshot.get("feed_generations", [])
         stories = state["stories"]
         aliases = state["aliases"]
         stages = state["stages"]
@@ -392,7 +389,6 @@ def bot_pipeline_task(bot_ids: list[str], filter: dict | None = None, pending_it
                     "bot_stages": stages,
                     "story_revisions": snapshot["revisions"],
                     "filter": filter,
-                    "feed_generations": feed_generations,
                     "trigger_dependents": False,
                 },
             ),
@@ -419,7 +415,7 @@ def bot_pipeline_task(bot_ids: list[str], filter: dict | None = None, pending_it
                 JOB_TIMEOUT_MESSAGE if timed_out else exc.public_message if is_public else "Bot pipeline failed",
                 reason="job_timeout" if timed_out else exc.reason if is_public else "bot_pipeline_failed",
                 retryable=timed_out or (exc.retryable if is_public else False),
-                data={"bot_ids": bot_ids, "filter": filter, "feed_generations": feed_generations},
+                data={"bot_ids": bot_ids, "filter": filter},
             ),
         )
         raise

@@ -4,9 +4,9 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, TypeAdapter, field_validator
+from pydantic import AfterValidator, BaseModel, Field, OnErrorOmit, TypeAdapter, field_validator
 
-from models.assess import Tag
+from models.assess import Tag, article_link
 from models.cti import CTIEnrichment
 from models.types import COLLECTOR_TYPES, TLPLevel
 
@@ -52,12 +52,12 @@ class Attribute(BaseModel):
 class Source(BaseModel):
     kind: Literal["source"] = "source"
     id: UUID
-    key: str | None = None
+    key: str | None = Field(default=None, max_length=64)
     groups: list[UUID] = Field(default_factory=list)
     manual: bool = False
     name: str
     description: str | None
-    rank: int
+    rank: int = Field(ge=0, le=5)
     type: COLLECTOR_TYPES
     tlp: TLPLevel
     icon: str | None
@@ -68,7 +68,7 @@ class Group(BaseModel):
     id: UUID
     name: str
     description: str | None
-    key: str | None = None
+    key: str | None = Field(default=None, max_length=64)
     default: bool
     sources: list[UUID]
 
@@ -79,7 +79,7 @@ class Article(BaseModel):
     title: str | None
     review: str | None
     author: str | None
-    link: str | None
+    link: Annotated[str | None, AfterValidator(article_link)]
     language: str | None
     content: str | None
     published: datetime
@@ -90,6 +90,11 @@ class Article(BaseModel):
     attributes: list[Attribute]
     tags: list[Tag]
     last_change: str | None
+
+
+class FeedEnrichment(CTIEnrichment, from_attributes=True):
+    value: str = Field(max_length=2048)
+    status: str | None = Field(default=None, max_length=64)
 
 
 class PublishedStory(BaseModel):
@@ -104,7 +109,7 @@ class PublishedStory(BaseModel):
     relevance_override: int
     attributes: list[Attribute]
     articles: list[Article]
-    enrichments: list[CTIEnrichment]
+    enrichments: list[OnErrorOmit[FeedEnrichment]]
 
 
 Record = Annotated[Source | Group | PublishedStory, Field(discriminator="kind")]
@@ -113,10 +118,8 @@ Record = Annotated[Source | Group | PublishedStory, Field(discriminator="kind")]
 class Position(BaseModel):
     after: int = Field(default=0, ge=0)
     scope: str = ""
-    initializing: bool = False
-    baseline: int = Field(ge=0)
     cutoff: datetime | None = None
-    skip_history: bool = False
+    history_until: datetime | None = None
     provider: UUID
 
 
