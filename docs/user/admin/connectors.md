@@ -58,5 +58,5 @@ All history settings include the group and read-only sources. If a name is taken
 
 - After a queue outage, restore the queue and use **Sync now** for subscribers or save **Off** or **Provider** again.
 - If **My Tasks** reports that the subscription changed during a pull, use **Sync now** to retry with the latest settings.
-- If another write interrupts a pull, the next pull resumes from the last saved position. For an oversized record, raise the limiting proxy or Core request size.
+- If another write interrupts a pull, the next pull resumes from the last saved position. Oversized pages retry with 10 records, then one. After a successful retry, the worker requests 50 records again. If a single record is still too large, raise the limiting proxy or Core request size.
 - Save **Off** before deleting. Deletion revokes credentials and clears the subscriber secret but retains copies, publication history, URL and progress. Protect backups. Subscribers store the credential itself and providers store a digest.

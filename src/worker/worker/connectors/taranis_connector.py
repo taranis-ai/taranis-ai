@@ -30,7 +30,7 @@ def _read_page(response: Response, maximum: int):
     page = json.loads(body)
     if not isinstance(page, dict) or not page.get("position"):
         raise ValueError
-    return page, len(body)
+    return page
 
 
 def _fail_pull(core: CoreApi, endpoint: str, request_state: dict, failure: str | bool, message: str) -> Never:
@@ -78,9 +78,8 @@ def pull():
                         _fail_pull(core, endpoint, request_state, "database_busy", "Provider feed changed. Retry the pull.")
                     if response.status_code not in (200, 413):
                         raise ValueError
-                    download = _read_page(response, config["max_bytes"]) if response.status_code == 200 else None
-                if download is not None:
-                    page, size = download
+                    page = _read_page(response, config["max_bytes"]) if response.status_code == 200 else None
+                if page is not None:
                     failure = "import"
                     with core.api_post_response(endpoint, {**request_state, "page": page}) as applied:
                         if applied.status_code == 200:
@@ -90,9 +89,7 @@ def pull():
                             if result["position"] == position:
                                 raise ValueError
                             position = result["position"]
-                            # Resume full pages when the observed bytes per record fit.
-                            if size / limit <= config["max_bytes"] / PAGE_SIZE:
-                                limit = PAGE_SIZE
+                            limit = PAGE_SIZE
                             continue
                         if applied.status_code == 409:
                             code = applied.json().get("code")

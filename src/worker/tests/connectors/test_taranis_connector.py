@@ -23,7 +23,8 @@ def test_pull_retries_oversized_page_from_last_saved_position(requests_mock, fin
             "days": None,
         },
     )
-    page = {"position": {"after": 5}, "records": [], "caught_up": False}
+    # One large record fits by itself. The next page should still start at full size.
+    page = {"position": {"after": 5}, "records": [{"title": "x" * 512}], "caught_up": False}
     done = {"position": {"after": 6}, "records": [], "caught_up": True}
     feed = requests_mock.get(
         provider + "/api/taranis-connector/v1/feed", [{"json": page}, {"content": b"x" * 4097}, {"json": page}, {"json": done}]
