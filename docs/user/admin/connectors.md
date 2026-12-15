@@ -38,11 +38,11 @@ Every article’s source must belong to the group at publication and download. R
 
 1. Enable the `connectors` worker queue and RQ cron. Select **Subscriber** and enter the credential and final HTTPS base URL, including any deployment path. Redirects fail. HTTP exposes credentials and content.
 2. Leave **Initial history in days** blank for all history, enter a positive number for whole stories with an article collected in that window, or enter zero to start at the first pull. That pull fixes the URL and history setting.
-3. Set **Sync interval in minutes** and save. Reopen to check **Last successful sync** or run **Sync now**.
+3. Set **Sync interval in minutes** and save. Reopen to check **Last successful sync** or run **Sync now**. You can follow the initial and manual pulls in **My Tasks** while they are queued or running.
 
 ### What arrives
 
-The provider releases new articles on the next pull after enrichment succeeds or fails, or after 24 hours of waiting. Articles published together keep their order, dates, tags and enrichment. Later additions arrive separately. Provider edits and deletions leave local copies intact. Snapshots omit captured images, collector URLs, integration controls and tags with names or types over 255 characters.
+The provider releases new articles on the next pull after enrichment succeeds or fails, or after 24 hours of waiting. The history window uses collection dates even when enrichment delays delivery. Articles published together keep their order, dates, tags and enrichment. Later additions arrive separately. Provider edits and deletions leave local copies intact. Snapshots omit captured images, collector URLs, integration controls and tags with names or types over 255 characters.
 
 All history settings include the group and read-only sources. Manual articles use local Manual permissions.
 

@@ -149,6 +149,12 @@ def save_connector(item: Connector, data: dict, creating: bool, patch: bool):
     return result, 201 if creating else 200
 
 
+def _enqueue_pull():
+    return queue_manager.queue_manager.enqueue_task(
+        "connectors", PULL_TASK, meta={"task": PULL_TASK, "name": "Pull Taranis AI Connector", "user_id": current_user.id}
+    )
+
+
 def _update_pull_schedule(previous_mode: str | None) -> str | None:
     # Serialize Redis updates against later saves and manual syncs using the latest committed mode.
     state = TaranisConnector.current(lock=True)
@@ -156,7 +162,7 @@ def _update_pull_schedule(previous_mode: str | None) -> str | None:
     queue = queue_manager.queue_manager
     if state.mode == "subscriber":
         scheduled = queue.register_cron_job(state.get_cron_spec(), preserve_next=True)
-        started = previous_mode == state.mode or queue.enqueue_task("connectors", PULL_TASK)
+        started = previous_mode == state.mode or _enqueue_pull()
         if not scheduled or not started:
             return "Settings saved. The pull queue is unavailable. Restore the queue and use Sync now."
     elif state.provider_url and not queue.unregister_cron_job(PULL_TASK):
@@ -187,7 +193,7 @@ def sync():
     if not state or state.mode != "subscriber":
         return {"error": "Subscriber mode is required."}, 409
     queue = queue_manager.queue_manager
-    if not queue.register_cron_job(state.get_cron_spec(), preserve_next=True) or not queue.enqueue_task("connectors", PULL_TASK):
+    if not queue.register_cron_job(state.get_cron_spec(), preserve_next=True) or not _enqueue_pull():
         return {"error": "The connector queue is unavailable."}, 503
     return {"message": "Pull queued."}, 202
 

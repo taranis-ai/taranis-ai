@@ -241,23 +241,22 @@ def feed_page(state: TaranisConnector, position: Position | None, days: int | No
         position = position.model_copy(update={"baseline": state.head, "initializing": more})
         return FeedPage(version=1, records=[], position=position, caught_up=False)
     query = db.select(FeedRecord).where(FeedRecord.delivery_seq > position.after)
-    if position.skip_history or position.cutoff:
-        included = or_(FeedRecord.seq > position.baseline, FeedRecord.kind != "story")
-        if position.cutoff:
-            # A story can span several immutable publications. Only articles in the
-            # initial backlog can bring their earlier companions into the window.
-            recent_stories = (
-                db.select(NewsItem.story_id)
-                .join(PublishedArticle, PublishedArticle.id == NewsItem.id)
-                .where(PublishedArticle.publication_seq <= position.baseline, NewsItem.collected >= position.cutoff)
-            )
-            related = (
-                db.select(PublishedArticle.publication_seq)
-                .join(NewsItem, NewsItem.id == PublishedArticle.id)
-                .where(NewsItem.story_id.in_(recent_stories))
-            )
-            included = or_(included, FeedRecord.collected >= position.cutoff, FeedRecord.seq.in_(related))
-        query = query.where(included)
+    if position.cutoff is not None:
+        # Enrichment can delay publication past the baseline. Only initial matches
+        # bring older publications of the same story into the collection window.
+        recent_stories = (
+            db.select(NewsItem.story_id)
+            .join(PublishedArticle, PublishedArticle.id == NewsItem.id)
+            .where(PublishedArticle.publication_seq <= position.baseline, NewsItem.collected >= position.cutoff)
+        )
+        related = (
+            db.select(PublishedArticle.publication_seq)
+            .join(NewsItem, NewsItem.id == PublishedArticle.id)
+            .where(PublishedArticle.publication_seq <= position.baseline, NewsItem.story_id.in_(recent_stories))
+        )
+        query = query.where(or_(FeedRecord.kind != "story", FeedRecord.collected >= position.cutoff, FeedRecord.seq.in_(related)))
+    elif position.skip_history:
+        query = query.where(or_(FeedRecord.kind != "story", FeedRecord.seq > position.baseline))
     rows = list(db.session.scalars(query.order_by(FeedRecord.delivery_seq).limit(limit)))
     end = len(rows) < limit or rows[-1].delivery_seq == state.head
     position = position.model_copy(update={"after": state.head if end else rows[-1].delivery_seq})

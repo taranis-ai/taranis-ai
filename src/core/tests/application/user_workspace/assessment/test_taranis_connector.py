@@ -73,6 +73,7 @@ def test_provider_window_publication_and_independent_subscribers(client, session
     session.commit()
     session.execute(NewsItemTag.__table__.update().where(NewsItemTag.id == tag.id).values(tag_type=None))
     session.execute(NewsItemTag.__table__.update().where(NewsItemTag.id == legacy.id).values(name="x" * 256))
+    PendingEnrichment.mark([items[2].id])
     session.commit()
     assert _create(client, auth_header, {"MODE": "provider", "SOURCE_GROUP_ID": group.id}).status_code == 201
     tokens = [client.post(ROOT + "/subscribers", json={"name": name}, headers=auth_header).json["token"] for name in (" One ", "Two")]
@@ -94,11 +95,20 @@ def test_provider_window_publication_and_independent_subscribers(client, session
     assert {"read", "important", "vote", "likes", "dislikes"}.isdisjoint(snapshot.model_dump())
     assert [(tag.name, tag.tag_type) for article in snapshot.articles for tag in article.tags] == [("Untyped", "misc")]
     assert len(snapshot.articles) == 2 and snapshot.articles[0].published == old
-    assert not any(row.kind == "story" for row in _pull_history(client, tokens[1], 0)[0])
+    initial, future_only = _pull_history(client, tokens[1], 0)
+    assert not any(row.kind == "story" for row in initial)
+    # Finishing enrichment after initialization must not turn old history into a new arrival.
+    PendingEnrichment.release([PendingEnrichment.get(items[2].id).generation])
+    session.commit()
+    assert not _pull_history(client, tokens[1], position=future_only)[0]
+    delayed, resumed = _pull_history(client, tokens[0], position=pos)
+    assert not delayed
+    assert session.scalar(select(FeedRecord.seq).where(FeedRecord.object_id == earlier.id)) is not None
     state = TaranisConnector.current()
     story.summary = "Changed locally"
     assert Story.group_stories([story.id, earlier.id])[1] == 200
     assert feed_page(state, pos, None).records == []
+    pos = resumed
     with session.no_autoflush:
         added = NewsItem(title="Genuinely new article", osint_source_id=source.id)
         queued_story = Story(title="Waiting for bot", news_items=[added])
@@ -227,6 +237,11 @@ def test_subscriber_configuration_and_scheduling(client, auth_header, api_header
         "LOOKBACK_DAYS": 9,
     }
     assert _create(client, auth_header, {**settings, "PROVIDER_URL": "ftp://provider.test", "TOKEN": token}).status_code == 400
+    with monkeypatch.context() as permissions:
+        permissions.setattr(User, "get_permissions", lambda self: ["ADMIN_OPERATIONS", "CONFIG_CONNECTOR_CREATE"])
+        denied = _create(client, auth_header, {**settings, "TOKEN": token})
+        assert denied.status_code == 403 and "provider destination" in denied.json["error"]
+        assert TaranisConnector.current() is None
     with monkeypatch.context() as unavailable:
         unavailable.setattr("core.service.cache_invalidation.cache_invalidation_service.invalidate_all", Mock(side_effect=RedisError))
         unavailable.setattr(queue_manager.queue_manager, "register_cron_job", Mock(return_value=False))
@@ -235,6 +250,11 @@ def test_subscriber_configuration_and_scheduling(client, auth_header, api_header
     assert saved.status_code == 201 and token.encode() not in saved.data
     endpoint = f"{CONNECTORS}/{saved.json['id']}"
     assert client.post(endpoint + "/pull", headers=auth_header).status_code == 202
+    pulls = queue_manager.queue_manager.get_queue("connectors").get_jobs()
+    owned = client.get("/api/tasks/user", headers=auth_header).json["items"]
+    assert len(pulls) == 2
+    assert {task["job_id"] for task in owned if task.get("task") == PULL_TASK} == {job.id for job in pulls}
+    assert "user_id" not in TaranisConnector.current().get_cron_spec().meta
     detail = client.get(endpoint, headers=auth_header)
     assert detail.json["parameters"]["PROVIDER_URL"] == settings["PROVIDER_URL"] and token.encode() not in detail.data
     assert _create(client, auth_header, {**settings, "TOKEN": token}).status_code == 409
