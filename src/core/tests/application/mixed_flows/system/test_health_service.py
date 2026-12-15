@@ -164,10 +164,10 @@ def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_pers
 
             for bot_type in ("nlp_bot", "sentiment_analysis_bot", "cybersec_classifier_bot"):
                 selected_endpoint_id = endpoint_id
-                if bot_type == "cybersec_classifier_bot":
+                if bot_type in {"sentiment_analysis_bot", "cybersec_classifier_bot"}:
                     response = client.post(
                         "/api/settings/llm-endpoints",
-                        json={**endpoint, "name": "Topic health", "api_format": "systemone", "enabled": True},
+                        json={**endpoint, "name": f"{bot_type} health", "api_format": "systemone", "enabled": True},
                         headers=auth_header,
                     )
                     assert response.status_code == 200
@@ -215,7 +215,10 @@ def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_pers
             assert bot_id not in {item.id for item in Bot.get_collector_run_graph()[0]}
             assert bot_id not in {item.id for item in Bot.get_dependent_run_graph(parent_id)[0]}
             assert bot_id not in {item["bot_id"] for item in Bot.get_enabled_schedule_entries()}
-            assert app.extensions["rq"].execute_bot_task(bot_id) == ({"error": "LLM endpoint is disabled"}, 400)
+            assert app.extensions["rq"].execute_bot_task(bot_id) == (
+                {"error": "LLM endpoint is disabled or lacks a compatible API format"},
+                400,
+            )
 
             # Inherited assignments also pause, and edits refresh their registrations.
             assert (

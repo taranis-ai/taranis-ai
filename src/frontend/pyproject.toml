@@ -58,7 +58,7 @@ fallback_version = "0.0.0"
 root = "../.."
 
 [project.optional-dependencies]
-dev = ["ruff", "ty>=1.2.0", "pytest", "pytest-flask", "pytest-docker", "build", "wheel", "setuptools_scm", "pytest-playwright", "playwright", "djlint", "pytest-responses", "lxml", "rq>=2.5"]
+dev = ["ruff", "ty>=1.2.0", "pytest", "pytest-flask", "pytest-docker", "build", "wheel", "setuptools_scm", "pytest-playwright[base-url]", "playwright", "djlint", "pytest-responses", "lxml", "rq>=2.5"]
 
 [project.urls]
 "Source Code" = "https://github.com/taranis-ai/taranis-ai"
@@ -113,8 +113,7 @@ indent=2
 [tool.uv]
 config-settings = { editable_mode = "compat" }
 exclude-newer = "1 week"
-# Allow security updates to the certificate bundle without the release delay.
-exclude-newer-package = { swagger-ui-py-x = "2026-09-25T10:55:00Z", certifi = false }
+exclude-newer-package = { swagger-ui-py-x = "2026-09-25T10:55:00Z" }
 required-environments = [
   "sys_platform == 'linux' and platform_machine == 'x86_64'",
   "sys_platform == 'linux' and platform_machine == 'aarch64'",

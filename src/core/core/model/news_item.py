@@ -19,6 +19,7 @@ from sqlalchemy.sql import Select
 from core.log import logger
 from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
+from core.model.news_item_attachment import NewsItemAttachment
 from core.model.news_item_attribute import NewsItemAttribute
 from core.model.news_item_tag import NewsItemTag
 from core.model.osint_source import OSINTSource
@@ -67,6 +68,9 @@ class NewsItem(BaseModel):
     )
     attributes: Mapped[list["NewsItemAttribute"]] = relationship(
         "NewsItemAttribute", secondary="news_item_news_item_attribute", cascade="all, delete"
+    )
+    attachments: Mapped[list[NewsItemAttachment]] = relationship(
+        cascade="all, delete-orphan", order_by=(NewsItemAttachment.created, NewsItemAttachment.id)
     )
     tags: Mapped[list["NewsItemTag"]] = relationship("NewsItemTag", back_populates="news_item", cascade="all, delete")
 
@@ -183,35 +187,35 @@ class NewsItem(BaseModel):
         return fuzzbite.hash(body) if len(body) >= 256 else None
 
     @classmethod
-    def find_collection_match(cls, payload: AssessNewsItem) -> tuple[str, str, int] | None:
-        if not (fingerprint := cls.get_fuzzy_hash(payload.content)):
-            return None
+    def find_collection_match(cls, source_id: str, fingerprint: str) -> tuple[str, int] | None:
+        from core.model.story import Story
 
         now = cls.utcnow()
         settings = Settings.get_settings()
         threshold = settings["collection_group_threshold"]
-        query = select(cls.id, cls.story_id, cls.fuzzy_hash).where(
-            cls.osint_source_id == payload.osint_source_id,
-            cls.collected >= now - timedelta(days=settings["collection_lookback_days"]),
-            cls.collected <= now,
-            cls.fuzzy_hash.is_not(None),
-            cls.story_id.is_not(None),
+        query = (
+            select(Story.id, Story.revision, cls.fuzzy_hash)
+            .join(cls.story)
+            .where(
+                cls.osint_source_id == source_id,
+                cls.collected >= now - timedelta(days=settings["collection_lookback_days"]),
+                cls.collected <= now,
+                cls.fuzzy_hash.is_not(None),
+            )
         )
         best = None
+        best_score = threshold - 1
         ambiguous = False
         with db.session.execute(query.execution_options(yield_per=500)) as candidates:
             for batch in candidates.partitions():
-                for item_id, story_id, candidate_hash in batch:
+                for story_id, revision, candidate_hash in batch:
                     score = fuzzbite.compare(fingerprint, cast(str, candidate_hash))
-                    if score < threshold:
-                        continue
-                    if best is None or score > best[2]:
-                        best = (item_id, story_id, score)
+                    if score > best_score:
+                        best_score = score
+                        best = (story_id, revision)
                         ambiguous = False
-                    elif score == best[2]:
-                        ambiguous |= story_id != best[1]
-                        if item_id < best[0]:
-                            best = (item_id, story_id, score)
+                    elif score == best_score and best and story_id != best[0]:
+                        ambiguous = True
         return None if ambiguous else best
 
     @classmethod
@@ -280,21 +284,31 @@ class NewsItem(BaseModel):
     def get_for_api(cls, item_id: str, user: User | None = None) -> tuple[dict[str, Any], int]:
         logger.debug(f"Getting {cls.__name__} {item_id}")
         if item := cls.get(item_id):
-            if user and (
-                not item.allowed_with_acl(user, require_write_access=False)
-                or item.tlp_level.value not in user.get_highest_tlp().get_accessible_levels()
-                or (item.story and not item.story.allowed_to_read(user))
-            ):
+            if user and not item.allowed_to_read(user):
                 return {"error": "User does not have access to this news item"}, 403
-            return item.to_detail_dict(), 200
+            return item.to_detail_dict(include_attachments=item.story_id is not None), 200
         return {"error": f"{cls.__name__} not found"}, 404
 
-    def to_detail_dict(self) -> dict[str, Any]:
+    def allowed_to_read(self, user: User) -> bool:
+        return (
+            self.allowed_with_acl(user, require_write_access=False)
+            and self.tlp_level.value in user.get_highest_tlp().get_accessible_levels()
+            and (self.story is None or self.story.allowed_to_read(user))
+        )
+
+    def to_detail_dict(self, include_attachments: bool = True) -> dict[str, Any]:
         data = self.to_dict()
+        if include_attachments:
+            data["attachments"] = [attachment.to_metadata() for attachment in self.attachments]
         if self.osint_source and self.osint_source.key:
             data["osint_source_key"] = self.osint_source.key
         if attributes := self.attributes:
             data["attributes"] = [attribute.to_small_dict() for attribute in attributes]
+        return data
+
+    def to_worker_dict(self) -> dict[str, Any]:
+        data = self.to_dict()
+        data["images"] = [attachment.to_metadata() for attachment in self.attachments if attachment.is_image]
         return data
 
     def to_dict(self) -> dict[str, Any]:

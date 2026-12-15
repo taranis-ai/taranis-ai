@@ -1,10 +1,10 @@
 import datetime
 import logging
+from collections.abc import Iterable
 
 from models.assess import NewsItem
 
 from worker.collectors.base_web_collector import BaseWebCollector
-from worker.collectors.playwright_manager import PlaywrightManager
 from worker.log import logger
 
 
@@ -15,7 +15,6 @@ class SimpleWebCollector(BaseWebCollector):
         self.name: str = "Simple Web Collector"
         self.description: str = "Collector for gathering news with Trafilatura"
 
-        self.news_items: list[NewsItem] = []
         self.web_url: str
         self.xpath: str
         self.last_attempted: datetime.datetime | None = None
@@ -30,16 +29,19 @@ class SimpleWebCollector(BaseWebCollector):
             raise ValueError("No WEB_URL set")
 
     def collect(self, source: dict, manual: bool = False):
-        self.parse_source(source)
-        return self.web_collector(source, manual)
+        with self.open_source(source):
+            self.last_attempted = self.get_last_attempted(source)
+            self.configure_primary_http_resource(source, self.web_url, manual=manual)
+            if not self.last_attempted and not source.get("http_validators"):
+                self.update_favicon(self.web_url, self.osint_source_id)
+            return self.publish(self.collect_news(), source)
 
     def preview_collector(self, source: dict) -> list[dict]:
-        self.parse_source(source)
-        self.configure_primary_http_resource(source, self.web_url, manual=True)
-        self.news_items = self.gather_news_items()
-        return self.preview(self.news_items, source)
+        with self.open_source(source):
+            self.configure_primary_http_resource(source, self.web_url, manual=True)
+            return self.preview(self.collect_news(), source)
 
-    def handle_digests(self) -> list[NewsItem]:
+    def handle_digests(self) -> Iterable[NewsItem]:
         if not self.xpath:
             raise ValueError("No XPATH set for digest splitting")
 
@@ -53,36 +55,8 @@ class SimpleWebCollector(BaseWebCollector):
 
         return []
 
-    def gather_news_items(self) -> list[NewsItem]:
-        if self.browser_mode:
-            self.playwright_manager = PlaywrightManager(self.proxies, self._request_headers(""))
-        try:
-            self.news_items = self.collect_news()
-        finally:
-            if self.playwright_manager:
-                self.playwright_manager.stop_playwright_if_needed()
-
-        return self.news_items
-
-    def collect_news(self) -> list[NewsItem]:
+    def collect_news(self) -> Iterable[NewsItem]:
         if self.digest_splitting:
             return self.handle_digests()
 
         return [self.news_item_from_article(self.web_url, self.xpath)]
-
-    def web_collector(self, source: dict, manual: bool = False):
-        self.last_attempted = self.get_last_attempted(source)
-        self.configure_primary_http_resource(source, self.web_url, manual=manual)
-        if not self.last_attempted and not source.get("http_validators"):
-            self.update_favicon(self.web_url, self.osint_source_id)
-        self.news_items = self.gather_news_items()
-        return self.publish(self.news_items, source)
-
-    def manual_collect(self, source_parameters: dict | None = None):
-        source_parameters = source_parameters or {}
-        source_parameters["id"] = "manual"
-        self.parse_source(source_parameters)
-        self.news_items = self.gather_news_items()
-        if tlp := source_parameters.get("parameters", {}).get("TLP_LEVEL"):
-            self.add_tlp(self.news_items, tlp)
-        return self.publish(self.news_items, source_parameters)
