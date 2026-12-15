@@ -27,6 +27,7 @@ def initial_database_setup(engine: Engine, fresh: bool | None = None):
 
     import_module("core.model.chat")
     import_module("core.model.ioc")
+    import_module("core.model.token_usage")
 
     if fresh is None:
         fresh = not inspect(engine).get_table_names()

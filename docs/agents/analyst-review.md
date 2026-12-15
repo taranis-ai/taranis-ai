@@ -11,6 +11,7 @@ Load for: Start analyst review, `/analyst-review/*`, `/api/assess/analyst-review
 - After the queue empties, enter Report editing when requested or when the Report has a Story field or incomplete required field. Review state is valid only for that run's Report. Saving continues to Publish.
 - Publish opens the sole Product already containing the Report, or a new Product with that Report preselected when there are zero/multiple matches. Delete review state at this handoff; never publish automatically.
 - Preserve ordinary Assess/Report/Product flows outside a review run. The dashboard entry retains its permission gate.
+- Expanded news items in a review run show each item's Published date (shared `format_datetime`, omitted when absent), matching Assess expanded details.
 
 ## Code and Tests
 

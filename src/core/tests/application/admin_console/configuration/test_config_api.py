@@ -1969,3 +1969,89 @@ class TestAttributes(BaseTest):
                 Attribute.add(cleanup_attribute.copy())
         response = self.assert_delete_ok(client, uri=f"attributes/{attribute_id}", auth_header=auth_header)
         assert response.json["message"] == "Attribute deleted"
+
+
+class TestTokenUsageConfigApi(BaseTest):
+    base_uri = "/api/config"
+
+    def test_token_usage_sums_daily_buckets(self, app, client, auth_header, auth_header_user_permissions):
+        from datetime import datetime
+        from decimal import Decimal
+
+        from core.managers.db_manager import db
+        from core.model.token_usage import TokenUsage
+
+        common = {"llm_endpoint_id": "endpoint-1", "endpoint_name": "Provider", "model": "model-a"}
+        with app.app_context():
+            db.session.add_all(
+                [
+                    TokenUsage(
+                        created=datetime(2020, 1, 1, 8),
+                        feature="chat",
+                        input_tokens=100,
+                        cached_input_tokens=40,
+                        output_tokens=20,
+                        provider_cost=Decimal("0.0000058"),
+                        **common,
+                    ),
+                    TokenUsage(created=datetime(2020, 1, 1, 23, 59), feature="chat", input_tokens=50, output_tokens=5, **common),
+                    TokenUsage(created=datetime(2020, 1, 1, 12), feature="chat", **common),
+                    TokenUsage(created=datetime(2020, 1, 2, 9), feature="clustering", input_tokens=7, output_tokens=1, **common),
+                    TokenUsage(created=datetime(2020, 1, 3), feature="chat", input_tokens=1, output_tokens=1, **common),
+                    TokenUsage(
+                        created=datetime(2020, 1, 3, 12),
+                        feature="chat",
+                        input_tokens=1,
+                        output_tokens=1,
+                        **{**common, "endpoint_name": "Provider renamed"},
+                    ),
+                ]
+            )
+            db.session.commit()
+        try:
+            response = self.assert_get_ok(client, uri="token-usage?from=2020-01-01&to=2020-01-02", auth_header=auth_header)
+            assert response.json["buckets"] == [
+                {
+                    "day": "2020-01-01",
+                    "key": "chat",
+                    "llm_endpoint_id": None,
+                    "input_tokens": 150,
+                    "cached_input_tokens": 40,
+                    "output_tokens": 25,
+                    "reasoning_tokens": None,
+                    "provider_cost": 0.0000058,
+                    "calls": 3,
+                    "calls_without_usage": 1,
+                },
+                {
+                    "day": "2020-01-02",
+                    "key": "clustering",
+                    "llm_endpoint_id": None,
+                    "input_tokens": 7,
+                    "cached_input_tokens": None,
+                    "output_tokens": 1,
+                    "reasoning_tokens": None,
+                    "provider_cost": None,
+                    "calls": 1,
+                    "calls_without_usage": 0,
+                },
+            ]
+            by_endpoint = self.assert_get_ok(
+                client, uri="token-usage?from=2020-01-01&to=2020-01-03&group_by=endpoint", auth_header=auth_header
+            )
+            assert [(bucket["key"], bucket["llm_endpoint_id"], bucket["calls"]) for bucket in by_endpoint.json["buckets"]] == [
+                ("Provider", "endpoint-1", 3),
+                ("Provider", "endpoint-1", 1),
+                # A rename on the same day stays in one bucket.
+                ("Provider renamed", "endpoint-1", 2),
+            ]
+            assert client.get(self.concat_url("token-usage?group_by=user"), headers=auth_header).status_code == 400
+            earliest = self.assert_get_ok(client, uri="token-usage?to=2000-01-01", auth_header=auth_header)
+            assert (earliest.json["start"], earliest.json["buckets"]) == ("2000-01-01", [])
+            for edge_day in ("9999-12-31", "0001-01-01"):
+                assert client.get(self.concat_url(f"token-usage?to={edge_day}"), headers=auth_header).status_code == 400
+            assert client.get(self.concat_url("token-usage"), headers=auth_header_user_permissions).status_code == 403
+        finally:
+            with app.app_context():
+                db.session.execute(db.delete(TokenUsage))
+                db.session.commit()

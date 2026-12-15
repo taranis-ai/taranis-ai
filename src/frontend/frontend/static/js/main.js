@@ -340,7 +340,68 @@ function restoreSearchAfterSwap(ctx) {
   owner.addEventListener("htmx:after:swap", restore);
   owner.addEventListener("htmx:finally:request", finish);
 }
+function showChoicesValidation(select) {
+  const container = select.closest(".choices");
+  if (!container) {
+    return;
+  }
+  const input = container.querySelector("input:not([type=hidden])");
+  // A single select is focused on the container, a multi-select on its input.
+  const isSingle = select.type === "select-one";
+  const controls = (isSingle ? [container, input] : [input || container])
+    .filter(Boolean);
+  const message = document.createElement("p");
+  message.id = `${select.id}-error`;
+  message.className = "choices-error";
+  message.setAttribute("role", "alert");
 
+  function setInvalid(invalid) {
+    container.classList.toggle("has-error", invalid);
+    for (const control of controls) {
+      const ids = new Set(
+        (control.getAttribute("aria-describedby") || "")
+          .split(" ")
+          .filter(Boolean),
+      );
+      if (invalid) {
+        ids.add(message.id);
+        control.setAttribute("aria-invalid", "true");
+      } else {
+        ids.delete(message.id);
+        control.removeAttribute("aria-invalid");
+      }
+      if (ids.size) {
+        control.setAttribute("aria-describedby", [...ids].join(" "));
+      } else {
+        control.removeAttribute("aria-describedby");
+      }
+    }
+  }
+
+  select.addEventListener("invalid", (event) => {
+    event.preventDefault();
+    message.textContent = select.validationMessage;
+    // Inside the widget, so the dropdown is positioned around the message.
+    if (!message.isConnected) {
+      container.append(message);
+    }
+    setInvalid(true);
+    if (select.form?.querySelector(":invalid") === select) {
+      const target = controls[0];
+      if (target === container && !container.hasAttribute("tabindex")) {
+        container.setAttribute("tabindex", "-1");
+      }
+      target.focus();
+    }
+  });
+
+  select.addEventListener("change", () => {
+    if (select.validity.valid) {
+      message.remove();
+      setInvalid(false);
+    }
+  });
+}
 function initChoices(elementID, config = {}) {
   const select = document.getElementById(elementID);
   if (!select || select.classList.contains("choices__input")) {
@@ -374,7 +435,9 @@ function initChoices(elementID, config = {}) {
   };
 
   const finalConfig = Object.assign({}, defaultConfig, config);
-  return new Choices(select, finalConfig);
+  const choices = new Choices(select, finalConfig);
+  showChoicesValidation(select);
+  return choices;
 }
 
 self.initChoices = initChoices;
