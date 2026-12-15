@@ -35,7 +35,7 @@ class NewsItemAttribute(BaseModel):
                 self.binary_data = base64.b64decode(binary_value)
 
     def to_dict(self) -> dict[str, Any]:
-        return self._column_dict(exclude={"binary_mime_type", "binary_data"})
+        return self._serialize_columns(exclude={"binary_mime_type", "binary_data"})
 
     def to_small_dict(self) -> dict[str, Any]:
         return {"key": self.key, "value": self.value}

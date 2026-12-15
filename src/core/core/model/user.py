@@ -89,7 +89,7 @@ class User(BaseModel):
         return cls.get_filtered(db.select(cls).join(Role, Role.name == role_name)) or []
 
     def to_dict(self) -> dict[str, Any]:
-        data = self._column_dict(exclude={"password"})
+        data = self._serialize_columns(exclude={"password"})
         data["organization"] = data.pop("organization_id")
         data["roles"] = [role.id for role in self.roles if role]
         data["permissions"] = self.get_permissions()

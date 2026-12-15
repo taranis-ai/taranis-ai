@@ -60,9 +60,9 @@ class BaseModel(db.Model):  # ty: ignore[unsupported-base]  # Flask-SQLAlchemy c
         return cls.as_utc_aware(value).isoformat()
 
     def to_dict(self) -> dict[str, Any]:
-        return self._column_dict()
+        return self._serialize_columns()
 
-    def _column_dict(self, exclude: set[str] | frozenset[str] = frozenset()) -> dict[str, Any]:
+    def _serialize_columns(self, exclude: set[str] | frozenset[str] = frozenset()) -> dict[str, Any]:
         table = getattr(self, "__table__", None)
         if table is None:
             return {}
