@@ -1052,10 +1052,15 @@ class TestWorkerApi:
         assert "SUMMARY_BOT" not in story["attributes"]
         assert len(story["attributes"]) == len(event["attributes"])  # TLP replaces the imported bot marker.
 
-        monkeypatch.setattr("core.api.worker.Bot.get_collector_run_graph", lambda: ([], {}))
+        def no_bots():
+            PendingEnrichment.mark([second["id"]])
+            return [], {}
+
+        monkeypatch.setattr("core.api.worker.Bot.get_collector_run_graph", no_bots)
         scope = {"source_id": first["osint_source_id"], "story_ids": [story_id]}
         assert client.put(f"{self.base_uri}/post-collection-bots", json=scope, headers=api_header).status_code == 200
-        assert all(PendingEnrichment.get(item["id"]) is None for item in event["news_items"])
+        assert PendingEnrichment.get(first["id"]) is None
+        assert PendingEnrichment.get(second["id"]).generation != generation
 
     def test_worker_put_tags(self, client, stories, api_header, monkeypatch):
         story_1_id = stories[0]

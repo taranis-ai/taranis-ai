@@ -2,7 +2,7 @@ from secrets import token_urlsafe
 from typing import Any, ClassVar
 from uuid import UUID
 
-from flask import redirect, render_template, request, session
+from flask import flash, redirect, render_template, request, session
 from flask_jwt_extended import current_user
 from models.admin import Connector
 from models.taranis_connector import INTEGRATION_WARNING
@@ -60,6 +60,13 @@ class ConnectorView(AdminBaseView):
             else ""
         )
         return base_context
+
+    @classmethod
+    def handle_submit_success(cls, object_id: str, core_response: dict):
+        if warning := core_response.get("schedule_warning"):
+            flash(warning, "warning")
+            return cls.redirect_htmx(cls.get_edit_route(connector_id=core_response["id"]))
+        return super().handle_submit_success(object_id, core_response)
 
     @classmethod
     def get_columns(cls) -> list[dict[str, Any]]:

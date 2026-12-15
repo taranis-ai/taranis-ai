@@ -43,7 +43,7 @@ def _pull_history(client, token, days=None, position=None):
         position = page.position
 
 
-def test_provider_window_publication_and_independent_subscribers(client, session, auth_header, api_header):
+def test_provider_window_publication_and_independent_subscribers(client, session, auth_header, api_header, redis_client):
     now = Story.utcnow()
     source = OSINTSource("Provider RSS", "Example", "RSS_COLLECTOR", parameters={"FEED_URL": "https://example.test/secret"}, enabled=False)
     group = OSINTSourceGroup("Advisories")
@@ -107,7 +107,20 @@ def test_provider_window_publication_and_independent_subscribers(client, session
     PendingEnrichment.mark([added.id])
     session.commit()
     assert feed_page(state, pos, None).records == []
+    scope = {"story_ids": [queued_story.id], "source_id": source.id}
+    assert client.put("/api/worker/post-collection-bots", json=scope, headers=api_header).status_code == 200
+    job = queue_manager.queue_manager.get_queue("bots").get_jobs()[-1]
     assert Story.group_stories([story.id, queued_story.id])[1] == 200
+    snapshot = client.post(
+        "/api/worker/bot-pipeline/stories",
+        json={
+            "filters": {"bot": {"story_ids": scope["story_ids"], "exclude_attr": "IOC_BOT"}},
+            "pending_item_ids": job.kwargs["pending_item_ids"],
+        },
+        headers=api_header,
+    ).json
+    assert snapshot["selected"]["bot"] == [story.id]
+    assert snapshot["feed_generations"] == [PendingEnrichment.get(added.id).generation]
     assert feed_page(state, pos, None).records == []
     PendingEnrichment.get(added.id).marked_at = Story.utcnow() - PendingEnrichment.MAX_AGE
     session.commit()
@@ -214,12 +227,14 @@ def test_subscriber_configuration_and_scheduling(client, auth_header, api_header
         "LOOKBACK_DAYS": 9,
     }
     assert _create(client, auth_header, {**settings, "PROVIDER_URL": "ftp://provider.test", "TOKEN": token}).status_code == 400
-    with monkeypatch.context() as cache:
-        cache.setattr("core.service.cache_invalidation.cache_invalidation_service.invalidate_all", Mock(side_effect=RedisError))
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr("core.service.cache_invalidation.cache_invalidation_service.invalidate_all", Mock(side_effect=RedisError))
+        unavailable.setattr(queue_manager.queue_manager, "register_cron_job", Mock(return_value=False))
         saved = _create(client, auth_header, {**settings, "TOKEN": token})
-    assert redis_client.hexists(queue_manager.CRON_DEFS_KEY, PULL_TASK)
+    assert "Sync now" in saved.json["schedule_warning"]
     assert saved.status_code == 201 and token.encode() not in saved.data
     endpoint = f"{CONNECTORS}/{saved.json['id']}"
+    assert client.post(endpoint + "/pull", headers=auth_header).status_code == 202
     detail = client.get(endpoint, headers=auth_header)
     assert detail.json["parameters"]["PROVIDER_URL"] == settings["PROVIDER_URL"] and token.encode() not in detail.data
     assert _create(client, auth_header, {**settings, "TOKEN": token}).status_code == 409
@@ -234,9 +249,15 @@ def test_subscriber_configuration_and_scheduling(client, auth_header, api_header
             ).status_code
             == 403
         )
+    next_pull = redis_client.zscore(queue_manager.CRON_NEXT_KEY, PULL_TASK)
     saved = client.patch(endpoint, json={"name": "Renamed", "parameters": {"GENERATION": settings["GENERATION"]}}, headers=auth_header)
     assert saved.status_code == 200
+    assert redis_client.zscore(queue_manager.CRON_NEXT_KEY, PULL_TASK) == next_pull
     assert client.put(endpoint, json={"parameters": settings}, headers=auth_header).status_code == 409
+    settings["GENERATION"] = saved.json["generation"]
+    settings["INTERVAL_MINUTES"] = 30
+    saved = client.put(endpoint, json={"parameters": settings}, headers=auth_header)
+    assert redis_client.zscore(queue_manager.CRON_NEXT_KEY, PULL_TASK) > next_pull
     settings["GENERATION"] = saved.json["generation"]
     redis_client.hdel(queue_manager.CRON_DEFS_KEY, PULL_TASK)
     redis_client.zrem(queue_manager.CRON_NEXT_KEY, PULL_TASK)
@@ -254,9 +275,10 @@ def test_subscriber_configuration_and_scheduling(client, auth_header, api_header
     off = {"MODE": "off", "GENERATION": settings["GENERATION"]}
     with monkeypatch.context() as unavailable:
         unavailable.setattr(queue_manager.queue_manager, "unregister_cron_job", lambda job_id: False)
-        assert client.put(endpoint, json={"parameters": off}, headers=auth_header).status_code == 503
+        saved = client.put(endpoint, json={"parameters": off}, headers=auth_header)
+        assert saved.status_code == 200 and saved.json["schedule_warning"]
     assert redis_client.hexists(queue_manager.CRON_DEFS_KEY, PULL_TASK)
-    off["GENERATION"] = client.get(ROOT + "/settings", headers=auth_header).json["generation"]
+    off["GENERATION"] = saved.json["generation"]
     assert client.put(endpoint, json={"parameters": off}, headers=auth_header).status_code == 200
     assert not redis_client.hexists(queue_manager.CRON_DEFS_KEY, PULL_TASK)
     assert client.delete(endpoint, headers=auth_header).status_code == 200
@@ -337,8 +359,10 @@ def test_subscriber_preserves_local_changes_and_source_identity(client, session,
     source, group, story = source_record["id"], group_record["id"], snapshot["id"]
     article = snapshot["articles"][0]
     item = article["id"]
+    snapshot["enrichments"] = []
     assert receive(page, None).status_code == 200
     mirrored = Story.get(story)
+    assert mirrored.relevance == source_record["rank"] + snapshot["relevance_override"]
     sources_url = "/api/config/osint-sources"
     source_url = f"{sources_url}/{source}"
     listed = client.get(sources_url, query_string={"search": "Provider Newsroom"}, headers=auth_header).json["items"]

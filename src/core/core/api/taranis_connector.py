@@ -141,9 +141,9 @@ def save_connector(item: Connector, data: dict, creating: bool, patch: bool):
             return stale
         raise
     _invalidate_cache()
-    if error := _update_pull_schedule(previous_mode):
-        return {"error": error}, 503
     result = {"id": item.id, "generation": saved_generation, "message": "Connector created successfully" if creating else "Connector updated"}
+    if schedule_warning := _update_pull_schedule(previous_mode):
+        result["schedule_warning"] = schedule_warning
     if warning:
         result["warning"] = warning
     return result, 201 if creating else 200
@@ -155,7 +155,7 @@ def _update_pull_schedule(previous_mode: str | None) -> str | None:
     assert state is not None
     queue = queue_manager.queue_manager
     if state.mode == "subscriber":
-        scheduled = queue.register_cron_job(state.get_cron_spec())
+        scheduled = queue.register_cron_job(state.get_cron_spec(), preserve_next=True)
         started = previous_mode == state.mode or queue.enqueue_task("connectors", PULL_TASK)
         if not scheduled or not started:
             return "Settings saved. The pull queue is unavailable. Restore the queue and use Sync now."

@@ -166,6 +166,7 @@ def _story(record: PublishedStory, tag_keys: set[tuple[str, str]]):
         values["updated_at"] = values["updated_at"] or Story.utcnow()
         db.session.execute(IOC.insert_statement().values(**values).on_conflict_do_nothing(index_elements=[IOC.value]))
     db.session.add(MirroredObject("story", key, key))
+    db.session.flush()
     story.recompute_relevance()
     story.record_revision(note="Provider import")
 

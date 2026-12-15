@@ -1348,15 +1348,15 @@ class QueueManager:
         if not story_ids:
             return {"message": "No changed stories found"}, 200
 
+        pending = db.session.execute(
+            select(PendingEnrichment.id, PendingEnrichment.generation)
+            .join(NewsItem, NewsItem.id == PendingEnrichment.id)
+            .where(NewsItem.story_id.in_(story_ids))
+        ).all()
         post_collection_bots, _ = Bot.get_collector_run_graph()
         if not post_collection_bots:
-            generations = db.session.scalars(
-                select(PendingEnrichment.generation)
-                .join(NewsItem, NewsItem.id == PendingEnrichment.id)
-                .where(NewsItem.story_id.in_(story_ids))
-            ).all()
-            if generations:
-                PendingEnrichment.release(generations)
+            if pending:
+                PendingEnrichment.release([row.generation for row in pending])
                 db.session.commit()
             return {"message": "No post collection bots found"}, 200
 
@@ -1367,6 +1367,7 @@ class QueueManager:
                 "STORY_IDS": story_ids,
                 "skip_processed": True,
             },
+            pending_item_ids=[row.id for row in pending],
             job_suffix=source_id,
             user_id=user_id,
         ):
@@ -1400,6 +1401,7 @@ class QueueManager:
         filter: dict | None,
         job_suffix: str,
         user_id: str | None,
+        pending_item_ids: list[str] | None = None,
     ) -> bool:
         from core.service.worker_parameters import effective_parameters
 
@@ -1413,6 +1415,7 @@ class QueueManager:
                 "bot_pipeline_task",
                 [bot.id for bot in bots],
                 filter=filter,
+                pending_item_ids=pending_item_ids,
                 job_id=self._build_unique_job_id("bot_pipeline", job_suffix),
                 job_timeout=timeout,
                 meta=self._build_task_meta(
@@ -1735,7 +1738,7 @@ class QueueManager:
             return {"error": "Failed to get scheduled jobs"}, 500
 
     @staticmethod
-    def _write_cron_job(pipe, spec: CronSpec, saved_definition: bytes | None = None, preserve_next: bool = False):
+    def _write_cron_job(pipe, spec: CronSpec, saved_definition: bytes | None = None):
         payload = json.dumps(spec.model_dump(mode="json")).encode()
         next_ts: float | None = None
         try:
@@ -1746,7 +1749,7 @@ class QueueManager:
         pipe.hset(CRON_DEFS_KEY, spec.job_id, payload)
         if next_ts is not None:
             # During recovery an unchanged job may already be due or advancing in cron.
-            pipe.zadd(CRON_NEXT_KEY, {spec.job_id: next_ts}, nx=preserve_next or saved_definition == payload)
+            pipe.zadd(CRON_NEXT_KEY, {spec.job_id: next_ts}, nx=saved_definition == payload)
         pipe.xadd(CRON_EVENTS_KEY, {"op": "upsert", "job_id": spec.job_id})
 
     @staticmethod
@@ -1761,7 +1764,8 @@ class QueueManager:
             return False
         try:
             with self._redis.pipeline() as pipe:
-                self._write_cron_job(pipe, spec, preserve_next=preserve_next)
+                saved = cast(bytes | None, self._redis.hget(CRON_DEFS_KEY, spec.job_id)) if preserve_next else None
+                self._write_cron_job(pipe, spec, saved)
                 pipe.execute()
             notify_task_change()
             return True

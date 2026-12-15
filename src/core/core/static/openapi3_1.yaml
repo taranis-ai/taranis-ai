@@ -2928,6 +2928,10 @@ paths:
               type: object
               required: [filters]
               properties:
+                pending_item_ids:
+                  type: array
+                  items: {type: string}
+                  description: Include the current stories of these collected articles.
                 filters:
                   type: object
                   additionalProperties:
@@ -8137,20 +8141,8 @@ paths:
       responses:
         '409':
           $ref: '#/components/responses/ConnectorConflict'
-        '503':
-          $ref: '#/components/responses/ConnectorQueueUnavailable'
-        '200':
-          description: success
-          content:
-            application/json:
-              schema:
-                type: object
         '201':
-          description: created
-          content:
-            application/json:
-              schema:
-                type: object
+          $ref: '#/components/responses/ConnectorSaved'
         '400':
           description: invalid request
         '401':
@@ -8198,14 +8190,8 @@ paths:
       responses:
         '409':
           $ref: '#/components/responses/ConnectorConflict'
-        '503':
-          $ref: '#/components/responses/ConnectorQueueUnavailable'
         '200':
-          description: success
-          content:
-            application/json:
-              schema:
-                type: object
+          $ref: '#/components/responses/ConnectorSaved'
         '400':
           description: invalid request
         '401':
@@ -8226,14 +8212,8 @@ paths:
       responses:
         '409':
           $ref: '#/components/responses/ConnectorConflict'
-        '503':
-          $ref: '#/components/responses/ConnectorQueueUnavailable'
         '200':
-          description: success
-          content:
-            application/json:
-              schema:
-                type: object
+          $ref: '#/components/responses/ConnectorSaved'
         '400':
           description: invalid request
         '401':
@@ -13560,8 +13540,19 @@ components:
   responses:
     ConnectorConflict:
       description: Duplicate connector, stale generation or change to a fixed subscription setting.
-    ConnectorQueueUnavailable:
-      description: Settings saved. Restore the pull queue and retry from the saved connector.
+    ConnectorSaved:
+      description: Connector saved. Taranis AI returns the new generation even if scheduling fails.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [id, message]
+            properties:
+              id: {type: string}
+              message: {type: string}
+              generation: {type: string, format: uuid}
+              warning: {type: string}
+              schedule_warning: {type: string, description: How to retry scheduling.}
     LLMEndpointSaved:
       description: Endpoint saved. A failed health-check submission sets probe_queued to false.
       content:

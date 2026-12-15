@@ -302,7 +302,7 @@ def _apply_context(stories: dict[str, dict], aliases: dict[str, str], bot_type: 
 @instrument_job
 @http_session_scope()
 @task_started
-def bot_pipeline_task(bot_ids: list[str], filter: dict | None = None):
+def bot_pipeline_task(bot_ids: list[str], filter: dict | None = None, pending_item_ids: list[str] | None = None):
     """Run a configured DAG with one story snapshot and one successful submission."""
     job = get_current_job()
     run_id = job.id if job else "bot_pipeline"
@@ -327,7 +327,7 @@ def bot_pipeline_task(bot_ids: list[str], filter: dict | None = None):
             uses_batch = any((config.get("llm_endpoint") or {}).get("processing_mode") == "openrouter_batch" for config in configs)
             if uses_batch and not job:
                 raise RuntimeError("Batch processing requires a queued job")
-            snapshot = core_api.get_pipeline_stories(filters)
+            snapshot = core_api.get_pipeline_stories(filters, pending_item_ids)
             if snapshot is None:
                 raise RuntimeError("Bot stories could not be loaded")
             state = {

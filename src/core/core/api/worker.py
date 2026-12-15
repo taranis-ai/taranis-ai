@@ -275,9 +275,15 @@ class BotPipelineStories(MethodView):
     @api_key_required
     def post(self):
         payload = request.get_json(silent=True)
-        filters = payload.get("filters") if isinstance(payload, dict) else None
+        if not isinstance(payload, dict):
+            return {"error": "Invalid bot pipeline filters"}, 400
+        filters = payload.get("filters")
         if not isinstance(filters, dict) or not filters or any(not isinstance(item, dict) for item in filters.values()):
             return {"error": "Invalid bot pipeline filters"}, 400
+
+        pending_ids = payload.get("pending_item_ids", [])
+        if not isinstance(pending_ids, list) or any(not isinstance(item, str) for item in pending_ids):
+            return {"error": "Invalid pending article IDs"}, 400
 
         selected: dict[str, list[str]] = {}
         collection_ids: set[str] = set()
@@ -292,6 +298,13 @@ class BotPipelineStories(MethodView):
                 assert driver is not None
                 if not driver.in_transaction:
                     connection.exec_driver_sql("BEGIN")
+            # A queued article may have moved to another story before this snapshot.
+            owners = set()
+            if pending_ids:
+                owner_query = (
+                    select(NewsItem.story_id).join(PendingEnrichment).where(NewsItem.id.in_(pending_ids), NewsItem.story_id.is_not(None))
+                )
+                owners = set(db.session.scalars(owner_query))
             for bot_id, raw_filter in filters.items():
                 if not isinstance(bot_id, str):
                     return {"error": "Invalid bot pipeline filters"}, 400
@@ -301,6 +314,8 @@ class BotPipelineStories(MethodView):
                         filter_args[key] = [filter_args[key]]
                 # A manual run may have completed every bot before this collection job started.
                 if filter_args.get("exclude_attr") and not filter_args.get("limit"):
+                    if owners and filter_args.get("story_ids"):
+                        filter_args["story_ids"] = list(owners.union(filter_args["story_ids"]))
                     collection_ids.update(filter_args.get("story_ids", []))
                 if not filter_args.get("story_id") and not filter_args.get("story_ids") and "timefrom" not in filter_args:
                     days = Settings.get_settings()["default_bot_lookback_days"]
