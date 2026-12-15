@@ -10,7 +10,7 @@ from flask_sqlalchemy import SQLAlchemy
 from psycopg.errors import DeadlockDetected, LockNotAvailable, SerializationFailure
 from sqlalchemy import Column, MetaData, Table, Text, event, inspect, text
 from sqlalchemy.engine import Connection, Engine
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm.exc import StaleDataError
 
 from core.config import Config
@@ -35,6 +35,28 @@ def handle_database_error(error: OperationalError | StaleDataError):
     return {"error": "Database operation failed."}, 500
 
 
+def ensure_vector_storage(engine: Engine) -> bool:
+    """Create HRAG chunk vector storage when PostgreSQL offers pgvector.
+
+    Core must start without pgvector: HRAG then runs without semantic search and reports why.
+    """
+    from core.model.hrag import chunk_embeddings
+
+    if not Config.HRAG_ENABLED or engine.dialect.name != "postgresql":
+        return False
+    try:
+        with engine.begin() as conn:
+            if not conn.scalar(text("SELECT 1 FROM pg_available_extensions WHERE name = 'vector'")):
+                logger.warning("pgvector is not installed in PostgreSQL; HRAG semantic search is disabled")
+                return False
+            # The table's DDL hook installs the extension, which needs database privileges.
+            chunk_embeddings.create(conn, checkfirst=True)
+    except DBAPIError:
+        logger.warning("HRAG vector storage could not be created; HRAG semantic search is disabled")
+        return False
+    return True
+
+
 def initial_database_setup(engine: Engine, fresh: bool | None = None):
     from core.model.hrag import chunk_embeddings
 
@@ -44,10 +66,9 @@ def initial_database_setup(engine: Engine, fresh: bool | None = None):
 
     if fresh is None:
         fresh = not inspect(engine).get_table_names()
-    tables = None
-    if not Config.HRAG_ENABLED or engine.dialect.name != "postgresql":
-        tables = [table for table in db.metadata.tables.values() if table is not chunk_embeddings]
-    db.metadata.create_all(bind=engine, tables=tables)
+    # pgvector is optional, so its table is created separately.
+    db.metadata.create_all(bind=engine, tables=[table for table in db.metadata.tables.values() if table is not chunk_embeddings])
+    ensure_vector_storage(engine)
     if engine.dialect.name == "postgresql":
         setup_fts(engine, fresh)
     if fresh:
@@ -103,11 +124,8 @@ def setup_postgresql_build(coordinator: Connection, build: str, skip_current_bui
 
     previous = coordinator.execute(core_bootstrap.select()).scalar_one_or_none()
     if skip_current_build and previous == build:
-        if Config.HRAG_ENABLED:
-            from core.model.hrag import chunk_embeddings
-
-            # The overlay can be enabled without changing the Core image.
-            chunk_embeddings.create(db.engine, checkfirst=True)
+        # The overlay can be enabled without changing the Core image.
+        ensure_vector_storage(db.engine)
         sync_presenter_templates()
         refresh_internal_llm_endpoint()
         return False

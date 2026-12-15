@@ -17,6 +17,7 @@ from core.service.chat import (
     ChatService,
     ChatTurnConflictError,
     ChatUnavailableError,
+    HragUnavailableError,
 )
 
 
@@ -34,6 +35,8 @@ def _turn_error(exc: Exception) -> tuple[dict[str, str], int]:
         return {"error": "Another response is already being generated for this chat"}, 409
     if isinstance(exc, ChatCoordinationUnavailableError):
         return {"error": "Chat is temporarily unavailable"}, 503
+    if isinstance(exc, HragUnavailableError):
+        return {"error": "HRAG is unavailable. Use Chat mode, or ask an administrator to check the HRAG setup."}, 503
     if isinstance(exc, ChatUnavailableError):
         return {"error": "Chat is not configured"}, 503
     if isinstance(exc, ChatProviderError):

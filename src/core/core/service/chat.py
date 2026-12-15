@@ -71,6 +71,10 @@ class ChatUnavailableError(RuntimeError):
     pass
 
 
+class HragUnavailableError(ChatUnavailableError):
+    pass
+
+
 class ChatProviderError(RuntimeError):
     pass
 
@@ -518,8 +522,13 @@ class ChatClient(ProviderTransport):
 
 class ChatService:
     @classmethod
-    def list_conversations(cls, user: User) -> dict[str, list[dict[str, Any]]]:
-        return {"items": [conversation.to_summary_dict() for conversation in ChatConversation.get_all_for_user(user.id)]}
+    def list_conversations(cls, user: User) -> dict[str, Any]:
+        from core.service.hrag.retrieval import search_available
+
+        return {
+            "items": [conversation.to_summary_dict() for conversation in ChatConversation.get_all_for_user(user.id)],
+            "hrag_available": search_available(),
+        }
 
     @classmethod
     def get_conversation(cls, conversation_id: str, user: User) -> dict[str, Any]:
@@ -566,6 +575,11 @@ class ChatService:
             if not saved or (conversation_id and saved.id != conversation_id) or previous.content != content:
                 raise ChatTurnConflictError
             return cls._conversation_detail(saved, user_id)
+        if mode == "hrag":
+            from core.service.hrag.retrieval import search_available
+
+            if not search_available():
+                raise HragUnavailableError("HRAG evidence stores are unavailable")
 
         # History text and its evidence dependencies are collected together, so revocation
         # between the two cannot hide a dependency of text sent to the provider.
@@ -586,8 +600,6 @@ class ChatService:
             "latest_message": content,
         }
         input_items = [{"role": "user", "content": json.dumps(context, ensure_ascii=False, default=str)}]
-        if mode == "hrag" and not Config.HRAG_ENABLED:
-            raise ChatUnavailableError("HRAG is disabled")
         response = client.create_response(
             input_items,
             (lambda _delta: None) if mode == "hrag" else stream.add,

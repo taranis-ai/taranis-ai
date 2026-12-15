@@ -126,7 +126,7 @@ def test_new_chat_pushes_conversation_url(authenticated_client_basic, responses,
         json={"conversation": conversation},
         status=201,
     )
-    responses.get(f"{Config.TARANIS_CORE_URL}/chat/conversations", json={"items": [conversation]}, status=200)
+    responses.get(f"{Config.TARANIS_CORE_URL}/chat/conversations", json={"items": [conversation], "hrag_available": True}, status=200)
 
     response = authenticated_client_basic.post(url_for("chat.send_message"), data={"content": "Vienna", "mode": "hrag"})
 
@@ -145,6 +145,19 @@ def test_new_chat_pushes_conversation_url(authenticated_client_basic, responses,
     assert 'data-testid="chat-hrag-evidence"' in response.text
     assert '"mode": "hrag"' in responses.calls[0].request.body.decode()
     app.config["HRAG_ENABLED"] = False
+
+
+def test_unavailable_hrag_disables_the_mode_switch(authenticated_client_basic, responses, app, monkeypatch):
+    monkeypatch.setitem(app.config, "HRAG_ENABLED", True)
+    # Core reports that neither pgvector nor FalkorDB is available.
+    responses.get(f"{Config.TARANIS_CORE_URL}/chat/conversations", json={"items": [], "hrag_available": False}, status=200)
+
+    response = authenticated_client_basic.get(url_for("chat.index"))
+
+    assert response.status_code == 200
+    assert 'disabled aria-describedby="chat-hrag-unavailable"' in response.text
+    assert '<option value="chat" selected' in response.text
+    assert 'data-testid="chat-hrag-unavailable"' in response.text
 
 
 def test_chat_provider_error_keeps_draft_retryable(authenticated_client_basic, responses):

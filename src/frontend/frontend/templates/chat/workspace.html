@@ -166,11 +166,20 @@
       {% if hrag_enabled %}
         <label class="mb-2 flex items-center gap-2 text-sm" for="chat-mode">
           {{ _("Mode") }}
-          <select id="chat-mode" name="mode" class="select select-bordered select-sm" data-testid="chat-mode">
+          <select id="chat-mode"
+                  name="mode"
+                  class="select select-bordered select-sm"
+                  data-testid="chat-mode"
+                  {% if not hrag_available %}disabled aria-describedby="chat-hrag-unavailable"{% endif %}>
             <option value="chat" {% if mode == 'chat' %}selected{% endif %}>{{ _("Chat") }}</option>
             <option value="hrag" {% if mode == 'hrag' %}selected{% endif %}>{{ _("HRAG") }}</option>
           </select>
         </label>
+        {% if not hrag_available %}
+          <p id="chat-hrag-unavailable" class="mb-2 text-xs text-base-content/70" data-testid="chat-hrag-unavailable">
+            {{ _("HRAG is unavailable because its search stores cannot be reached. Ask an administrator to check the HRAG setup.") }}
+          </p>
+        {% endif %}
       {% endif %}
       <label class="sr-only" for="chat-message-input">{{ _("Message") }}</label>
       <div class="flex items-end gap-2">

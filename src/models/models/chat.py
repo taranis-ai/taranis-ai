@@ -44,6 +44,8 @@ class ChatConversation(ChatConversationSummary):
 
 class ChatConversationList(TaranisBaseModel):
     items: list[ChatConversationSummary] = Field(default_factory=list)
+    # At least one HRAG evidence store answers; False when HRAG is off.
+    hrag_available: bool = False
 
 
 class ChatTurnRequest(TaranisBaseModel):

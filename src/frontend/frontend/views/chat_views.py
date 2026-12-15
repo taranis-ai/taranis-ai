@@ -6,7 +6,7 @@ from urllib.parse import urlencode
 import requests
 from flask import abort, current_app, make_response, render_template, request, url_for
 from flask.typing import ResponseReturnValue
-from models.chat import ChatConversation, ChatConversationList, ChatConversationSummary, ChatTurnRequest, ChatTurnResponse
+from models.chat import ChatConversation, ChatConversationList, ChatTurnRequest, ChatTurnResponse
 from pydantic import ValidationError
 
 from frontend.auth import auth_required
@@ -17,16 +17,16 @@ from frontend.views.base_view import BaseView
 
 class ChatView(BaseView):
     @staticmethod
-    def _load_conversations() -> tuple[list[ChatConversationSummary], bool]:
+    def _load_conversations() -> tuple[ChatConversationList, bool]:
         api = CoreApi()
         try:
             with api.api_download("/chat/conversations") as response:
                 if response.status_code == 503:
-                    return [], response.json().get("error") == "Chat is not configured"
+                    return ChatConversationList(), response.json().get("error") == "Chat is not configured"
                 payload = api.check_response(response, "/chat/conversations")
         except requests.RequestException, ValueError:
-            return [], False
-        return (ChatConversationList.model_validate(payload).items if payload else []), False
+            return ChatConversationList(), False
+        return ChatConversationList.model_validate(payload or {}), False
 
     @staticmethod
     def _load_conversation(conversation_id: str) -> ChatConversation | None:
@@ -77,16 +77,20 @@ class ChatView(BaseView):
         turn_id: str | None = None,
     ) -> dict[str, Any]:
         conversations, chat_not_configured = cls._load_conversations()
+        hrag_available = current_app.config.get("HRAG_ENABLED", False) and conversations.hrag_available
         return {
             "_show_sidebar": False,
-            "conversations": conversations,
+            "conversations": conversations.items,
             "chat_not_configured": chat_not_configured,
             "conversation": conversation,
             "message_views": cls._message_views(conversation),
             "notification": notification,
             "draft": draft,
             "hrag_enabled": current_app.config.get("HRAG_ENABLED", False),
-            "mode": request.form.get("mode") or (conversation.messages[-1].mode if conversation and conversation.messages else "chat"),
+            "hrag_available": hrag_available,
+            "mode": (request.form.get("mode") or (conversation.messages[-1].mode if conversation and conversation.messages else "chat"))
+            if hrag_available
+            else "chat",
             "turn_id": turn_id or str(uuid.uuid7()),
         }
 

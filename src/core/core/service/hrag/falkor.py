@@ -13,7 +13,7 @@ from models.hrag import RELATION_ENDPOINTS, ExtractionResult, GraphPlan, entity_
 from redis import Redis
 from redis.asyncio import Redis as AsyncRedis
 from redis.backoff import NoBackoff
-from redis.exceptions import ResponseError
+from redis.exceptions import RedisError, ResponseError
 from redis.retry import Retry
 
 from core.config import Config
@@ -34,6 +34,30 @@ def _client(pid: int, url: str, password: str) -> Redis:
 
 def client() -> Redis:
     return _client(os.getpid(), Config.HRAG_FALKORDB_URL, Config.HRAG_FALKORDB_PASSWORD)
+
+
+# Cache the answer so page loads and indexing dispatch do not each wait on an outage.
+_AVAILABILITY_TTL_SECONDS = 30
+_availability = {"checked": float("-inf"), "ok": False}
+
+
+def available() -> bool:
+    """Whether FalkorDB answers a ping within one second. Core runs without it."""
+    now = time.monotonic()
+    if now - _availability["checked"] >= _AVAILABILITY_TTL_SECONDS:
+        try:
+            with Redis.from_url(
+                Config.HRAG_FALKORDB_URL,
+                password=Config.HRAG_FALKORDB_PASSWORD or None,
+                socket_connect_timeout=1,
+                socket_timeout=1,
+                retry=Retry(NoBackoff(), 0),
+            ) as connection:
+                ok = bool(connection.ping())
+        except (RedisError, OSError, ValueError):
+            ok = False
+        _availability.update(checked=now, ok=ok)
+    return bool(_availability["ok"])
 
 
 def _command(

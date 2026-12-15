@@ -23,6 +23,7 @@ from core.managers.db_manager import db
 from core.model.hrag import HragGeneration, HragIndex
 from core.model.news_item import NewsItem
 from core.model.settings import Settings
+from core.service.hrag.falkor import available as graph_available
 from core.service.hrag.falkor import graph_snapshot, project_graph, prune_graph
 from core.service.hrag.stores import save_chunks, vectors_supported
 
@@ -273,6 +274,9 @@ def _dispatch_pending(generation_ids: list[str], limit: int = 50) -> int:
         return 0
     generations = db.session.scalars(db.select(HragGeneration).where(HragGeneration.id.in_(generation_ids)))
     pipelines = {generation.id: generation.pipeline for generation in generations if _can_index(generation)}
+    if "extraction" in pipelines.values() and not graph_available():
+        # Extraction results cannot be projected; do not pay for them until FalkorDB returns.
+        pipelines = {generation_id: pipeline for generation_id, pipeline in pipelines.items() if pipeline != "extraction"}
     now = HragIndex.utcnow()
     eligible = db.session.scalars(
         db.select(HragIndex)
@@ -361,7 +365,7 @@ def claim(index_id: str) -> dict | None:
     item = db.session.get(NewsItem, index_record.news_item_id)
     if not generation or not item or not (endpoint := generation_endpoint(generation)):
         return None
-    if generation.pipeline == "extraction" and generation.config["schema"] != HRAG_EXTRACTION_SCHEMA_VERSION:
+    if generation.pipeline == "extraction" and (generation.config["schema"] != HRAG_EXTRACTION_SCHEMA_VERSION or not graph_available()):
         return None
     verification_endpoint = generation_verification_endpoint(generation) if generation.pipeline == "extraction" else None
     if generation.pipeline == "extraction" and generation.config["verification"] is not None and verification_endpoint is None:
@@ -530,8 +534,10 @@ def index_status(news_item_ids: list[str] | None = None) -> dict:
             if settings["hrag_relationship_verification_enabled"]
             else "Assign a compatible realtime HRAG extraction endpoint in LLM Endpoints."
         )
+    if Config.HRAG_ENABLED and not graph_available():
+        errors.append("FalkorDB is unreachable. Graph indexing is paused and Chat answers use passage evidence only.")
     if Config.HRAG_ENABLED and not vectors_supported():
-        errors.append("Semantic search requires PostgreSQL with pgvector.")
+        errors.append("Semantic search requires PostgreSQL with pgvector. Install it and restart Core.")
     elif Config.HRAG_ENABLED and current_configuration("embedding", settings) is None:
         errors.append("Assign an embedding endpoint and wait for its dimension check to complete. Save the endpoint to run the check again.")
     return IndexStatus(enabled=Config.HRAG_ENABLED, generations=generations, configuration_errors=errors).model_dump()

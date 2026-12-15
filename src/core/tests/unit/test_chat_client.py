@@ -489,3 +489,19 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
         db.session.delete(generation)
         db.session.delete(story)
         db.session.commit()
+
+
+@pytest.mark.parametrize("configured_chat", ["responses"], indirect=True)
+def test_hrag_without_evidence_stores_reports_and_refuses_before_provider_calls(configured_chat, admin_user, monkeypatch):
+    from core.config import Config
+    from core.service.chat import HragUnavailableError
+    from core.service.hrag import falkor
+
+    # SQLite has no pgvector; FalkorDB does not answer.
+    monkeypatch.setattr(Config, "HRAG_ENABLED", True)
+    monkeypatch.setattr(falkor, "available", lambda: False)
+    monkeypatch.setattr(requests, "post", lambda *_args, **_kwargs: pytest.fail("No provider call without HRAG evidence stores"))
+
+    assert ChatService.list_conversations(admin_user)["hrag_available"] is False
+    with pytest.raises(HragUnavailableError):
+        ChatService.create_turn(admin_user, "What is known about Acme?", "hrag-unavailable", mode="hrag")

@@ -364,3 +364,20 @@ def test_backfill_drains_dispatch_batches_and_continues_scans(configured_index, 
     finally:
         db.session.delete(story)
         db.session.commit()
+
+
+def test_unreachable_graph_pauses_paid_extraction(configured_index, monkeypatch):
+    from core.managers.queue_manager import queue_manager
+
+    monkeypatch.setattr(indexing, "graph_available", lambda: False)
+    story = create_story(news_items=[build_news_item_payload(content="Acme reported an incident.")])
+    indexing.reconcile()
+    # Extraction results could not be projected, so no extraction job is paid for during the outage.
+    assert {call.args[0] for call in queue_manager.enqueue_task.call_args_list} == {"embeddings"}
+    extraction = db.session.scalar(
+        db.select(HragIndex)
+        .join(HragGeneration)
+        .where(HragIndex.news_item_id == story.news_items[0].id, HragGeneration.pipeline == "extraction")
+    )
+    assert extraction.status == "pending" and indexing.claim(extraction.id) is None
+    assert any("FalkorDB is unreachable" in error for error in indexing.index_status()["configuration_errors"])

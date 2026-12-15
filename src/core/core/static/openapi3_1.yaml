@@ -1242,7 +1242,7 @@ paths:
         '502':
           description: configured provider returned an invalid or unsuccessful response
         '503':
-          description: chat is disabled, not configured, or cannot acquire its Redis coordination lease
+          description: chat is disabled or not configured, HRAG mode has no available evidence store, or the Redis coordination lease is unavailable
         '504':
           description: configured provider timed out
   /chat/conversations/{conversation_id}:
@@ -1334,7 +1334,7 @@ paths:
         '502':
           description: configured provider returned an invalid or unsuccessful response
         '503':
-          description: chat is disabled, not configured, or cannot acquire its Redis coordination lease
+          description: chat is disabled or not configured, HRAG mode has no available evidence store, or the Redis coordination lease is unavailable
         '504':
           description: configured provider timed out
   /assess/osint-source-group-list:
@@ -11326,8 +11326,12 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/chat_conversation_summary'
+        hrag_available:
+          type: boolean
+          description: HRAG is enabled and at least one of its evidence stores (pgvector, FalkorDB) is available
       required:
       - items
+      - hrag_available
     chat_turn_response:
       type: object
       properties:

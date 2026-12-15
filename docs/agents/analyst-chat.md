@@ -39,6 +39,10 @@ PostgreSQL owns results, vectors, leases and cursors. Extraction and embedding g
 
 Graph citations bind to `index_id:revision`, which identifies the input fingerprint and accepted result. Only full passes repair or prune projections. Prune obsolete snapshot entries only if they have not been rewritten since.
 
+### Missing stores
+
+Core must start with `HRAG_ENABLED` but without pgvector or FalkorDB, for example right after an upgrade. Startup creates the chunk table only when PostgreSQL offers `vector`; restart Core after installing it. A FalkorDB outage pauses extraction dispatch and claims, so no paid results are lost. The Chat list's `hrag_available` requires at least one store. Without one, the mode switch is disabled with a notice, HRAG turns fail with a curated 503 before provider calls, and admin status names the missing store. `dev/test_master_to_branch_migration.sh` upgrades the latest release this way on plain PostgreSQL.
+
 ## Code and Tests
 
 - Core orchestration and persistence live in `core/service/chat.py`, `core/service/hrag/` and `core/model/` under `src/core/`. Shared contracts live in `src/models/models/{chat,hrag}.py`.
