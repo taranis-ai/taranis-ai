@@ -4,6 +4,8 @@ Load for: OpenTelemetry, OTLP, Sentry, Grafana LGTM, Flask instrumentation, RQ j
 
 ## Contracts
 
+Core and frontend use Sentry SDK 3 with trace-based profiling when their respective DSNs are set. Use explicit SDK keyword arguments so type checking catches removed options. Keep log forwarding, user information and Core query sources opt-in. The SDK defaults collect sensitive data, so keep both services' `data_collection` restrictions aligned. Each component's `tests/test_telemetry.py` validates startup options with the installed SDK without sending events.
+
 Sentry and OpenTelemetry are optional. Core and frontend initialize every configured telemetry integration through one component-level entry point. A normalized `OTEL_EXPORTER_OTLP_ENDPOINT` base URL enables OTLP/HTTP traces and metrics; no endpoint disables both. Each component's `OTEL_SERVICE_NAME` setting controls its OpenTelemetry service resource name and defaults to `taranis-core`, `taranis-frontend`, or `taranis-worker`. Each telemetry initialization generates a UUID for `service.instance.id`, shared by its traces and metrics. Worker initialization runs in the RQ work-horse process. Core and frontend emit Flask request metrics and spans. Frontend calls to core remain in the incoming trace. RQ jobs continue that trace and emit bounded completed-job and duration metrics.
 
 The bundled Grafana LGTM service is opt-in through the `telemetry` Compose profile. Grafana and OTLP host ports bind to loopback only in every Compose variant. Remote Grafana exposure requires a unique password, TLS, and access controls; existing volumes require a password change in Grafana. External OTLP backends remain supported by configuring their base URL without enabling the profile.

@@ -1454,7 +1454,7 @@ requires-dist = [
     { name = "requests" },
     { name = "rq", marker = "extra == 'dev'", specifier = ">=2.5" },
     { name = "ruff", marker = "extra == 'dev'" },
-    { name = "sentry-sdk", extras = ["flask"] },
+    { name = "sentry-sdk", extras = ["flask"], specifier = ">=3,<4" },
     { name = "setuptools" },
     { name = "setuptools-scm", marker = "extra == 'dev'" },
     { name = "swagger-ui-py-x", specifier = ">=26.9.25" },

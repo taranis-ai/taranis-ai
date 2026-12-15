@@ -35,7 +35,7 @@ dependencies = [
     "taranis-models[images]",
     "opentelemetry-exporter-otlp-proto-http",
     "opentelemetry-instrumentation-flask",
-    "sentry-sdk[flask]",
+    "sentry-sdk[flask]>=3,<4",
     "fuzzbite",
 ]
 dynamic = ["version"]
