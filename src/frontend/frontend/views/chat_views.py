@@ -45,26 +45,23 @@ class ChatView(BaseView):
                 assess_url = url_for("assess.assess")
                 data["assess_url"] = f"{assess_url}?{query_string}" if query_string else assess_url
             if message.hrag_result:
-                citations = {}
                 evidence_items = data["hrag_result"]["evidence"]
-                sources = {evidence["citation"]: evidence["news_item_id"] for evidence in evidence_items}
-                cited_ids = [match.group(1) for match in re.finditer(r"\[([GV]\d+)\]", message.content) if match.group(1) in sources]
-                citation_order = dict.fromkeys([*cited_ids, *(evidence["citation"] for evidence in evidence_items)])
-                source_order = dict.fromkeys(sources[citation] for citation in citation_order)
-                numbers = {source: number for number, source in enumerate(source_order, start=1)}
-                for evidence in evidence_items:
-                    evidence["assess_url"] = url_for("assess.assess") + "?" + urlencode({"story_ids": evidence["story_id"]})
-                    evidence["citation_number"] = numbers[evidence["news_item_id"]]
-                    citations[evidence["citation"]] = evidence
+                citations = {item["citation"]: item for item in evidence_items}
+                numbers = {}
                 parts = []
                 start = 0
                 for match in re.finditer(r"\[([GV]\d+)\]", message.content):
                     if evidence := citations.get(match.group(1)):
+                        numbers.setdefault(evidence["news_item_id"], len(numbers) + 1)
                         parts.append({"text": message.content[start : match.start()]})
                         parts.append({"citation": evidence})
                         start = match.end()
                 parts.append({"text": message.content[start:]})
                 data["content_parts"] = parts
+                # Graph and passage citations share a number. Uncited sources follow in evidence order.
+                for evidence in evidence_items:
+                    evidence["citation_number"] = numbers.setdefault(evidence["news_item_id"], len(numbers) + 1)
+                    evidence["assess_url"] = url_for("assess.assess", story_ids=evidence["story_id"])
             messages.append(data)
         return messages
 
@@ -77,7 +74,8 @@ class ChatView(BaseView):
         turn_id: str | None = None,
     ) -> dict[str, Any]:
         conversations, chat_not_configured = cls._load_conversations()
-        hrag_available = current_app.config.get("HRAG_ENABLED", False) and conversations.hrag_available
+        hrag_enabled = current_app.config.get("HRAG_ENABLED", False)
+        hrag_available = hrag_enabled and conversations.hrag_available
         mode = conversation.messages[-1].mode if hrag_available and conversation and conversation.messages else "chat"
         return {
             "_show_sidebar": False,
@@ -87,7 +85,7 @@ class ChatView(BaseView):
             "message_views": cls._message_views(conversation),
             "notification": notification,
             "draft": draft,
-            "hrag_enabled": current_app.config.get("HRAG_ENABLED", False),
+            "hrag_enabled": hrag_enabled,
             "hrag_available": hrag_available,
             "mode": request.form.get("mode", "chat") if draft else mode,
             "turn_id": turn_id or str(uuid.uuid7()),

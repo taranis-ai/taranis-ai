@@ -58,7 +58,9 @@ In **HRAG** mode, the embedding provider receives your question. The graph plann
 
 ## If a message fails
 
-If you lose the response, retry with the same message and mode to recover a saved answer. If you edit a draft that Chat already saved, review it and press **Send** again to start a new turn.
+To recover a lost response, keep the original message and mode and press **Send** before reloading the page. After a reload, check the conversation history first. Sending the same message again starts a new turn.
+
+When you edit the message or switch modes after Chat has saved the original, the first **Send** displays a warning. Review the draft and press **Send** a second time to start a new turn.
 
 | Message or symptom | What to do |
 | --- | --- |

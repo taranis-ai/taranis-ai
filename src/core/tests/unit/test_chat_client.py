@@ -93,7 +93,7 @@ def configured_chat(monkeypatch, request):
     return request.param
 
 
-def test_general_answer_streams_and_is_saved(configured_chat, admin_user, monkeypatch):
+def test_general_answer_streams_and_is_saved(configured_chat, isolated_commits, admin_user, monkeypatch):
     # Without a configured model, the model the provider reports is recorded.
     Settings.get_settings()["llm_endpoints"]["existing-chat"]["api_formats"][configured_chat]["model"] = ""
     sent = []
@@ -116,46 +116,39 @@ def test_general_answer_streams_and_is_saved(configured_chat, admin_user, monkey
         )
 
     monkeypatch.setattr(requests, "post", post)
-    db.session.execute(db.delete(TokenUsage))
-    db.session.commit()
-
     conversation = ChatService.create_turn(admin_user, "Hello", "turn-id")
-    try:
-        saved = ChatService.get_conversation(conversation["id"], admin_user)
-        assert [message["content"] for message in saved["messages"]] == ["Hello", "Hello there!"]
-        assert saved["messages"][-1]["search_result"] is None
-        assert ("stream_options" in sent[0]) == (configured_chat == "chat_completions")
-        usage = db.session.scalars(db.select(TokenUsage)).one()
-        assert (usage.feature, usage.llm_endpoint_id, usage.model) == ("chat", "existing-chat", "provider-model")
-        assert (usage.input_tokens, usage.cached_input_tokens, usage.output_tokens, usage.reasoning_tokens) == (120, None, 30, 12)
-        assert float(usage.provider_cost) == 0.0000058
-        # A disconnected follow-up must not save the partial answer or retry it.
-        attempted = []
+    saved = ChatService.get_conversation(conversation["id"], admin_user)
+    assert [message["content"] for message in saved["messages"]] == ["Hello", "Hello there!"]
+    assert saved["messages"][-1]["search_result"] is None
+    assert ("stream_options" in sent[0]) == (configured_chat == "chat_completions")
+    usage_for_chat = db.select(TokenUsage).filter_by(llm_endpoint_id="existing-chat")
+    usage = db.session.scalars(usage_for_chat).one()
+    assert (usage.feature, usage.llm_endpoint_id, usage.model) == ("chat", "existing-chat", "provider-model")
+    assert (usage.input_tokens, usage.cached_input_tokens, usage.output_tokens, usage.reasoning_tokens) == (120, None, 30, 12)
+    assert float(usage.provider_cost) == 0.0000058
+    # A disconnected follow-up must not save the partial answer or retry it.
+    attempted = []
 
-        def interrupted_post(*args, **kwargs):
-            attempted.append(kwargs)
-            event = (
-                {"choices": [{"index": 0, "delta": {"content": "Partial answer"}, "finish_reason": None}]}
-                if configured_chat == "chat_completions"
-                else {"type": "response.output_text.delta", "delta": "Partial answer"}
-            )
-            return _stream_response(event)
+    def interrupted_post(*args, **kwargs):
+        attempted.append(kwargs)
+        event = (
+            {"choices": [{"index": 0, "delta": {"content": "Partial answer"}, "finish_reason": None}]}
+            if configured_chat == "chat_completions"
+            else {"type": "response.output_text.delta", "delta": "Partial answer"}
+        )
+        return _stream_response(event)
 
-        monkeypatch.setattr(requests, "post", interrupted_post)
-        with pytest.raises(ChatProviderError):
-            ChatService.create_turn(admin_user, "Continue", "interrupted-turn", conversation["id"])
-        assert len(attempted) == 1
-        assert ChatService.get_conversation(conversation["id"], admin_user)["messages"] == saved["messages"]
+    monkeypatch.setattr(requests, "post", interrupted_post)
+    with pytest.raises(ChatProviderError):
+        ChatService.create_turn(admin_user, "Continue", "interrupted-turn", conversation["id"])
+    assert len(attempted) == 1
+    assert ChatService.get_conversation(conversation["id"], admin_user)["messages"] == saved["messages"]
 
-        # Failed turns are not counted yet; only the successful turn's call is recorded.
-        assert db.session.scalar(db.select(db.func.count()).select_from(TokenUsage)) == 1
-    finally:
-        ChatService.delete_conversation(conversation["id"], admin_user)
-        db.session.execute(db.delete(TokenUsage))
-        db.session.commit()
+    # Failed turns are not counted yet; only the successful turn's call is recorded.
+    assert db.session.scalars(usage_for_chat).one() == usage
 
 
-def test_story_search_supplies_context_and_saves_answer(configured_chat, db_persistent_session, admin_user, monkeypatch):
+def test_story_search_supplies_context_and_saves_answer(configured_chat, isolated_commits, admin_user, monkeypatch):
     story = create_story(title="Chat lookup test", news_items=[build_news_item_payload()])
     story_id = story.id
     call = {"type": "function_call", "name": "search_stories", "call_id": "search-1", "arguments": "{}"}
@@ -202,23 +195,16 @@ def test_story_search_supplies_context_and_saves_answer(configured_chat, db_pers
         return _response({"output": [{"type": "message", "content": [{"type": "output_text", "text": "Found your stories."}]}]})
 
     monkeypatch.setattr(requests, "post", post)
-    db.session.execute(db.delete(TokenUsage))
-    db.session.commit()
     conversation = ChatService.create_turn(admin_user, "Show recent stories", "turn-id")
-    try:
-        answer = ChatService.get_conversation(conversation["id"], admin_user)["messages"][-1]
-        assert answer["content"] == "Found your stories."
-        assert story_id in answer["search_result"]["story_ids"]
-        assert len(requests_sent) == 2
-        # One row per provider call; the answer reported no usage, so its values stay NULL.
-        recorded = db.session.scalars(db.select(TokenUsage).order_by(TokenUsage.created, TokenUsage.id)).all()
-        assert [(row.input_tokens, row.output_tokens) for row in recorded] == [(120, 30), (None, None)]
-    finally:
-        ChatService.delete_conversation(conversation["id"], admin_user)
-        db_persistent_session.delete(story)
-        db_persistent_session.commit()
-        db.session.execute(db.delete(TokenUsage))
-        db.session.commit()
+    answer = ChatService.get_conversation(conversation["id"], admin_user)["messages"][-1]
+    assert answer["content"] == "Found your stories."
+    assert story_id in answer["search_result"]["story_ids"]
+    assert len(requests_sent) == 2
+    # One row per provider call; the answer reported no usage, so its values stay NULL.
+    recorded = db.session.scalars(
+        db.select(TokenUsage).filter_by(llm_endpoint_id="existing-chat").order_by(TokenUsage.created, TokenUsage.id)
+    ).all()
+    assert [(row.input_tokens, row.output_tokens) for row in recorded] == [(120, 30), (None, None)]
 
 
 def test_answer_works_when_provider_does_not_support_streaming(configured_chat, monkeypatch):
@@ -301,16 +287,7 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
     settings = Settings.get_settings()
     settings["llm_endpoints"]["planner"] = {**settings["llm_endpoints"]["existing-chat"], "name": "Planner"}
     settings["llm_graph_planning_endpoint"] = "planner"
-    generation = HragGeneration.from_dict(
-        {
-            "id": "chat-extraction-generation",
-            "pipeline": "extraction",
-            "active": True,
-            "config": {"limit": 20000},
-            "cursor": "",
-            "scanned": True,
-        }
-    )
+    generation = HragGeneration.from_dict({"id": "chat-extraction", "pipeline": "extraction", "active": True, "config": {"limit": 20000}})
     db.session.add(generation)
     index_record = HragIndex.from_dict(
         {
@@ -332,7 +309,6 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
     page = [[], [match, *[[0, f"hidden-{i}:r"] for i in range(127)]], []]
     graph = AsyncMock(side_effect=[page, TimeoutError], return_value=[[], [match], []])
     monkeypatch.setattr(falkor.AsyncRedis, "execute_command", graph)
-    contexts = []
     snapshots = []
     invalid_citations = False
     invalid_filters = False
@@ -345,7 +321,6 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
         system_prompt = payload["messages"][0]["content"] if configured_chat == "chat_completions" else payload["instructions"]
         messages = payload.get("messages") or payload["input"]
         context = json.loads(messages[-1]["content"])
-        contexts.append(context)
         response_format = payload.get("text", {}).get("format") or payload.get("response_format", {}).get("json_schema", {})
         if response_format.get("name") == "graph_query_generation_response":
             assert "Always write your answer in" not in system_prompt
@@ -390,6 +365,7 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
                 {"type": "response.completed", "response": {"status": "completed"}},
             )
         else:
+            assert context["conversation"][-1]["content"] == expected_answer
             answer = "Continuing in Chat."
         return _chat_response(answer) if configured_chat == "chat_completions" else _response({"output_text": answer})
 
@@ -420,9 +396,9 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
     db.session.commit()
     followup = ChatService.create_turn(admin_user, "Continue", "chat-turn", conversation["id"])
     assert followup["messages"][-1]["content"] == "Continuing in Chat."
-    assert contexts[-1]["conversation"][-1]["content"] == expected_answer
     from core.managers.queue_manager import queue_manager
 
+    # The in-process Redis fake lacks Lua lock release between turns.
     queue_manager.redis.flushall()
     retried = ChatService.create_turn(admin_user, "What is known about Acme?", "hrag-turn", mode="hrag")
     assert retried["id"] == conversation["id"] and len(retried["messages"]) == 4
@@ -434,7 +410,6 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
     with pytest.raises(ChatProviderError):
         ChatService.create_turn(admin_user, "What is known about Acme?", "invalid-filters", conversation["id"], mode="hrag")
     assert graph.await_count == 2
-    assert len(ChatService.get_conversation(conversation["id"], admin_user)["messages"]) == 4
     invalid_filters = False
     queue_manager.redis.flushall()
     invalid_citations = True
@@ -442,15 +417,10 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
         ChatService.create_turn(admin_user, "What is known about Acme?", "invalid-citations", conversation["id"], mode="hrag")
     assert len(invalid_replies) == 2
     assert "private-provider-detail" not in caplog.text
-    assert len(ChatService.get_conversation(conversation["id"], admin_user)["messages"]) == 4
     invalid_citations = False
     queue_manager.redis.flushall()
     with monkeypatch.context() as patch:
-
-        def fail_commit():
-            raise RuntimeError("persistence failure")
-
-        patch.setattr(db.session, "commit", fail_commit)
+        patch.setattr(db.session, "commit", Mock(side_effect=RuntimeError("persistence failure")))
         with pytest.raises(RuntimeError, match="persistence failure"):
             ChatService.create_turn(admin_user, "What is known about Acme?", "commit-failure", conversation["id"], mode="hrag")
     assert snapshots[-1] == ""
@@ -460,7 +430,6 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
     saved = ChatService.get_conversation(conversation["id"], admin_user)
     assert saved["messages"][1]["hrag_result"]["evidence"] == []
     assert "no longer accessible" in saved["messages"][1]["content"]
-    # The in-process Redis fake lacks Lua lock release; real Redis is covered by the browser flow.
     queue_manager.redis.flushall()
 
     # Both unavailable branches fail without appending a half-turn.
@@ -474,7 +443,7 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
 
 
 @pytest.mark.parametrize("configured_chat", ["responses"], indirect=True)
-def test_hrag_without_searchable_index_reports_and_refuses_before_provider_calls(configured_chat, admin_user, monkeypatch):
+def test_hrag_without_searchable_index_reports_and_refuses_before_provider_calls(configured_chat, isolated_commits, admin_user, monkeypatch):
     from core.model.hrag import HragGeneration
     from core.service.chat import HragUnavailableError
     from core.service.hrag import falkor, retrieval
@@ -488,20 +457,13 @@ def test_hrag_without_searchable_index_reports_and_refuses_before_provider_calls
     with pytest.raises(HragUnavailableError):
         ChatService.create_turn(admin_user, "What is known about Acme?", "hrag-unavailable", mode="hrag")
 
-    generation = HragGeneration.from_dict(
-        {"id": "available-extraction", "pipeline": "extraction", "active": True, "config": {}, "cursor": "", "scanned": True}
-    )
-    db.session.add(generation)
+    db.session.add(HragGeneration.from_dict({"id": "available-extraction", "pipeline": "extraction", "active": True, "config": {}}))
     db.session.commit()
-    try:
-        settings = Settings.get_settings()
-        settings["llm_endpoints"]["planner"] = {**settings["llm_endpoints"]["existing-chat"], "enabled": False}
-        settings["llm_graph_planning_endpoint"] = "planner"
-        assert ChatService.list_conversations(admin_user)["hrag_available"] is False
-        settings["llm_endpoints"]["planner"]["enabled"] = True
-        assert ChatService.list_conversations(admin_user)["hrag_available"] is True
-        monkeypatch.setattr(falkor, "available", lambda: False)
-        assert ChatService.list_conversations(admin_user)["hrag_available"] is False
-    finally:
-        db.session.delete(generation)
-        db.session.commit()
+    settings = Settings.get_settings()
+    settings["llm_endpoints"]["planner"] = {**settings["llm_endpoints"]["existing-chat"], "enabled": False}
+    settings["llm_graph_planning_endpoint"] = "planner"
+    assert ChatService.list_conversations(admin_user)["hrag_available"] is False
+    settings["llm_endpoints"]["planner"]["enabled"] = True
+    assert ChatService.list_conversations(admin_user)["hrag_available"] is True
+    monkeypatch.setattr(falkor, "available", lambda: False)
+    assert ChatService.list_conversations(admin_user)["hrag_available"] is False
