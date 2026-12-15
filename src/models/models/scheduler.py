@@ -108,7 +108,7 @@ class ScheduledJob(BaseModel):
         if self.type == "cron":
             if self.last_run is None:
                 badge["label"] = "Pending first run"
-            elif self.previous_run_time is None or self.last_run >= self.previous_run_time:
+            elif self.previous_run_time is not None and self.last_run >= self.previous_run_time:
                 badge = {"variant": "success", "label": "On schedule"}
         data.update(status_badge=badge, is_overdue=False)
         return data

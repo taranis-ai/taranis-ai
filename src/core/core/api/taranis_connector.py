@@ -6,6 +6,7 @@ from flask import Blueprint, Flask, current_app, request
 from flask.views import MethodView
 from flask_jwt_extended import current_user
 from models.taranis_connector import INTEGRATION_WARNING, SETTINGS_ERROR, FeedQuery, Position, PullFailure, SubscriberCreate, pull_update
+from models.task import FAILURE_MESSAGES
 from models.types import CONNECTOR_TYPES
 from models.worker_parameters import TaranisConnectorParameters
 from pydantic import ValidationError
@@ -272,7 +273,7 @@ class Worker(MethodView):
         state = TaranisConnector.current()
         previous = update.previous.model_dump(mode="json") if update.previous else None
         if not state or state.mode != "subscriber" or str(update.generation) != state.generation or previous != state.position:
-            return {"error": "Subscription changed. Retry the pull."}, 409
+            return {"error": FAILURE_MESSAGES["subscription_changed"], "code": "subscription_changed"}, 409
         if isinstance(update, PullFailure):
             state.last_run = state.utcnow()
             match update.failed:

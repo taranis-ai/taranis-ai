@@ -15,7 +15,7 @@ def test_pull_retries_oversized_page_from_last_saved_position(requests_mock, fin
         endpoint,
         json={
             "enabled": True,
-            "max_bytes": 1024,
+            "max_bytes": 4096,
             "generation": "initial",
             "url": provider,
             "token": "test",
@@ -23,16 +23,20 @@ def test_pull_retries_oversized_page_from_last_saved_position(requests_mock, fin
             "days": None,
         },
     )
-    page = {"position": {"after": 5}, "records": [], "caught_up": True}
-    feed = requests_mock.get(provider + "/api/taranis-connector/v1/feed", [{"json": page}, {"content": b"x" * 1025}, {"json": page}])
-    apply = requests_mock.post(endpoint, [{"status_code": 413}, {"status_code": final_status, "json": {"caught_up": True}}, {"json": {}}])
+    page = {"position": {"after": 5}, "records": [], "caught_up": False}
+    done = {"position": {"after": 6}, "records": [], "caught_up": True}
+    feed = requests_mock.get(
+        provider + "/api/taranis-connector/v1/feed", [{"json": page}, {"content": b"x" * 4097}, {"json": page}, {"json": done}]
+    )
+    apply = requests_mock.post(endpoint, [{"status_code": 413}, {"status_code": final_status, "json": page}, {"json": done}])
     if final_status == 413:
         with pytest.raises(RuntimeError, match="One feed record"):
             pull()
         assert apply.last_request.json() == {"generation": "initial", "previous": previous, "failed": "too_large"}
     else:
         pull()
-        assert apply.call_count == 2
-    assert [r.qs["limit"] for r in feed.request_history] == [["50"], ["10"], ["1"]]
-    assert all(json.loads(r.qs["position"][0]) == previous for r in feed.request_history)
-    assert all(r.json()["previous"] == previous for r in apply.request_history)
+        assert feed.last_request.qs["limit"] == ["50"]
+        assert json.loads(feed.last_request.qs["position"][0]) == apply.last_request.json()["previous"] == page["position"]
+    assert [r.qs["limit"] for r in feed.request_history[:3]] == [["50"], ["10"], ["1"]]
+    assert all(json.loads(r.qs["position"][0]) == previous for r in feed.request_history[:3])
+    assert all(r.json()["previous"] == previous for r in apply.request_history[:2])

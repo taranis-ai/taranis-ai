@@ -37,8 +37,11 @@ def _catalog_identity(record, model) -> tuple[str, str, str | None]:
     remote_id = str(record.id)
     local_id = model.uuid7_str() if model.get(remote_id) else remote_id
     name = record.name
-    if db.session.scalar(db.select(model.id).where(model.name == name)):
-        name = f"{name} ({remote_id})"
+    provider_name = f"{name} ({remote_id})"
+    number = 1
+    while db.session.scalar(db.select(model.id).where(model.name == name)) is not None:
+        name = provider_name if number == 1 else f"{provider_name} {number}"
+        number += 1
     key = None if model.get_by_key(record.key) else record.key or None
     return local_id, name, key
 

@@ -16,7 +16,7 @@ from core.model.news_item_attribute import NewsItemAttribute
 from core.model.news_item_tag import NewsItemTag, NewsItemTagCluster
 from core.model.osint_source import OSINTSource, OSINTSourceGroup
 from core.model.story import Story
-from core.model.taranis_connector import PULL_TASK, FeedRecord, TaranisConnector, TaranisSubscriber
+from core.model.taranis_connector import PULL_TASK, FeedRecord, MirroredObject, TaranisConnector, TaranisSubscriber
 from core.model.user import User
 from core.service.taranis_feed import feed_page
 
@@ -286,21 +286,30 @@ def test_subscriber_configuration_and_scheduling(client, auth_header, api_header
     next_pull = redis_client.zscore(queue_manager.CRON_NEXT_KEY, PULL_TASK)
     assert client.post(endpoint + "/pull", headers=auth_header).status_code == 202
     assert redis_client.zscore(queue_manager.CRON_NEXT_KEY, PULL_TASK) == next_pull
-    scheduled, status = queue_manager.queue_manager.get_scheduled_jobs({"limit": 100})
-    assert status == 200 and any(job["id"] == PULL_TASK and job["next_run_time"] for job in scheduled["items"])
+    queue = queue_manager.queue_manager
+    state = TaranisConnector.current()
+    state.last_run = state.utcnow()
+    scheduled, status = queue.get_scheduled_jobs({"limit": 100})
+    pull = next(job for job in scheduled["items"] if job["id"] == PULL_TASK)
+    assert status == 200 and pull["next_run_time"] and pull["status_badge"]["label"] == "On schedule"
+    state.last_run -= timedelta(minutes=30)
+    redis_client.zadd(queue_manager.CRON_NEXT_KEY, {PULL_TASK: next_pull - 31 * 60})
+    assert queue.get_scheduled_job(PULL_TASK)[0]["status_badge"]["label"] == "Pending"
     assert client.get(ROOT + "/worker", headers=auth_header).status_code == 401
     config = client.get(ROOT + "/worker", headers=api_header)
     assert config.json["token"] == token and config.cache_control.no_store
     assert config.json["url"] == settings["PROVIDER_URL"]
     off = {"MODE": "off", "GENERATION": settings["GENERATION"]}
     with monkeypatch.context() as unavailable:
-        unavailable.setattr(queue_manager.queue_manager, "sync_pull_schedule", Mock(return_value=False))
+        changed = Mock()
+        unavailable.setattr("core.service.task_events.realtime_publisher.scheduler_changed", changed)
+        unavailable.setattr(redis_client, "transaction", Mock(side_effect=RedisError))
         saved = client.put(endpoint, json={"parameters": off}, headers=auth_header)
         assert saved.status_code == 200 and saved.json["schedule_warning"]
+        changed.assert_called_once()
     assert redis_client.hexists(queue_manager.CRON_DEFS_KEY, PULL_TASK)
     off["GENERATION"] = saved.json["generation"]
     # A newer activation commits between the Off save's SQL read and Redis write.
-    queue = queue_manager.queue_manager
     delete = queue._delete_cron_job
 
     def reactivate(pipe, job_id):
@@ -363,12 +372,16 @@ def test_subscriber_import_is_atomic_and_idempotent(client, session, auth_header
     article["tags"].pop()
     conflict = OSINTSource("Provider Newsroom", "", "RSS_COLLECTOR", id=source_record["id"], enabled=False)
     conflict.key = source_record["key"] = "newsroom"
-    session.add(conflict)
+    occupied = f"{conflict.name} ({conflict.id})"
+    session.add_all([conflict, OSINTSource(occupied, "", "RSS_COLLECTOR", enabled=False)])
     session.commit()
     with monkeypatch.context() as collision:
         collision.setattr(NewsItemTagCluster, "refresh_for_keys", Mock(side_effect=IntegrityError(None, None, Exception())))
         assert receive(page, None).status_code == 409
     assert TaranisConnector.current().position is None and TaranisConnector.current().error and not Story.get(story)
+    assert session.get(MirroredObject, ("source", source_record["id"])) is None
+    assert session.get(MirroredObject, ("group", group_record["id"])) is None
+    assert conflict.name == "Provider Newsroom" and conflict.key == "newsroom" and not conflict.connector_managed
     raw = {key: value for key, value in pos.items() if key != "scope"}
     tlp_count = select(func.count()).select_from(NewsItemAttribute).where(NewsItemAttribute.key == "TLP")
     before_import = session.scalar(tlp_count)
@@ -379,7 +392,9 @@ def test_subscriber_import_is_atomic_and_idempotent(client, session, auth_header
         assert receive({**page, "position": raw}, None).json["position"] == pos
         changed.assert_called_once()
     assert TaranisConnector.current().last_run == TaranisConnector.current().last_success
-    assert receive(page, None).status_code == 409
+    stale = receive(page, None)
+    assert stale.status_code == 409 and stale.json["code"] == "subscription_changed"
+    assert TaranisConnector.current().error is None
     mirrored = Story.get(story)
     assert session.scalar(tlp_count) == before_import + 1
     replacement = {
@@ -398,8 +413,7 @@ def test_subscriber_import_is_atomic_and_idempotent(client, session, auth_header
     assert IOC.get_by_value("CVE-123").updated_at == now
     assert IOC.get_by_value("CVE-456") is None
     imported = mirrored.news_items[0].osint_source
-    assert imported.id != conflict.id and imported.key is None and imported.name == f"Provider Newsroom ({conflict.id})"
-    assert conflict.name == "Provider Newsroom" and conflict.key == "newsroom" and not conflict.connector_managed
+    assert imported.id != conflict.id and imported.key is None and imported.name == f"{occupied} 2"
     assert {g.id for g in imported.groups} == {group_record["id"], OSINTSourceGroup.get_default().id}
     assert imported.connector_managed and not imported.enabled
 

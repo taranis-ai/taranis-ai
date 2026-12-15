@@ -52,10 +52,11 @@ Articles published together keep their order and dates. Later additions arrive s
 
 The provider skips stories it cannot validate. The subscriber skips a whole story if a source is missing or if its ID or an article’s ID or hash already exists locally. Both log skipped story IDs and continue the pull.
 
-All history settings include the group and read-only sources. If a name is taken, the subscriber appends the provider’s ID to the imported name. Subscribers cannot delete a mirrored group. Manual articles use local Manual permissions.
+All history settings include the group and read-only sources. If a name is taken, the subscriber appends the provider’s ID and, if needed, a number. Subscribers cannot delete a mirrored group. Manual articles use local Manual permissions.
 
 ### Recovery and removal
 
 - After a queue outage, restore the queue and use **Sync now** for subscribers or save **Off** or **Provider** again.
+- If **My Tasks** reports that the subscription changed during a pull, use **Sync now** to retry with the latest settings.
 - If another write interrupts a pull, the next pull resumes from the last saved position. For an oversized record, raise the limiting proxy or Core request size.
 - Save **Off** before deleting. Deletion revokes credentials and clears the subscriber secret but retains copies, publication history, URL and progress. Protect backups. Subscribers store the credential itself and providers store a digest.

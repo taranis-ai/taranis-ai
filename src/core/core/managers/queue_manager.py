@@ -36,7 +36,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterable, Sequence
 from copy import copy
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, cast
 
@@ -1583,7 +1583,11 @@ class QueueManager:
             state = TaranisConnector.current()
             if state and state.mode == "subscriber":
                 spec = state.get_cron_spec()
-                next_run = self._redis.zscore(CRON_NEXT_KEY, spec.job_id)
+                due = self._redis.zscore(CRON_NEXT_KEY, spec.job_id)
+                next_run = datetime.fromtimestamp(due, UTC) if due is not None else None
+                previous_run = None
+                if next_run and next_run > datetime.now(UTC):
+                    previous_run = next_run - timedelta(minutes=state.interval_minutes)
                 all_jobs.append(
                     {
                         "id": spec.job_id,
@@ -1593,7 +1597,8 @@ class QueueManager:
                         "schedule": f"Every {state.interval_minutes} minutes",
                         "last_run": state.last_run or state.last_success,
                         "last_success": state.last_success,
-                        "next_run_time": datetime.fromtimestamp(next_run, UTC) if next_run is not None else None,
+                        "next_run_time": next_run,
+                        "previous_run_time": previous_run,
                     }
                 )
 
@@ -1741,9 +1746,6 @@ class QueueManager:
         pipe.xadd(CRON_EVENTS_KEY, {"op": "delete", "job_id": job_id})
 
     def sync_pull_schedule(self) -> bool:
-        if self.error or self._redis is None:
-            return False
-
         def reconcile(pipe):
             # Read SQL after WATCH, including on retry if another save changed cron.
             state = TaranisConnector.current(refresh=True)
@@ -1755,12 +1757,16 @@ class QueueManager:
                 self._delete_cron_job(pipe, PULL_TASK)
 
         try:
+            if self.error or self._redis is None:
+                return False
             self._redis.transaction(reconcile, CRON_DEFS_KEY, CRON_EVENTS_KEY)
-            notify_task_change()
             return True
         except Exception:
             logger.exception("Failed to update the Taranis pull schedule")
             return False
+        finally:
+            # The dashboard also reads the committed subscription from SQL.
+            notify_task_change()
 
     def register_cron_job(self, spec: CronSpec) -> bool:
         if self.error or not self._redis:

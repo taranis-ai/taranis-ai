@@ -11698,7 +11698,7 @@ components:
         error:
           type: string
         code:
-          const: database_busy
+          enum: [database_busy, subscription_changed]
     ReviewedStory:
       type: object
       required: [id, revision]
