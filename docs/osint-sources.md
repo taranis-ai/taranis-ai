@@ -33,6 +33,6 @@ Enable **Collect images (experimental)** on RSS, Simple Web, or Mastodon sources
 
 - Collectors try up to eight candidates per item. RSS tries enclosures first, then images in article order. On decode failure the collector tries any fallback, reports skipped images, and saves the article.
 - **Admin Settings → Limits & retention → Images per news item** keeps 1–8 distinct files (default 8). Lowering it preserves existing images. Static JPEG, PNG, and WebP files may each use up to 5 MiB and 20 megapixels.
-- Requests use source proxies and applicable cookies and can reach private hosts. Restrict worker egress. Database backups include images. Story JSON exports omit them.
+- Requests use source proxies and applicable cookies and can reach private hosts. Restrict worker egress. Database backups include original attachments. Story JSON exports omit file bytes.
 
 See [Assess image search](user/assess/_index.md#news-item-images) and [Image2Text captioning](user/admin/bots.md#image-descriptions).

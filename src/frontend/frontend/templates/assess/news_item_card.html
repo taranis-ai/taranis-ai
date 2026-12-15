@@ -14,14 +14,15 @@
 {% endmacro %}
 
 {% macro news_item_images(item) %}
-  {% if item.images %}
+  {% set images = item.attachments | selectattr("is_image") | list %}
+  {% if images %}
     <section aria-label="Images" class="space-y-2">
       <h4 class="font-semibold">Images</h4>
-      {% for image in item.images %}
+      {% for image in images %}
         <details class="news-item-image">
           <summary class="w-fit cursor-pointer rounded-sm font-medium hover:underline">Open image {{ loop.index }}</summary>
           <figure {{ bot_result_fragment('news-image-' ~ image.id, ['IMAGE2TEXT_BOT']) }} class="mt-2 block max-w-5xl">
-            <img src="{{ url_for('assess.news_image', image_id=image.id) }}"
+            <img src="{{ url_for('assess.news_attachment', attachment_id=image.id) }}"
                  loading="lazy"
                  alt="{{ image.description or ('Collected image ' ~ loop.index) }}"
                  class="max-h-[70vh] max-w-full rounded-lg object-contain">

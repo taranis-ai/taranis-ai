@@ -1213,11 +1213,11 @@ class StoryView(BaseView):
 
     @classmethod
     @auth_required("ASSESS_ACCESS")
-    def news_image(cls, image_id: str):
-        upstream = CoreApi().api_download(f"/assess/images/{image_id}")
+    def news_attachment(cls, attachment_id: str):
+        upstream = CoreApi().api_download(f"/assess/attachments/{attachment_id}")
         if not upstream.ok:
             abort(upstream.status_code)
-        response = CoreApi.stream_proxy(upstream, "image")
+        response = CoreApi.stream_proxy(upstream, "attachment")
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response

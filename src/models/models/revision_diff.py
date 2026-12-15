@@ -193,16 +193,26 @@ def build_story_revision_diff_payload(
                     item.get(field),
                 )
 
-            old_images = {image["id"]: image.get("description") for image in old_item.get("images") or []}
-            new_images = {image["id"]: image.get("description") for image in item.get("images") or []}
-            for image_id in sorted(old_images.keys() | new_images.keys()):
-                field = f"News item {item['id']}: Image {image_id}"
-                if image_id not in old_images:
-                    changes.append(RevisionDiffChange(field=f"{field} added", new_value=new_images[image_id] or image_id))
-                elif image_id not in new_images:
-                    changes.append(RevisionDiffChange(field=f"{field} removed", old_value=old_images[image_id] or image_id))
+            old_files = {file["id"]: file for file in old_item.get("attachments") or []}
+            new_files = {file["id"]: file for file in item.get("attachments") or []}
+            for file_id in sorted(old_files.keys() | new_files.keys()):
+                field = f"News item {item['id']}: Attachment {file_id}"
+                if file_id not in old_files:
+                    added = new_files[file_id]
+                    changes.append(
+                        RevisionDiffChange(field=f"{field} added", new_value=added.get("filename") or added.get("description") or file_id)
+                    )
+                elif file_id not in new_files:
+                    removed = old_files[file_id]
+                    changes.append(
+                        RevisionDiffChange(
+                            field=f"{field} removed", old_value=removed.get("filename") or removed.get("description") or file_id
+                        )
+                    )
                 else:
-                    _append_change(changes, f"{field} description", old_images[image_id], new_images[image_id])
+                    _append_change(
+                        changes, f"{field} description", old_files[file_id].get("description"), new_files[file_id].get("description")
+                    )
 
     added_items = to_news_ids - from_news_ids
     removed_items = from_news_ids - to_news_ids

@@ -1012,7 +1012,7 @@ class TestEndToEndUser(BaseE2ETest):
             assert result["counts"]["grouped"] == 1
             assert result["story_ids"] == [story_id]
             story = core.json_request("GET", f"/assess/stories/{story_id}")
-            image_id = story["news_items"][0]["images"][0]["id"]
+            image_id = story["news_items"][0]["attachments"][0]["id"]
             page.goto(url_for("assess.story", story_id=story_id, _external=True))
             page.get_by_text("Open image 1", exact=True).first.click()
             expect(page.get_by_alt_text("Original caption")).to_have_js_property("naturalWidth", 16)

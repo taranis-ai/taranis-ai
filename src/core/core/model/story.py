@@ -22,8 +22,8 @@ from core.log import logger
 from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
 from core.model.news_item import NewsItem, NewsItemNewsItemAttribute
+from core.model.news_item_attachment import NewsItemAttachment
 from core.model.news_item_attribute import NewsItemAttribute
-from core.model.news_item_image import NewsItemImage
 from core.model.news_item_tag import NewsItemTag
 from core.model.osint_source import OSINTSource, OSINTSourceGroup, OSINTSourceGroupOSINTSource
 from core.model.revision import StoryRevision, advance_revision, advance_revisions, check_edit_revision
@@ -66,9 +66,9 @@ class Story(BaseModel):
     image_count: Mapped[int] = column_property(
         select(func.count())
         .select_from(NewsItem)
-        .join(NewsItemImage, NewsItemImage.news_item_id == NewsItem.id)
-        .where(NewsItem.story_id == id)
-        .correlate_except(NewsItem, NewsItemImage)
+        .join(NewsItemAttachment, NewsItemAttachment.news_item_id == NewsItem.id)
+        .where(NewsItem.story_id == id, NewsItemAttachment.is_image)
+        .correlate_except(NewsItem, NewsItemAttachment)
         .scalar_subquery(),
         deferred=True,
     )
@@ -392,7 +392,9 @@ class Story(BaseModel):
         if "image_max_tlp" in filter_args:
             query = query.where(cls.within_tlp_limit(filter_args["image_max_tlp"]))
         if str(filter_args.get("missing_image_description", "")).lower() == "true":
-            query = query.where(cls.news_items.any(NewsItem.images.any(NewsItemImage.description.is_(None))))
+            query = query.where(
+                cls.news_items.any(NewsItem.attachments.any(NewsItemAttachment.is_image & NewsItemAttachment.description.is_(None)))
+            )
 
         if item_id := filter_args.get("story_id"):
             return query.where(matching_items.exists(), cls.id == item_id)
@@ -536,7 +538,11 @@ class Story(BaseModel):
         pattern = f"%{search}%"
 
         news_exists = cls.news_items.any(
-            or_(NewsItem.title.ilike(pattern), NewsItem.content.ilike(pattern), NewsItem.images.any(NewsItemImage.description.ilike(pattern)))
+            or_(
+                NewsItem.title.ilike(pattern),
+                NewsItem.content.ilike(pattern),
+                NewsItem.attachments.any(NewsItemAttachment.description.ilike(pattern)),
+            )
         )
 
         return query.where(
@@ -637,7 +643,7 @@ class Story(BaseModel):
             selectinload(cls.news_items).selectinload(NewsItem.osint_source),
         )
         if filter_args.get("worker", False) or not user:
-            query = query.options(selectinload(cls.news_items).selectinload(NewsItem.images))
+            query = query.options(selectinload(cls.news_items).selectinload(NewsItem.attachments))
             return [s.to_worker_dict() for s in cls.get_filtered(query.options(*serialization_options)) or []], None
 
         story_ids = list(db.session.scalars(query.with_only_columns(cls.id)))
@@ -738,12 +744,12 @@ class Story(BaseModel):
 
     @classmethod
     def add(
-        cls, data, user: User | None = None, actor: str | None = None, captured_images: list[NewsItemImage] | None = None
+        cls, data, user: User | None = None, actor: str | None = None, captured_images: list[NewsItemAttachment] | None = None
     ) -> "tuple[dict[str, Any], int]":
         try:
             story = cls.new_story(data, user, actor)
             if captured_images:
-                story.news_items[0].images.extend(captured_images)
+                story.news_items[0].attachments.extend(captured_images)
             result = story.save_new(user)
             db.session.commit()
             logger.info(f"Story added successfully: {story.id}")
@@ -761,7 +767,7 @@ class Story(BaseModel):
 
     @classmethod
     def add_from_news_item(
-        cls, news_item: AssessNewsItem, user: User | None = None, captured_images: list[NewsItemImage] | None = None
+        cls, news_item: AssessNewsItem, user: User | None = None, captured_images: list[NewsItemAttachment] | None = None
     ) -> "tuple[dict, int]":
         if news_item_obj := NewsItem.get_by_payload_identity(news_item):
             logger.warning("Identical news item found. Skipping...")
@@ -1510,7 +1516,7 @@ class Story(BaseModel):
         user: User | None = None,
         writable_sources: set[str | None] | None = None,
         bookmarked: bool | None = None,
-        include_images: bool = False,
+        include_attachments: bool = False,
     ) -> dict[str, Any]:
         data = super().to_dict()
         if user is not None:
@@ -1525,11 +1531,11 @@ class Story(BaseModel):
         data.pop("news_item_order", None)
         data["tlp_level"] = self.tlp_level.value
         data["attributes"] = [attribute.to_small_dict() for attribute in self.attributes]
-        data["news_items"] = [news_item.to_detail_dict(include_images=include_images) for news_item in self.ordered_news_items]
-        if not include_images:
+        data["news_items"] = [news_item.to_detail_dict(include_attachments=include_attachments) for news_item in self.ordered_news_items]
+        if not include_attachments:
             data["image_count"] = self.image_count or 0
         elif user:
-            data["image_count"] = sum(len(item["images"]) for item in data["news_items"])
+            data["image_count"] = sum(attachment.is_image for item in self.news_items for attachment in item.attachments)
         data["tags"] = [tag.to_dict() for tag in self.tags]
         data["links"] = self.links
         if self.misp_auto_update:
@@ -1538,7 +1544,7 @@ class Story(BaseModel):
         return data
 
     def to_detail_dict(self, user: User | None = None) -> dict[str, Any]:
-        data = self.to_dict(user=user, include_images=True)
+        data = self.to_dict(user=user, include_attachments=True)
         data["detail_view"] = True
         data["in_reports_count"] = ReportItemStory.count(self.id)
         data["revision_count"] = self.get_revision_count()
@@ -1549,14 +1555,14 @@ class Story(BaseModel):
         return {"id": self.id, "title": self.title, "summary": self.summary, "important": self.important, "links": self.links}
 
     def to_export_dict(self) -> dict[str, Any]:
-        data = self.to_dict(include_images=True)
+        data = self.to_dict(include_attachments=True)
         data["attributes"] = [attribute.to_small_dict() for attribute in self.attributes]
         return data
 
     def to_worker_dict(self) -> dict[str, Any]:
         data = super().to_dict()
         data.pop("news_item_order", None)
-        data["news_items"] = [news_item.to_dict(include_images=True) for news_item in self.news_items]
+        data["news_items"] = [news_item.to_worker_dict() for news_item in self.news_items]
         # A later pipeline stage can group this story before Image2Text runs.
         try:
             levels = [TLPLevel(attribute.value) for attribute in self.attributes if attribute.key == "TLP"]

@@ -1,4 +1,4 @@
-"""Include image descriptions in PostgreSQL story search."""
+"""Include attachment descriptions in PostgreSQL story search."""
 
 from pathlib import Path
 
@@ -13,7 +13,7 @@ steps = [
         UPDATE story s
         SET search_vector = fts_build_story_search_vector(s.id)
         WHERE EXISTS (
-            SELECT 1 FROM news_item n JOIN news_item_image i ON i.news_item_id = n.id
+            SELECT 1 FROM news_item n JOIN news_item_attachment i ON i.news_item_id = n.id
             WHERE n.story_id = s.id AND i.description IS NOT NULL
         )
     """),

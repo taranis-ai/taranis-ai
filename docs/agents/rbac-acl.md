@@ -8,7 +8,7 @@ Load for: RoleBasedAccess, ACLs, TLP, content/reference visibility, source-group
 - `ADMIN_OPERATIONS` bypasses RoleBasedAccess, but not role TLP restrictions. Never infer this bypass from the `Admin` role name.
 - Report queries require every TLP attribute to be readable, matching per-report access. Reports without TLP remain visible; red clearance retains its bypass. Report updates and publish-workflow attribute overrides reject a TLP above the user's clearance with 403 and no changes; `UserProfile.allowed_tlp_levels` limits only the report editor's TLP choices. Shared checks keep lists, product restrictions, and type choices consistent without duplicate rows.
 - Source access comes from direct source ACLs or current source-group membership. A source-group `*` ACL includes all sources, even ungrouped ones. Read-only ACLs do not grant writes.
-- Assess, source/group lists, caption search, image downloads, and selected exports share a visibility predicate. Require a saved story TLP and clearance for every story TLP and each item’s current effective TLP.
+- Assess, source/group lists, attachment description search, attachment downloads, and selected exports share a visibility predicate. Require a saved story TLP and clearance for every story TLP and each item’s current effective TLP.
 - Revision reads also require clearance for the snapshot’s story and item TLPs. Return 404 if any exceed it.
 - Grouping and moving items use `Story.allowed_to_update_all` to recheck source write ACLs and TLP for every affected story before advancing revisions. The list's `can_edit` flag is for display only.
 - [Selected exports](story-export.md) fail in full if any linked source or story is unreadable.

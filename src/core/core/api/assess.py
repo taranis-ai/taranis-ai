@@ -21,6 +21,7 @@ from models.assess import (
     StoryUpdatePayload,
 )
 from pydantic import ValidationError
+from werkzeug.utils import secure_filename
 
 from core.api.utils import request_id_list
 from core.config import Config
@@ -31,7 +32,7 @@ from core.managers.decorators import extract_args, validate_json
 from core.managers.realtime_publisher import realtime_publisher
 from core.model import bot, connector, news_item, news_item_tag, osint_source, report_item, story
 from core.model.filter_data import FilterData
-from core.model.news_item_image import NewsItemImage
+from core.model.news_item_attachment import NewsItemAttachment
 from core.model.revision import check_edit_revision
 from core.model.story_conflict import StoryConflict
 from core.service.analyst_review import AnalystReviewService
@@ -149,18 +150,24 @@ class NewsItem(MethodView):
         return response, code
 
 
-class ImageContent(MethodView):
+class AttachmentContent(MethodView):
     @auth_required("ASSESS_ACCESS")
-    def get(self, image_id: str):
-        image = NewsItemImage.get(image_id)
-        item = news_item.NewsItem.get(image.news_item_id) if image else None
-        if not image or not item or not item.story or not item.allowed_to_read(current_user):
-            return {"error": "Image not found"}, 404
-        return Response(
-            image.data,
-            mimetype=image.mime_type,
-            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline"},
+    def get(self, attachment_id: str):
+        attachment = NewsItemAttachment.get(attachment_id)
+        item = news_item.NewsItem.get(attachment.news_item_id) if attachment else None
+        if not attachment or not item or not item.story or not item.allowed_to_read(current_user):
+            return {"error": "Attachment not found"}, 404
+        response = Response(
+            attachment.data,
+            mimetype=attachment.mime_type,
+            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
         )
+        if attachment.is_image:
+            response.headers["Content-Disposition"] = "inline"
+        else:
+            filename = secure_filename(attachment.filename or "") or attachment.id
+            response.headers.set("Content-Disposition", "attachment", filename=filename)
+        return response
 
 
 class NewsItemCTI(MethodView):
@@ -689,7 +696,7 @@ def initialize(app: Flask):
     assess_bp.add_url_rule("/filter-lists", view_func=FilterLists.as_view("filter_lists"))
     assess_bp.add_url_rule("/import", view_func=AssessImport.as_view("import"))
     assess_bp.add_url_rule("/news-items", view_func=NewsItems.as_view("news_items"))
-    assess_bp.add_url_rule("/images/<string:image_id>", view_func=ImageContent.as_view("image_content"))
+    assess_bp.add_url_rule("/attachments/<string:attachment_id>", view_func=AttachmentContent.as_view("attachment_content"))
     assess_bp.add_url_rule("/news-items/fetch", view_func=NewsItemFetch.as_view("news_item_fetch"))
     assess_bp.add_url_rule("/news-items/fetch/<uuid:fetch_id>", view_func=NewsItemFetchStatus.as_view("news_item_fetch_status"))
     assess_bp.add_url_rule("/news-items/<string:item_id>", view_func=NewsItem.as_view("news_item"))

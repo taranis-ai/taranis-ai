@@ -19,8 +19,8 @@ from sqlalchemy.sql import Select
 from core.log import logger
 from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
+from core.model.news_item_attachment import NewsItemAttachment
 from core.model.news_item_attribute import NewsItemAttribute
-from core.model.news_item_image import NewsItemImage
 from core.model.news_item_tag import NewsItemTag
 from core.model.osint_source import OSINTSource
 from core.model.role import TLPLevel
@@ -69,7 +69,9 @@ class NewsItem(BaseModel):
     attributes: Mapped[list["NewsItemAttribute"]] = relationship(
         "NewsItemAttribute", secondary="news_item_news_item_attribute", cascade="all, delete"
     )
-    images: Mapped[list[NewsItemImage]] = relationship(cascade="all, delete-orphan", order_by=(NewsItemImage.captured, NewsItemImage.id))
+    attachments: Mapped[list[NewsItemAttachment]] = relationship(
+        cascade="all, delete-orphan", order_by=(NewsItemAttachment.created, NewsItemAttachment.id)
+    )
     tags: Mapped[list["NewsItemTag"]] = relationship("NewsItemTag", back_populates="news_item", cascade="all, delete")
 
     osint_source_id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), db.ForeignKey("osint_source.id"), nullable=True, index=True)
@@ -284,7 +286,7 @@ class NewsItem(BaseModel):
         if item := cls.get(item_id):
             if user and not item.allowed_to_read(user):
                 return {"error": "User does not have access to this news item"}, 403
-            return item.to_detail_dict(include_images=item.story_id is not None), 200
+            return item.to_detail_dict(include_attachments=item.story_id is not None), 200
         return {"error": f"{cls.__name__} not found"}, 404
 
     def allowed_to_read(self, user: User) -> bool:
@@ -294,19 +296,24 @@ class NewsItem(BaseModel):
             and (self.story is None or self.story.allowed_to_read(user))
         )
 
-    def to_detail_dict(self, include_images: bool = True) -> dict[str, Any]:
-        data = self.to_dict(include_images=include_images)
+    def to_detail_dict(self, include_attachments: bool = True) -> dict[str, Any]:
+        data = self.to_dict()
+        if include_attachments:
+            data["attachments"] = [attachment.to_metadata() for attachment in self.attachments]
         if self.osint_source and self.osint_source.key:
             data["osint_source_key"] = self.osint_source.key
         if attributes := self.attributes:
             data["attributes"] = [attribute.to_small_dict() for attribute in attributes]
         return data
 
-    def to_dict(self, include_images: bool = False) -> dict[str, Any]:
+    def to_worker_dict(self) -> dict[str, Any]:
+        data = self.to_dict()
+        data["images"] = [attachment.to_metadata() for attachment in self.attachments if attachment.is_image]
+        return data
+
+    def to_dict(self) -> dict[str, Any]:
         data = super().to_dict()
         data.pop("fuzzy_hash", None)
-        if include_images:
-            data["images"] = [image.to_image_metadata() for image in self.images]
         data["tags"] = [tag.to_dict() for tag in self.tags]
         data["attributes"] = [attribute.to_small_dict() for attribute in self.attributes]
         data["tlp_level"] = self.tlp_level.value

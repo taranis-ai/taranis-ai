@@ -8,12 +8,12 @@ from urllib.parse import quote, unquote
 
 import language_tags
 from bs4 import BeautifulSoup, MarkupResemblesLocatorWarning
-from pydantic import BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationInfo, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
 from models.base import TaranisBaseModel
 from models.classification import Classification
-from models.news_image import MAX_IMAGE_CANDIDATES, ImageMetadata
+from models.news_image import IMAGE_MIME_TYPES, MAX_IMAGE_CANDIDATES
 from models.types import CONNECTOR_TYPES, TLPLevel
 
 
@@ -184,13 +184,24 @@ class SimpleWebCollectorFetchParameters(TaranisBaseModel):
 NEWS_ITEM_MISSING_TEXT = "news_item_missing_text"
 
 
+class AttachmentMetadata(BaseModel):
+    id: str
+    mime_type: str
+    filename: str | None = None
+    description: str | None = None
+
+    @property
+    def is_image(self) -> bool:
+        return self.mime_type in IMAGE_MIME_TYPES
+
+
 class NewsItem(TaranisBaseModel):
     _core_endpoint = "/assess/news-items"
     _model_name = "news_item"
     _pretty_name = "News Item"
     _preserve_hash: ClassVar[bool] = False
 
-    images: list[ImageMetadata] | None = None
+    attachments: list[AttachmentMetadata] | None = None
     osint_source_id: str
     id: str | None = None
     hash: str = ""

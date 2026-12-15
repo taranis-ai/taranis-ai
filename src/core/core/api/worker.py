@@ -19,7 +19,7 @@ from core.model.bot import Bot, BotIndexConflictError
 from core.model.connector import Connector
 from core.model.ioc import IOC
 from core.model.news_item import NewsItem
-from core.model.news_item_image import NewsItemImage
+from core.model.news_item_attachment import NewsItemAttachment
 from core.model.news_item_tag import NewsItemTag
 from core.model.osint_source import InvalidOSINTSourceIconError, OSINTSource
 from core.model.product import Product
@@ -70,10 +70,10 @@ class StoredImage(MethodView):
     def get(self, image_id: str):
         limit = request.args.get("image_max_tlp", TLPLevel.GREEN)
         query = (
-            select(NewsItemImage.data, NewsItemImage.mime_type)
-            .join(NewsItem, NewsItem.id == NewsItemImage.news_item_id)
+            select(NewsItemAttachment.data, NewsItemAttachment.mime_type)
+            .join(NewsItem, NewsItem.id == NewsItemAttachment.news_item_id)
             .join(Story, Story.id == NewsItem.story_id)
-            .where(NewsItemImage.id == image_id, Story.within_tlp_limit(limit))
+            .where(NewsItemAttachment.id == image_id, NewsItemAttachment.is_image, Story.within_tlp_limit(limit))
         )
         if image := db.session.execute(query).one_or_none():
             data, mime_type = image

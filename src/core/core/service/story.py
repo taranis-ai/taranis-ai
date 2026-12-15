@@ -215,7 +215,7 @@ class StoryService:
         items = joinedload(Story.news_items)
         query = query.options(
             selectinload(Story.attributes), selectinload(Story.misp_auto_update), items.joinedload(NewsItem.osint_source)
-        ).options(items.selectinload(NewsItem.attributes), items.selectinload(NewsItem.tags), items.selectinload(NewsItem.images))
+        ).options(items.selectinload(NewsItem.attributes), items.selectinload(NewsItem.tags), items.selectinload(NewsItem.attachments))
         return list(db.session.scalars(query).unique().all())
 
     @classmethod

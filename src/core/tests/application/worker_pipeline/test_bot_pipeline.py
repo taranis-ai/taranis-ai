@@ -12,7 +12,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         from core.managers.realtime_publisher import realtime_publisher
         from core.model.bot import Bot
         from core.model.news_item import NewsItem
-        from core.model.news_item_image import NewsItemImage
+        from core.model.news_item_attachment import NewsItemAttachment
         from core.model.story import Story
         from core.model.task import Task
 
@@ -33,8 +33,8 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         third_item_id = third.news_items[0].id
         bot_ids = {bot_type: Bot.filter_by_type(bot_type.lower()).id for bot_type in ("NLP_BOT", "STORY_BOT", "SUMMARY_BOT", "IOC_BOT")}
         caption_bot = Bot(name="Caption bot", type="image2text_bot")
-        image = NewsItemImage(source_url="https://example.org/image", aliases=[], digest="a" * 64, mime_type="image/png", data=b"image")
-        second.news_items[0].images.append(image)
+        image = NewsItemAttachment(source_url="https://example.org/image", mime_type="image/png", data=b"image")
+        second.news_items[0].attachments.append(image)
         isolated_commits.add(caption_bot)
         bot_ids[caption_bot.type.name] = caption_bot.id
         nlp_bot = Bot.get(bot_ids["NLP_BOT"])

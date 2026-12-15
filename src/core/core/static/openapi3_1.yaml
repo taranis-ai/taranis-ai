@@ -1385,9 +1385,9 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
         '404':
           $ref: '#/components/responses/404NotFound'
-  /assess/images/{image_id}:
+  /assess/attachments/{attachment_id}:
     parameters:
-      - name: image_id
+      - name: attachment_id
         in: path
         required: true
         schema:
@@ -1397,15 +1397,16 @@ paths:
       security:
         - UserAuth: []
       tags: [assess]
-      description: Retrieve the stored bytes of a news-item image.
-      operationId: assess.image_content.get
+      description: Retrieve a news item attachment. Supported images display inline. Other files download as attachments.
+      operationId: assess.attachment_content.get
       responses:
         "200":
-          description: Stored image
+          description: Stored attachment
           content:
             image/png: {}
             image/jpeg: {}
             image/webp: {}
+            "*/*": {}
         "401":
           $ref: "#/components/responses/401Unauthorized"
         "403":
@@ -2646,7 +2647,7 @@ paths:
     get:
       security:
       - APIKey: []
-      description: Get stories
+      description: Get stories with image metadata in each news item's images list. Other attachments are omitted.
       operationId: worker.stories_worker.get
       parameters:
       - name: image_max_tlp
@@ -11932,14 +11933,15 @@ components:
       type: object
       additionalProperties: false
       properties:
-        images:
+        attachments:
           type: array
           readOnly: true
           items:
             type: object
             properties:
               id: {type: string, format: uuid}
-              mime_type: {type: string, enum: [image/jpeg, image/png, image/webp]}
+              mime_type: {type: string}
+              filename: {type: [string, "null"]}
               description: {type: [string, "null"]}
         tlp_level:
           type: string

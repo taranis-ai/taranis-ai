@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from PIL import Image
 from pydantic import HttpUrl
 
-from models.news_image import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
+from models.news_image import IMAGE_FORMATS, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
 
 
 def capture_url_for_log(value: object) -> str:
@@ -23,9 +23,9 @@ def capture_url_for_log(value: object) -> str:
 def capture_mime_type(data: bytes) -> str:
     if len(data) > MAX_IMAGE_BYTES:
         raise ValueError("Image too large")
-    with Image.open(BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as image:
+    with Image.open(BytesIO(data), formats=tuple(IMAGE_FORMATS)) as image:
         if image.width * image.height > MAX_IMAGE_PIXELS or getattr(image, "is_animated", False):
             raise ValueError("Unsupported image dimensions or animation")
         assert image.format is not None
         image.load()
-        return Image.MIME[image.format]
+        return IMAGE_FORMATS[image.format]

@@ -5,10 +5,10 @@ CREATE EXTENSION IF NOT EXISTS pg_trgm;
 ALTER TABLE story ADD COLUMN IF NOT EXISTS search_vector tsvector DEFAULT ''::tsvector;
 ALTER TABLE story ALTER COLUMN search_vector DROP NOT NULL;
 
-CREATE OR REPLACE FUNCTION fts_image_descriptions(story_row_id varchar)
+CREATE OR REPLACE FUNCTION fts_attachment_descriptions(story_row_id varchar)
 RETURNS tsvector LANGUAGE sql STABLE AS $$
     SELECT to_tsvector('simple', left(unaccent(coalesce(string_agg(left(i.description, 16000), ' ' ORDER BY i.id), '')), 200000))
-    FROM news_item_image i JOIN news_item n ON n.id = i.news_item_id
+    FROM news_item_attachment i JOIN news_item n ON n.id = i.news_item_id
     WHERE n.story_id = story_row_id AND i.description IS NOT NULL;
 $$;
 
@@ -37,7 +37,7 @@ SELECT
     setweight(to_tsvector('simple', (SELECT story_summary FROM story_text)), 'B') ||
     setweight(to_tsvector('simple', (SELECT news_titles   FROM news_text)), 'B') ||
     setweight(to_tsvector('simple', (SELECT news_contents FROM news_text)), 'C') ||
-    setweight(fts_image_descriptions(story_row_id), 'C');
+    setweight(fts_attachment_descriptions(story_row_id), 'C');
 $$;
 
 -- Compatibility wrapper for callers that still pass text.
@@ -72,7 +72,7 @@ BEGIN
         setweight(to_tsvector('simple', unaccent(coalesce(NEW.summary, ''))), 'B') ||
         setweight(to_tsvector('simple', coalesce(v_news_titles, '')), 'B') ||
         setweight(to_tsvector('simple', coalesce(v_news_contents, '')), 'C') ||
-        setweight(fts_image_descriptions(NEW.id), 'C');
+        setweight(fts_attachment_descriptions(NEW.id), 'C');
 
     RETURN NEW;
 END;
@@ -126,7 +126,7 @@ AFTER DELETE ON news_item REFERENCING OLD TABLE AS changed_items
 FOR EACH STATEMENT
 EXECUTE FUNCTION fts_refresh_parent_story_vector();
 
-CREATE OR REPLACE FUNCTION fts_refresh_image_story() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION fts_refresh_attachment_story() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF (TG_OP = 'INSERT' AND NEW.description IS NULL) OR (TG_OP = 'DELETE' AND OLD.description IS NULL) THEN
         RETURN NULL;
@@ -137,9 +137,9 @@ BEGIN
 END;
 $$;
 
-DROP TRIGGER IF EXISTS trg_image_story_vector ON news_item_image;
-CREATE TRIGGER trg_image_story_vector AFTER INSERT OR UPDATE OF description OR DELETE
-ON news_item_image FOR EACH ROW EXECUTE FUNCTION fts_refresh_image_story();
+DROP TRIGGER IF EXISTS trg_attachment_story_vector ON news_item_attachment;
+CREATE TRIGGER trg_attachment_story_vector AFTER INSERT OR UPDATE OF description OR DELETE
+ON news_item_attachment FOR EACH ROW EXECUTE FUNCTION fts_refresh_attachment_story();
 
 CREATE INDEX IF NOT EXISTS ix_story_search_vector_gin
   ON story USING GIN (search_vector);

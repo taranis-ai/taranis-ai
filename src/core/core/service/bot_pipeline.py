@@ -14,8 +14,8 @@ from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.model.bot import Bot
 from core.model.ioc import IOC
 from core.model.news_item import NewsItem
+from core.model.news_item_attachment import NewsItemAttachment
 from core.model.news_item_attribute import NewsItemAttribute
-from core.model.news_item_image import NewsItemImage
 from core.model.revision import advance_revisions
 from core.model.story import Story
 from core.model.task import Task
@@ -154,7 +154,9 @@ class BotPipelineService:
             db.session.add(entry)
 
     @staticmethod
-    def _caption_change(image: NewsItemImage, value: Any, regenerate: bool) -> str | None:
+    def _caption_change(image: NewsItemAttachment, value: Any, regenerate: bool) -> str | None:
+        if not image.is_image:
+            raise InvalidBotRun
         try:
             caption = image_caption.validate_python(value)
         except ValidationError:
@@ -180,7 +182,7 @@ class BotPipelineService:
                 changes = result.get("changes") or {}
                 if not isinstance(changes, dict) or not isinstance(captions := changes.get("image_descriptions", {}), dict):
                     raise InvalidBotRun
-                for image in NewsItemImage.get_bulk(list(captions)):
+                for image in NewsItemAttachment.get_bulk(list(captions)):
                     item = items.get(image.news_item_id)
                     if (
                         item
@@ -237,10 +239,10 @@ class BotPipelineService:
             captions = changes["image_descriptions"]
             if bot_type != "IMAGE2TEXT_BOT" or not isinstance(captions, dict):
                 raise InvalidBotRun
-            images = NewsItemImage.get_bulk(list(captions))
+            images = NewsItemAttachment.get_bulk(list(captions))
             if len(images) != len(captions):
                 raise InvalidBotRun
-            changes_by_story: dict[Story, list[tuple[NewsItemImage, str]]] = {}
+            changes_by_story: dict[Story, list[tuple[NewsItemAttachment, str]]] = {}
             for image in images:
                 item = allowed_items.get(image.news_item_id)
                 if not item or not item.story or item.story.id not in story_ids:

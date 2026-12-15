@@ -2018,7 +2018,7 @@ def test_bad_capture_does_not_interrupt_collection(client, isolated_commits, api
     assert response.status_code == 200
     assert response.json["skipped_images"] == 1
     first_id, second_id = response.json["news_item_ids"]
-    assert [image.data for image in NewsItem.get(first_id).images] == [png]
+    assert [image.data for image in NewsItem.get(first_id).attachments] == [png]
     assert NewsItem.get(second_id).link == second["link"]
     assert "https://example.org/broken.png" in caplog.text
     assert "private-token" not in caplog.text
@@ -2026,6 +2026,7 @@ def test_bad_capture_does_not_interrupt_collection(client, isolated_commits, api
 
 def test_image_captions_share_a_revision_and_preserve_story_publication_date(client, isolated_commits, api_header, auth_header):
     from core.model.bot import Bot
+    from core.model.news_item_attachment import NewsItemAttachment
     from core.model.story import Story
     from core.model.task import Task
     from tests.application.support.builders import build_news_item_payload, create_osint_source
@@ -2040,10 +2041,12 @@ def test_image_captions_share_a_revision_and_preserve_story_publication_date(cli
     article.pop("published")
     assert client.post("/api/worker/news-items", json=[article], headers=api_header).json["counts"]["unchanged"] == 1
     revision = story.revision
-    captions = {image.id: f"Case counts {i}" for i, image in enumerate(story.news_items[0].images)}
+    captions = {image.id: f"Case counts {i}" for i, image in enumerate(story.news_items[0].attachments)}
     updated = story.updated
 
     bot = Bot(name="Caption bot", type="image2text_bot")
+    document = NewsItemAttachment(b"original document", "application/pdf", filename="report.pdf")
+    story.news_items[0].attachments.append(document)
     isolated_commits.add(bot)
     isolated_commits.commit()
     stage = {
@@ -2061,12 +2064,27 @@ def test_image_captions_share_a_revision_and_preserve_story_publication_date(cli
             "data": {"result": stage["result"], "bot_stages": [stage], "story_revisions": {story.id: revision}},
         },
     }
+    captions[document.id] = "Invalid caption"
+    assert client.post("/api/tasks", json=task, headers=api_header).status_code == 400
+    assert story.revision == revision and document.description is None
+    del captions[document.id]
     response = client.post("/api/tasks", json=task, headers=api_header)
     assert response.status_code == 200
     assert story.created == created and story.updated > updated
     assert story.revision == revision + 2  # Captions and the stage completion marker.
     snapshot = client.get(f"/api/assess/stories/{story.id}/revisions/{revision + 1}", headers=auth_header).json
-    assert {image["id"]: image["description"] for image in snapshot["data"]["news_items"][0]["images"]} == captions
+    files = snapshot["data"]["news_items"][0]["attachments"]
+    assert {file["id"]: file["description"] for file in files} == captions | {document.id: None}
+    assert files[-1]["filename"] == "report.pdf" and all("data" not in file for file in files)
+    download = client.get(f"/api/assess/attachments/{document.id}", headers=auth_header)
+    assert download.data == b"original document"
+    assert download.headers["Content-Disposition"] == "attachment; filename=report.pdf"
+    assert client.get(f"/api/worker/images/{document.id}", headers=api_header).status_code == 404
+    worker = client.get("/api/worker/stories", query_string={"story_id": story.id}, headers=api_header)
+    assert {image["id"] for image in worker.json[0]["news_items"][0]["images"]} == set(captions)
+    missing = {"story_id": story.id, "missing_image_description": True}
+    assert client.get("/api/worker/stories", query_string=missing, headers=api_header).status_code == 404
+    assert client.get(f"/api/assess/stories/{story.id}", headers=auth_header).json["image_count"] == 2
     saved = Task.get(task["id"])
     assert saved and saved.result and "Case counts" not in saved.result
     assert b"Case counts" not in response.data
@@ -2117,7 +2135,7 @@ def test_capture_retains_distinct_images_and_checks_access(client, isolated_comm
     assert initial["skipped_images"] == 2
     story = Story.get(initial["story_ids"][0])
     item = story.news_items[0]
-    original = item.images[0]
+    original = item.attachments[0]
     assert original.description == "Source caption"
     with patch.object(PngImagePlugin.PngImageFile, "load", side_effect=AssertionError("Decoded an unchanged article's image")):
         assert ingest([captures[8]])["counts"]["unchanged"] == 1
@@ -2126,7 +2144,7 @@ def test_capture_retains_distinct_images_and_checks_access(client, isolated_comm
     story.read = True
     isolated_commits.commit()
     assert ingest(captures[:2], content="First Second")["counts"]["unchanged"] == 1
-    assert story.read and len(item.images) == 1
+    assert story.read and len(item.attachments) == 1
     article["content"] = "First Second, with a correction."
     assert ingest([], defer_images=True)["needs_images"] == [0]
     assert item.content != article["content"]
@@ -2142,8 +2160,8 @@ def test_capture_retains_distinct_images_and_checks_access(client, isolated_comm
     assert result["counts"]["updated"] == 1
     assert ingest(captioned)["counts"]["unchanged"] == 1
     before = client.get(f"/api/assess/stories/{story.id}/revisions/{story.revision - 1}", headers=auth_header)
-    assert before.json["data"]["news_items"][0]["images"][1]["description"] is None
-    assert [image.description for image in item.images] == ["Source caption", "Second figure"]
+    assert before.json["data"]["news_items"][0]["attachments"][1]["description"] is None
+    assert [image.description for image in item.attachments] == ["Source caption", "Second figure"]
     worker_url = f"/api/worker/images/{original.id}"
     assert client.get(worker_url).status_code == 401
     assert b64encode(client.get(worker_url, headers=api_header).data).decode() == captures[0]["data"]
@@ -2167,21 +2185,24 @@ def test_capture_retains_distinct_images_and_checks_access(client, isolated_comm
     assert client.get(detail_url, headers=auth_header_user_permissions).status_code == 404
     assert client.get("/api/assess/stories", query_string=caption_search, headers=auth_header_user_permissions).json["items"] == []
     news = client.get("/api/assess/news-items", query_string={"search": item.title}, headers=auth_header_user_permissions).json["items"]
-    assert news and all("images" not in entry for entry in news)
+    assert news and all("attachments" not in entry for entry in news)
     item.attributes.append(NewsItemAttribute("TLP", "clear"))
     isolated_commits.commit()
     assert client.get("/api/worker/stories", query_string=story_filter, headers=api_header).status_code == 200
     assert client.get(worker_url, headers=api_header).status_code == 200
-    assert client.get(detail_url, headers=auth_header_user_permissions).json["news_items"][0]["images"][1]["description"] == "Second figure"
+    assert (
+        client.get(detail_url, headers=auth_header_user_permissions).json["news_items"][0]["attachments"][1]["description"] == "Second figure"
+    )
     assert (
         client.get("/api/assess/stories", query_string=caption_search, headers=auth_header_user_permissions).json["items"][0]["id"]
         == story.id
     )
     overview = client.get("/api/assess/stories", query_string={"story_ids": story.id}, headers=auth_header_user_permissions).json["items"][0]
     assert overview["image_count"] == 2
-    assert "images" not in overview["news_items"][0]
-    url = f"/api/assess/images/{original.id}"
-    assert client.get(url, headers=auth_header_user_permissions).mimetype == "image/png"
+    assert "attachments" not in overview["news_items"][0]
+    url = f"/api/assess/attachments/{original.id}"
+    inline = client.get(url, headers=auth_header_user_permissions)
+    assert inline.mimetype == "image/png" and inline.headers["Content-Disposition"] == "inline"
     acl.item_id = "unrelated-source"
     isolated_commits.commit()
     assert client.get(url, headers=auth_header_user_permissions).status_code == 404
@@ -2202,21 +2223,21 @@ def test_capture_retains_distinct_images_and_checks_access(client, isolated_comm
     filled = ingest(captures[2:])
     assert filled["counts"]["updated"] == 1
     assert filled["images_at_capacity"] == 1
-    assert [image.source_url for image in item.images] == [capture["source_url"] for capture in captures[:8]]
+    assert [image.source_url for image in item.attachments] == [capture["source_url"] for capture in captures[:8]]
     replaced = captures[8] | {"source_url": captures[7]["source_url"], "alt_text": "A different image"}
     article["content"] += " Corrected figure."
     assert ingest([replaced])["images_at_capacity"] == 1
-    assert item.images[7].description is None
+    assert item.attachments[7].description is None
     assert client.patch("/api/settings/settings", json={"settings": {"news_item_image_limit": 3}}, headers=auth_header).status_code == 200
     repeat = ingest(captures[2:])
     assert repeat["counts"]["unchanged"] == 1 and "images_at_capacity" not in repeat
-    assert repeat["story_ids"] == [] and len(item.images) == 8
+    assert repeat["story_ids"] == [] and len(item.attachments) == 8
     another = build_news_item_payload(create_osint_source(rank=1).id)
     other = ingest([captures[0] | {"alt_text": "Other source"}, *captures[1:8]], **another)
     assert other["images_at_capacity"] == 5
-    attachment = Story.get(other["story_ids"][0]).news_items[0].images[0]
+    attachment = Story.get(other["story_ids"][0]).news_items[0].attachments[0]
     assert attachment.id != original.id and attachment.description == "Other source"
-    retained_url = f"/api/worker/images/{item.images[-1].id}"
+    retained_url = f"/api/worker/images/{item.attachments[-1].id}"
     assert client.get(retained_url, query_string={"image_max_tlp": "red"}, headers=api_header).status_code == 200
     item.delete_item()
     isolated_commits.commit()
@@ -2232,4 +2253,4 @@ def test_capture_retains_distinct_images_and_checks_access(client, isolated_comm
     assert duplicate["counts"]["unchanged"] == duplicate["images_on_duplicates"] == 1
     assert duplicate["skipped_images"] == 1
     assert duplicate["story_ids"] == []
-    assert len(Story.get(original_manual["story_ids"][0]).news_items[0].images) == 1
+    assert len(Story.get(original_manual["story_ids"][0]).news_items[0].attachments) == 1

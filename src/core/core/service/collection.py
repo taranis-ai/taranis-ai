@@ -1,11 +1,12 @@
 """Source-scoped URL identity and non-destructive collection updates."""
 
+import base64
 from datetime import datetime
 from typing import Literal
 
 from models.assess import CollectedNewsItem
 from models.assess import NewsItem as AssessNewsItem
-from models.image_capture import capture_url_for_log
+from models.image_capture import capture_mime_type, capture_url_for_log
 from models.news_image import MAX_RETAINED_IMAGES, CapturedImage
 from psycopg.errors import SerializationFailure
 from pydantic import ValidationError
@@ -16,7 +17,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from core.log import logger
 from core.managers.db_manager import TRANSACTION_ERRORS, db, handle_database_error
 from core.model.news_item import NewsItem
-from core.model.news_item_image import NewsItemImage
+from core.model.news_item_attachment import NewsItemAttachment
 from core.model.osint_source import OSINTSource
 from core.model.revision import advance_revision
 from core.model.settings import Settings
@@ -141,18 +142,21 @@ class CollectionService:
         return {**result, "images_at_capacity": at_capacity, "skipped_images": skipped}, status
 
     @staticmethod
-    def _collect_images(payload: CollectedNewsItem, item: NewsItem | None = None) -> tuple[list[NewsItemImage], int, int]:
+    def _collect_images(payload: CollectedNewsItem, item: NewsItem | None = None) -> tuple[list[NewsItemAttachment], int, int]:
         """Fill missing captions in place and return new images, invalid captures and overflow counts."""
         if not payload.captured_images:
             return [], 0, 0
         limit = Settings.get_settings().get("news_item_image_limit", MAX_RETAINED_IMAGES)
-        by_digest = {image.digest: image for image in item.images} if item else {}
+        by_digest = {attachment.digest: attachment for attachment in item.attachments} if item else {}
+        image_count = sum(file.is_image for file in by_digest.values())
         new_images = []
         skipped = 0
         at_capacity = 0
         for capture in payload.captured_images:
             try:
-                image = NewsItemImage.from_capture(CapturedImage.model_validate(capture))
+                captured = CapturedImage.model_validate(capture)
+                data = base64.b64decode(captured.data, validate=True)
+                image = NewsItemAttachment(data, capture_mime_type(data), source_url=str(captured.source_url), description=captured.alt_text)
             except Exception as exc:
                 url = capture.get("source_url") if isinstance(capture, dict) else None
                 logger.warning(f"Skipping invalid image capture {capture_url_for_log(url)} ({type(exc).__name__})")
@@ -160,11 +164,12 @@ class CollectionService:
                 continue
             match = by_digest.get(image.digest)
             if match is not None:
-                if not match.description and image.description:
+                if match.is_image and not match.description and image.description:
                     match.description = image.description
-            elif len(by_digest) >= limit:
+            elif image_count >= limit:
                 at_capacity += 1
             else:
+                image_count += 1
                 new_images.append(image)
                 by_digest[image.digest] = image
         return new_images, skipped, at_capacity
@@ -225,12 +230,12 @@ class CollectionService:
         if db.session.scalar(update) is None:
             raise StaleDataError
         new_images, skipped, at_capacity = cls._collect_images(payload, item)
-        item.images.extend(new_images)
+        item.attachments.extend(new_images)
         result, status = cls._record_change(item, story, "updated")
         return {**result, "images_at_capacity": at_capacity, "skipped_images": skipped}, status
 
     @classmethod
-    def _create_item(cls, payload: AssessNewsItem, collection_hash: str, images: list[NewsItemImage]) -> tuple[dict, int]:
+    def _create_item(cls, payload: AssessNewsItem, collection_hash: str, images: list[NewsItemAttachment]) -> tuple[dict, int]:
         story = None
         number = None
         fingerprint = NewsItem.get_fuzzy_hash(payload.content)
@@ -252,7 +257,7 @@ class CollectionService:
                 number = advance_revision(story)
         order = [entry.id for entry in story.ordered_news_items] if story else []
         item = NewsItem.from_payload(payload)
-        item.images.extend(images)
+        item.attachments.extend(images)
         item.hash = collection_hash
         if not item.title:
             item.title = cls._fallback_title(item.content)
