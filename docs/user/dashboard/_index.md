@@ -42,7 +42,7 @@ The first three cards show instance-wide totals. **This week** counts News Items
 
 ## Start analyst review
 
-On **Assess**, select **Start analyst review**. Choose an incomplete Report or create one with a title and Report Type.
+On **Overview**, select **Start analyst review** in the **Assess** card. Choose an incomplete Report or create one with a title and Report Type.
 
 Review a snapshot of unread Stories from the [current shift](../settings/_index.md), newest first. **Add** (`A`) attaches a Story to the Report. Both **Add** and **Dismiss** (`D`) mark it read and clear Important. **Skip** (`S`) leaves it unchanged. Shortcuts work outside text fields.
 

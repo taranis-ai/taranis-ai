@@ -188,18 +188,19 @@ def invalidate_frontend_cache_on_success(
 
     deleted = 0
     object_ids = object_ids or {}
-    if full:
-        deleted += cache_invalidation_service.invalidate_all()
-
-    for username in user_profiles:
-        deleted += cache_invalidation_service.invalidate_user_profile(username)
-
     model_names: list[str] = []
     for scope_name in scopes:
         model_names.extend(cache_invalidation_service.get_scope_model_names(scope_name))
     model_names.extend(models)
 
-    for model_name in dict.fromkeys(model_names):
-        deleted += cache_invalidation_service.invalidate_model(model_name, object_ids.get(model_name))
+    try:
+        if full:
+            deleted += cache_invalidation_service.invalidate_all()
+        for username in user_profiles:
+            deleted += cache_invalidation_service.invalidate_user_profile(username)
+        for model_name in dict.fromkeys(model_names):
+            deleted += cache_invalidation_service.invalidate_model(model_name, object_ids.get(model_name))
+    except RedisError:
+        logger.exception("Failed to invalidate frontend cache after successful request")
 
     return deleted

@@ -77,7 +77,11 @@ def pin(item_id):
     else:
         response = persistence.update_object(DashboardLibraryDetail, pin_id)
     if not response.ok:
-        abort(404 if response.status_code == 404 else 502)
+        status = 404 if response.status_code == 404 else 502
+        if not is_htmx_request():
+            abort(status)
+        notification = {"message": "Could not update pinned items. Reload and try again.", "error": True}
+        return render_template("notification/index.html", notification=notification, oob=False), status
     back = request.form.get("back")
     if back in {"search", "bookmark"} and is_htmx_request():
         return render_template("dashboard/assess_pins.html", kind=back, pins=assess_pins(back))
@@ -132,9 +136,10 @@ def item(item_id):
         return render_template("dashboard/collection.html", collection=detail, **context)
     data = None
     if any(card.kind in {"assess", "analyze", "publish", "connectors"} for card in detail.cards):
-        stats = persistence.get_objects(Dashboard)
-        if stats:
-            data = stats[0]
+        try:
+            data = persistence.get_first(Dashboard)
+        except ValueError:
+            logger.warning("Could not load dashboard statistics")
     return render_template(
         "dashboard/board.html", board=detail, data=data, can_start_analyst_review=AnalystReviewView.has_permissions(), **context
     )

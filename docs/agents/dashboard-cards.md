@@ -12,6 +12,7 @@ Load for workflow counts, sharing, admin health or token usage.
 ## Dashboard library
 
 - Overview uses profile settings. Dashboards store ordered card keys referencing live searches and collections. Sync directory renames and deletions in the source transaction. Pins belong to the viewer.
+- Failed statistics reads leave other cards usable. Failed HTMX pin changes preserve the list and show a notification. Redis invalidation failures are logged after successful writes.
 - `DashboardLibraryService(viewer)` checks access and card membership on each read. With `ASSESS_ACCESS`, readers can open the [shared dashboard](../user/dashboard/_index.md#sharing-and-pinning) owner’s private items. Other owners’ items require active standalone shares. Apply viewer ACL/TLP to bookmark counts and stories.
 - `DataPersistenceLayer` caches `models/dashboard.py` responses by viewer, endpoint and query for 30 seconds. Invalidate affected users on sharing, pin, layout, profile, bookmark, tag or access changes. Core authorizes and renders item and card reads before returning 304 on ETag matches.
 
