@@ -127,7 +127,7 @@
         </div>
 
       </div>
-      {% if news_item.link %}
+      {% if news_item.link | article_link %}
         <a href="{{ news_item.link }}" target="_blank" rel="noopener" class="link link-primary text-xs inline-flex items-center gap-1">
           {{ heroicon_mini("arrow-top-right-on-square") }}
           <span>{{ news_item.link }}</span>

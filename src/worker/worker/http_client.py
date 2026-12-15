@@ -8,6 +8,7 @@ from typing import Any
 
 import niquests
 from niquests.cookies import RequestsCookieJar
+from niquests.models import PreparedRequest
 
 from worker.config import Config
 from worker.log import logger
@@ -32,6 +33,12 @@ def http_session_scope() -> Generator[dict[str, niquests.Session]]:
         with ExitStack() as cleanup:
             for session in sessions.values():
                 cleanup.callback(session.close)
+
+
+def discard_redirect_location(response: niquests.Response | PreparedRequest, **_kwargs) -> None:
+    # Even with redirects disabled, Niquests buffers redirect bodies to prepare Response.next.
+    if isinstance(response, niquests.Response):
+        response.headers.pop("Location", None)
 
 
 def _is_message_too_long(error: BaseException | None) -> bool:

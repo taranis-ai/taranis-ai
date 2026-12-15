@@ -456,9 +456,9 @@ class TestEndToEndAdmin(BaseE2ETest):
         dismiss_notifications(page)
         page.get_by_role("button", name="Change creation method").click()
         page.get_by_role("button", name="Manually", exact=True).click()
-        title_input.fill("")
+        title_input.fill("Manual news item")
         page.locator('input[name="language"]').fill("")
-        page.locator('textarea[name="content"]').fill("A content-only manual news item")
+        page.locator('textarea[name="content"]').fill("Manual article content")
         page.locator('input[name="link"]').fill("")
         with page.expect_response(create_news_item_url) as response_info:
             page.get_by_role("button", name="Create news item", exact=True).click()
@@ -469,7 +469,7 @@ class TestEndToEndAdmin(BaseE2ETest):
         try:
             story = core_request_client.json_request("GET", f"/assess/stories/{story_id}")
             news_item = story["news_items"][0]
-            assert news_item["content"] == "A content-only manual news item"
+            assert news_item["content"] == "Manual article content"
             assert news_item["published"]
             page.goto(url_for("assess.get_news_item", news_item_id=news_item["id"], _external=True))
             expect(page.locator("#news-item-form")).to_be_visible()
@@ -1420,7 +1420,7 @@ class TestEndToEndAdmin(BaseE2ETest):
         test_bot_update()
         test_remove_bot()
 
-    def test_admin_connector_management(self, logged_in_page: Page, forward_console_and_page_errors):
+    def test_admin_connector_management(self, logged_in_page: Page, forward_console_and_page_errors, core_request_client):
         page = logged_in_page
 
         connector_name = f"test_connector_{uuid.uuid4().hex[:6]}"
@@ -1483,7 +1483,58 @@ class TestEndToEndAdmin(BaseE2ETest):
             expect(connector_row).not_to_be_visible()
             expect(page.locator("#connector-table-container")).to_have_count(1)
 
+        allow_requests_passthru(core_request_client.base_url)
+        source = core_request_client.json_request(
+            "POST",
+            "/config/osint-sources",
+            json_data={"name": connector_name, "description": "Connector warning test", "type": "rt_collector", "enabled": False},
+        )
+        group = core_request_client.json_request(
+            "POST", "/config/osint-source-groups", json_data={"name": connector_name, "osint_sources": [source["id"]]}
+        )
         load_connectors()
+        page.get_by_test_id("new-connector-button").click()
+        settings = page.get_by_test_id("connector-form")
+        settings.get_by_role("textbox", name="Name").fill(updated_connector_name)
+        mode = settings.get_by_role("combobox", name="Mode", exact=True)
+        self.select_dynamic_type_and_wait(page, "taranis_connector", mode)
+        expect(mode).to_have_value("off")
+        saved_connector = connector_table.get_by_role("link", name=updated_connector_name, exact=True)
+        actions = page.locator("#taranis-actions")
+        mode.select_option("subscriber")
+        url = settings.get_by_label("Provider base URL")
+        url.fill("http://provider.test")
+        settings.get_by_label("Subscriber credential", exact=True).fill("test-credential")
+        settings.get_by_label("Initial history in days").fill("14")
+        settings.get_by_label("Sync interval in minutes").fill("17")
+        page.get_by_test_id("connector-submit-button").click()
+        saved_connector.click()
+        expect(actions.get_by_role("button", name="Sync now")).to_be_visible()
+        expect(settings.get_by_label("Subscriber credential", exact=True)).to_have_value("")
+        page.reload()
+        expect(url).to_have_value("http://provider.test")
+        mode.select_option("provider")
+        settings.get_by_label("Publishing OSINT source group").select_option(group["id"])
+        expect(settings.get_by_role("alert").filter(has_text="private events or tickets")).to_be_visible()
+        page.get_by_test_id("connector-submit-button").click()
+        saved_connector.click()
+        actions.get_by_label("Subscriber name").fill("Test newsroom")
+        actions.get_by_role("button", name="Issue credential").click()
+        expect(actions.get_by_label("Subscriber credential · copy now")).to_be_visible()
+        actions.get_by_role("button", name="Revoke").click()
+        expect(actions.get_by_role("button", name="Revoke")).to_have_count(0)
+        page.goto(url_for("admin.edit_osint_source_group", osint_source_group_id=group["id"], _external=True))
+        page.get_by_role("textbox", name="Description", exact=True).fill("Updated publishing group")
+        page.locator('#osint_source_group-form input[type="submit"]').click()
+        expect(page.get_by_role("alert").filter(has_text="private events or tickets")).to_be_visible()
+        load_connectors()
+        saved_connector.click()
+        mode.select_option("off")
+        page.get_by_test_id("connector-submit-button").click()
+        remove_connector()
+        core_request_client.json_request("DELETE", f"/config/osint-source-groups/{group['id']}")
+        core_request_client.json_request("DELETE", f"/config/osint-sources/{source['id']}")
+        page.goto(url_for("admin.connectors", _external=True))
         add_connector()
         update_connector()
         remove_connector()

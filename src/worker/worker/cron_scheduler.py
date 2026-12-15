@@ -87,7 +87,7 @@ def _sync_next_index(redis: Redis, base_ts: float) -> dict[str, dict[str, Any]]:
         except ValueError as exc:
             logger.warning(f"Skipping next-run registration for invalid cron scheduler spec {job_id}: {exc}")
             continue
-        redis.zadd(NEXT_KEY, {job_id: next_ts})
+        redis.zadd(NEXT_KEY, {job_id: next_ts}, nx=True)
 
     return specs
 
@@ -143,11 +143,15 @@ def _enqueue_due_job(
 
     rq_job_id = f"cron_{job_id}_{int(due_ts)}"
     with redis.pipeline() as pipe:
-        if queue_name == "collectors":
-            state = watch_queue_state(pipe, queue_name, NEXT_KEY)
-            if state is None or pipe.zscore(NEXT_KEY, job_id) != due_ts:
-                return None  # Leave recovery or a concurrent schedule edit to the next poll.
-            pipe.multi()
+        # Core can replace a schedule between the initial scan and this enqueue.
+        pipe.watch(DEFS_KEY, NEXT_KEY)
+        if pipe.zscore(NEXT_KEY, job_id) != due_ts or _load_spec(pipe, job_id) != spec:
+            return None
+        state = watch_queue_state(pipe, queue_name) if queue_name == "collectors" else None
+        if queue_name == "collectors" and state is None:
+            return None
+        pipe.multi()
+        if state is not None:
             if state.stopped or due_ts < state.resumed_at:
                 base = time.time() if state.stopped else state.resumed_at
                 pipe.zadd(NEXT_KEY, {job_id: compute_next(spec, base)})

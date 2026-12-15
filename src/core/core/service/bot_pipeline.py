@@ -266,9 +266,7 @@ class BotPipelineService:
             item = allowed_items[item_id]
             if not item.story:
                 raise InvalidBotRun
-            for attribute in cls._attributes(attributes):
-                item.upsert_attribute(attribute)
-            item._update_status("bot")
+            item.apply_attributes(cls._attributes(attributes), "bot")
             record(item.story, "update_news_item_attributes")
 
         story_attributes = changes.get("story_attributes", {})

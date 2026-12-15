@@ -194,7 +194,7 @@ class CollectionService:
             return {"action": "stale"}, 200
         incoming = {
             "content": payload.content or item.content,
-            "title": payload.title or (item.title if item.title.strip() else cls._fallback_title(payload.content or "")),
+            "title": payload.title or (item.title if item.title.strip() else cls.fallback_title(payload.content or "")),
             "author": payload.author or item.author,
             "language": payload.language or item.language,
         }
@@ -260,7 +260,7 @@ class CollectionService:
         item.attachments.extend(images)
         item.hash = collection_hash
         if not item.title:
-            item.title = cls._fallback_title(item.content)
+            item.title = cls.fallback_title(item.content)
         if story:
             story.news_items.append(item)
             db.session.flush()
@@ -274,7 +274,7 @@ class CollectionService:
         return cls._record_change(item, story, action, number)
 
     @staticmethod
-    def _fallback_title(content: str) -> str:
+    def fallback_title(content: str) -> str:
         return " ".join(content.split())[:20].rstrip()
 
     @staticmethod
