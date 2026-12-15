@@ -240,7 +240,7 @@ def collector_task(osint_source_id: str, manual: bool = False):
                     and previous_validators.get("url") == e.url
                 )
                 preserve_previous_result = preserve_http_failure or preserve_empty_feed or preserve_warning
-                if preserve_previous_result and not (isinstance(collector_impl, BaseWebCollector) and collector_impl.collection_warning):
+                if preserve_previous_result and not (isinstance(collector_impl, BaseWebCollector) and collector_impl.collection_outcome):
                     result_data = dict(previous_data)
                     result_data.update(_collector_result_data(osint_source_id, manual, collector_impl))
                     previous_message = str(previous_result.get("message") or result_message)
@@ -318,17 +318,12 @@ def collector_task(osint_source_id: str, manual: bool = False):
             if collector_impl.affected_story_ids:
                 dispatch_unconfirmed = core_api.run_post_collection_bots(osint_source_id, sorted(collector_impl.affected_story_ids)) is None
 
-    if isinstance(collector_impl, BaseWebCollector) and (collection_warning := collector_impl.collection_warning):
-        task_status = "WARNING"
-        reason, warning = collection_warning
-        if (
-            isinstance(collector_impl, RSSCollector)
-            and collector_impl.empty_entries
-            and collector_impl.empty_entries == collector_impl.considered_entries
-        ):
-            task_status = "FAILURE"
-            result_message = f"'{source.get('name')}': No usable RSS entries were found."
-        result_message = f"{result_message} {warning}"
+    if isinstance(collector_impl, BaseWebCollector) and (outcome := collector_impl.collection_outcome):
+        task_status, reason, message = outcome
+        if task_status == "FAILURE":
+            result_message = f"'{source.get('name')}': {message}"
+        else:
+            result_message = f"{result_message} {message}"
 
     data = _collector_result_data(osint_source_id, manual, collector_impl)
     if dispatch_unconfirmed:
@@ -442,9 +437,10 @@ def fetch_single_news_item(parameters: dict[str, Any]):
                     "story_ids": exc.story_ids,
                     "news_item_ids": exc.news_item_ids,
                 }
-            if collection_warning := collector.collection_warning:
-                result["warning"] = f"{result['warning']} {collection_warning[1]}" if result.get("warning") else collection_warning[1]
-                result["message"] += f" {collection_warning[1]}"
+            if outcome := collector.collection_outcome:
+                _, _, warning = outcome
+                result["warning"] = f"{result['warning']} {warning}" if result.get("warning") else warning
+                result["message"] += f" {warning}"
             if (
                 collector.collect_images
                 and result["story_ids"]

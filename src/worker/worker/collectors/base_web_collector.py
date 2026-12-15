@@ -174,9 +174,9 @@ class BaseWebCollector(BaseCollector):
         self.osint_source_id = str(source["id"])
 
     @property
-    def collection_warning(self) -> tuple[str, str] | None:
+    def collection_outcome(self) -> tuple[Literal["WARNING", "FAILURE"], str, str] | None:
         if self.failed_articles:
-            return DIGEST_ARTICLE_FETCH_FAILED, f"Some linked articles could not be fetched ({self.failed_articles} skipped)."
+            return "WARNING", DIGEST_ARTICLE_FETCH_FAILED, f"Some linked articles could not be fetched ({self.failed_articles} skipped)."
         return None
 
     def set_proxies(self, proxy_server: str | None):

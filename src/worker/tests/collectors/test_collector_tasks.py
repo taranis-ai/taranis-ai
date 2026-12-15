@@ -642,6 +642,11 @@ def test_rss_empty_entries(current_job, requests_mock, publish_message, collect_
         assert [item["title"] for item in published.last_request.json()] == ["Usable article"]
         assert publish_message in message
     else:
+        expected_message = (
+            "'Source 1': No usable RSS entries were found. Skipped 2 RSS entries with no title or body. "
+            "Only 2 entries were considered, in the order provided by the feed (starting at the top). 1 additional entries were skipped."
+        )
+        assert message == payload["result"]["message"] == expected_message
         assert not published.called
 
     source["status"] = payload
@@ -650,6 +655,13 @@ def test_rss_empty_entries(current_job, requests_mock, publish_message, collect_
     assert collector_tasks.collector_task("source-1") == message
     assert tasks.last_request.json()["status"] == expected_status
     assert published.call_count == (1 if publish_message else 0)
+
+    if expected_status == "FAILURE" and not collect_images:
+        requests_mock.get(feed_url, text=feed)
+        assert collector_tasks.collector_preview("source-1") == []
+        preview = tasks.last_request.json()
+        assert preview["status"] == "PREVIEW"
+        assert preview["result"]["data"] == []
 
 
 def test_rss_parse_failure_cleans_up_persists_failure_and_skips_bots(

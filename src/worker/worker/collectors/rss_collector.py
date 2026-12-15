@@ -2,7 +2,7 @@ import datetime
 import logging
 from collections.abc import Iterable
 from functools import cache, partial
-from typing import cast
+from typing import Literal, cast
 from urllib.parse import urljoin, urlparse
 
 import feedparser
@@ -105,24 +105,28 @@ class RSSCollector(BaseWebCollector):
         return None
 
     @property
-    def collection_warning(self) -> tuple[str, str] | None:
+    def collection_outcome(self) -> tuple[Literal["WARNING", "FAILURE"], str, str] | None:
         entry_limit = self.entry_limit_warning
         empty_warning = self.empty_entries_warning
-        article_warning = None
+        status: Literal["WARNING", "FAILURE"] = "WARNING"
+        summary = None
         if self.failed_articles:
             if self.digest_splitting:
                 reason = DIGEST_ARTICLE_FETCH_FAILED
-                article_warning = f"Some RSS digest entries or linked articles could not be collected ({self.failed_articles} skipped)."
+                summary = f"Some RSS digest entries or linked articles could not be collected ({self.failed_articles} skipped)."
             else:
                 reason = RSS_ARTICLE_FETCH_FAILED
-                article_warning = f"Some linked articles could not be fetched ({self.failed_articles} skipped)."
+                summary = f"Some linked articles could not be fetched ({self.failed_articles} skipped)."
         elif empty_warning:
             reason = "rss_empty_entries"
+            if self.empty_entries == self.considered_entries:
+                status = "FAILURE"
+                summary = "No usable RSS entries were found."
         elif entry_limit:
             reason = "rss_entry_limit"
         else:
             return None
-        return reason, " ".join(filter(None, (article_warning, empty_warning, entry_limit)))
+        return status, reason, " ".join(filter(None, (summary, empty_warning, entry_limit)))
 
     def collect(self, source: dict, manual: bool = False):
         with self.open_source(source):
