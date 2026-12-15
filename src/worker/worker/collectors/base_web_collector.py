@@ -405,9 +405,6 @@ class BaseWebCollector(BaseCollector):
             except (requests.exceptions.RequestException, HTTPNotModifiedError, ValueError) as e:
                 self.failed_articles += 1
                 logger.warning(f"Failed to collect linked digest article ({type(e).__name__})")
-            except Exception as e:
-                logger.error(f"Failed digest splitting ({type(e).__name__})")
-                raise
             else:
                 has_articles = True
                 yield item
