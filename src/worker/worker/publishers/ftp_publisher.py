@@ -22,11 +22,10 @@ class FTPPublisher(BasePublisher):
 
     def publish(self, publisher, product, rendered_product):
         parameters = self._extract_parameters(publisher)
-        ftp_url = parameters.get("FTP_URL")
         timeout = effective_network_timeout(parameters)
 
         self.set_safe_remote_file_name(product)
-        server_config: ParseResult = urlparse(ftp_url)  # type: ignore
+        server_config = urlparse(parameters.get("FTP_URL", ""))
         rendered_data = self._require_rendered_data(rendered_product)
 
         if rendered_product.mime_type in ["text/plain", "text/html"]:

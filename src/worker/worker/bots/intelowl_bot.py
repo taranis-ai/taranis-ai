@@ -1,5 +1,3 @@
-# pyright: reportMissingTypeStubs=false
-
 import time
 from datetime import UTC, datetime
 from typing import Any, ClassVar, Literal, cast

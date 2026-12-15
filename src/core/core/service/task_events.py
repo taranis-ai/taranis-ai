@@ -1,6 +1,6 @@
 """Publish task-view changes after their database or RQ state has changed."""
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -12,7 +12,7 @@ _pending_changes: ContextVar[set[str | None] | None] = ContextVar("pending_task_
 
 
 @contextmanager
-def batch_task_changes() -> Iterator[None]:
+def batch_task_changes() -> Generator[None]:
     """Coalesce committed changes, including those preceding a partial failure."""
     if _pending_changes.get() is not None:
         yield

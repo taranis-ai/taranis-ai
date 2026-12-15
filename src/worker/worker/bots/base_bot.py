@@ -17,6 +17,7 @@ class BaseBot:
         self.description = "Base abstract type for all bots"
         self.language: str | None = None
         self.model: str | None = None
+        self.pipeline_stories: list[dict] | None = None
         self.story_revisions: dict[str, int] = {}
         self.saved_tag_items: dict[str, bool] = {}
         self.save_tag_state: Callable[[], None] | None = None
@@ -76,7 +77,7 @@ class BaseBot:
         return filter_dict
 
     def get_stories(self, parameters: dict) -> list:
-        if hasattr(self, "pipeline_stories"):
+        if self.pipeline_stories is not None:
             data = self.pipeline_stories
         elif "_stories" in parameters:
             data = parameters["_stories"]
@@ -86,7 +87,7 @@ class BaseBot:
         if not data:
             logger.debug("No stories found")
             return []
-        if not hasattr(self, "pipeline_stories"):
+        if self.pipeline_stories is None:
             self.story_revisions = {story["id"]: story["revision"] for story in data if "revision" in story}
         return data
 

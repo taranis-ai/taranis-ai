@@ -94,7 +94,7 @@ class Settings(BaseSettings):
     def set_taranis_core(self):
         if self.TARANIS_CORE_URL:
             return self
-        self.TARANIS_CORE_URL = f"http://{self.TARANIS_CORE_HOST}{self.TARANIS_BASE_PATH}api"  # type: ignore
+        self.TARANIS_CORE_URL = f"http://{self.TARANIS_CORE_HOST}{self.TARANIS_BASE_PATH}api"
         return self
 
 
