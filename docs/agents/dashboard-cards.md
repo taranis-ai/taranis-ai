@@ -10,10 +10,10 @@ Load for workflow counts, sharing, [admin health](frontend-development.md#render
 
 ## Dashboard library
 
-- Overview uses profile settings. Dashboards store ordered keys to live items. Sync directory renames and deletions in the source transaction.
-- `DashboardLibraryService` checks [sharing](../user/dashboard/_index.md#sharing-and-pinning) and card membership before ETag validation. Searches and collections require `ASSESS_ACCESS`. Items from other owners require an active standalone share. Apply viewer ACL/TLP to bookmark counts and Stories.
-- `DataPersistenceLayer` caches workflow and library reads per viewer, endpoint and query for 30 seconds. Invalidate on sharing, pin, layout, profile, bookmark, tag or access changes.
-- Keep other cards visible when statistics fail. On HTMX pin errors, notify the viewer and preserve the list. Log Redis invalidation failures without failing committed writes.
+- Overview uses profile settings. Personal dashboards store ordered keys. Sync directory renames and deletions in the source transaction.
+- Before ETag validation, `DashboardLibraryService` checks [sharing](../user/dashboard/_index.md#sharing-and-pinning), `ASSESS_ACCESS` for searches and collections, and card membership. Other owners’ cards need active standalone shares. Apply viewer ACL/TLP to bookmark counts and Stories.
+- `DataPersistenceLayer` caches reads by viewer, endpoint and query for 30 seconds. Invalidate on sharing, pin, layout, profile, bookmark, tag or access changes. Log Redis failures without failing committed writes.
+- Keep other cards visible if statistics fail. On HTMX pin or refresh errors, notify the viewer and preserve the list.
 
 See the [roadmap](../dashboard-roadmap.md).
 

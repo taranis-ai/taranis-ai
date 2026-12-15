@@ -4,13 +4,13 @@ description: Filter Stories in Assess and save searches.
 weight: 15
 ---
 
-Combine text, dates, Sources, Source Groups, Tags and Languages in the Assess sidebar. Narrow results by Read, Important, In Reports, Relevance, Changed by or Classification.
+Combine [Assess filters](_index.md#filters) in the sidebar to narrow your search.
 
 ![Assess filter lists](../images/assess-filter-lists.png)
 
 ## Saved filters
 
-Apply a filter, then open **Save & manage searches** to save the search and sort order, [share a search](../dashboard/_index.md#sharing-and-pinning) or view pins. Reuse a name to update a search. Each search needs distinct criteria.
+After filtering, open **Save & manage searches** to save your criteria and sort order or manage [sharing and pins](../dashboard/_index.md#sharing-and-pinning). Reuse a name to update a search. New names require different criteria.
 
 ![Saved filters dialog](../images/assess-saved-filters.png)
 

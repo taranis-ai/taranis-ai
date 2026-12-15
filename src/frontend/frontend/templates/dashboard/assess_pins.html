@@ -11,7 +11,7 @@
     <a class="link text-sm" href="{{ url_for('base.library.browse', kind=kind) }}">Browse shared</a>
   </div>
   {% if kind == "search" %}<div id="pin-error" role="alert" class="sticky top-0 alert alert-error empty:hidden"></div>{% endif %}
-  {% for item in pins %}
+  {% for item in pins or [] %}
     <div class="flex gap-2 items-center">
       <a class="link" href="{{ url_for('base.library.item', item_id=item.id) }}">{{ item.name }} · {{ item.owner }}</a>
       {{ pin(item, kind) }}

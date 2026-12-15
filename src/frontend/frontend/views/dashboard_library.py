@@ -64,7 +64,7 @@ def browse():
 
 def assess_pins(kind):
     navigation = _navigation()
-    return [item for item in navigation.items if item.kind == kind] if navigation else []
+    return [item for item in navigation.items if item.kind == kind] if navigation else None
 
 
 @library.post("/items/<uuid:item_id>/pin")
@@ -84,7 +84,11 @@ def pin(item_id):
         return render_template("notification/index.html", notification=notification, oob=False), status
     back = request.form.get("back")
     if back in {"search", "bookmark"} and is_htmx_request():
-        return render_template("dashboard/assess_pins.html", kind=back, pins=assess_pins(back))
+        pins = assess_pins(back)
+        if pins is None:
+            notification = {"message": "Pins updated. Reload to refresh the list.", "error": True}
+            return render_template("notification/index.html", notification=notification, oob=False), 502
+        return render_template("dashboard/assess_pins.html", kind=back, pins=pins)
     if back == "bookmark":
         return redirect(url_for("assess.bookmarks"), 303)
     if back == "search":
