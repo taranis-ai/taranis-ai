@@ -69,9 +69,11 @@ def test_provider_window_publication_and_independent_subscribers(client, session
         items[0].tags.append(tag)
         legacy = NewsItemTag("Legacy")
         items[0].tags.append(legacy)
+        items[1].tags.append(NewsItemTag("Weekly brief", "report_auto"))
         items[2].last_change = Story.last_change_for_source(source)
         earlier = Story(title="Outside window", news_items=items[2:])
         story = Story(title="Enriched", news_items=items[:2], summary="Summary", created=old)
+        story.attributes.append(NewsItemAttribute("report_123", "Weekly brief"))
         session.add_all([story, earlier])
     session.commit()
     session.execute(NewsItemTag.__table__.update().where(NewsItemTag.id == tag.id).values(tag_type=None))
@@ -95,7 +97,11 @@ def test_provider_window_publication_and_independent_subscribers(client, session
     assert [str(row.id) for row in records if row.kind == "story"] == [story.id]
     snapshot = next(row for row in records if row.kind == "story")
     assert {"read", "important", "vote", "likes", "dislikes"}.isdisjoint(snapshot.model_dump())
-    assert [(tag.name, tag.tag_type) for article in snapshot.articles for tag in article.tags] == [("Untyped", "misc")]
+    assert ("report_123", "Weekly brief") in {(attr.key, attr.value) for attr in snapshot.attributes}
+    assert [(tag.name, tag.tag_type) for article in snapshot.articles for tag in article.tags] == [
+        ("Untyped", "misc"),
+        ("Weekly brief", "report_auto"),
+    ]
     assert len(snapshot.articles) == 2 and snapshot.articles[0].published == old
     initial, future_only = _pull_history(client, tokens[1], 0)
     assert not any(row.kind == "story" for row in initial)
@@ -332,6 +338,8 @@ def test_subscriber_import_is_atomic_and_idempotent(client, session, auth_header
     story = snapshot["id"]
     article = snapshot["articles"][0]
     now = datetime.fromisoformat(article["updated"])
+    snapshot["attributes"].append({"key": "report_123", "value": "Weekly brief"})
+    article["tags"].append({"name": "Weekly brief", "tag_type": "report_auto"})
     article["link"] = "file:///untrusted"
     snapshot["enrichments"][0]["confidence"] = 0.9
     snapshot["enrichments"].append({"ioc_type": "cve", "value": "CVE-456", "status": "x" * 65})
@@ -378,6 +386,8 @@ def test_subscriber_import_is_atomic_and_idempotent(client, session, auth_header
     }
     assert client.put(endpoint, json={"parameters": replacement}, headers=auth_header).status_code == 409
     assert mirrored and mirrored.revision == 1
+    assert mirrored.find_attribute_by_key("report_123").value == "Weekly brief"
+    assert mirrored.ordered_news_items[0].find_tag_by_name("Weekly brief").tag_type == "report_auto"
     assert mirrored.ordered_news_items[0].content == article["content"]
     assert mirrored.ordered_news_items[0].updated == now
     assert not mirrored.ordered_news_items[0].link

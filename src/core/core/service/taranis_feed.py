@@ -5,7 +5,6 @@ from datetime import timedelta
 from hashlib import sha256
 
 from models.assess import TAG_MAX_LENGTH
-from models.cti import normalize_ioc_type, normalize_ioc_value
 from models.taranis_connector import Article, Attribute, FeedPage, Group, Position, PublishedStory, Source
 from models.types import COLLECTOR_TYPES
 from pydantic import ValidationError
@@ -39,35 +38,25 @@ def _attributes(rows):
             binary_value=b64encode(row.binary_data).decode() if row.binary_data else None,
         )
         for row in rows
-        if not row.key.startswith("report_") and row.key not in INTEGRATION_ATTRIBUTES
+        if row.key not in INTEGRATION_ATTRIBUTES
     ]
 
 
+def _article(item: NewsItem) -> Article:
+    data = {name: getattr(item, name) for name in Article.model_fields}
+    data["attributes"] = _attributes(item.attributes)
+    # Older SQLite tags can exceed the subscriber's column size.
+    data["tags"] = [
+        {"name": tag.name, "tag_type": tag.tag_type or "misc"}
+        for tag in item.tags
+        if tag.name and len(tag.name) <= TAG_MAX_LENGTH and len(tag.tag_type or "") <= TAG_MAX_LENGTH
+    ]
+    return Article.model_validate(data)
+
+
 def _story_payload(story: Story, items: list[NewsItem], publication_id: str) -> PublishedStory:
-    articles = []
-    iocs: set[tuple[str, str]] = set()
-    for item in items:
-        tags = [
-            {"name": tag.name, "tag_type": tag.tag_type or "misc"}
-            for tag in item.tags
-            # SQLite may contain older tags that cannot fit in a subscriber's columns.
-            if tag.name
-            and len(tag.name) <= TAG_MAX_LENGTH
-            and len(tag.tag_type or "") <= TAG_MAX_LENGTH
-            and not (tag.tag_type or "").lower().startswith("report_")
-        ]
-        for tag in tags:
-            if kind := normalize_ioc_type(tag["tag_type"]):
-                iocs.add((kind, normalize_ioc_value(tag["name"], kind)))
-        articles.append(
-            Article.model_validate(
-                {
-                    **{name: getattr(item, name) for name in Article.model_fields if name not in {"tags", "attributes"}},
-                    "tags": tags,
-                    "attributes": _attributes(item.attributes),
-                }
-            )
-        )
+    articles = [_article(item) for item in items]
+    tags = {(tag.tag_type, tag.name) for article in articles for tag in article.tags}
     complete_story = len(items) == len(story.news_items)
     return PublishedStory(
         id=publication_id,
@@ -80,7 +69,7 @@ def _story_payload(story: Story, items: list[NewsItem], publication_id: str) -> 
         relevance_override=story.relevance_override if complete_story else 0,
         attributes=_attributes(attr for attr in story.attributes if complete_story or attr.key in {"TLP", "tlp_override"}),
         articles=articles,
-        enrichments=list(IOC.get_for_iocs(iocs).values()),
+        enrichments=list(IOC.get_for_iocs(tags).values()),
     )
 
 

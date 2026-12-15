@@ -94,8 +94,6 @@ def _group(record: Group) -> None:
 def _attributes(attributes: list[Attribute]) -> list[NewsItemAttribute]:
     rows = []
     for attr in attributes:
-        if attr.key.startswith("report_"):
-            continue
         row = NewsItemAttribute(attr.key, attr.value, binary_mime_type=attr.binary_mime_type, binary_value=attr.binary_value)
         if attr.created:
             row.created = _utc(attr.created)
@@ -155,7 +153,7 @@ def _story(record: PublishedStory, tag_keys: set[tuple[str, str]]) -> bool:
             story.news_items.append(item)
         if item.tlp_level != article.tlp_level and not item.has_attribute("TLP"):
             item.attributes.append(NewsItemAttribute("TLP", article.tlp_level.value))
-        item.tags = [NewsItemTag(tag.name, tag.tag_type) for tag in article.tags if not tag.tag_type.lower().startswith("report_")]
+        item.tags = [NewsItemTag(tag.name, tag.tag_type) for tag in article.tags]
         tag_keys.update(item.get_tag_summary_keys())
     story.news_item_order = ids
     db.session.add(MirroredObject("story", key, key))

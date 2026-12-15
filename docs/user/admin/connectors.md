@@ -32,6 +32,8 @@ You can create one Taranis AI connector per instance. It starts **Off** and requ
 1. Select **Provider** and save a non-default OSINT source group. **Every credential grants access to the entire published group, including restricted TLP material.** Check MISP events and Request Tracker tickets for sensitive or duplicate content.
 2. Reopen the connector and **Issue credential** for each subscriber. Copy it once and share it privately. Without JavaScript, retry a failed display within 60 seconds. After that, revoke and reissue.
 
+Use a dedicated provider. Subscribers can see report titles and IDs stored on shared stories. These labels do not create reports or link stories to local reports.
+
 Every article’s source must belong to the group at publication and download. Regrouping or deleting an article can hide the entire snapshot from later downloads. Deleting the group pauses downloads. Revocation leaves downloaded copies intact.
 
 Pulling MISP content is **best effort**. MISP synchronization and recovery are outside the scope of this connector. MISP articles may arrive incomplete or fail to transfer.
