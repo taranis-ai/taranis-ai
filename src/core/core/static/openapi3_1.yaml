@@ -6092,7 +6092,10 @@ paths:
       summary: Create a personal dashboard.
       security: [{UserAuth: []}]
       requestBody:
-        $ref: '#/components/requestBodies/DashboardLayout'
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DashboardLayoutInput'}
       responses:
         '201': {$ref: '#/components/responses/DashboardSaved'}
         '400': {$ref: '#/components/responses/InvalidDashboardLayout'}
@@ -6104,6 +6107,11 @@ paths:
     - $ref: '#/components/parameters/DashboardPage'
     get:
       operationId: dashboard.dashboard_library.open_item.get
+      parameters:
+      - name: history
+        in: query
+        description: Include previous layouts for the dashboard owner.
+        schema: {type: integer, enum: [1]}
       tags: [dashboard]
       summary: Read a dashboard, saved search, or visible page of a bookmark collection.
       security: [{UserAuth: []}]
@@ -6117,7 +6125,12 @@ paths:
       summary: Replace the owned dashboard layout and sharing setting.
       security: [{UserAuth: []}]
       requestBody:
-        $ref: '#/components/requestBodies/DashboardLayout'
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DashboardLayoutInput'
+              required: [revision]
       responses:
         '200': {$ref: '#/components/responses/DashboardSaved'}
         '400': {$ref: '#/components/responses/InvalidDashboardLayout'}
@@ -6126,11 +6139,17 @@ paths:
         '409': {$ref: '#/components/responses/DashboardConflict'}
     delete:
       operationId: dashboard.dashboard_library.delete_dashboard.delete
+      parameters:
+      - name: revision
+        in: query
+        required: true
+        schema: {type: integer, minimum: 1}
       tags: [dashboard]
       summary: Delete the owned dashboard and its pins.
       security: [{UserAuth: []}]
       responses:
         '200': {$ref: '#/components/responses/DashboardEmpty'}
+        '400': {$ref: '#/components/responses/InvalidDashboardLayout'}
         '401': {$ref: '#/components/responses/401Unauthorized'}
         '404': {$ref: '#/components/responses/404NotFound'}
         '409': {$ref: '#/components/responses/DashboardConflict'}
@@ -11437,6 +11456,11 @@ components:
       type: object
       required: [kind, name]
       properties:
+        revision: {type: integer, minimum: 1, description: Current dashboard revision}
+        history:
+          type: array
+          description: Previous layouts in revision order, available only to the owner.
+          items: {$ref: '#/components/schemas/DashboardLayoutInput'}
         kind: {type: string, enum: [dashboard, search, bookmark]}
         name: {type: string}
         id: {type: string, format: uuid}
@@ -11476,7 +11500,8 @@ components:
       type: object
       required: [name, cards]
       properties:
-        name: {type: string, minLength: 1, maxLength: 120}
+        revision: {type: integer, minimum: 1, description: Required when editing an existing dashboard}
+        name: {type: string, minLength: 1, maxLength: 120, pattern: '\S'}
         shared: {type: boolean, default: false}
         cards:
           type: array
@@ -13918,13 +13943,6 @@ components:
       in: query
       required: false
       schema: {type: integer, minimum: 1}
-  requestBodies:
-    DashboardLayout:
-      required: true
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/DashboardLayoutInput'
   responses:
     DashboardListing:
       description: Success
@@ -13950,9 +13968,10 @@ components:
         application/json:
           schema:
             type: object
-            required: [id]
+            required: [id, revision]
             properties:
               id: {type: string, format: uuid}
+              revision: {type: integer, minimum: 1}
     DashboardEmpty:
       description: Success
       content:
@@ -13960,7 +13979,7 @@ components:
           schema:
             type: object
     InvalidDashboardLayout:
-      description: The layout or one of its card references is invalid.
+      description: Missing or invalid revision, layout or card reference.
     DashboardConflict:
       description: Concurrent edit. Reload the item before retrying.
     AssessAccessRequired:

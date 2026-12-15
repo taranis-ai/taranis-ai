@@ -11,10 +11,10 @@ from models.dashboard import (
     DashboardSourceSharing,
 )
 from sqlalchemy import delete, func, or_, select
-from werkzeug.exceptions import BadRequest, NotFound
+from werkzeug.exceptions import BadRequest, Conflict, NotFound
 
 from core.managers.db_manager import db
-from core.model.dashboard_library import LibraryItem, LibraryPin
+from core.model.dashboard_library import DashboardRevision, LibraryItem, LibraryPin
 from core.model.story import Story, StoryBookmark, StoryBookmarkStory
 from core.model.user import User
 from core.service.news_item_tag import NewsItemTagService
@@ -193,7 +193,7 @@ class DashboardLibraryService:
             raise NotFound()
         return self._source_detail(board.owner_id, key, page)
 
-    def open_item(self, item_id: str, page: int):
+    def open_item(self, item_id: str, page: int, history: bool = False):
         item = self._visible_item(item_id)
         if item.kind != "dashboard":
             return self._source_detail(item.owner_id, f"{item.kind}:{item.source_id}", page)
@@ -220,38 +220,51 @@ class DashboardLibraryService:
             else:
                 continue
             cards.append({"key": key, **card})
-        return DashboardLibraryDetail.model_validate(
-            {
-                "kind": "dashboard",
-                "id": item.id,
-                "name": item.name,
-                "owned": item.owner_id == self.viewer.id,
-                "shared": item.shared,
-                "cards": cards,
-            }
-        )
+        detail = {
+            "kind": "dashboard",
+            "id": item.id,
+            "name": item.name,
+            "owned": item.owner_id == self.viewer.id,
+            "shared": item.shared,
+            "cards": cards,
+            "revision": item.revision,
+        }
+        if history and item.owner_id == self.viewer.id:
+            versions = select(DashboardRevision.layout).filter_by(dashboard_id=item.id).order_by(DashboardRevision.revision)
+            detail["history"] = db.session.scalars(versions).all()
+        return DashboardLibraryDetail.model_validate(detail)
 
-    def _owned_dashboard(self, item_id: str) -> LibraryItem:
-        board = self._visible_item(item_id, lock=True)
+    def _owned_dashboard(self, item_id: str, revision: int | None) -> LibraryItem:
+        board = self._visible_item(item_id)
         if board.kind != "dashboard" or board.owner_id != self.viewer.id:
             raise NotFound()
+        if revision is None or revision < 1:
+            raise BadRequest("A positive dashboard revision is required.")
+        if board.revision != revision:
+            raise Conflict()
         return board
 
-    def delete_dashboard(self, item_id: str) -> None:
-        db.session.delete(self._owned_dashboard(item_id))
+    def delete_dashboard(self, item_id: str, revision: int | None) -> None:
+        db.session.delete(self._owned_dashboard(item_id, revision))
         db.session.commit()
 
     def save_dashboard(self, item_id: str | None, layout: DashboardLayoutInput) -> DashboardSaved:
-        board = self._owned_dashboard(item_id) if item_id else LibraryItem(kind="dashboard", owner_id=self.viewer.id)
+        board = self._owned_dashboard(item_id, layout.revision) if item_id else LibraryItem(kind="dashboard", owner_id=self.viewer.id)
         new_cards = [key for key in layout.cards if key not in board.cards and key not in BUILTIN_CARDS]
+        if any(key.startswith("search:") for key in new_cards):
+            # Keep the source present until the new reference commits, including on board creation.
+            db.session.refresh(self.viewer, ["profile"], with_for_update=True)
         available = set(self._sources(self.viewer.id, new_cards))
         if any(key.startswith("tag:") for key in new_cards):
             available.update(f"tag:{name}" for name in NewsItemTagService.get_tag_types())
         if not available.issuperset(new_cards):
             raise BadRequest("Choose an available dashboard card.")
-        board.name, board.cards, board.shared = layout.name, layout.cards, layout.shared
-        if item_id and not board.shared:
-            db.session.execute(delete(LibraryPin).where(LibraryPin.item_id == item_id))
+        unsharing = board.shared and not layout.shared
+        board.set_layout(layout.name, layout.cards, layout.shared)
         db.session.add(board)
+        db.session.flush()
+        if unsharing:
+            db.session.execute(delete(LibraryPin).where(LibraryPin.item_id == item_id))
+        saved = DashboardSaved(id=board.id, revision=board.revision)
         db.session.commit()
-        return DashboardSaved(id=board.id)
+        return saved

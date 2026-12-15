@@ -146,21 +146,12 @@ class DataPersistenceLayer:
         return None
 
     def get_required_object(self, object_model: type[T], object_id: str | None = None, params: dict | None = None) -> T:
-        """Read a typed response envelope, preserving HTTP failures and query-specific cache identity."""
-        path = self.get_endpoint(object_model)
-        if object_id is not None:
-            path = f"{path}/{object_id}"
-        timeout = getattr(object_model, "_cache_timeout", None)
-        cache_key = self.make_detail_cache_key(object_model, self._make_filter_key([path, params or {}])) if timeout else None
-        if cache_key and (cached := self._load_cached_object(cache_key, object_model)) is not None:
-            return cached
-
+        """Read directly from Core and preserve HTTP errors."""
+        endpoint = self.get_endpoint(object_model)
+        path = endpoint if object_id is None else f"{endpoint}/{object_id}"
         response = self.api.api_get_response(path, params=params)
         response.raise_for_status()
-        value = object_model.model_validate(response.json())
-        if cache_key:
-            cache.set(cache_key, value.model_dump(mode="json"), timeout=timeout)
-        return value
+        return object_model.model_validate(response.json())
 
     def get_core_health(self) -> CoreHealth | None:
         cache_key = self.make_detail_cache_key(CoreHealth)

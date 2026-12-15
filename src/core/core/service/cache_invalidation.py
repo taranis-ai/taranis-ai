@@ -42,10 +42,9 @@ SCOPE_MODEL_NAMES: dict[str, tuple[str, ...]] = {
         "job",
         "task_history_response",
     ),
-    SCOPE_TRENDING_CLUSTERS: ("trending_clusters", "dashboard_library"),
-    SCOPE_ASSESS_VIEWS: ("story", "news_item", "filter_lists", "story_bookmark", "dashboard_library"),
+    SCOPE_TRENDING_CLUSTERS: ("trending_clusters",),
+    SCOPE_ASSESS_VIEWS: ("story", "news_item", "filter_lists", "story_bookmark"),
     SCOPE_STORY_VIEWS: (
-        "dashboard_library",
         "story",
         "news_item",
         "report",
@@ -58,7 +57,6 @@ SCOPE_MODEL_NAMES: dict[str, tuple[str, ...]] = {
         "product_metadata",
     ),
     SCOPE_STORY_REPORT_VIEWS: (
-        "dashboard_library",
         "story",
         "news_item",
         "report",
@@ -73,7 +71,6 @@ SCOPE_MODEL_NAMES: dict[str, tuple[str, ...]] = {
     SCOPE_REPORT_VIEWS: ("report", "report_editor", "story", "product", "product_metadata", "product_type"),
     SCOPE_PUBLISH_VIEWS: ("product", "product_metadata"),
     SCOPE_USER_VIEWS: (
-        "dashboard_library",
         "dashboard",
         "trending_clusters",
         "clusters",
@@ -188,19 +185,18 @@ def invalidate_frontend_cache_on_success(
 
     deleted = 0
     object_ids = object_ids or {}
+    if full:
+        deleted += cache_invalidation_service.invalidate_all()
+
+    for username in user_profiles:
+        deleted += cache_invalidation_service.invalidate_user_profile(username)
+
     model_names: list[str] = []
     for scope_name in scopes:
         model_names.extend(cache_invalidation_service.get_scope_model_names(scope_name))
     model_names.extend(models)
 
-    try:
-        if full:
-            deleted += cache_invalidation_service.invalidate_all()
-        for username in user_profiles:
-            deleted += cache_invalidation_service.invalidate_user_profile(username)
-        for model_name in dict.fromkeys(model_names):
-            deleted += cache_invalidation_service.invalidate_model(model_name, object_ids.get(model_name))
-    except RedisError:
-        logger.exception("Failed to invalidate frontend cache after successful request")
+    for model_name in dict.fromkeys(model_names):
+        deleted += cache_invalidation_service.invalidate_model(model_name, object_ids.get(model_name))
 
     return deleted

@@ -1,15 +1,12 @@
-import fakeredis
-
 from core.model.role import Role
 from core.model.role_based_access import ItemType
-from core.service.cache_invalidation import Config, cache_invalidation_service
 from tests.application.support.rbac import create_rbac_source_story, grant_acl
 
 
 ROOT = "/api/dashboard/library"
 
 
-def test_board_sharing_resolves_cards_as_viewer_and_revokes_access(client, session, auth_header, auth_header_user_permissions, monkeypatch):
+def test_board_sharing_resolves_cards_as_viewer_and_revokes_access(client, session, auth_header, auth_header_user_permissions):
     owner, viewer = auth_header, auth_header_user_permissions
     _, hidden, _ = create_rbac_source_story("hidden from dashboard reader")
     allowed, visible, _ = create_rbac_source_story("visible in dashboard")
@@ -19,7 +16,8 @@ def test_board_sharing_resolves_cards_as_viewer_and_revokes_access(client, sessi
     assert client.post(f"{bookmarks}/{collection}/stories", headers=owner, json={"story_ids": [visible.id, hidden.id]}).status_code == 200
     criteria = {"search": "morning watch"}
     search = {"id": "watch", "name": "Watch", "filters": criteria}
-    assert client.put("/api/users/profile", headers=owner, json={"assess_saved_filters": [search]}).status_code == 200
+    profile = "/api/users/profile"
+    assert client.put(profile, headers=owner, json={"assess_saved_filters": [search]}).status_code == 200
     key = f"bookmark:{collection}"
     layout = {"name": "Morning", "cards": ["search:watch", key, "assess"]}
     response = client.post(f"{ROOT}/items", headers=owner, json=layout)
@@ -27,12 +25,15 @@ def test_board_sharing_resolves_cards_as_viewer_and_revokes_access(client, sessi
     board_id = response.json["id"]
     board = f"{ROOT}/items/{board_id}"
     assert client.get(board, headers=viewer).status_code == 404
-    assert client.put(board, headers=owner, json=layout | {"shared": True}).status_code == 200
+    shared = layout | {"shared": True, "revision": response.json["revision"]}
+    shared["revision"] = client.put(board, headers=owner, json=shared).json["revision"]
     assert [i["id"] for i in client.get(f"{ROOT}/directory?q=Morning", headers=viewer).json["items"]] == [board_id]
     assert client.put(board + "/pin", headers=viewer).status_code == 200
     assert client.get(f"{ROOT}/navigation", headers=viewer).json["items"][0]["pinned"]
     assert client.put(board, headers=viewer, json=layout).status_code == 404
-    cards = client.get(board, headers=viewer).json["cards"]
+    detail = client.get(board + "?history=1", headers=viewer).json
+    assert "history" not in detail
+    cards = detail["cards"]
     assert [c["key"] for c in cards] == layout["cards"]
     assert cards[1]["count"] == 1
     assert client.get(board + "/card", headers=viewer, query_string={"key": key}).json["stories"] == [
@@ -42,15 +43,16 @@ def test_board_sharing_resolves_cards_as_viewer_and_revokes_access(client, sessi
     assert client.get(search_url, headers=viewer).json["filters"] == criteria
     assert client.get(f"{bookmarks}/{collection}", headers=viewer).status_code == 404
     assert not client.get(f"{ROOT}/directory?kind=search", headers=viewer).json["items"]
-    assert client.put(board, headers=owner, json=layout | {"shared": True, "cards": [key]}).status_code == 200
+    assert client.put(profile, headers=owner, json={"assess_saved_filters": []}).status_code == 200
+    replacement = search | {"filters": {"search": "private"}}
+    assert client.put(profile, headers=owner, json={"assess_saved_filters": [replacement]}).status_code == 200
     assert client.get(search_url, headers=viewer).status_code == 404
-    cache = fakeredis.FakeRedis(decode_responses=True)
-    monkeypatch.setattr(cache_invalidation_service, "_client", cache)
-    monkeypatch.setattr(Config, "CACHE_ENABLED", True)
-    cached_navigation = f"{Config.CACHE_KEY_PREFIX}:user:reader:model:dashboard_library:detail:navigation"
-    cache.set(cached_navigation, "shared board")
-    assert client.put(board, headers=owner, json=layout).status_code == 200
-    assert not cache.exists(cached_navigation)
+    current = client.get(board + "?history=1", headers=owner).json
+    assert current["history"][-1] == shared
+    private = {"name": "Morning", "cards": [key], "revision": current["revision"]}
+    assert client.put(board, headers=owner, json=private).status_code == 200
+    assert client.put(board, headers=owner, json=shared | {"name": "Renamed"}).status_code == 409
+    assert client.delete(board, headers=owner, query_string={"revision": private["revision"]}).status_code == 409
     assert client.get(board + "/card", headers=viewer, query_string={"key": key}).status_code == 404
     assert not client.get(f"{ROOT}/navigation", headers=viewer).json["items"]
 

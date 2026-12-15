@@ -15,6 +15,8 @@ weight: 7
 
 Choose **New dashboard** or **Edit dashboard**. Set a name, add cards, reorder them with the arrows and select **Save dashboard**.
 
+Open **Revision history** in the editor to see earlier layouts and sharing settings. If another tab saved changes first, open the latest version and reapply your edits.
+
 Enable [PizzINT](settings.md#pizzint--doughcon) under **Overview → Edit Dashboard** to see its card, even on shared dashboards.
 
 ![Dashboard editor with Analyze above Assess](../images/dashboard-editor.png)
@@ -24,6 +26,7 @@ Enable [PizzINT](settings.md#pizzint--doughcon) under **Overview → Edit Dashbo
 Items start private. Sharing gives signed-in colleagues read-only access. Searches and collections always require **Assess access** and respect each reader’s Story permissions.
 
 - **Share this dashboard** lets readers open the private searches and collections you include. Remove a card or unshare the dashboard to revoke that access.
+- Deleting a saved search removes its card from your dashboards.
 - To list a search or [collection](../assess/bookmarks.md) separately, use **Sharing** in Assess, then **Save sharing**. Unsharing removes pins and disables that card on colleagues’ dashboards.
 
 ![Shared searches and collections](../images/dashboard-directory.png)

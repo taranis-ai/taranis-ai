@@ -3,9 +3,20 @@
 {% block content %}
   <section class="p-6 space-y-4 max-w-3xl">
     <h1 class="text-3xl font-bold">{{ 'Edit dashboard' if board.id else 'New dashboard' }}</h1>
-    {% if error %}<p role="alert" class="alert alert-error">{{ error }}</p>{% endif %}
+    {% if status == 409 %}
+      <p role="alert" class="alert alert-warning">
+        This dashboard changed. Your draft is still here.
+        <a class="link"
+           href="{{ url_for('base.library.editor', item_id=board.id) }}"
+           target="_blank"
+           rel="noopener">Open the latest version in a new tab</a>
+      </p>
+    {% elif status == 400 %}
+      <p role="alert" class="alert alert-error">Could not save this dashboard. Check its name and selected cards.</p>
+    {% endif %}
     <form method="post" class="space-y-5">
       {{ csrf() }}
+      {% if board.id %}<input type="hidden" name="revision" value="{{ board.revision }}">{% endif %}
       <label class="form-control block">
         Name
         <input required maxlength="120" class="input w-full" name="name" value="{{ board.name }}">
@@ -63,17 +74,37 @@
                                   name="shared"
                                   {% if board.shared %}checked{% endif %}> Share this dashboard</label>
       <p class="text-sm">Signed-in colleagues can discover and pin a shared dashboard. Included private searches and bookmark collections become readable through it.</p>
-      <button class="btn btn-primary">Save dashboard</button>
+      <button type="submit" class="btn btn-primary">Save dashboard</button>
       <a class="btn btn-ghost"
          href="{{ url_for('base.library.item', item_id=board.id) if board.id else url_for('base.dashboard') }}">Cancel</a>
     </form>
     {% if board.id %}
+      {% if history %}
+        <details>
+          <summary class="cursor-pointer">Revision history</summary>
+          <ol class="divide-y divide-base-300">
+            {% for version in history | reverse %}
+              <li class="py-2">
+                Revision {{ version.revision }} · {{ version.name }} · {{ 'Shared' if version.shared else 'Private' }}
+                <p class="text-sm">
+                  {% for key in version.cards %}
+                    {{ choices[key].name if key in choices else 'Unavailable card' }}{% if not loop.last %} →{% endif %}
+                  {% else %}
+                    No cards
+                  {% endfor %}
+                </p>
+              </li>
+            {% endfor %}
+          </ol>
+        </details>
+      {% endif %}
       <details>
         <summary class="cursor-pointer">Delete dashboard</summary>
         <form method="post" action="{{ url_for('base.library.delete_board', item_id=board.id) }}" class="mt-2">
           {{ csrf() }}
+          <input type="hidden" name="revision" value="{{ board.revision }}">
           <p>Deleting this dashboard removes it from everyone’s sidebar.</p>
-          <button class="btn btn-error">Confirm deletion</button>
+          <button type="submit" class="btn btn-error">Confirm deletion</button>
         </form>
       </details>
     {% endif %}

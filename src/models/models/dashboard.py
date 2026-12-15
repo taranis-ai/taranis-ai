@@ -155,11 +155,6 @@ class NewsItemConflict(TaranisBaseModel):
 DASHBOARD_LIBRARY_ENDPOINT = "/dashboard/library"
 
 
-class DashboardLibraryResource(TaranisBaseModel):
-    _model_name = "dashboard_library"
-    _cache_timeout = 30
-
-
 class DashboardLibrarySummary(BaseModel):
     id: str
     kind: Literal["dashboard", "search", "bookmark"]
@@ -169,7 +164,7 @@ class DashboardLibrarySummary(BaseModel):
     pinned: bool
 
 
-class DashboardNavigation(DashboardLibraryResource):
+class DashboardNavigation(TaranisBaseModel):
     _core_endpoint = f"{DASHBOARD_LIBRARY_ENDPOINT}/navigation"
     items: list[DashboardLibrarySummary]
 
@@ -186,12 +181,12 @@ class DashboardCardOption(BaseModel):
     private: bool = False
 
 
-class DashboardCardOptions(DashboardLibraryResource):
+class DashboardCardOptions(TaranisBaseModel):
     _core_endpoint = f"{DASHBOARD_LIBRARY_ENDPOINT}/options"
     items: list[DashboardCardOption]
 
 
-class DashboardSourceSharing(DashboardLibraryResource):
+class DashboardSourceSharing(TaranisBaseModel):
     _core_endpoint = f"{DASHBOARD_LIBRARY_ENDPOINT}/sources"
     name: str
     shared: bool
@@ -210,10 +205,27 @@ class DashboardBookmarkStory(BaseModel):
     title: str
 
 
-class DashboardLibraryDetail(DashboardLibraryResource):
+class DashboardLayoutInput(TaranisBaseModel):
+    model_config = ConfigDict(extra="ignore", coerce_numbers_to_str=False)
     _core_endpoint = f"{DASHBOARD_LIBRARY_ENDPOINT}/items"
-    # Card access, search criteria and visible stories are authorized anew on every open.
-    _cache_timeout = 0
+
+    revision: int | None = Field(default=None, ge=1, strict=True)
+    name: str = Field(min_length=1, max_length=120, pattern=r"\S")
+    cards: list[str] = Field(max_length=100)
+    shared: bool = False
+
+    @model_validator(mode="after")
+    def unique_cards(self) -> Self:
+        self.name = self.name.strip()
+        if len(set(self.cards)) != len(self.cards):
+            raise ValueError("Choose each card only once")
+        return self
+
+
+class DashboardLibraryDetail(TaranisBaseModel):
+    _core_endpoint = DashboardLayoutInput._core_endpoint
+    revision: int | None = None
+    history: list[DashboardLayoutInput] = Field(default_factory=list)
     kind: Literal["dashboard", "search", "bookmark"]
     name: str
     id: str | None = None
@@ -228,22 +240,7 @@ class DashboardLibraryDetail(DashboardLibraryResource):
 
 class DashboardSaved(BaseModel):
     id: str
-
-
-class DashboardLayoutInput(TaranisBaseModel):
-    model_config = ConfigDict(extra="ignore", coerce_numbers_to_str=False)
-    _core_endpoint = DashboardLibraryDetail._core_endpoint
-
-    name: str = Field(min_length=1, max_length=120, pattern=r"\S")
-    cards: list[str] = Field(max_length=100)
-    shared: bool = False
-
-    @model_validator(mode="after")
-    def unique_cards(self) -> Self:
-        self.name = self.name.strip()
-        if len(set(self.cards)) != len(self.cards):
-            raise ValueError("Choose each card only once")
-        return self
+    revision: int
 
 
 TOKEN_USAGE_DEFAULT_DAYS = 30

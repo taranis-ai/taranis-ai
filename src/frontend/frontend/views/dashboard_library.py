@@ -137,7 +137,10 @@ def item(item_id):
         params["key"] = request.args.get("key", "")
     detail = persistence.get_required_object(DashboardLibraryDetail, source_key, params)
     if detail.kind == "search":
-        return redirect(StoryView.get_saved_filter_links([detail.model_dump()])[0]["url"])
+        criteria = StoryView._filter_payload_to_request_params(detail.filters)
+        if not criteria:
+            abort(404)
+        return redirect(StoryView._build_assess_filters_url(criteria))
     context = navigation_context()
     if detail.kind == "bookmark":
         return render_template("dashboard/collection.html", collection=detail, **context)
@@ -157,44 +160,48 @@ def item(item_id):
 @auth_required()
 def editor(item_id=None):
     persistence = DataPersistenceLayer()
-    board = persistence.get_required_object(DashboardLibraryDetail, str(item_id)) if item_id else None
+    status = 200
+    name = request.form.get("name", "")
+    shared = "shared" in request.form
+    selected = request.form.getlist("card")
+    revision = request.form.get("revision", type=int) if item_id else None
+    if request.method == "POST":
+        try:
+            layout = DashboardLayoutInput(name=name, shared=shared, cards=selected, revision=revision)
+        except ValidationError:
+            status = 400
+        else:
+            response = persistence.update_object(layout, str(item_id)) if item_id else persistence.store_object(layout)
+            if response.status_code not in {400, 409}:
+                response.raise_for_status()
+                return redirect(url_for("base.library.item", item_id=DashboardSaved.model_validate(response.json()).id), 303)
+            status = response.status_code
+
+    board = persistence.get_required_object(DashboardLibraryDetail, str(item_id), params={"history": 1}) if item_id else None
     if board and (not board.owned or board.kind != "dashboard"):
         abort(404)
     options = persistence.get_required_object(DashboardCardOptions)
     choices = {card.key: card.model_dump() for card in options.items}
-    selected = []
     if board:
+        if request.method != "POST":
+            name, shared, revision = board.name, board.shared, board.revision
+            selected = [card.key for card in board.cards]
         for card in board.cards:
-            selected.append(card.key)
             choices.setdefault(card.key, card.model_dump())
-    name = board.name if board else ""
-    shared = board.shared if board else False
-    error = None
-    if request.method == "POST":
-        selected = request.form.getlist("card")
-        name, shared = request.form.get("name", ""), "shared" in request.form
-        try:
-            layout = DashboardLayoutInput(name=name, shared=shared, cards=selected)
-        except ValidationError:
-            error = "Could not save this dashboard. Check its name and selected cards."
-        else:
-            response = persistence.update_object(layout, str(item_id)) if item_id else persistence.store_object(layout)
-            if response.status_code != 400:
-                response.raise_for_status()
-                return redirect(url_for("base.library.item", item_id=DashboardSaved.model_validate(response.json()).id), 303)
-            error = "Could not save this dashboard. Check its name and selected cards."
     return render_template(
         "dashboard/editor.html",
-        board={"id": item_id, "name": name, "shared": shared},
+        board={"id": item_id, "name": name, "shared": shared, "revision": revision},
+        history=board.history if board else [],
         choices=choices,
         selected=[key for key in selected if key in choices],
-        error=error,
+        status=status,
         **navigation_context(),
-    ), 400 if error else 200
+    ), status
 
 
 @library.post("/items/<uuid:item_id>/delete")
 @auth_required()
 def delete_board(item_id):
-    DataPersistenceLayer().delete_object(DashboardLibraryDetail, str(item_id)).raise_for_status()
+    params = {"revision": request.form.get("revision", type=int)}
+    DataPersistenceLayer().delete_object(DashboardLibraryDetail, str(item_id), params).raise_for_status()
     return redirect(url_for("base.dashboard"), 303)

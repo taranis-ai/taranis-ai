@@ -2,7 +2,6 @@ from unittest.mock import Mock
 
 import responses
 from models.admin import ActiveJob, OSINTSource
-from models.dashboard import DashboardDirectory
 from models.types import COLLECTOR_TYPES
 
 import frontend.data_persistence as data_persistence_module
@@ -97,18 +96,3 @@ def test_invalidate_cache_forwards_suffix_without_scope_mapping(app):
         "/admin/cache/invalidate",
         json_data={"mode": "model", "model": "config/workers/stats"},
     )
-
-
-def test_library_cache_separates_readers_and_queries(app, monkeypatch, test_cache_backend):
-    with responses.RequestsMock() as upstream, app.app_context():
-        directory = f"{Config.TARANIS_CORE_URL}{DashboardDirectory._core_endpoint}"
-        upstream.get(directory, json={"items": [], "page": 1, "more": False})
-        reader = "alice"
-        monkeypatch.setattr(data_persistence_module, "get_jwt_identity", lambda: reader)
-        persistence = DataPersistenceLayer(jwt_token="token")
-        for query in ("first", "first", "second"):
-            result = persistence.get_required_object(DashboardDirectory, params={"q": query})
-            assert result.items == []
-        reader = "bob"
-        persistence.get_required_object(DashboardDirectory, params={"q": "first"})
-        assert len(upstream.calls) == 3

@@ -1845,6 +1845,9 @@ class StoryBookmark(BaseModel):
 
     @classmethod
     def update_for_api(cls, bookmark_id: str, data: dict[str, Any], user: User | None) -> tuple[dict[str, Any], int]:
+        # Match sharing and quick-save before the shared-name lookup can flush a rename.
+        if user is not None and data.get("is_default"):
+            db.session.refresh(user, ["profile"], with_for_update=True)
         bookmark = cls.get_for_user(bookmark_id, user)
         if bookmark is None or user is None:
             return {"error": "Bookmark collection not found"}, 404
@@ -1996,12 +1999,15 @@ class StoryBookmark(BaseModel):
         default_id = data.get("default_bookmark_id")
         if add_ids & remove_ids:
             return {"error": "A collection cannot be added and removed together"}, 400
+        name = data["new_collection_name"].strip()
+        if default_id or name:
+            db.session.refresh(user, ["profile"], with_for_update=True)
         requested_ids = add_ids | remove_ids | ({default_id} if default_id else set())
         bookmarks = list(db.session.scalars(db.select(cls).where(cls.user_id == user.id, cls.id.in_(requested_ids))))
         if requested_ids - {item.id for item in bookmarks}:
             return {"error": "Bookmark collection not found"}, 404
         try:
-            if name := data["new_collection_name"].strip():
+            if name:
                 bookmark = cls(name=name, user_id=user.id, position=cls._next_position(user.id))
                 db.session.add(bookmark)
                 bookmarks.append(bookmark)

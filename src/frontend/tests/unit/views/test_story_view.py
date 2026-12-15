@@ -1286,6 +1286,10 @@ def test_assess_redirects_default_saved_filter_into_browser_url(authenticated_cl
     ]
     add_user_to_cache(saved_user.model_dump(mode="json"))
 
+    shared = url_for("base.library.item", item_id=UUID(int=1))
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}{shared}", json={"kind": "search", "name": "Old search", "filters": {"sort": "invalid"}})
+    assert authenticated_client.get(shared).status_code == 404
+
     responses_mock.get(
         f"{Config.TARANIS_CORE_URL}/assess/filter-lists",
         json={

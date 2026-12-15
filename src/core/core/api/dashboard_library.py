@@ -1,12 +1,11 @@
 from flask import Blueprint, request
 from flask_jwt_extended import current_user
-from models.dashboard import DashboardLayoutInput, DashboardLibraryResource
+from models.dashboard import DashboardLayoutInput
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
 from core.managers.auth_manager import auth_required
 from core.managers.db_manager import db
-from core.service.cache_invalidation import invalidate_frontend_cache_on_success
 from core.service.dashboard_library import DashboardLibraryService
 
 
@@ -16,15 +15,15 @@ library = Blueprint("dashboard_library", __name__, url_prefix="/library")
 @library.after_request
 def private_response(response):
     response.cache_control.private = True
-    response.cache_control.no_cache = True
-    if request.method in {"POST", "PUT", "DELETE"}:
-        invalidate_frontend_cache_on_success(response.status_code, models=(DashboardLibraryResource._model_name,))
+    response.cache_control.no_store = True
     return response
 
 
+@library.errorhandler(409)
 @library.errorhandler(IntegrityError)
-def concurrent_change(_error):
-    db.session.rollback()
+def concurrent_change(error):
+    if isinstance(error, IntegrityError):
+        db.session.rollback()
     return {"error": "The item changed. Reload it and try again."}, 409
 
 
@@ -79,7 +78,8 @@ def open_card(item_id):
 @library.get("/items/<item_id>")
 @auth_required()
 def open_item(item_id):
-    return _service().open_item(item_id, _page()).model_dump(mode="json", exclude_unset=True, exclude_none=False)
+    detail = _service().open_item(item_id, _page(), history=request.args.get("history") == "1")
+    return detail.model_dump(mode="json", exclude_unset=True, exclude_none=False)
 
 
 @library.post("/items")
@@ -96,5 +96,5 @@ def write_dashboard(item_id=None):
 @library.delete("/items/<item_id>")
 @auth_required()
 def delete_dashboard(item_id):
-    _service().delete_dashboard(item_id)
+    _service().delete_dashboard(item_id, request.args.get("revision", type=int))
     return {}, 200
