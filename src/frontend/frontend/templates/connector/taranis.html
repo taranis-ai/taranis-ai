@@ -1,0 +1,84 @@
+{% if state is none %}
+  <p role="alert" class="alert alert-error">Unable to load Taranis AI settings.</p>
+{% else %}
+  {% set values = parameter_values or {} %}
+  {% set mode = values.MODE or "off" %}
+  <p class="text-sm mb-3">Each instance supports one Taranis AI connector. Select Off to pause publishing or synchronization.</p>
+  <div class="space-y-4 mb-5"
+       x-data="{{ {'mode': mode, 'group': values.SOURCE_GROUP_ID or '', 'risky': state.source_groups | selectattr('has_integrations') | map(attribute='id') | list} | tojson | forceescape }}">
+    {% if values.GENERATION %}<input type="hidden" name="parameters[GENERATION]" value="{{ values.GENERATION }}">{% endif %}
+    <label class="block">
+      Mode
+      <select class="select" name="parameters[MODE]" x-model="mode">
+        {% for value, label in [('off', 'Off'), ('provider', 'Provider'), ('subscriber', 'Subscriber')] %}
+          <option value="{{ value }}" {% if mode == value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <fieldset x-show="mode === 'provider'" :disabled="mode !== 'provider'" class="space-y-3">
+      <label class="block">
+        Publishing OSINT source group
+        <select class="select" name="parameters[SOURCE_GROUP_ID]" x-model="group" :required="mode === 'provider'">
+          <option value="">Select a group</option>
+          {% for option in state.source_groups %}
+            <option value="{{ option.id }}" {% if values.SOURCE_GROUP_ID == option.id %}selected{% endif %}>{{ option.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <p class="text-sm">Only stories whose articles all belong to sources in this group are shared. The automatically populated default group cannot be selected.</p>
+      <p role="alert" class="alert alert-warning" x-show="risky.includes(group)" x-cloak>{{ integration_warning }}</p>
+      {% if state.warning %}
+        <noscript>
+          <p role="alert" class="alert alert-warning">{{ state.warning }}</p>
+        </noscript>
+      {% endif %}
+    </fieldset>
+    <fieldset x-show="mode === 'subscriber'" :disabled="mode !== 'subscriber'" class="space-y-3">
+      {% set can_approve = "CONFIG_CONNECTOR_UPDATE" in current_user.permissions %}
+      <label class="block">
+        Provider base URL
+        <input class="input w-full"
+               name="parameters[PROVIDER_URL]"
+               type="url"
+               placeholder="https://taranis.example"
+               value="{{ values.PROVIDER_URL or '' }}"
+               :required="mode === 'subscriber'"
+               {% if state.initialized or not can_approve %}readonly{% endif %}>
+      </label>
+      <p class="text-sm">Enter the final HTTP or HTTPS base URL, including any deployment path.</p>
+      {% if not can_approve %}
+        <p class="text-sm">Changing the destination requires Config connector update permission.</p>
+      {% endif %}
+      <label class="block">
+        Subscriber credential
+        <input class="input"
+               type="password"
+               name="parameters[TOKEN]"
+               autocomplete="new-password"
+               placeholder="Leave blank to keep stored credential">
+      </label>
+      <label class="block">
+        Initial history in days
+        <input class="input"
+               type="number"
+               min="0"
+               max="365000"
+               name="parameters[LOOKBACK_DAYS]"
+               placeholder="All history"
+               value="{{ values.LOOKBACK_DAYS if values.LOOKBACK_DAYS is defined and values.LOOKBACK_DAYS is not none else '' }}"
+               {% if state.initialized %}readonly{% endif %}>
+      </label>
+      <p class="text-sm">Leave blank for all history. With 0, the collection window starts when the provider receives the first pull.</p>
+      <label class="block">
+        Sync interval in minutes
+        <input class="input"
+               type="number"
+               min="1"
+               max="525600"
+               name="parameters[INTERVAL_MINUTES]"
+               value="{{ values.INTERVAL_MINUTES or 5 }}"
+               required>
+      </label>
+    </fieldset>
+  </div>
+{% endif %}

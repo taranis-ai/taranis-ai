@@ -10,13 +10,14 @@ from heroicons.jinja import heroicon_outline
 from jinja2 import pass_context
 from markupsafe import Markup, escape
 from models.admin import OSINTSource
-from models.assess import Story
+from models.assess import Story, article_link
 from models.types import BOT_TYPES
 from models.worker_parameters import get_worker_definition
 
 
 __all__ = [
     "admin_action",
+    "article_link",
     "b64decode",
     "badge_class",
     "badge_label",
@@ -139,6 +140,8 @@ def render_parameter(item, key):
 
 
 def render_source_parameter(item: OSINTSource) -> str:
+    if item.connector_managed:
+        return "Taranis AI connector"
     source_parameter = ""
     if hasattr(item, "parameters") and isinstance(item.parameters, dict):
         if item.type in ["rss_collector"]:
@@ -153,7 +156,7 @@ def render_source_parameter(item: OSINTSource) -> str:
 def render_truncated(item, field: str) -> str:
     if hasattr(item, field) and isinstance(getattr(item, field), str):
         value = getattr(item, field)
-        return Markup(f"<div class='truncate'>{value}</div>")
+        return Markup(f"<div class='truncate'>{escape(value)}</div>")
     return Markup("<div class='truncate max-w-[50ch]'>N/A</div>")
 
 
@@ -176,7 +179,13 @@ def render_worker_status(item) -> str:
     enabled = item.enabled if hasattr(item, "enabled") else True
     status = item.status if hasattr(item, "status") else None
     return Markup(
-        render_template("partials/status_badge.html", status=status, enabled=enabled, endpoint_health=getattr(item, "endpoint_health", None))
+        render_template(
+            "partials/status_badge.html",
+            status=status,
+            enabled=enabled,
+            endpoint_health=getattr(item, "endpoint_health", None),
+            connector_managed=getattr(item, "connector_managed", False),
+        )
     )
 
 

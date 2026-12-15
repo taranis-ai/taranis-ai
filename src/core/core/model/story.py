@@ -4,9 +4,9 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any, ClassVar, Self
 
+from models.assess import MANUAL_NEWS_ITEM_TITLE_REQUIRED, CollectedNewsItem, ManualNewsItem, assess_range_bounds
 from models.assess import NewsItem as AssessNewsItem
 from models.assess import Story as StoryPayload
-from models.assess import assess_range_bounds
 from models.classification import story_classification
 from models.types import BOT_TYPES
 from pydantic import ValidationError
@@ -769,12 +769,21 @@ class Story(BaseModel):
     def add_from_news_item(
         cls, news_item: AssessNewsItem, user: User | None = None, captured_images: list[NewsItemAttachment] | None = None
     ) -> "tuple[dict, int]":
+        collected = isinstance(news_item, CollectedNewsItem)
+        if not collected and not news_item.title:
+            source = OSINTSource.get(news_item.osint_source_id)
+            if source is None or source.key == "manual":
+                return {"error": MANUAL_NEWS_ITEM_TITLE_REQUIRED}, 400
         if news_item_obj := NewsItem.get_by_payload_identity(news_item):
             logger.warning("Identical news item found. Skipping...")
             return {
                 "error": "Identical news item found. Skipping...",
-                "skipped_news_item_story_id": news_item_obj.story_id if news_item_obj else None,
+                "skipped_news_item_story_id": news_item_obj.story_id,
             }, 409
+        if collected and not news_item.title:
+            from core.service.collection import CollectionService
+
+            news_item.title = CollectionService.fallback_title(news_item.content or "")
 
         data = {
             "title": news_item.title,
@@ -787,7 +796,8 @@ class Story(BaseModel):
     @classmethod
     def check_news_item_data(cls, news_item: dict[str, Any]) -> tuple[AssessNewsItem | None, dict[str, str] | None]:
         try:
-            return AssessNewsItem.from_input(news_item), None
+            model = ManualNewsItem if isinstance(news_item, dict) and news_item.get("osint_source_id") == "manual" else AssessNewsItem
+            return model.from_input(news_item), None
         except ValidationError as exc:
             return None, AssessNewsItem.validation_error_response(exc, prefix="Invalid news item data")
 

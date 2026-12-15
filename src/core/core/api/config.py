@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from core.api import taranis_connector
 from core.config import Config
 from core.log import logger
 from core.managers import queue_manager
@@ -44,6 +45,7 @@ from core.model import (
     word_list,
 )
 from core.model.permission import Permission
+from core.model.taranis_connector import TaranisConnector
 from core.service.cache_invalidation import invalidate_frontend_cache_on_success
 from core.service.template_service import (
     TEMPLATE_CHECK_FAILED_WARNING,
@@ -731,71 +733,77 @@ class Connectors(MethodView):
     @auth_required("CONFIG_CONNECTOR_ACCESS")
     @extract_args("search", "page", "limit", "sort", "order", "fetch_all")
     def get(self, connector_id: str | None = None, filter_args: dict[str, Any] | None = None):
-        if connector_id:
-            return connector.Connector.get_for_api(connector_id)
-        return connector.Connector.get_all_for_api(filter_args=filter_args, with_count=True)
+        if not connector_id:
+            return connector.Connector.get_all_for_api(filter_args=filter_args, with_count=True)
+        item = connector.Connector.get(connector_id)
+        if not item:
+            return {"error": "Connector not found"}, 404
+        result = item.to_dict()
+        if item.is_taranis:
+            if "ADMIN_OPERATIONS" not in current_user.get_permissions():
+                return {"error": "Admin Operations permission is required."}, 403
+            state = TaranisConnector.current()
+            result["parameters"] = taranis_connector.settings_parameters(state)
+            result["taranis_status"] = taranis_connector.status(state)
+        return result, 200
 
     @auth_required("CONFIG_CONNECTOR_CREATE")
     def post(self):
-        try:
-            if source := connector.Connector.add(request.json):
-                _invalidate_admin_cache(201)
-                return jsonify({"id": source.id, "message": "Connector created successfully"}), 201
-        except ValueError as exc:
-            db.session.rollback()
-            logger.warning("Invalid connector create payload: %s", exc)
-        return {"error": "Connector could not be created"}, 400
+        return self._save()
 
     @auth_required("CONFIG_CONNECTOR_UPDATE")
-    def put(self, connector_id: str | None = None):
-        if connector_id is None:
-            return {"error": "No connector_id provided"}, 400
-        if not (update_data := request.json):
-            return {"error": "No update data passed"}, 400
+    def put(self, connector_id: str):
+        return self._save(connector_id)
+
+    @auth_required("CONFIG_CONNECTOR_UPDATE")
+    def patch(self, connector_id: str):
+        return self._save(connector_id, patch=True)
+
+    @staticmethod
+    def _save(connector_id: str | None = None, patch: bool = False):
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or not data:
+            return {"error": "No connector data provided"}, 400
+        creating = connector_id is None
         try:
-            if source := connector.Connector.update(connector_id, update_data):
-                _invalidate_admin_cache(200)
-                return {"message": "Connector updated", "id": source.id}, 200
-        except ValueError as e:
+            if creating:
+                item = connector.Connector.from_dict({"description": "", **data})
+            else:
+                item = connector.Connector.get(connector_id)
+                if not item:
+                    return {"error": "Connector not found"}, 404
+            if item.is_taranis:
+                return taranis_connector.save_connector(item, data, creating, patch)
+            if not creating:
+                item.apply_update({"state": data["state"]} if patch and data.get("state") else data, patch)
+            db.session.add(item)
+            db.session.commit()
+        except ValidationError:
+            raise
+        except (ValueError, TypeError):
             db.session.rollback()
-            logger.warning("Invalid connector update payload: %s", e)
-            return {"error": "Invalid connector update payload"}, 400
-        return {"error": "Connector not found"}, 404
+            return {"error": "Connector could not be created" if creating else "Invalid connector update payload"}, 400
+        status = 201 if creating else 200
+        _invalidate_admin_cache(status)
+        return {"id": item.id, "message": "Connector created successfully" if creating else "Connector updated"}, status
 
     @auth_required("CONFIG_CONNECTOR_DELETE")
-    def delete(self, connector_id: str | None = None):
-        if connector_id is None:
-            return {"error": "No connector_id provided"}, 400
-        # TODO: Implement force delete logic if needed
-        response, status = connector.Connector.delete(connector_id)
+    def delete(self, connector_id: str):
+        item = connector.Connector.get(connector_id)
+        if item and item.is_taranis:
+            response, status = taranis_connector.delete_connector(item)
+        else:
+            response, status = connector.Connector.delete(connector_id)
         _invalidate_admin_cache(status)
         return response, status
-
-    @auth_required("CONFIG_CONNECTOR_UPDATE")
-    def patch(self, connector_id: str | None = None):
-        if connector_id is None:
-            return {"error": "No connector_id provided"}, 400
-        if not request.json:
-            return {"error": "No data provided"}, 400
-        if state := request.json.get("state"):
-            update_data = {"state": state}
-        else:
-            update_data = request.json
-        try:
-            if source := connector.Connector.update(connector_id, update_data, patch=True):
-                _invalidate_admin_cache(200)
-                return {"message": "Connector updated", "id": source.id}, 200
-        except ValueError as e:
-            db.session.rollback()
-            logger.warning("Invalid connector patch payload: %s", e)
-            return {"error": "Invalid connector update payload"}, 400
-        return {"error": "Connector not found"}, 404
 
 
 class ConnectorsPull(MethodView):
     @auth_required("CONFIG_CONNECTOR_UPDATE")
     def post(self, connector_id: str):
         """Trigger collection of stories from the external system."""
+        if (item := connector.Connector.get(connector_id)) and item.is_taranis:
+            return taranis_connector.sync()
         try:
             return queue_manager.queue_manager.pull_from_connector(connector_id=connector_id, user_id=current_user.id)
         except Exception:
@@ -843,6 +851,8 @@ class OSINTSources(MethodView):
             if source := osint_source.OSINTSource.update(source_id, update_data):
                 _invalidate_admin_cache(200)
                 return {"message": "OSINT Source updated", "id": source.id}, 200
+        except osint_source.ConnectorManagedSourceError:
+            return {"error": osint_source.CONNECTOR_MANAGED_MESSAGE}, 409
         except ValidationError as exc:
             return {"error": OSINTSourceModel.format_validation_errors(exc)}, 400
         except osint_source.InvalidOSINTSourceIconError as e:
@@ -892,6 +902,8 @@ class OSINTSources(MethodView):
             if source := osint_source.OSINTSource.update(source_id, data, patch=True):
                 _invalidate_admin_cache(200)
                 return {"message": "OSINT Source updated", "id": source.id}, 200
+        except osint_source.ConnectorManagedSourceError:
+            return {"error": osint_source.CONNECTOR_MANAGED_MESSAGE}, 409
         except (ValidationError, ValueError) as exc:
             db.session.rollback()
             logger.warning("Invalid OSINT source patch payload: %s", exc)
@@ -1034,6 +1046,16 @@ class OSINTSourceGroups(MethodView):
         if not (data := request.json):
             return {"error": "No data provided"}, 400
         response, status = osint_source.OSINTSourceGroup.update(group_id, data)
+        if status < 300:
+            from models.taranis_connector import INTEGRATION_WARNING
+
+            from core.service.taranis_feed import INTEGRATION_COLLECTORS
+
+            state = TaranisConnector.current()
+            if state and state.mode == "provider" and state.source_group_id == response["id"]:
+                group = osint_source.OSINTSourceGroup.get(response["id"])
+                if group and any(source.type in INTEGRATION_COLLECTORS for source in group.osint_sources):
+                    response["warning"] = INTEGRATION_WARNING
         _invalidate_admin_cache(status)
         return response, status
 

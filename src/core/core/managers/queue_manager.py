@@ -36,7 +36,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterable, Sequence
 from copy import copy
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, cast
 
@@ -64,6 +64,7 @@ from sqlalchemy import select
 from core.config import Config
 from core.log import logger
 from core.model.settings import Settings
+from core.model.taranis_connector import PULL_FUNC, PULL_TASK, TaranisConnector
 from core.service.simple_web_collector import get_simple_web_collector_url
 from core.service.task_events import batch_task_changes, notify_task_change
 
@@ -92,6 +93,7 @@ TASK_MAP = {
     "bot_pipeline_task": "worker.bots.bot_tasks.bot_pipeline_task",
     "presenter_task": "worker.presenters.presenter_tasks.presenter_task",
     "publisher_task": "worker.publishers.publisher_tasks.publisher_task",
+    PULL_TASK: PULL_FUNC,
     "connector_task": "worker.connectors.connector_tasks.connector_task",
     "gather_word_list": "worker.misc.misc_tasks.gather_word_list",
     "cleanup_token_blacklist": "worker.misc.misc_tasks.cleanup_token_blacklist",
@@ -315,6 +317,10 @@ class QueueManager:
             spec = bot.get_cron_spec()
             specs[spec.job_id] = spec
 
+        state = TaranisConnector.current(refresh=True)
+        if state and state.mode == "subscriber":
+            spec = state.get_cron_spec()
+            specs[spec.job_id] = spec
         specs |= self._get_housekeeping_cron_specs()
         return specs
 
@@ -844,7 +850,7 @@ class QueueManager:
     @batch_task_changes()
     def collect_osint_sources(self, source_id: str | None = None, user_id: str | None = None):
         """Collect one source, or all enabled sources when no ID is supplied."""
-        from core.model.osint_source import OSINTSource
+        from core.model.osint_source import CONNECTOR_MANAGED_MESSAGE, OSINTSource
         from core.service.worker_parameters import effective_parameters
 
         state = Settings.get_collector_state()
@@ -855,6 +861,8 @@ class QueueManager:
         if source_id is None:
             sources = OSINTSource.get_all_for_collector()
         elif source := OSINTSource.get(source_id):
+            if source.connector_managed:
+                return {"error": CONNECTOR_MANAGED_MESSAGE}, 409
             sources = [source]
         else:
             return {"error": "OSINT source not found"}, 404
@@ -919,7 +927,7 @@ class QueueManager:
 
     def preview_osint_source(self, source_id: str, user_id: str | None = None, retrigger: bool = False):
         """Read a saved or pending preview, or explicitly request a fresh run."""
-        from core.model.osint_source import OSINTSource
+        from core.model.osint_source import CONNECTOR_MANAGED_MESSAGE, OSINTSource
 
         state = Settings.get_collector_state()
         blocked = self.queue_action_error()
@@ -930,6 +938,8 @@ class QueueManager:
             return blocked
         if not (source := OSINTSource.get(source_id)):
             return {"error": "OSINT source not found"}, 404
+        if source.connector_managed:
+            return {"error": CONNECTOR_MANAGED_MESSAGE}, 409
 
         bases = source.preview_bases
         if not blocked:
@@ -1070,7 +1080,7 @@ class QueueManager:
         from core.model.connector import Connector
         from core.service.worker_parameters import effective_parameters
 
-        if not (connector := Connector.get(connector_id)):
+        if not (connector := Connector.get(connector_id)) or connector.is_taranis:
             return {"error": "Connector not found"}, 404
         try:
             effective_parameters(connector.type, connector.parameters)
@@ -1103,7 +1113,7 @@ class QueueManager:
         from core.model.connector import Connector
         from core.service.worker_parameters import effective_parameters
 
-        if not (connector := Connector.get(connector_id)):
+        if not (connector := Connector.get(connector_id)) or connector.is_taranis:
             return {"error": "Connector not found"}, 404
         try:
             effective_parameters(connector.type, connector.parameters)
@@ -1570,6 +1580,27 @@ class QueueManager:
 
             all_jobs.extend(OSINTSource.get_enabled_schedule_entries())
             all_jobs.extend(Bot.get_enabled_schedule_entries())
+            state = TaranisConnector.current()
+            if state and state.mode == "subscriber":
+                spec = state.get_cron_spec()
+                due = self._redis.zscore(CRON_NEXT_KEY, spec.job_id)
+                next_run = datetime.fromtimestamp(due, UTC) if due is not None else None
+                previous_run = None
+                if next_run and next_run > datetime.now(UTC):
+                    previous_run = next_run - timedelta(minutes=state.interval_minutes)
+                all_jobs.append(
+                    {
+                        "id": spec.job_id,
+                        "name": spec.meta["name"],
+                        "queue": spec.queue_name,
+                        "type": "cron",
+                        "schedule": f"Every {state.interval_minutes} minutes",
+                        "last_run": state.last_run or state.last_success,
+                        "last_success": state.last_success,
+                        "next_run_time": next_run,
+                        "previous_run_time": previous_run,
+                    }
+                )
 
             all_jobs.append(
                 self._build_housekeeping_schedule_entry(
@@ -1714,6 +1745,29 @@ class QueueManager:
         pipe.zrem(CRON_NEXT_KEY, job_id)
         pipe.xadd(CRON_EVENTS_KEY, {"op": "delete", "job_id": job_id})
 
+    def sync_pull_schedule(self) -> bool:
+        def reconcile(pipe):
+            # Read SQL after WATCH, including on retry if another save changed cron.
+            state = TaranisConnector.current(refresh=True)
+            saved = pipe.hget(CRON_DEFS_KEY, PULL_TASK)
+            pipe.multi()
+            if state and state.mode == "subscriber":
+                self._write_cron_job(pipe, state.get_cron_spec(), saved)
+            else:
+                self._delete_cron_job(pipe, PULL_TASK)
+
+        try:
+            if self.error or self._redis is None:
+                return False
+            self._redis.transaction(reconcile, CRON_DEFS_KEY, CRON_EVENTS_KEY)
+            return True
+        except Exception:
+            logger.exception("Failed to update the Taranis pull schedule")
+            return False
+        finally:
+            # The dashboard also reads the committed subscription from SQL.
+            notify_task_change()
+
     def register_cron_job(self, spec: CronSpec) -> bool:
         if self.error or not self._redis:
             logger.error("QueueManager not initialized, cannot register cron job")
@@ -1801,6 +1855,19 @@ class QueueManager:
                     "name": "Cleanup Task History",
                 }
             )
+            state = TaranisConnector.current()
+            if state and state.mode == "subscriber":
+                spec = state.get_cron_spec()
+                cron_jobs.append(
+                    {
+                        "task": spec.func_path,
+                        "queue": spec.queue_name,
+                        "args": [],
+                        "interval": spec.interval,
+                        "task_id": spec.job_id,
+                        "name": spec.meta["name"],
+                    }
+                )
             return {"cron_jobs": cron_jobs}, 200
         except Exception:
             logger.exception("Failed to get cron job configurations")

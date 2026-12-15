@@ -22,6 +22,7 @@ FAILURE_MESSAGES = {
     "bot_pipeline_failed": "The bot pipeline failed during processing or final result submission.",
     "bot_execution_failed": "Bot execution failed. Check the bot configuration and worker logs.",
     "collection_failed": "Source collection failed. Check source configuration, network access, and worker logs.",
+    "subscription_changed": "Subscription changed. Retry the pull.",
     "preview_failed": "Source preview failed. Check source configuration and connectivity.",
     "mastodon_access_token_required": "This Mastodon instance requires an access token to collect hashtags",
     "mastodon_authentication_failed": "Mastodon authentication failed or access was denied",
@@ -42,6 +43,12 @@ TASK_CHANGE_MAX_USERS = 100
 
 
 COLLECTION_STOPPED_MESSAGE = "Collection is stopped by an administrator."
+
+
+class BotPipelineStoriesRequest(PydanticBaseModel):
+    model_config = ConfigDict(strict=True)
+
+    filters: dict[str, dict[str, Any]] = Field(min_length=1)
 
 
 class TaskChangeNotice(TaranisBaseModel):

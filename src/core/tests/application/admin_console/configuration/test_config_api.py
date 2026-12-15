@@ -1627,6 +1627,9 @@ class TestConnectorConfigApi(BaseTest):
 
     def test_patch_connector_state_and_pull(self, client, auth_header, cleanup_connector):
         connector_id = cleanup_connector["id"]
+        invalid = client.patch(self.concat_url(f"connectors/{connector_id}"), json={"parameters": {"DISTRIBUTION": "9"}}, headers=auth_header)
+        assert invalid.status_code == 400
+        assert "DISTRIBUTION" in invalid.json["error"]
 
         response = self.assert_patch_ok(client, uri=f"connectors/{connector_id}", json_data={"state": 1}, auth_header=auth_header)
         assert response.json["id"] == connector_id

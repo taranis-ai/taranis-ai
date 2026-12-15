@@ -54,6 +54,8 @@ For manual imports, enable **From URL → Collect images (experimental)**. Use *
 
 Use **Share → Export to JSON** for one or more stories. Import Assess or Admin exports via **Create manual news item → Create from file** or **Admin → Settings → Import Stories**. Standalone items each get a new story. [Transfers](story-transfers.md) never overwrite existing content.
 
+Stories from a [Taranis AI connector](../admin/connectors.md#taranis-ai-connector) use local permissions. Edits, grouping, votes and flags stay local.
+
 ### Version history
 
 **Version History** compares adjacent revisions. Saving a new item order records a revision and preserves draft text. After a conflict, reloading the list leaves your draft on its original revision. Reapply edits to the latest story in a new tab.

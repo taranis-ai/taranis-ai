@@ -28,6 +28,7 @@ def initialize(app):
     core_api.chat.initialize(app)
     core_api.config.initialize(app)
     core_api.connectors.initialize(app)
+    core_api.taranis_connector.initialize(app)
     core_api.dashboard.initialize(app)
     core_api.discussion.initialize(app)
     core_api.health.initialize(app)

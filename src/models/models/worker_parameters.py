@@ -2,8 +2,9 @@
 
 import json
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlparse
+from uuid import UUID
 
 from pydantic import (
     AfterValidator,
@@ -252,6 +253,30 @@ class MISPConnectorParameters(MISPBaseParameters):
     DISTRIBUTION: Annotated[Literal["0", "1", "2", "3", "4"] | None, BeforeValidator(_empty_to_none)] = Field(
         None, title="Distribution", description="MISP distribution level."
     )
+
+
+class TaranisConnectorParameters(WorkerParameters):
+    MODE: Literal["off", "provider", "subscriber"] = Field(title="Mode", description="Publish a group, subscribe to a provider, or pause.")
+    GENERATION: UUID | None = Field(None, title="Generation", description="Current settings revision, required for edits.")
+    SOURCE_GROUP_ID: Annotated[UUID | None, BeforeValidator(_empty_to_none)] = Field(
+        None, title="Publishing OSINT source group", description="Only stories from this group are shared."
+    )
+    PROVIDER_URL: str = Field("", title="Provider base URL", description="HTTP or HTTPS base URL including any deployment path.")
+    TOKEN: SecretStr | None = Field(None, title="Subscriber credential", description="Leave blank to keep the stored credential.")
+    LOOKBACK_DAYS: Annotated[int | None, BeforeValidator(_empty_to_none)] = Field(
+        None, ge=0, le=365000, title="Initial history in days", description="Leave blank for all eligible history."
+    )
+    INTERVAL_MINUTES: int = Field(5, ge=1, le=525600, title="Sync interval in minutes", description="Time between scheduled pulls.")
+
+    @model_validator(mode="after")
+    def validate_destination(self) -> Self:
+        if not self.PROVIDER_URL and self.MODE != "subscriber":
+            return self
+        url = AnyHttpUrl(self.PROVIDER_URL)
+        if url.username or url.password or url.query is not None or url.fragment is not None:
+            raise ValueError("Enter an HTTP or HTTPS base URL without credentials, query or fragment")
+        self.PROVIDER_URL = str(url).rstrip("/")
+        return self
 
 
 class BotParameters(WorkerParameters):
@@ -661,6 +686,9 @@ _DEFINITIONS = (
     _definition(WORKER_TYPES.MISP_PUBLISHER, "MISP Publisher", "Publisher for MISP", MISPPublisherParameters),
     _definition(WORKER_TYPES.TAXII_PUBLISHER, "TAXII Publisher", "Publisher for a TAXII 2.1 collection", TaxiiPublisherParameters),
     _definition(WORKER_TYPES.KAFKA_PUBLISHER, "KAFKA Publisher", "Publisher for a Kafka topic", KafkaPublisherParameters),
+    _definition(
+        WORKER_TYPES.TARANIS_CONNECTOR, "Taranis AI Connector", "Publish or subscribe to Taranis AI stories", TaranisConnectorParameters
+    ),
     _definition(WORKER_TYPES.MISP_CONNECTOR, "MISP Connector", "Connector for MISP", MISPConnectorParameters),
 )
 
