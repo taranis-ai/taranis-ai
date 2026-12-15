@@ -98,7 +98,11 @@ paths:
           description: One-time subscriber credential.
           content:
             application/json:
-              schema: {type: object}
+              schema:
+                type: object
+                required: [token]
+                properties:
+                  token: {type: string, minLength: 1}
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '400':
@@ -179,6 +183,11 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ConnectorError'}
+        '409':
+          description: A concurrent update interrupted publication. Retry from the same position.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
   /taranis-connector/worker:
     get:
       tags: [config]
@@ -230,6 +239,7 @@ paths:
             schema:
               type: object
               required: [generation, previous]
+              additionalProperties: false
               properties:
                 generation: {type: string, format: uuid}
                 previous:
@@ -255,10 +265,15 @@ paths:
                     caught_up: {type: boolean}
                     position: {$ref: '#/components/schemas/ConnectorPosition'}
                 - {type: object, maxProperties: 0}
+        '400':
+          description: Supply the generation, previous position and exactly one valid page or failure report.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '409':
-          description: Retry database_busy on the next pull. Otherwise reload changed settings or cursor, or resolve the local import conflict.
+          description: Reload a stale generation or cursor, or resolve the local import conflict. Retry database_busy on the next pull.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ConnectorError'}
@@ -8137,7 +8152,23 @@ paths:
       description: Create a MISP or Taranis AI connector. Only one Taranis AI connector is allowed per instance.
       operationId: config.config_connectors.post
       requestBody:
-        $ref: '#/components/requestBodies/ConnectorWrite'
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConnectorWrite'
+              required: [name, type]
+              if: {$ref: '#/components/schemas/IsTaranisConnector'}
+              then:
+                required: [parameters]
+                properties:
+                  parameters:
+                    $ref: '#/components/schemas/TaranisConnectorSettings'
+                    if:
+                      properties: {MODE: {const: subscriber}}
+                    then:
+                      required: [TOKEN]
+                      properties: {TOKEN: {minLength: 1}}
       responses:
         '409':
           $ref: '#/components/responses/ConnectorConflict'
@@ -8186,7 +8217,15 @@ paths:
       description: Replace connector settings.
       operationId: config.config_connector.put
       requestBody:
-        $ref: '#/components/requestBodies/ConnectorWrite'
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConnectorEdit'
+              if: {$ref: '#/components/schemas/IsTaranisConnector'}
+              then:
+                properties:
+                  parameters: {$ref: '#/components/schemas/TaranisConnectorSettings'}
       responses:
         '409':
           $ref: '#/components/responses/ConnectorConflict'
@@ -8208,7 +8247,10 @@ paths:
       description: Merge supplied connector settings.
       operationId: config.config_connector.patch
       requestBody:
-        $ref: '#/components/requestBodies/ConnectorWrite'
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ConnectorEdit'}
       responses:
         '409':
           $ref: '#/components/responses/ConnectorConflict'
@@ -11160,7 +11202,8 @@ components:
   schemas:
     ConnectorWrite:
       type: object
-      description: Supply name and type on creation. Taranis AI requires Admin Operations in addition to the connector permissions.
+      minProperties: 1
+      description: Taranis AI requires Admin Operations in addition to the connector permissions.
       properties:
         name: {type: string}
         description: {type: string}
@@ -11168,14 +11211,39 @@ components:
         parameters:
           type: object
           description: Type-specific worker parameters. For taranis_connector use TaranisConnectorParameters.
-      if:
-        required: [type]
+    IsTaranisConnector:
+      description: Edits may omit the connector type and supply only Taranis AI parameters.
+      properties:
+        type: {const: taranis_connector}
+      anyOf:
+      - required: [type]
+      - required: [parameters]
         properties:
-          type: {const: taranis_connector}
+          parameters:
+            propertyNames:
+              enum: [MODE, GENERATION, SOURCE_GROUP_ID, PROVIDER_URL, TOKEN, LOOKBACK_DAYS, INTERVAL_MINUTES]
+    ConnectorEdit:
+      $ref: '#/components/schemas/ConnectorWrite'
+      if: {$ref: '#/components/schemas/IsTaranisConnector'}
       then:
         required: [parameters]
         properties:
-          parameters: {$ref: '#/components/schemas/TaranisConnectorParameters'}
+          parameters:
+            $ref: '#/components/schemas/TaranisConnectorParameters'
+            required: [GENERATION]
+    TaranisConnectorSettings:
+      $ref: '#/components/schemas/TaranisConnectorParameters'
+      required: [MODE]
+      oneOf:
+      - properties: {MODE: {const: "off"}}
+      - required: [SOURCE_GROUP_ID]
+        properties:
+          MODE: {const: provider}
+          SOURCE_GROUP_ID: {type: string}
+      - required: [PROVIDER_URL]
+        properties:
+          MODE: {const: subscriber}
+          PROVIDER_URL: {minLength: 1}
     TaranisConnectorParameters:
       type: object
       additionalProperties: false
@@ -11184,7 +11252,10 @@ components:
         MODE: {type: string, enum: ["off", provider, subscriber]}
         GENERATION: {type: string, format: uuid}
         SOURCE_GROUP_ID: {type: [string, "null"], format: uuid, description: Non-default group required for provider mode.}
-        PROVIDER_URL: {type: string, description: HTTP or HTTPS base URL required for subscriber mode. Fixed after the first pull.}
+        PROVIDER_URL:
+          type: string
+          pattern: '^([Hh][Tt][Tt][Pp][Ss]?://[^/?#@\s]+(/[^?#\s]*)?)?$'
+          description: HTTP or HTTPS base URL without credentials, query or fragment. Fixed after the first pull.
         TOKEN: {type: string, writeOnly: true, description: Required on first subscriber setup or a URL change.}
         LOOKBACK_DAYS: {type: [integer, "null"], minimum: 0, maximum: 365000}
         INTERVAL_MINUTES: {type: integer, minimum: 1, maximum: 525600, default: 5}
@@ -11393,6 +11464,8 @@ components:
           anyOf:
           - type: string
           - type: 'null'
+        default:
+          type: boolean
         sources:
           items:
             format: uuid
@@ -13531,12 +13604,6 @@ components:
       type: apiKey
       in: header
       name: X-Realtime-Proxy-Key
-  requestBodies:
-    ConnectorWrite:
-      required: true
-      content:
-        application/json:
-          schema: {$ref: '#/components/schemas/ConnectorWrite'}
   responses:
     ConnectorConflict:
       description: Duplicate connector, stale generation or change to a fixed subscription setting.

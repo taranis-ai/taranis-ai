@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, TypeAdapter, field_validator
 
 from models.assess import Tag
 from models.cti import CTIEnrichment
@@ -125,3 +125,27 @@ class FeedPage(BaseModel):
     records: list[Record] = Field(max_length=50)
     position: Position
     caught_up: bool
+
+
+class PullUpdate(BaseModel, extra="forbid"):
+    generation: UUID
+    previous: Position | None
+
+
+class ApplyPage(PullUpdate):
+    page: FeedPage
+
+
+class PullFailure(PullUpdate):
+    failed: Literal[True, "too_large", "import", "database_busy"]
+
+    @field_validator("failed", mode="before")
+    @classmethod
+    def reject_numeric_flags(cls, value):
+        # Literal[True] also accepts 1 in Python.
+        if value is not True and not isinstance(value, str):
+            raise ValueError("Invalid pull failure")
+        return value
+
+
+pull_update = TypeAdapter(ApplyPage | PullFailure)

@@ -1322,6 +1322,11 @@ class OSINTSourceGroup(BaseModel):
         if not osint_source_group.allowed_with_acl(user=user, require_write_access=True):
             return {"error": "User not allowed to update this group"}, 403
 
+        if db.session.scalar(
+            select(MirroredObject.remote_id).where(MirroredObject.kind == "group", MirroredObject.local_id == osint_source_group.id)
+        ):
+            return {"error": "Source groups used by a Taranis AI subscription cannot be deleted."}, 409
+
         db.session.delete(osint_source_group)
         db.session.commit()
         return {"message": "OSINT source group deleted"}, 200

@@ -5,14 +5,13 @@ from uuid import UUID
 from flask import Blueprint, Flask, current_app, request
 from flask.views import MethodView
 from flask_jwt_extended import current_user
-from models.taranis_connector import INTEGRATION_WARNING, SETTINGS_ERROR, FeedPage, FeedQuery, Position, SubscriberCreate
+from models.taranis_connector import INTEGRATION_WARNING, SETTINGS_ERROR, FeedQuery, Position, PullFailure, SubscriberCreate, pull_update
 from models.types import CONNECTOR_TYPES
 from models.worker_parameters import TaranisConnectorParameters
-from psycopg.errors import SerializationFailure
 from pydantic import ValidationError
 from redis.exceptions import RedisError
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import IntegrityError
 
 from core.config import Config
 from core.log import logger
@@ -86,7 +85,7 @@ def _invalidate_cache() -> None:
 def save_connector(item: Connector, data: dict, creating: bool, patch: bool):
     if "ADMIN_OPERATIONS" not in current_user.get_permissions():
         return {"error": "Admin Operations permission is required."}, 403
-    state = TaranisConnector.current(lock=True)
+    state = TaranisConnector.current()
     parameters = data.get("parameters")
     if patch and isinstance(parameters, dict):
         current = settings_parameters(state)
@@ -156,8 +155,7 @@ def _enqueue_pull():
 
 
 def _update_pull_schedule(previous_mode: str | None) -> str | None:
-    # Serialize Redis updates against later saves and manual syncs using the latest committed mode.
-    state = TaranisConnector.current(lock=True)
+    state = TaranisConnector.current()
     assert state is not None
     queue = queue_manager.queue_manager
     if state.mode == "subscriber":
@@ -173,7 +171,7 @@ def _update_pull_schedule(previous_mode: str | None) -> str | None:
 def delete_connector(item: Connector):
     if "ADMIN_OPERATIONS" not in current_user.get_permissions():
         return {"error": "Admin Operations permission is required."}, 403
-    state = TaranisConnector.current(lock=True)
+    state = TaranisConnector.current()
     if state:
         if state.mode != "off":
             return {"error": "Switch the Taranis AI connector off before deleting it."}, 409
@@ -189,7 +187,7 @@ def delete_connector(item: Connector):
 def sync():
     if "ADMIN_OPERATIONS" not in current_user.get_permissions():
         return {"error": "Admin Operations permission is required."}, 403
-    state = TaranisConnector.current(lock=True)
+    state = TaranisConnector.current()
     if not state or state.mode != "subscriber":
         return {"error": "Subscriber mode is required."}, 409
     queue = queue_manager.queue_manager
@@ -202,7 +200,7 @@ class Subscribers(MethodView):
     @auth_required("ADMIN_OPERATIONS")
     @auth_required("CONFIG_CONNECTOR_UPDATE")
     def post(self):
-        state = TaranisConnector.current(lock=True)
+        state = TaranisConnector.current()
         if not state or state.mode != "provider" or not state.source_group_id:
             return {"error": "Select a publishing OSINT source group in Provider mode first."}, 409
         try:
@@ -211,6 +209,7 @@ class Subscribers(MethodView):
             return {"error": "Enter a subscriber name of up to 160 characters."}, 400
         token = secrets.token_urlsafe(32)
         subscriber = TaranisSubscriber(name=values.name, token_digest=hashlib.sha256(token.encode()).hexdigest())
+        state.revision += 1  # Reject issuance if the provider changed while creating the credential.
         db.session.add(subscriber)
         db.session.commit()
         return {"token": token}, 201
@@ -229,16 +228,6 @@ class Feed(MethodView):
         token = auth.token if auth and auth.type == "bearer" else None
         if not token:
             return {"error": "Feed access denied."}, 401
-        for attempt in range(2):
-            try:
-                return self._page(token)
-            except OperationalError as exc:
-                db.session.rollback()
-                if attempt or not isinstance(exc.orig, SerializationFailure):
-                    raise
-
-    @staticmethod
-    def _page(token):
         if db.engine.dialect.name == "postgresql":
             # Use one snapshot for the source checks, story membership and serialized content.
             db.session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
@@ -246,7 +235,7 @@ class Feed(MethodView):
             db.select(TaranisSubscriber.id).where(TaranisSubscriber.token_digest == hashlib.sha256(token.encode()).hexdigest())
         ):
             return {"error": "Feed access denied."}, 401
-        state = TaranisConnector.current(lock=True)
+        state = TaranisConnector.current()
         if not state or state.mode != "provider" or not state.source_group_id:
             return {"error": "Feed access denied."}, 401
         try:
@@ -254,10 +243,13 @@ class Feed(MethodView):
             position = Position.model_validate_json(raw) if raw else None
             query = FeedQuery.model_validate(request.args.to_dict())
             page = feed_page(state, position, query.days, query.limit)
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            return {"error": "Feed publication changed. Retry from the same position."}, 409
         except (ValueError, OverflowError):
             db.session.rollback()
             return {"error": "Invalid feed position, limit or lookback."}, 400
-        db.session.commit()
         return page.model_dump(mode="json")
 
 
@@ -281,49 +273,49 @@ class Worker(MethodView):
 
     @api_key_required
     def post(self):
-        data = request.get_json(silent=True)
-        state = TaranisConnector.current(lock=True)
-        if (
-            not isinstance(data, dict)
-            or not state
-            or state.mode != "subscriber"
-            or data.get("generation") != state.generation
-            or data.get("previous") != state.position
-        ):
+        try:
+            update = pull_update.validate_python(request.get_json(silent=True))
+        except ValidationError:
+            return {"error": "Supply a valid page or failure report with the previous position and generation."}, 400
+        state = TaranisConnector.current()
+        previous = update.previous.model_dump(mode="json") if update.previous else None
+        if not state or state.mode != "subscriber" or str(update.generation) != state.generation or previous != state.position:
             return {"error": "Subscription changed. Retry the pull."}, 409
-        state.last_run = state.utcnow()
-        if data.get("failed"):
-            match data["failed"]:
+        if isinstance(update, PullFailure):
+            state.last_run = state.utcnow()
+            match update.failed:
                 case "too_large":
                     state.error = "One feed record exceeds the transfer size limit. Increase the request limit before retrying."
                 case "import":
                     state.error = "Local import failed. Check Core and proxy availability."
                 case "database_busy":
-                    state.error = "The local database was busy. The next pull will retry this page."
+                    state.error = "Another write interrupted the transfer. The next pull will retry this page."
                 case _:
                     state.error = "Unable to read the provider feed. Check the URL, credential, TLS and provider status."
             db.session.commit()
             return {}, 200
+        page = update.page
+        revision = state.revision
         try:
-            page = FeedPage.model_validate(data["page"])
             if state.position and str(page.position.provider) != state.position["provider"]:
                 raise ValueError
             apply_page(page)
             position = page.position.model_dump(mode="json")
+            state.last_run = state.utcnow()
             state.position = position
             state.error = None
             if page.caught_up:
                 state.last_success = state.last_run
             db.session.commit()
-        except (KeyError, ValueError, IntegrityError) as exc:
+        except (ValueError, IntegrityError) as exc:
             db.session.rollback()
             message = (
                 exc.public_message
                 if isinstance(exc, SyncConflict)
                 else "Cannot import this feed page. Check for conflicting local data or incompatible provider metadata."
             )
-            state = TaranisConnector.current(lock=True)
-            if state and data.get("generation") == state.generation and data.get("previous") == state.position:
+            state = TaranisConnector.current()
+            if state and state.revision == revision:
                 state.last_run = state.utcnow()
                 state.error = message
                 db.session.commit()

@@ -67,6 +67,8 @@ def pull():
                     allow_redirects=False,
                     hooks={"response": [discard_redirect_location]},
                 ) as response:
+                    if response.status_code == 409:
+                        _fail_pull(core, endpoint, request_state, "database_busy", "Provider feed changed. Retry the pull.")
                     if response.status_code not in (200, 413):
                         raise ValueError
                     page = _read_page(response, config["max_bytes"]) if response.status_code == 200 else None

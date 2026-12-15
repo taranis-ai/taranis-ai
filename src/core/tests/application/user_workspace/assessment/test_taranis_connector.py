@@ -318,7 +318,7 @@ def subscriber(client, isolated_commits, auth_header, api_header, redis_client):
     return f"{CONNECTORS}/{saved.json['id']}", receive
 
 
-def test_subscriber_import_is_atomic_and_idempotent(client, session, auth_header, subscriber, subscriber_page, monkeypatch):
+def test_subscriber_import_is_atomic_and_idempotent(client, session, auth_header, api_header, subscriber, subscriber_page, monkeypatch):
     endpoint, receive = subscriber
     page = subscriber_page
     pos = page["position"]
@@ -326,21 +326,26 @@ def test_subscriber_import_is_atomic_and_idempotent(client, session, auth_header
     story = snapshot["id"]
     article = snapshot["articles"][0]
     now = datetime.fromisoformat(article["updated"])
+    snapshot["enrichments"][0]["confidence"] = 0.9
 
     with monkeypatch.context() as limits:
         limits.setitem(client.application.config, "MAX_CONTENT_LENGTH", 512)
         assert receive(page, None).status_code == 413
         assert TaranisConnector.current().position is None
 
+    update = {"generation": TaranisConnector.current().generation, "previous": None}
+    assert client.post(ROOT + "/worker", headers=api_header, json={**update, "page": page, "failed": True}).status_code == 400
+    assert client.post(ROOT + "/worker", headers=api_header, json={**update, "failed": "unknown"}).status_code == 400
+    assert client.post(ROOT + "/worker", headers=api_header, json={"generation": update["generation"], "page": page}).status_code == 400
     article["tags"].append({"name": "x" * 256, "tag_type": "misc"})
-    assert receive(page, None).status_code == 409
-    assert TaranisConnector.current().position is None and TaranisConnector.current().error
+    assert receive(page, None).status_code == 400
+    assert TaranisConnector.current().position is None and TaranisConnector.current().last_run is None
     article["tags"].pop()
     conflict = OSINTSource("Provider Newsroom", "", "RSS_COLLECTOR", enabled=False)
     session.add(conflict)
     session.commit()
     assert receive(page, None).status_code == 409
-    assert TaranisConnector.current().position is None and not Story.get(story)
+    assert TaranisConnector.current().position is None and TaranisConnector.current().error and not Story.get(story)
     conflict.name = "Local newsroom"
     session.commit()
     raw = {key: value for key, value in pos.items() if key != "scope"}
@@ -417,6 +422,7 @@ def test_subscriber_preserves_local_changes_and_source_identity(client, session,
     assert OSINTSource.get(source).name == "Provider Newsroom"
     assert OSINTSource.get(new_source).name == f"Provider Newsroom ({new_source})"
     assert client.delete(f"/api/config/osint-sources/{new_source}?force=true", headers=auth_header).status_code == 409
+    assert client.delete(f"/api/config/osint-source-groups/{group}", headers=auth_header).status_code == 409
     manual_id, manual_story_id = str(uuid4()), str(uuid4())
     manual_source = {**source_record, "id": manual_id, "manual": True, "name": "Manual", "key": "manual", "groups": [group]}
     manual_group = {**group_record, "sources": [source, manual_id]}

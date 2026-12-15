@@ -1,5 +1,6 @@
 from collections.abc import Sequence
 from datetime import datetime, timedelta
+from typing import ClassVar
 
 from models.admin import CronSpec
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -31,13 +32,13 @@ class TaranisConnector(BaseModel):
     last_run: Mapped[datetime | None] = db.Column(db.DateTime)
     last_success: Mapped[datetime | None] = db.Column(db.DateTime)
     error: Mapped[str | None] = db.Column(db.Text)
+    # Compare every write without invalidating the settings generation on each page.
+    revision: Mapped[int] = db.Column(db.Integer, nullable=False)
+    __mapper_args__: ClassVar[dict] = {"version_id_col": revision}
 
     @classmethod
-    def current(cls, lock=False):
-        if lock and db.engine.dialect.name == "sqlite":
-            # SQLite ignores FOR UPDATE. Acquire its write lock before comparing a cursor.
-            db.session.execute(db.update(cls).where(cls.id == "instance").values(head=cls.head))
-        return db.session.get(cls, "instance", with_for_update=lock or None, populate_existing=lock)
+    def current(cls):
+        return db.session.get(cls, "instance")
 
     def get_cron_spec(self) -> CronSpec:
         return CronSpec(
@@ -61,7 +62,7 @@ class TaranisSubscriber(BaseModel):
 
 
 class FeedRecord(BaseModel):
-    """One immutable publication. Sequence numbers are allocated under the connector row lock."""
+    """One immutable publication, committed together with the provider's new head."""
 
     __tablename__ = "taranis_publication"
     __table_args__ = (db.UniqueConstraint("kind", "object_id"),)

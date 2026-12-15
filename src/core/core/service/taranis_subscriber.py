@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 from html import escape
 
+from models.cti import CTIEnrichment
 from models.taranis_connector import Attribute, FeedPage, Group, PublishedStory, Source
 
 from core.managers.db_manager import db
@@ -158,13 +159,6 @@ def _story(record: PublishedStory, tag_keys: set[tuple[str, str]]):
         item.tags = [NewsItemTag(tag.name, tag.tag_type) for tag in article.tags if not tag.tag_type.lower().startswith("report_")]
         tag_keys.update(item.get_tag_summary_keys())
     story.news_item_order = [str(article.id) for article in record.articles]
-    for result in record.enrichments:
-        values = result.model_dump(exclude_none=False)
-        for field in ("submitted_at", "completed_at", "updated_at"):
-            if values[field]:
-                values[field] = _utc(values[field])
-        values["updated_at"] = values["updated_at"] or Story.utcnow()
-        db.session.execute(IOC.insert_statement().values(**values).on_conflict_do_nothing(index_elements=[IOC.value]))
     db.session.add(MirroredObject("story", key, key))
     db.session.flush()
     story.recompute_relevance()
@@ -173,6 +167,7 @@ def _story(record: PublishedStory, tag_keys: set[tuple[str, str]]):
 
 def apply_page(page: FeedPage):
     tag_keys: set[tuple[str, str]] = set()
+    enrichments: list[CTIEnrichment] = []
     for record in page.records:
         if isinstance(record, Source):
             _source(record)
@@ -180,5 +175,13 @@ def apply_page(page: FeedPage):
             _group(record)
         elif not _mapping(record.kind, record.id):
             _story(record, tag_keys)
+            enrichments.extend(record.enrichments)
         db.session.flush()
     NewsItemTagCluster.refresh_for_keys(tag_keys)
+    for result in sorted(enrichments, key=lambda row: row.value):
+        values = result.model_dump(include=set(CTIEnrichment.model_fields), exclude_none=False)
+        for field in ("submitted_at", "completed_at", "updated_at"):
+            if values[field]:
+                values[field] = _utc(values[field])
+        values["updated_at"] = values["updated_at"] or Story.utcnow()
+        db.session.execute(IOC.insert_statement().values(**values).on_conflict_do_nothing(index_elements=[IOC.value]))

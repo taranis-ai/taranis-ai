@@ -93,20 +93,20 @@ def _restricted_publications(member_ids):
     )
 
 
-def _publish_new(state: TaranisConnector, member_ids, limit: int) -> bool:
-    """Append at most one page under the provider lock. Return whether another batch may be needed."""
-    start = state.head
+def _publish_new(head: int, group_id: str, member_ids, limit: int) -> int:
+    """Append at most one page and return the new publication sequence."""
+    stop = head + limit
     for kind, ids in (
-        ("group", db.select(OSINTSourceGroup.id).where(OSINTSourceGroup.id == state.source_group_id)),
+        ("group", db.select(OSINTSourceGroup.id).where(OSINTSourceGroup.id == group_id)),
         ("source", db.select(OSINTSource.id).where(OSINTSource.id.in_(member_ids))),
     ):
         column = ids.selected_columns.id
         ids = ids.where(~db.exists().where(FeedRecord.kind == kind, FeedRecord.object_id == column))
-        for object_id in db.session.scalars(ids.order_by(column).limit(limit - (state.head - start))):
-            state.head += 1
-            db.session.add(FeedRecord(seq=state.head, kind=kind, object_id=object_id))
-        if state.head - start == limit:
-            return True
+        for object_id in db.session.scalars(ids.order_by(column).limit(stop - head)):
+            head += 1
+            db.session.add(FeedRecord(seq=head, kind=kind, object_id=object_id))
+        if head == stop:
+            return head
 
     # Requeue a withheld snapshot once its articles are shareable again. Keep its original history boundary.
     recovered = (
@@ -116,13 +116,13 @@ def _publish_new(state: TaranisConnector, member_ids, limit: int) -> bool:
             ~_restricted_publications(member_ids).where(PublishedArticle.publication_seq == FeedRecord.seq).exists(),
         )
         .order_by(FeedRecord.seq)
-        .limit(limit - (state.head - start))
+        .limit(stop - head)
     )
     for row in db.session.scalars(recovered):
-        state.head += 1
-        row.delivery_seq = state.head
-    if state.head - start == limit:
-        return True
+        head += 1
+        row.delivery_seq = head
+    if head == stop:
+        return head
 
     new_items = db.select(NewsItem.story_id).where(~db.exists().where(PublishedArticle.id == NewsItem.id))
     stories = (
@@ -141,7 +141,7 @@ def _publish_new(state: TaranisConnector, member_ids, limit: int) -> bool:
             ),
         )
         .order_by(Story.id)
-        .limit(limit - (state.head - start))
+        .limit(stop - head)
     )
     for story in db.session.scalars(stories):
         ordered = story.ordered_news_items
@@ -157,18 +157,18 @@ def _publish_new(state: TaranisConnector, member_ids, limit: int) -> bool:
         if db.session.scalar(db.select(FeedRecord.seq).where(FeedRecord.kind == "story", FeedRecord.object_id == story.id)):
             publication_id = Story.uuid7_str()
         payload = _story_payload(story, items, publication_id)
-        state.head += 1
+        head += 1
         db.session.add(
             FeedRecord(
-                seq=state.head,
+                seq=head,
                 kind="story",
                 object_id=publication_id,
                 collected=max(item.collected for item in items),
                 payload=payload.model_dump(mode="json"),
             )
         )
-        db.session.execute(db.insert(PublishedArticle), [{"id": item.id, "publication_seq": state.head} for item in items])
-    return state.head - start == limit
+        db.session.execute(db.insert(PublishedArticle), [{"id": item.id, "publication_seq": head} for item in items])
+    return head
 
 
 def _records(rows: list[FeedRecord], group_id: str, member_ids, members: set[str]):
@@ -234,7 +234,9 @@ def feed_page(state: TaranisConnector, position: Position | None, days: int | No
     more = False
     if checked_backlog:
         db.session.execute(db.delete(PendingEnrichment).where(PendingEnrichment.marked_at <= BaseModel.utcnow() - PendingEnrichment.MAX_AGE))
-        more = _publish_new(state, member_ids, limit)
+        start = state.head
+        state.head = _publish_new(start, group_id, member_ids, limit)
+        more = state.head - start == limit
         db.session.flush()
     if position.initializing:
         # Keep the first request’s collection cutoff even as indexing advances the publication baseline.
