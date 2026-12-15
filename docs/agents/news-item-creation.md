@@ -6,7 +6,7 @@ Load for: Assess news-item creation, method selection, manual entry, URL collect
 
 The new-item route starts with a three-way chooser (From file, From URL, Manually), with no method selected. Switching methods preserves independent drafts, URL parameters, and selected files until navigation/reload. Keyboard selection moves focus to the chosen form heading. Existing-item editing has no chooser.
 
-Manual entry requires either title or content. Blank Published defaults to current UTC time. Identity and duplicate rules belong in [Fuzzy Deduplication](fuzzy-deduplication.md).
+Manual entries require a title on create and edit. Blank Published defaults to now (UTC). For untitled URL results, [check identity](fuzzy-deduplication.md) before deriving the title from content.
 
 **From URL** requires confirmed collector availability. A [collector stop](osint-source-management.md#emergency-collector-stop) rejects stale forms with 409. Default to direct automatic extraction of one article. Only linked mode submits a required container XPath and positive limit. Normalize [parameters](worker-parameters.md) in the frontend and expand single-article defaults in the worker. Apply explicit TLP to every item and omit headers from task descriptions.
 

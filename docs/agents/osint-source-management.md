@@ -4,6 +4,7 @@ Load for: Source administration, bulk creation/deletion, curated lists, source g
 
 ## Contracts
 
+- [Taranis](taranis-connector.md) source mappings determine ownership. Mapped sources other than local Manual are read-only. Forced deletion stays blocked even with sync off.
 - Bulk creation requires at least two URL-based sources sharing all settings except name/primary URL. Supported collectors: RSS, Simple Web, Request Tracker, MISP. Keep the primary-URL mapping explicit; Mastodon/manual/PPN remain single-create.
 - Reuse version-4 import for atomic sources and an optional group containing exactly those sources, including normal default-group handling and post-commit scheduling. Do not add a parallel persistence path or merge uploaded files with form defaults.
 - Validate all IDs before atomic deletion. With `force=true`, advance story revisions in ID order before clearing linked Product renders across batches. Delete related items and emptied stories, snapshot survivors, then clean up queues, schedules and MISP after commit. Reject nonboolean flags.

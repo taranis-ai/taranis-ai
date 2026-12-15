@@ -175,6 +175,7 @@ class WORKER_TYPES(StrEnum):
     MISP_PUBLISHER = auto()
     TAXII_PUBLISHER = auto()
     MISP_CONNECTOR = auto()
+    TARANIS_CONNECTOR = auto()
     PPN_COLLECTOR = auto()
 
     @classmethod
@@ -188,6 +189,7 @@ class WORKER_TYPES(StrEnum):
 
 class CONNECTOR_TYPES(StrEnum):
     MISP_CONNECTOR = auto()
+    TARANIS_CONNECTOR = auto()
 
     @classmethod
     def _missing_(cls, value):

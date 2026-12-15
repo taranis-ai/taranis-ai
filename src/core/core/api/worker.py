@@ -2,7 +2,7 @@ from datetime import timedelta
 
 from flask import Blueprint, Flask, Response, jsonify, make_response, request, send_file
 from flask.views import MethodView
-from models.task import TaskChangeNotice
+from models.task import BotPipelineStoriesRequest, TaskChangeNotice
 from models.types import TLPLevel
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -273,16 +273,14 @@ class Stories(MethodView):
 class BotPipelineStories(MethodView):
     @api_key_required
     def post(self):
-        payload = request.get_json(silent=True)
-        filters = payload.get("filters") if isinstance(payload, dict) else None
-        if not isinstance(filters, dict) or not filters or any(not isinstance(item, dict) for item in filters.values()):
+        try:
+            payload = BotPipelineStoriesRequest.model_validate(request.get_json(silent=True))
+        except ValidationError:
             return {"error": "Invalid bot pipeline filters"}, 400
 
         selected: dict[str, list[str]] = {}
         try:
-            for bot_id, raw_filter in filters.items():
-                if not isinstance(bot_id, str):
-                    return {"error": "Invalid bot pipeline filters"}, 400
+            for bot_id, raw_filter in payload.filters.items():
                 filter_args = Stories.supported_filters(raw_filter)
                 for key in ("source", "group", "story_ids"):
                     if key in filter_args and not isinstance(filter_args[key], list):
@@ -478,7 +476,7 @@ class WordLists(MethodView):
 class Connectors(MethodView):
     @api_key_required
     def get(self, connector_id: str):
-        if connector := Connector.get(connector_id):
+        if (connector := Connector.get(connector_id)) and not connector.is_taranis:
             return connector.to_worker_dict(), 200
         return {"error": "Connector not found"}, 404
 

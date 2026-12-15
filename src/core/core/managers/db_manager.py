@@ -29,7 +29,7 @@ def handle_database_error(error: OperationalError | StaleDataError):
         return {"error": "This item changed during the save. Open the latest version and reapply your changes."}, 409
     sqlite_code = getattr(error.orig, "sqlite_errorcode", 0) & 0xFF
     if isinstance(error.orig, (DeadlockDetected, LockNotAvailable, SerializationFailure)) or sqlite_code in (SQLITE_BUSY, SQLITE_LOCKED):
-        return {"error": "Another edit is in progress. Retry the save."}, 409
+        return {"error": "Another edit is in progress. Retry the save.", "code": "database_busy"}, 409
     logger.exception("Database operation failed")
     return {"error": "Database operation failed."}, 500
 
@@ -85,7 +85,7 @@ def startup_transaction():
 
 
 def setup_postgresql_build(coordinator: Connection, build: str, skip_current_build: bool) -> bool:
-    """Called under the startup advisory lock. Only publish the build on success."""
+    """Run setup under the startup lock and report whether the stored build changed."""
     fresh_install = f"initializing:{build}"
     if not inspect(coordinator).has_table(core_bootstrap.name):
         # Commit the fresh-install marker before seed helpers make their own commits.
@@ -108,7 +108,7 @@ def setup_postgresql_build(coordinator: Connection, build: str, skip_current_bui
     with db.engine.begin() as conn:
         conn.execute(core_bootstrap.delete())
         conn.execute(core_bootstrap.insert().values(build=build))
-    return True
+    return previous != build
 
 
 def initialize(app: Flask):

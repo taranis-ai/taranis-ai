@@ -9,7 +9,7 @@ from operator import attrgetter
 
 from models.assess import MispNewsItem
 from models.assess import NewsItem as AssessNewsItem
-from models.types import COLLECTOR_TYPES
+from models.types import BOT_TYPES, COLLECTOR_TYPES
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -241,6 +241,9 @@ def reconcile_story(story: Story | None, data: dict, replace_membership: bool = 
 def create_imported_story(data: dict, items: list[AssessNewsItem], user: User | None = None, commit: bool = True) -> tuple[dict, int]:
     try:
         story = Story.new_story(data, user)
+        if user is None:
+            # Only local bots can mark their work complete.
+            story.attributes[:] = [attr for attr in story.attributes if attr.key not in BOT_TYPES.__members__]
         for item, payload in zip(story.news_items, items, strict=True):
             item.hash = import_hash(payload, item.osint_source, item)
         result = story.save_new(user)
