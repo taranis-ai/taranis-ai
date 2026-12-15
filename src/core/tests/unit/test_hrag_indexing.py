@@ -379,5 +379,18 @@ def test_unreachable_graph_pauses_paid_extraction(configured_index, monkeypatch)
         .join(HragGeneration)
         .where(HragIndex.news_item_id == story.news_items[0].id, HragGeneration.pipeline == "extraction")
     )
-    assert extraction.status == "pending" and indexing.claim(extraction.id) is None
+    # The pause schedules its own wakeup, so a manual-only interval still resumes after the outage.
+    deferred = {call.kwargs["index_id"] for call in queue_manager.enqueue_at.call_args_list}
+    assert deferred and all(db.session.get(HragIndex, index_id).retry_after for index_id in deferred)
+    queue_manager.enqueue_at.reset_mock()
+    extraction.retry_after = None
+    db.session.commit()
+    assert indexing.claim(extraction.id) is None
+    assert extraction.status == "pending" and extraction.attempts == 0
+    assert extraction.id in {call.kwargs["index_id"] for call in queue_manager.enqueue_at.call_args_list}
     assert any("FalkorDB is unreachable" in error for error in indexing.index_status()["configuration_errors"])
+
+    monkeypatch.setattr(indexing, "graph_available", lambda: True)
+    extraction.retry_after = None
+    db.session.commit()
+    assert indexing.claim(extraction.id)["pipeline"] == "extraction"

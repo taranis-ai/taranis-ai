@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from models.hrag import (
     HRAG_EXTRACTION_SCHEMA_VERSION,
@@ -32,6 +32,8 @@ PIPELINES = ("embedding", "extraction")
 SCAN_BATCH_SIZE = 500
 # Items that keep failing stop consuming provider calls until their content changes or an admin reprocesses.
 MAX_ATTEMPTS = 8
+# FalkorDB availability is cached for 30 seconds; paused extraction checks again after this delay.
+GRAPH_RETRY_DELAY = timedelta(minutes=1)
 
 
 def current_configuration(pipeline: str, settings: dict) -> dict | None:
@@ -269,14 +271,26 @@ def _can_index(generation: HragGeneration) -> bool:
     )
 
 
+def _defer_for_graph(index_record: HragIndex, now: datetime) -> tuple[str, datetime, str]:
+    """Extraction results cannot be projected without FalkorDB: retry later instead of paying for them now."""
+    index_record.status, index_record.token, index_record.lease_until = "pending", None, None
+    index_record.retry_after = retry_after = now + GRAPH_RETRY_DELAY
+    return index_record.id, retry_after, "hrag"
+
+
+def _schedule_graph_retries(retries: list[tuple[str, datetime, str]]):
+    # A lost wakeup is recovered by the next indexing pass or restore_pending_wakeups.
+    scheduled = [_schedule_retry(*retry) for retry in retries]  # Schedule every retry, even after one fails.
+    if not all(scheduled):
+        logger.warning("HRAG extraction retry could not be queued while FalkorDB is unreachable")
+
+
 def _dispatch_pending(generation_ids: list[str], limit: int = 50) -> int:
     if not Config.HRAG_ENABLED or not generation_ids:
         return 0
     generations = db.session.scalars(db.select(HragGeneration).where(HragGeneration.id.in_(generation_ids)))
     pipelines = {generation.id: generation.pipeline for generation in generations if _can_index(generation)}
-    if "extraction" in pipelines.values() and not graph_available():
-        # Extraction results cannot be projected; do not pay for them until FalkorDB returns.
-        pipelines = {generation_id: pipeline for generation_id, pipeline in pipelines.items() if pipeline != "extraction"}
+    graph_paused = "extraction" in pipelines.values() and not graph_available()
     now = HragIndex.utcnow()
     eligible = db.session.scalars(
         db.select(HragIndex)
@@ -291,13 +305,18 @@ def _dispatch_pending(generation_ids: list[str], limit: int = 50) -> int:
         .with_for_update(skip_locked=True)
     )
     jobs = []
+    deferred = []
     for index_record in eligible:
+        if graph_paused and pipelines[index_record.generation_id] == "extraction":
+            deferred.append(_defer_for_graph(index_record, now))
+            continue
         index_record.status, index_record.token = "queued", None
         index_record.lease_until = now + timedelta(minutes=15)
         jobs.append(
             ("embeddings" if pipelines[index_record.generation_id] == "embedding" else "hrag", index_record.id, index_record.lease_until)
         )
     db.session.commit()
+    _schedule_graph_retries(deferred)
     from core.managers.queue_manager import queue_manager
 
     queued = 0
@@ -365,7 +384,12 @@ def claim(index_id: str) -> dict | None:
     item = db.session.get(NewsItem, index_record.news_item_id)
     if not generation or not item or not (endpoint := generation_endpoint(generation)):
         return None
-    if generation.pipeline == "extraction" and (generation.config["schema"] != HRAG_EXTRACTION_SCHEMA_VERSION or not graph_available()):
+    if generation.pipeline == "extraction" and generation.config["schema"] != HRAG_EXTRACTION_SCHEMA_VERSION:
+        return None
+    if generation.pipeline == "extraction" and not graph_available():
+        retry = _defer_for_graph(index_record, HragIndex.utcnow())
+        db.session.commit()
+        _schedule_graph_retries([retry])
         return None
     verification_endpoint = generation_verification_endpoint(generation) if generation.pipeline == "extraction" else None
     if generation.pipeline == "extraction" and generation.config["verification"] is not None and verification_endpoint is None:

@@ -493,14 +493,13 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
 
 @pytest.mark.parametrize("configured_chat", ["responses"], indirect=True)
 def test_hrag_without_searchable_index_reports_and_refuses_before_provider_calls(configured_chat, admin_user, monkeypatch):
-    from core.config import Config
     from core.managers.db_manager import db
     from core.model.hrag import HragGeneration
     from core.service.chat import HragUnavailableError
-    from core.service.hrag import falkor
+    from core.service.hrag import falkor, retrieval
 
     # SQLite has no pgvector. A reachable FalkorDB still needs an active graph index.
-    monkeypatch.setattr(Config, "HRAG_ENABLED", True)
+    monkeypatch.setattr(retrieval.Config, "HRAG_ENABLED", True)
     monkeypatch.setattr(falkor, "available", lambda: True)
     monkeypatch.setattr(requests, "post", lambda *_args, **_kwargs: pytest.fail("No provider call without a searchable HRAG index"))
 

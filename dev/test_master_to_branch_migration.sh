@@ -195,7 +195,7 @@ SQL
 # Core must start and report HRAG as unavailable instead of failing.
 run_core_db_setup "$ROOT_DIR/src/core" "$BRANCH_DATABASE_URL" \
   "Apply current branch migrations with HRAG enabled but no pgvector or FalkorDB, and verify sample data" verify \
-  HRAG_ENABLED=true HRAG_FALKORDB_URL=redis://127.0.0.1:1/0
+  CHAT_ENABLED=true HRAG_ENABLED=true HRAG_FALKORDB_URL=redis://127.0.0.1:1/0
 run_pytest_validation "$ROOT_DIR/src/core" "$BRANCH_DATABASE_URL" "$PYTEST_TARGET"
 
 run_step "Migration test completed"
