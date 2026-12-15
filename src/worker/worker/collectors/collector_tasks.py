@@ -16,14 +16,20 @@ from rq.job import Job
 from rq.timeouts import JobTimeoutException
 
 import worker.collectors
-from worker.collectors.base_collector import BaseCollector, CollectionPublishError, LinkedArticleFetchError, NoChangeError
+from worker.collectors.base_collector import (
+    DIGEST_ARTICLE_FETCH_FAILED,
+    RSS_ARTICLE_FETCH_FAILED,
+    BaseCollector,
+    CollectionPublishError,
+    LinkedArticleFetchError,
+    NoChangeError,
+)
 from worker.collectors.base_web_collector import BaseWebCollector, CollectorRequestError, HTTPNotModifiedError
 from worker.collectors.mastodon_collector import MastodonCollectorError
 from worker.collectors.rss_collector import (
     RSS_ALTERNATE_FEED_MESSAGE,
     RSS_INVALID_FEED_MESSAGE,
     EmptyRSSFeedError,
-    RSSArticleFetchError,
     RSSCollector,
     RSSCollectorError,
 )
@@ -227,8 +233,8 @@ def collector_task(osint_source_id: str, manual: bool = False):
                         "bot_scheduling_unconfirmed",
                         "rss_entry_limit",
                         "rss_empty_entries",
-                        RSSArticleFetchError.reason,
-                        LinkedArticleFetchError.reason,
+                        RSS_ARTICLE_FETCH_FAILED,
+                        DIGEST_ARTICLE_FETCH_FAILED,
                     )
                     and isinstance(previous_validators, dict)
                     and previous_validators.get("url") == e.url

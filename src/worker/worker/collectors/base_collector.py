@@ -15,6 +15,10 @@ from worker.core_api import CoreApi
 from worker.log import logger
 
 
+RSS_ARTICLE_FETCH_FAILED = "rss_article_fetch_failed"
+DIGEST_ARTICLE_FETCH_FAILED = "digest_article_fetch_failed"
+
+
 type ImageSelection = tuple[dict[str, str | None], dict[str, str]]
 
 
@@ -34,9 +38,10 @@ class NoChangeError(Exception):
 
 
 class LinkedArticleFetchError(Exception):
-    reason = "digest_article_fetch_failed"
-
-    def __init__(self, failed_articles: int, entry_limit_warning: str | None = None, *, message: str = "Could not fetch any linked articles"):
+    def __init__(
+        self, reason: str, failed_articles: int, entry_limit_warning: str | None = None, message: str = "Could not fetch any linked articles"
+    ):
+        self.reason = reason
         self.public_message = f"{message} ({failed_articles} failed)."
         if entry_limit_warning:
             self.public_message = f"{self.public_message} {entry_limit_warning}"

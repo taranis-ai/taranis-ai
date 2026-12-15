@@ -11,7 +11,12 @@ from bs4 import BeautifulSoup
 from models.assess import NEWS_ITEM_MISSING_TEXT, NewsItem
 from pydantic import ValidationError
 
-from worker.collectors.base_collector import CollectedArticle, ImageSelection, LinkedArticleFetchError
+from worker.collectors.base_collector import (
+    RSS_ARTICLE_FETCH_FAILED,
+    CollectedArticle,
+    ImageSelection,
+    LinkedArticleFetchError,
+)
 from worker.collectors.base_web_collector import (
     BaseWebCollector,
     CollectorRateLimitError,
@@ -40,10 +45,6 @@ class EmptyRSSFeedError(RSSCollectorError):
 
     def __init__(self):
         super().__init__(self.public_message)
-
-
-class RSSArticleFetchError(LinkedArticleFetchError):
-    reason = "rss_article_fetch_failed"
 
 
 class RSSCollector(BaseWebCollector):
@@ -111,7 +112,7 @@ class RSSCollector(BaseWebCollector):
             if self.digest_splitting:
                 message = f"Some RSS digest entries or linked articles could not be collected ({self.failed_articles} skipped)."
             else:
-                reason = RSSArticleFetchError.reason
+                reason = RSS_ARTICLE_FETCH_FAILED
             return reason, " ".join(filter(None, (message, empty_warning, entry_limit)))
         if empty_warning:
             return "rss_empty_entries", " ".join(filter(None, (empty_warning, entry_limit)))
@@ -342,7 +343,7 @@ class RSSCollector(BaseWebCollector):
             yield item
         if self.failed_articles and self.failed_articles + self.empty_entries == self.considered_entries:
             skipped_details = " ".join(filter(None, (self.empty_entries_warning, self.entry_limit_warning)))
-            raise RSSArticleFetchError(self.failed_articles, skipped_details)
+            raise LinkedArticleFetchError(RSS_ARTICLE_FETCH_FAILED, self.failed_articles, skipped_details)
 
     def handle_digests(
         self,

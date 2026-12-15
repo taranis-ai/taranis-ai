@@ -14,7 +14,14 @@ from models.assess import NewsItem
 from niquests.cookies import RequestsCookieJar
 from trafilatura import extract, extract_metadata
 
-from worker.collectors.base_collector import BaseCollector, CollectedArticle, ImageSelection, LinkedArticleFetchError, NoChangeError
+from worker.collectors.base_collector import (
+    DIGEST_ARTICLE_FETCH_FAILED,
+    BaseCollector,
+    CollectedArticle,
+    ImageSelection,
+    LinkedArticleFetchError,
+    NoChangeError,
+)
 from worker.collectors.news_images import markup_images, read_http_image
 from worker.collectors.playwright_manager import BrowserHTTPError, PlaywrightManager
 from worker.config import Config
@@ -169,7 +176,7 @@ class BaseWebCollector(BaseCollector):
     @property
     def collection_warning(self) -> tuple[str, str] | None:
         if self.failed_articles:
-            return LinkedArticleFetchError.reason, f"Some linked articles could not be fetched ({self.failed_articles} skipped)."
+            return DIGEST_ARTICLE_FETCH_FAILED, f"Some linked articles could not be fetched ({self.failed_articles} skipped)."
         return None
 
     def set_proxies(self, proxy_server: str | None):
@@ -411,4 +418,6 @@ class BaseWebCollector(BaseCollector):
 
         if not has_articles:
             self.failed_articles += max_elements == 0
-            raise LinkedArticleFetchError(self.failed_articles, entry_limit_warning, message="No usable articles remained in the digest")
+            raise LinkedArticleFetchError(
+                DIGEST_ARTICLE_FETCH_FAILED, self.failed_articles, entry_limit_warning, message="No usable articles remained in the digest"
+            )
