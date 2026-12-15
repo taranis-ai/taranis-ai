@@ -2,14 +2,20 @@ import json
 from unittest.mock import AsyncMock
 
 import pytest
+from fakeredis import FakeRedis
+from rq.job import Job
 
 from worker.config import Config
 from worker.hrag import index_item, reconcile_index
 
 
 def test_worker_claim_extraction_and_cached_retry(requests_mock, monkeypatch):
+    connection = FakeRedis()
+    requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/tasks/changed", json={})
+    result = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"saved": True})
     reconciliation = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/hrag/reconcile", json={"queued": 1})
-    reconcile_index("generation")
+    Job.create(reconcile_index, args=["generation"], connection=connection, meta={"user_id": "admin"}).perform()
+    assert reconciliation.last_request.headers["X-Task-User-Id"] == result.last_request.json()["user_id"] == "admin"
     assert reconciliation.last_request.json() == {"action": "reconcile", "generation_id": "generation", "reset": False, "cursor": None}
     route = f"{Config.TARANIS_CORE_URL}/worker/hrag/index/test-index"
     content = "Acme did not attack Beta."
@@ -24,7 +30,7 @@ def test_worker_claim_extraction_and_cached_retry(requests_mock, monkeypatch):
         "reasoning_effort": "none",
         "dimensions": 0,
     }
-    requests_mock.post(route, json=job)
+    claim = requests_mock.post(route, json=job)
     submitted = requests_mock.put(route, json={"message": "accepted"})
     compact = {
         "entities": [{"id": "a", "name": "Acme", "type": "ORG"}, {"id": "b", "name": "Beta", "type": "ORG"}],
@@ -44,7 +50,8 @@ def test_worker_claim_extraction_and_cached_retry(requests_mock, monkeypatch):
         }
     )
     monkeypatch.setattr("llm_bot.decisions_client.DecisionsClient.create_decision", verification)
-    index_item("test-index")
+    Job.create(index_item, args=["test-index"], connection=connection, meta={"user_id": "admin"}).perform()
+    assert claim.last_request.headers["X-Task-User-Id"] == submitted.last_request.headers["X-Task-User-Id"] == "admin"
     stored = submitted.last_request.json()["extraction"]
     assert stored["entities"][0]["evidence"] == {"start": 0, "end": 4, "quote": "Acme"}
     assert stored["relations"][0]["evidence"] == {"start": 0, "end": len(content), "quote": content}
@@ -79,7 +86,7 @@ def test_worker_claim_extraction_and_cached_retry(requests_mock, monkeypatch):
         with pytest.raises(RuntimeError, match=message):
             index_item("test-index")
         assert submitted.call_count == previous + 1
-        assert submitted.last_request.json()["failed"] is True
+        assert submitted.last_request.json()["failure"] == "retryable"
         assert "NaN" not in submitted.last_request.text
     requests_mock.post(
         route,
@@ -104,10 +111,10 @@ def test_worker_claim_extraction_and_cached_retry(requests_mock, monkeypatch):
     requests_mock.post(route, json=job)
     inference.side_effect = None
     inference.return_value = {"output_text": json.dumps(compact)}
-    verification.side_effect = RuntimeError("private verification failure")
+    verification.side_effect = TimeoutError("private verification failure")
     with pytest.raises(RuntimeError, match="^HRAG indexing failed$"):
         index_item("test-index")
-    assert submitted.last_request.json()["failed"] is True
+    assert submitted.last_request.json()["failure"] == "retryable"
     assert submitted.last_request.json()["extraction"] is None
 
     requests_mock.post(route, json={**job, "verification_endpoint": None})
@@ -129,4 +136,4 @@ def test_worker_claim_extraction_and_cached_retry(requests_mock, monkeypatch):
     # A stale result is a normal race: no failure callback and no failed job.
     stale = requests_mock.put(route, status_code=409, json={"error": "Stale HRAG result"})
     index_item("test-index")
-    assert stale.call_count == 1 and stale.last_request.json()["failed"] is False
+    assert stale.call_count == 1 and stale.last_request.json()["failure"] is None

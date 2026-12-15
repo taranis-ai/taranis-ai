@@ -63,6 +63,7 @@ def test_compact_extraction_resolves_unicode_repeated_quotes_and_validates_graph
     with pytest.raises(ValidationError, match="assertion"):
         CompactExtractionResult.model_validate(payload)
     vulnerability = CompactExtractionResult.model_validate({"entities": [{"id": "v", "name": "CVE-2026-1234", "type": "VULNERABILITY"}]})
+    assert vulnerability.resolve("See cve-2026-1234.").entities[0].evidence.quote == "cve-2026-1234"
     with pytest.raises(ValueError, match="Vulnerability identifier is absent"):
         vulnerability.resolve("CVE-2026-12345")
 

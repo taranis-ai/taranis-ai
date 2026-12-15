@@ -31,6 +31,7 @@ def hrag_stores(monkeypatch):
     db.init_app(app)
     with app.app_context():
         with db.engine.begin() as conn:
+            conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public"))
             conn.execute(text(f'CREATE SCHEMA "{schema}"'))
             conn.execute(text("CREATE TABLE hrag_index (id varchar(36) PRIMARY KEY, fingerprint varchar(64))"))
         # Register PostgreSQL cleanup before pgvector setup, which can fail independently.

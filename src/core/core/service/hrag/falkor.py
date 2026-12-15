@@ -43,7 +43,7 @@ _availability = {"checked": float("-inf"), "ok": False}
 
 
 def available() -> bool:
-    """Whether FalkorDB answers a ping within one second. Core runs without it."""
+    """Check graph support without creating a graph or accepting a plain Redis broker."""
     now = time.monotonic()
     if now - _availability["checked"] >= _AVAILABILITY_TTL_SECONDS:
         try:
@@ -54,7 +54,8 @@ def available() -> bool:
                 socket_timeout=1,
                 retry=Retry(NoBackoff(), 0),
             ) as connection:
-                ok = bool(connection.ping())
+                connection.execute_command("GRAPH.LIST")
+                ok = True
         except (RedisError, OSError, ValueError):
             ok = False
         _availability.update(checked=now, ok=ok)
@@ -146,8 +147,6 @@ def graph_snapshot() -> dict[str, str]:
 
 
 def prune_graph(obsolete: list[tuple[str, str]]):
-    if not obsolete:
-        return
     # Rewriting a projection changes its write ID, even after a graph volume replacement.
     for start in range(0, len(obsolete), 500):
         query(

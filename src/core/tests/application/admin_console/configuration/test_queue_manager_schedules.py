@@ -542,7 +542,7 @@ def test_core_startup_without_redis_requires_explicit_queue_disable(
     sleep.assert_not_called()
 
 
-def test_hrag_indexing_schedule_settings(app, client, auth_header, redis_client, monkeypatch, session):
+def test_hrag_indexing_schedule_settings(app, client, auth_header, admin_user, redis_client, monkeypatch, session):
     from core.config import Config
     from core.model.settings import Settings
 
@@ -597,7 +597,8 @@ def test_hrag_indexing_schedule_settings(app, client, auth_header, redis_client,
     assert all(job.func_name != "worker.hrag.reconcile_index" for job in manager.get_queue("misc").jobs)
     response = client.post("/api/settings/hrag", json={"action": "backfill"}, headers=auth_header)
     assert response.status_code == 202
-    assert sum(job.func_name == "worker.hrag.reconcile_index" for job in manager.get_queue("misc").jobs) == 1
+    (manual,) = [job for job in manager.get_queue("misc").jobs if job.func_name == "worker.hrag.reconcile_index"]
+    assert manual.meta["user_id"] == admin_user.id
 
     monkeypatch.setattr(Config, "HRAG_ENABLED", False)
     response = client.patch(settings_url, json={"settings": {"hrag_index_interval_minutes": "60"}}, headers=auth_header)

@@ -33,11 +33,13 @@ Chat defaults off. Set `CHAT_ENABLED=true` on Core and frontend. Each turn resol
 
 ### Indexing and recovery
 
-PostgreSQL owns results, vectors, leases and cursors. Extraction and embedding generations activate independently after scanning and settling. A replacement with only failed items cannot activate. Core checks the [embedding size and time limits](../../docker/README.md#hybrid-retrieval-hrag) before inference. See [HRAG endpoint requirements](llm-endpoints.md#hrag-endpoints).
+PostgreSQL owns results, vectors, leases and cursors. Extraction and embedding generations activate independently after scanning and settling. An all-failed generation cannot activate. A searchable embedding generation requires a replacement with stored passages. Extraction and verification share a [600-second budget](../../docker/README.md#hybrid-retrieval-hrag). Exhaustion fails the item without retry or partial evidence. See [HRAG endpoint requirements](llm-endpoints.md#hrag-endpoints).
 
 [Indexing](../../src/core/core/service/hrag/indexing.py) scans 500 items per page and queues up to 50 jobs per pipeline. Continuations check the cursor. Item callbacks dispatch more work. Misc workers resume unfinished scans and due items on RQ maintenance (normally every ten minutes), even with cron off. This recovers failed dispatches and expired 15-minute leases without starting new scans. Count crashes toward the eight paid attempts per input. Cached projections need no new inference. Queue reprocessing before clearing ready results.
 
-Graph citations bind to `index_id:revision`, which identifies the input fingerprint and accepted result. Only full passes repair or prune projections. Prune obsolete entries only when the projection write ID still matches the snapshot.
+Manual scans and reprocessing carry the administrator's RQ `user_id` through continuations, item jobs and retries via the worker-only `X-Task-User-Id` header. Scheduled and maintenance passes have no owner.
+
+Graph citations bind to `index_id:revision`, which identifies the input fingerprint and accepted result. Only full passes repair or prune projections. Match the snapshot write ID before pruning documents and retry isolated entity cleanup on every full pass.
 
 ### Missing stores
 

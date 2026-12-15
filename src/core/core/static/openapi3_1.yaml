@@ -10379,7 +10379,7 @@ paths:
         '404':
           description: Generation not found
         '409':
-          description: Generation backfill is incomplete
+          description: Generation unavailable, incomplete, entirely failed or unable to replace searchable passages
         '503':
           description: HRAG disabled, queue unavailable, or index action failed
   /worker/hrag/reconcile:
@@ -10388,6 +10388,11 @@ paths:
       - APIKey: []
       tags: [bots]
       operationId: worker.hrag_reconcile.post
+      parameters:
+      - name: X-Task-User-Id
+        in: header
+        description: Owner of a manually queued reconciliation. Ignored for scheduled and maintenance runs.
+        schema: {type: string}
       description: An empty body starts reconciliation. Only reconcile accepts generation options. Scheduled passes respect manual mode. Resume only dispatches unfinished scans and due items.
       requestBody:
         required: false
@@ -10417,10 +10422,16 @@ paths:
           description: Invalid reconciliation request
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '413':
+          description: Request body too large
         '503':
           description: Reconciliation or dispatch failed. Worker maintenance retries saved work.
   /worker/hrag/index/{index_id}:
     parameters:
+    - name: X-Task-User-Id
+      in: header
+      description: Original task owner for follow-up jobs and retries.
+      schema: {type: string}
     - name: index_id
       in: path
       required: true
@@ -10463,9 +10474,10 @@ paths:
                   type: string
                   minLength: 64
                   maxLength: 64
-                failed:
-                  type: boolean
-                  default: false
+                failure:
+                  type: [string, 'null']
+                  enum: [retryable, budget_exceeded, null]
+                  description: Exceeding the total extraction and verification budget fails the item without retrying.
                 extraction:
                   type: [object, 'null']
                   description: Entity and relation lists using the versioned HRAG vocabulary and exact content evidence spans
@@ -10496,6 +10508,8 @@ paths:
           description: HRAG index unavailable
         '409':
           description: Stale HRAG result
+        '413':
+          description: Request body too large
         '503':
           description: Submission unavailable
   /settings/llm-model-suggestions:

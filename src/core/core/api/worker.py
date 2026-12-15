@@ -504,8 +504,8 @@ class HragReconcile(MethodView):
 
         from core.service.hrag.indexing import DispatchError, reconcile, resume_pending
 
+        data = request.get_json(silent=True) if request.get_data() else {"action": "reconcile"}
         try:
-            data = request.get_json(silent=True) if request.get_data() else {"action": "reconcile"}
             if data == {"action": "resume"}:
                 return resume_pending(), 200
             if data == {"action": "scheduled"}:
@@ -513,7 +513,9 @@ class HragReconcile(MethodView):
             payload = IndexAction.model_validate(data)
             if payload.action != "reconcile":
                 return {"error": "Invalid HRAG reconciliation request"}, 400
-            return reconcile(payload.generation_id or None, reset=payload.reset, cursor=payload.cursor), 200
+            return reconcile(
+                payload.generation_id or None, reset=payload.reset, cursor=payload.cursor, user_id=request.headers.get("X-Task-User-Id")
+            ), 200
         except ValidationError:
             return {"error": "Invalid HRAG reconciliation request"}, 400
         except DispatchError:
@@ -532,7 +534,7 @@ class HragIndex(MethodView):
         from core.service.hrag.indexing import claim
 
         try:
-            payload = claim(index_id)
+            payload = claim(index_id, request.headers.get("X-Task-User-Id"))
             response = make_response(payload or {"skip": True}, 200)
             response.headers["Cache-Control"] = "no-store"
             return response
@@ -547,8 +549,9 @@ class HragIndex(MethodView):
 
         from core.service.hrag.indexing import submit
 
+        data = request.get_json(silent=True)
         try:
-            result, status = submit(index_id, IndexSubmission.model_validate(request.get_json(silent=True)))
+            result, status = submit(index_id, IndexSubmission.model_validate(data), request.headers.get("X-Task-User-Id"))
             if status >= 400:
                 db.session.rollback()
             return result, status

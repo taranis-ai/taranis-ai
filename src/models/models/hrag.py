@@ -13,6 +13,7 @@ from models.llm import LLMEndpoint
 EMBEDDING_BATCH_SIZE = 32
 EMBEDDING_CONTENT_LIMIT = 10_000
 EXTRACTION_CONTENT_LIMIT = 20_000
+INDEX_INFERENCE_TIMEOUT = 600
 HRAG_SCHEMA_VERSION = "v2"
 HRAG_EXTRACTION_SCHEMA_VERSION = "v7"
 
@@ -174,6 +175,11 @@ class EntityMention(HragContract):
     type: EntityType
     name: str = Field(min_length=1, max_length=2048)
 
+    def cve_pattern(self) -> re.Pattern[str] | None:
+        if self.type == "VULNERABILITY" and re.fullmatch(r"CVE-\d{4}-\d{4,}", self.name, re.IGNORECASE):
+            return re.compile(r"(?<![\w-])" + re.escape(self.name) + r"(?![\w-])", re.IGNORECASE)
+        return None
+
 
 class ExtractedEntity(EntityMention):
     evidence: EvidenceSpan
@@ -218,11 +224,7 @@ class ExtractionResult(HragContract):
             if relation.date and relation.date not in relation.evidence.quote:
                 raise ValueError("Relationship date is absent from its evidence")
         for entity in self.entities:
-            if (
-                entity.type == "VULNERABILITY"
-                and re.fullmatch(r"CVE-\d{4}-\d{4,}", entity.name, re.IGNORECASE)
-                and not re.search(r"(?<![\w-])" + re.escape(entity.name) + r"(?![\w-])", entity.evidence.quote, re.IGNORECASE)
-            ):
+            if (pattern := entity.cve_pattern()) and not pattern.search(entity.evidence.quote):
                 raise ValueError("Vulnerability identifier is absent from its evidence")
         return self
 
@@ -254,11 +256,11 @@ class CompactExtractionResult(HragContract):
     ) -> ExtractionResult:
         entities = []
         for entity in self.entities:
-            if entity.type == "VULNERABILITY" and re.fullmatch(r"CVE-\d{4}-\d{4,}", entity.name, re.IGNORECASE):
-                match = re.search(r"(?<![\w-])" + re.escape(entity.name) + r"(?![\w-])", content)
+            if pattern := entity.cve_pattern():
+                match = pattern.search(content)
                 if match is None:
                     raise ValueError("Vulnerability identifier is absent from extraction input")
-                evidence = EvidenceSpan(start=match.start(), end=match.end(), quote=entity.name)
+                evidence = EvidenceSpan(start=match.start(), end=match.end(), quote=match.group())
             else:
                 evidence = EvidenceSpan.from_quote(content, entity.name)
             entities.append(ExtractedEntity(**entity.model_dump(), evidence=evidence))
@@ -294,7 +296,7 @@ def input_fingerprint(content: str, generation: str) -> str:
 
 def entity_identity(entity: ExtractedEntity, news_item_id: str, generation: str) -> str:
     """Only CVE identifiers currently qualify for automatic cross-document linking."""
-    if entity.type == "VULNERABILITY" and re.fullmatch(r"CVE-\d{4}-\d{4,}", entity.name, re.IGNORECASE):
+    if entity.cve_pattern():
         return f"cve:{entity.name.upper()}"
     return f"mention:{news_item_id}:{generation}:{entity.id}"
 
@@ -392,12 +394,15 @@ class ChunkEmbedding(EmbeddingResult, TextChunk):
     pass
 
 
+type IndexFailure = Literal["retryable", "budget_exceeded"]
+
+
 class IndexSubmission(HragContract):
     token: str = Field(min_length=1, max_length=64)
     fingerprint: str = Field(min_length=64, max_length=64)
     extraction: ExtractionResult | None = None
     chunks: list[ChunkEmbedding] | None = Field(default=None, max_length=2000)
-    failed: bool = False
+    failure: IndexFailure | None = None
 
 
 class IndexJob(HragContract):

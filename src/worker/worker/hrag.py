@@ -9,9 +9,11 @@ from llm_bot.tasks.entity_relationship_extraction import prepare_entity_relation
 from llm_bot.tasks.llm_utils import InvalidLLMOutputError
 from models.hrag import (
     EMBEDDING_BATCH_SIZE,
+    INDEX_INFERENCE_TIMEOUT,
     ChunkEmbedding,
     CompactExtractionResult,
     ExtractionResult,
+    IndexFailure,
     IndexJob,
     IndexSubmission,
     extraction_vocabulary,
@@ -28,24 +30,37 @@ from worker.hrag_verification import verify_extraction
 from worker.http_client import http_session_scope
 from worker.llm import get_decisions_client, get_llm_client
 from worker.log import logger
+from worker.task_events import task_started
 from worker.telemetry import instrument_job
+
+
+class ExtractionBudgetExceeded(RuntimeError):
+    """Extraction and verification exhausted the item's entire inference budget."""
+
+
+def _core_api() -> CoreApi:
+    core = CoreApi()
+    if user_id := core._get_current_job_user_id():
+        core.headers["X-Task-User-Id"] = user_id
+    return core
 
 
 @instrument_job
 @http_session_scope()
+@task_started
 def reconcile_index(generation_id: str | None = None, reset: bool = False, cursor: str | None = None):
     job = get_current_job()
     scheduled = job is not None and job.id.startswith("cron_hrag_reconcile_")
     payload = {"action": "scheduled" if scheduled else "reconcile"}
     if generation_id:
         payload.update(generation_id=generation_id, reset=reset, cursor=cursor)
-    core = CoreApi()
+    core = _core_api()
     if core.api_post("/worker/hrag/reconcile", payload) is None:
         raise RuntimeError("HRAG reconciliation unavailable")
-    if scheduled and job:
-        result = build_success_task_result(default_message="HRAG index reconciled")
+    if job and not cursor:
+        result = build_success_task_result(default_message="HRAG indexing request processed. Check Chat settings for progress.")
         if not core.save_task_result(job.id, "hrag_reconcile", "SUCCESS", result=result):
-            raise RuntimeError("HRAG reconciliation completed but the run status could not be saved")
+            raise RuntimeError("HRAG indexing request processed but the run status could not be saved")
 
 
 def infer(job: IndexJob) -> IndexSubmission:
@@ -80,12 +95,19 @@ async def extract(job: IndexJob) -> ExtractionResult:
     task = prepare_entity_relationship_extraction(request, result_model=CompactExtractionResult, validate=validate)
     task = replace(task, system_input=task.system_input + "\n\n" + relationship_instructions(job.extraction_profile))
     client = get_llm_client({"llm_endpoint": job.endpoint.model_dump()}, reasoning_effort=job.reasoning_effort)
-    proposals = await task.run(client)
-    resolved = proposals.resolve(job.content, quarantine_invalid_relations=True, profile=job.extraction_profile)
-    result = resolved
-    if job.verification_endpoint is not None:
-        verifier = get_decisions_client({"llm_endpoint": job.verification_endpoint.model_dump()})
-        result = await verify_extraction(job.content, resolved, verifier)
+    budget = asyncio.timeout(INDEX_INFERENCE_TIMEOUT)
+    try:
+        async with budget:
+            proposals = await task.run(client)
+            resolved = proposals.resolve(job.content, quarantine_invalid_relations=True, profile=job.extraction_profile)
+            result = resolved
+            if job.verification_endpoint is not None:
+                verifier = get_decisions_client({"llm_endpoint": job.verification_endpoint.model_dump()})
+                result = await verify_extraction(job.content, resolved, verifier)
+    except TimeoutError:
+        if budget.expired():
+            raise ExtractionBudgetExceeded("HRAG extraction exceeded its time budget") from None
+        raise
     logger.info(
         f"HRAG extraction: verification={job.verification_endpoint is not None} quarantined={len(proposals.relations) - len(resolved.relations)} "
         f"rejected={len(resolved.relations) - len(result.relations)} accepted={len(result.relations)}"
@@ -95,8 +117,9 @@ async def extract(job: IndexJob) -> ExtractionResult:
 
 @instrument_job
 @http_session_scope()
+@task_started
 def index_item(index_id: str):
-    core = CoreApi()
+    core = _core_api()
     route = f"/worker/hrag/index/{index_id}"
     payload = core.api_post(route)
     if payload is None:
@@ -113,6 +136,9 @@ def index_item(index_id: str):
     try:
         submission = infer(job)
         status = core.api_put_status(route, submission.model_dump(mode="json"))
+    except ExtractionBudgetExceeded:
+        _report_failure(core, route, job.token, job.fingerprint, "budget_exceeded")
+        raise
     except JobTimeoutException:
         _report_failure(core, route, job.token, job.fingerprint)
         raise
@@ -133,8 +159,8 @@ def index_item(index_id: str):
         raise RuntimeError("HRAG submission unavailable")
 
 
-def _report_failure(core: CoreApi, route: str, token: str, fingerprint: str) -> None:
+def _report_failure(core: CoreApi, route: str, token: str, fingerprint: str, failure: IndexFailure = "retryable") -> None:
     try:
-        core.api_put(route, IndexSubmission(token=token, fingerprint=fingerprint, failed=True).model_dump())
+        core.api_put(route, IndexSubmission(token=token, fingerprint=fingerprint, failure=failure).model_dump())
     except Exception:
         logger.exception("HRAG failure callback could not reach Core")

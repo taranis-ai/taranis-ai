@@ -2,6 +2,7 @@ from time import time
 
 from flask import Blueprint, Flask, jsonify, request, url_for
 from flask.views import MethodView
+from flask_jwt_extended import current_user
 from models.llm import LLM_API_FORMATS
 from models.llm_catalog import LLMModelCatalogQuery
 from models.queue_suspension import QueueState
@@ -230,28 +231,24 @@ class HragIndex(MethodView):
     @auth_required("ADMIN_OPERATIONS")
     def post(self):
         from models.hrag import IndexAction
-        from pydantic import ValidationError
 
         from core.log import logger
-        from core.managers.db_manager import db
-        from core.service.hrag.indexing import activate, reprocess
+        from core.service.hrag.indexing import activate, queue_reconciliation, reprocess
 
         try:
-            data = IndexAction.model_validate(request.get_json(silent=True)).model_dump()
+            data = IndexAction.model_validate(request.get_json(silent=True))
         except ValidationError:
             return {"error": "Invalid HRAG index action"}, 400
         if not Config.HRAG_ENABLED:
             return {"error": "HRAG is disabled"}, 503
         try:
-            if data.get("action") in {"reconcile", "backfill"}:
-                job = queue_manager.queue_manager.enqueue_task("misc", "hrag_reconcile", job_timeout=720)
+            if data.action in {"reconcile", "backfill"}:
+                job = queue_reconciliation(current_user.id)
                 return ({"message": "HRAG reconciliation queued"}, 202) if job else ({"error": "Queue unavailable"}, 503)
-            if data.get("action") == "activate":
-                result, status = activate(data.get("generation_id", ""))
-            elif data.get("action") == "reprocess":
-                result, status = reprocess(data.get("generation_id", ""))
+            if data.action == "activate":
+                result, status = activate(data.generation_id)
             else:
-                return {"error": "Unknown HRAG action"}, 400
+                result, status = reprocess(data.generation_id, current_user.id)
             if status >= 400:
                 db.session.rollback()
             return result, status
