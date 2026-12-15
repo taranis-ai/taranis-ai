@@ -330,7 +330,7 @@ class RSSCollector(BaseWebCollector):
         for index, entry in enumerate(feed_entries, start=1):
             summary = entry.get("summary")
             summary = summary if isinstance(summary, str) else ""
-            entry_urls = self.get_urls(self.feed_url, summary)
+            entry_urls = self.get_urls(self.feed_url, summary) if summary else []
             if not entry_urls and not BeautifulSoup(summary, "html.parser").get_text(strip=True):
                 self.failed_articles += 1
                 logger.debug(f"Skipping RSS digest entry {index} with a missing or blank summary")
@@ -378,10 +378,10 @@ class RSSCollector(BaseWebCollector):
         self.last_attempted = self.get_last_attempted(source)
         self.configure_primary_http_resource(source, self.feed_url, manual=manual)
         feed = self.get_feed()
-        self.language = feed.feed.get("language", feed.feed.get("lang", ""))  # type: ignore
+        self.language = feed.feed.get("language", feed.feed.get("lang", ""))
 
         if not self.last_attempted and not source.get("http_validators"):
-            self.update_favicon_from_feed(feed.feed, source["id"])  # type: ignore
+            self.update_favicon_from_feed(feed.feed, source["id"])
 
         logger.info(f"RSS feed returned {len(feed['entries'])} entries")
 

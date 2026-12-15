@@ -16,7 +16,7 @@ Load for: Assess or bookmark story-card metadata, source icons, or frontend stor
 - Malformed story links leave the source-domain hint empty rather than failing list/detail rendering.
 - Story cards show up to five distinct sources as icons, with each name in the shared styled tooltip and accessible label. Each icon is a native link and Tab stop inside its tooltip wrapper. Clicking it adds the source to the current Assess filters without duplicates, preserves other filter values, and resets pagination. Detail/bookmark cards link back to Assess, using the Assess return context when available. Sources without an image use a newspaper icon with the same tooltip; sources absent from the user-visible filter catalog are omitted.
 - With at most five news items, sources retain their first appearance order without frequency ranking. With more than five items, rank by news-item count and keep the first five sources; ties retain first appearance order.
-- Enrichment uses the shared source catalog for both lists and detail views. `source_infos` and `source_names` are frontend-only story metadata; summary fallback remains the first news item's content.
+- Enrichment uses the shared source catalog for both lists and detail views. Update the original Story’s Pydantic extras in place because the filtered list renders the original items. `source_infos` and `source_names` are frontend-only story metadata; summary fallback remains the first news item's content.
 
 ## Code and Tests
 

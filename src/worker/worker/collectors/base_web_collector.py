@@ -1,6 +1,6 @@
 import asyncio
 import datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from urllib.parse import urldefrag, urljoin, urlparse
 
 import dateutil.parser as dateparser
@@ -303,7 +303,7 @@ class BaseWebCollector(BaseCollector):
         if get_content:
             return first_element.text_content()
 
-        return lxml.html.tostring(first_element).decode()  # type: ignore   TODO: set encoding='unicode'
+        return cast(bytes, lxml.html.tostring(first_element)).decode()
 
     def clean_url(self, url: str) -> str:
         return url.split("?")[0].split("#")[0]

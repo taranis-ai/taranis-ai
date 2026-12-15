@@ -26,6 +26,7 @@ from models.assess import (
     StoryUpdatePayload,
     assess_range_bounds,
 )
+from models.base import TaranisBaseModel
 from models.classification import CLASSIFICATION_CATEGORIES
 from models.cti import CTIResponse
 from models.report import ReportItem
@@ -237,27 +238,30 @@ class StoryView(BaseView):
     def _enhance_story_with_details(story: Story, sources: dict[str, Any]) -> Story:
         if not story.news_items:
             return story
+        # The list and detail contexts share the same Story. Keep display fields in its Pydantic extras.
+        details = story.model_extra
+        assert details is not None
         source_ids = [item.osint_source_id for item in story.news_items if item.osint_source_id in sources]
-        story.source_names = {source_id: sources[source_id].name for source_id in source_ids}  # type: ignore
+        details["source_names"] = {source_id: sources[source_id].name for source_id in source_ids}
         if len(story.news_items) > 5:
             source_ids = [source_id for source_id, _ in Counter(source_ids).most_common(5)]
         else:
             source_ids = list(dict.fromkeys(source_ids))
-        story.source_infos = [sources[source_id] for source_id in source_ids]  # type: ignore
+        details["source_infos"] = [sources[source_id] for source_id in source_ids]
         assess_url = None if request.endpoint == "assess.assess" and request.method == "GET" else StoryView._get_assess_return_url()
         filter_params = parse_qs(urlparse(assess_url).query) if assess_url else request.args.to_dict(flat=False)
         filter_params = {key: values for key, values in filter_params.items() if key in ASSESS_FILTER_KEYS | {"order", "limit"}}
-        story.source_filter_urls = {  # type: ignore
+        details["source_filter_urls"] = {
             source_id: StoryView._build_assess_filters_url(
                 {**filter_params, "source": list(dict.fromkeys([*filter_params.get("source", []), source_id]))}
             )
             for source_id in source_ids
         }
         try:
-            story.source_domain = urlparse(story.links[0]).hostname if story.links else ""  # type: ignore
+            details["source_domain"] = urlparse(story.links[0]).hostname if story.links else ""
         except ValueError:
-            story.source_domain = ""  # type: ignore
-        story.summary_content = story.summary or story.news_items[0].content  # type: ignore
+            details["source_domain"] = ""
+        details["summary_content"] = story.summary or story.news_items[0].content
         return story
 
     @staticmethod
@@ -1353,7 +1357,7 @@ class StoryView(BaseView):
         return make_response(notification + content, status)
 
     @classmethod
-    def _validation_error_notification(cls, exc: ValidationError, model: type) -> ResponseReturnValue:
+    def _validation_error_notification(cls, exc: ValidationError, model: type[TaranisBaseModel]) -> ResponseReturnValue:
         logger.exception(format_pydantic_errors(exc, model))
         notification = {"message": format_pydantic_errors(exc, model), "error": True}
         notification_html = render_template("notification/index.html", notification=notification, oob=False)

@@ -1,7 +1,7 @@
 from urllib.parse import urlparse
 
 from niquests.exceptions import HTTPError, RequestException, Timeout
-from playwright.sync_api import Browser, BrowserContext, Error, Page, Playwright, TimeoutError, sync_playwright
+from playwright.sync_api import Browser, BrowserContext, Error, Page, Playwright, ProxySettings, TimeoutError, sync_playwright
 
 from worker.log import logger
 
@@ -28,7 +28,7 @@ class PlaywrightManager:
             return
 
         self.playwright = sync_playwright().start()
-        self.browser = self.playwright.chromium.launch(proxy=self.parse_proxies(self.proxies))  # type: ignore
+        self.browser = self.playwright.chromium.launch(proxy=self.parse_proxies(self.proxies))
         self.context = self.setup_context(self.headers)
         self.page = self.context.new_page()
 
@@ -39,7 +39,7 @@ class PlaywrightManager:
             return self.browser.new_context(extra_http_headers=headers)
         return self.browser.new_context()
 
-    def parse_proxies(self, proxies: dict | None = None) -> dict | None:
+    def parse_proxies(self, proxies: dict | None = None) -> ProxySettings | None:
         http_proxy = proxies.get("http") if proxies else None
         if not http_proxy:
             return None

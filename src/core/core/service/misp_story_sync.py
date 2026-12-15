@@ -83,7 +83,7 @@ def apply_misp_sync_story_result(
             current_attr.value = misp_event_uuid
             changed = True
     else:
-        story.patch_attributes([{"key": "misp_event_uuid", "value": misp_event_uuid}])  # type: ignore TODO: parse attributes before patching
+        story.patch_attributes({"misp_event_uuid": {"key": "misp_event_uuid", "value": misp_event_uuid}})
         changed = True
 
     connector_actor = f"connector_{connector_id}" if connector_id else "external"

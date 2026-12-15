@@ -1,4 +1,3 @@
-# pyright: reportMissingParameterType=false, reportMissingTypeArgument=false
 import time
 from typing import Any
 from urllib.parse import urlencode
