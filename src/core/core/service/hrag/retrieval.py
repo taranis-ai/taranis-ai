@@ -65,11 +65,14 @@ class PlanningClient:
 
 
 def search_available() -> bool:
-    """HRAG answers need at least one evidence store; either one alone gives a partial answer."""
+    """HRAG answers need one reachable store with an active index; either one alone gives a partial answer."""
     from core.service.hrag import falkor
     from core.service.hrag.stores import vectors_supported
 
-    return Config.HRAG_ENABLED and (vectors_supported() or falkor.available())
+    if not Config.HRAG_ENABLED:
+        return False
+    active = set(db.session.scalars(select(HragGeneration.pipeline).where(HragGeneration.active)))
+    return ("embedding" in active and vectors_supported()) or ("extraction" in active and falkor.available())
 
 
 def query_embedding(question: str, endpoint: dict, dimensions: int, deadline: float) -> EmbeddingResult:

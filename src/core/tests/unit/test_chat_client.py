@@ -492,16 +492,31 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
 
 
 @pytest.mark.parametrize("configured_chat", ["responses"], indirect=True)
-def test_hrag_without_evidence_stores_reports_and_refuses_before_provider_calls(configured_chat, admin_user, monkeypatch):
+def test_hrag_without_searchable_index_reports_and_refuses_before_provider_calls(configured_chat, admin_user, monkeypatch):
     from core.config import Config
+    from core.managers.db_manager import db
+    from core.model.hrag import HragGeneration
     from core.service.chat import HragUnavailableError
     from core.service.hrag import falkor
 
-    # SQLite has no pgvector; FalkorDB does not answer.
+    # SQLite has no pgvector. A reachable FalkorDB still needs an active graph index.
     monkeypatch.setattr(Config, "HRAG_ENABLED", True)
-    monkeypatch.setattr(falkor, "available", lambda: False)
-    monkeypatch.setattr(requests, "post", lambda *_args, **_kwargs: pytest.fail("No provider call without HRAG evidence stores"))
+    monkeypatch.setattr(falkor, "available", lambda: True)
+    monkeypatch.setattr(requests, "post", lambda *_args, **_kwargs: pytest.fail("No provider call without a searchable HRAG index"))
 
     assert ChatService.list_conversations(admin_user)["hrag_available"] is False
     with pytest.raises(HragUnavailableError):
         ChatService.create_turn(admin_user, "What is known about Acme?", "hrag-unavailable", mode="hrag")
+
+    generation = HragGeneration.from_dict(
+        {"id": "available-extraction", "pipeline": "extraction", "active": True, "config": {}, "cursor": "", "scanned": True}
+    )
+    db.session.add(generation)
+    db.session.commit()
+    try:
+        assert ChatService.list_conversations(admin_user)["hrag_available"] is True
+        monkeypatch.setattr(falkor, "available", lambda: False)
+        assert ChatService.list_conversations(admin_user)["hrag_available"] is False
+    finally:
+        db.session.delete(generation)
+        db.session.commit()

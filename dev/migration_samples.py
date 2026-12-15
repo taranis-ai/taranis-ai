@@ -129,7 +129,8 @@ def verify_hrag_without_stores():
     has_pgvector = db.session.scalar(text("SELECT 1 FROM pg_available_extensions WHERE name = 'vector'")) is not None
     errors = index_status()["configuration_errors"]
     unreported = not any("FalkorDB" in error for error in errors) or (not has_pgvector and not any("pgvector" in error for error in errors))
-    if vectors_supported() != has_pgvector or search_available() != has_pgvector or unreported:
+    # No index is active right after the upgrade, so HRAG stays unavailable instead of failing turns.
+    if vectors_supported() != has_pgvector or search_available() or unreported:
         raise SystemExit(f"HRAG did not report its unavailable stores. Configuration errors: {errors!r}")
 
 

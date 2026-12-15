@@ -177,7 +177,7 @@
         </label>
         {% if not hrag_available %}
           <p id="chat-hrag-unavailable" class="mb-2 text-xs text-base-content/70" data-testid="chat-hrag-unavailable">
-            {{ _("HRAG is unavailable because its search stores cannot be reached. Ask an administrator to check the HRAG setup.") }}
+            {{ _("HRAG is unavailable until a search index is active and its store is reachable. Ask an administrator to check indexing in Admin Settings.") }}
           </p>
         {% endif %}
       {% endif %}

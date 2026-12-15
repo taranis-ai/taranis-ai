@@ -41,7 +41,7 @@ Graph citations bind to `index_id:revision`, which identifies the input fingerpr
 
 ### Missing stores
 
-Core ignores `HRAG_ENABLED` without `CHAT_ENABLED` and warns at startup, so indexing never spends provider calls without Chat. Core must start with `HRAG_ENABLED` but without pgvector or FalkorDB, for example right after an upgrade. Startup creates the chunk table only when PostgreSQL offers `vector`; restart Core after installing it. A FalkorDB outage pauses extraction dispatch and claims, so no paid results are lost. The Chat list's `hrag_available` requires at least one store. Without one, the mode switch is disabled with a notice, HRAG turns fail with a curated 503 before provider calls, and admin status names the missing store. `dev/test_master_to_branch_migration.sh` upgrades the latest release this way on plain PostgreSQL.
+Core ignores `HRAG_ENABLED` without `CHAT_ENABLED` and warns at startup, so indexing never spends provider calls without Chat. Core must start with `HRAG_ENABLED` but without pgvector or FalkorDB, for example right after an upgrade. Startup creates the chunk table only when PostgreSQL offers `vector`; restart Core after installing it. A FalkorDB outage pauses extraction dispatch and claims, so no paid results are lost. The Chat list's `hrag_available` requires a reachable store with an active index (pgvector with embeddings, or FalkorDB with extraction). Without one, for example before the first index is activated, the mode switch is disabled with a notice, HRAG turns fail with a curated 503 before provider calls, and admin status names the missing store. `dev/test_master_to_branch_migration.sh` upgrades the latest release this way on plain PostgreSQL.
 
 ## Code and Tests
 

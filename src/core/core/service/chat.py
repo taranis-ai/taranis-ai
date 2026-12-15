@@ -579,7 +579,7 @@ class ChatService:
             from core.service.hrag.retrieval import search_available
 
             if not search_available():
-                raise HragUnavailableError("HRAG evidence stores are unavailable")
+                raise HragUnavailableError("HRAG has no searchable index")
 
         # History text and its evidence dependencies are collected together, so revocation
         # between the two cannot hide a dependency of text sent to the provider.
