@@ -2,7 +2,7 @@
 
 import asyncio
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 
@@ -23,7 +23,9 @@ from models.hrag import (
     split_content,
 )
 from models.llm import EmbeddingDimensionMismatch
+from psycopg.errors import QueryCanceled
 from sqlalchemy import event, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import defer, joinedload, load_only, selectinload, undefer
 
 from core.config import Config
@@ -36,9 +38,8 @@ from core.model.role import TLPLevel
 from core.model.settings import Settings
 from core.model.story import Story
 from core.model.user import User
-from core.service.chat import ChatClient
+from core.service.chat import ChatClient, ChatProviderError, ChatProviderTimeoutError, ChatUnavailableError, ProviderTransport
 from core.service.hrag import falkor, stores
-from core.service.hrag.falkor import graph_search
 from core.service.hrag.indexing import fingerprint, generation_endpoint
 
 
@@ -65,9 +66,14 @@ class PlanningClient:
         )
 
 
-def _graph_available() -> bool:
+def _graph_planner(settings: dict | None = None, deadline: float | None = None) -> ChatClient | None:
     active = db.session.scalar(select(HragGeneration.id).where(HragGeneration.active, HragGeneration.pipeline == "extraction"))
-    return bool(active) and falkor.available()
+    if not active or not falkor.available():
+        return None
+    try:
+        return ChatClient(settings, deadline=deadline, feature="graph_planning")
+    except ChatUnavailableError:
+        return None
 
 
 def _embedding_source() -> tuple[HragGeneration, dict] | None:
@@ -79,12 +85,10 @@ def _embedding_source() -> tuple[HragGeneration, dict] | None:
 
 def search_available() -> bool:
     """Either searchable generation can supply a partial answer."""
-    return Config.HRAG_ENABLED and (_embedding_source() is not None or _graph_available())
+    return Config.HRAG_ENABLED and (_embedding_source() is not None or _graph_planner() is not None)
 
 
 def query_embedding(question: str, endpoint: dict, dimensions: int, deadline: float) -> tuple[EmbeddingResult, dict | None]:
-    from core.service.chat import ProviderTransport
-
     client = EmbeddingClient(base_url=endpoint["base_url"], api_key=endpoint["api_key"], model=endpoint["model"], timeout=endpoint["timeout"])
     transport = ProviderTransport(client.base_url, client.path, client.api_key, client.timeout, deadline)
     with transport._response(client.build_request(question, dimensions=endpoint.get("dimensions"))) as response:
@@ -237,34 +241,32 @@ def evidence_from_reference(reference: EvidenceReference, authorized: dict[str, 
     )
 
 
-def reauthorize(references: Sequence[EvidenceReference], user_id: str, filters: dict | None = None) -> list[RetrievalEvidence]:
+def reauthorize(
+    references: Sequence[EvidenceReference], user_id: str, deadline: float | None, filters: dict | None = None
+) -> list[RetrievalEvidence]:
     if not references:
         return []
     db.session.rollback()
-    user = db.session.get(User, user_id)
-    if not user or "ASSESS_ACCESS" not in user.get_permissions():
-        return []
-    ids = list(
-        {reference.index_id for reference in references}
-        | {key.partition(":")[0] for reference in references for key in reference.support_ids}
-    )
-    authorized = authorized_indexes(user, filters=filters, ids=ids)
-    result = [evidence for reference in references if (evidence := evidence_from_reference(reference, authorized))]
-    db.session.rollback()
-    return result
+    with _retrieval_user(user_id, deadline) as user:
+        if "ASSESS_ACCESS" not in user.get_permissions():
+            return []
+        ids = {ref.index_id for ref in references}
+        ids.update(key.partition(":")[0] for ref in references for key in ref.support_ids)
+        authorized = authorized_indexes(user, filters=filters, ids=list(ids))
+        return [evidence for ref in references if (evidence := evidence_from_reference(ref, authorized))]
 
 
 @contextmanager
-def _retrieval_user(user_id: str, deadline: float):
-    """Bound each synchronous query, including ORM relationship loads, to the remaining branch budget."""
+def _retrieval_user(user_id: str, deadline: float | None):
+    """Bound each query, including ORM relationship loads, to the remaining time."""
     connection = db.session.connection()
-    if connection.dialect.name == "postgresql":
+    if deadline is not None and connection.dialect.name == "postgresql":
 
         @event.listens_for(connection, "before_cursor_execute")
         def set_timeout(_conn, cursor, _statement, _parameters, _context, _executemany):
             remaining_ms = int((deadline - time.monotonic()) * 1000)
             if remaining_ms <= 0:
-                raise TimeoutError("HRAG retrieval deadline elapsed")
+                raise ChatProviderTimeoutError("HRAG retrieval deadline elapsed")
             with cursor.connection.cursor() as control:
                 control.execute("SELECT set_config('statement_timeout', %s, true)", (str(remaining_ms),))
 
@@ -273,14 +275,18 @@ def _retrieval_user(user_id: str, deadline: float):
         if user is None:
             raise ValueError("User unavailable")
         yield user
-        if time.monotonic() >= deadline:
-            raise TimeoutError("HRAG retrieval deadline elapsed")
+        if deadline is not None and time.monotonic() >= deadline:
+            raise ChatProviderTimeoutError("HRAG retrieval deadline elapsed")
+    except OperationalError as exc:
+        if deadline is None or not isinstance(exc.orig, QueryCanceled):
+            raise
+        raise ChatProviderTimeoutError("HRAG retrieval deadline elapsed") from exc
     finally:
         # End the local timeout and release the connection before the next provider call.
         db.session.rollback()
 
 
-def _graph_references(user: User, plan: GraphPlan, filters: dict, deadline: float) -> list[EvidenceReference]:
+def _graph_references(user: User, plan: GraphPlan, filters: dict, deadline: float) -> Iterator[EvidenceReference]:
     def authorize(keys: set[str]) -> dict[str, str]:
         ids = list({key.partition(":")[0] for key in keys})
         return {
@@ -290,10 +296,9 @@ def _graph_references(user: User, plan: GraphPlan, filters: dict, deadline: floa
         }
 
     limit = min(50, max(1, Config.HRAG_GRAPH_LIMIT))
-    paths = graph_search(plan, authorize, limit, deadline - time.monotonic())
-    references = []
+    count = 0
     seen = set()
-    for path_number, path in enumerate(paths, start=1):
+    for path_number, path in enumerate(falkor.graph_search(plan, authorize, deadline), start=1):
         supports = list(dict.fromkeys(row["key"] for row in path))
         additions = []
         for row in path:
@@ -303,7 +308,7 @@ def _graph_references(user: User, plan: GraphPlan, filters: dict, deadline: floa
             seen.add(identity)
             additions.append(
                 EvidenceReference(
-                    citation=f"G{len(references) + len(additions) + 1}",
+                    citation=f"G{count + len(additions) + 1}",
                     index_id=row["index_id"],
                     fingerprint=row["fingerprint"],
                     revision=row["key"].partition(":")[2],
@@ -312,10 +317,12 @@ def _graph_references(user: User, plan: GraphPlan, filters: dict, deadline: floa
                     path_id=path_number,
                 )
             )
-        if len(references) + len(additions) > limit:
-            break
-        references.extend(additions)
-    return references
+        count += len(additions)
+        if count > limit:
+            return
+        yield from additions
+        if count == limit:
+            return
 
 
 def _vector_references(user: User, vector: list[float], generation_id: str, filters: dict, settings: dict) -> list[EvidenceReference]:
@@ -346,9 +353,7 @@ def _vector_references(user: User, vector: list[float], generation_id: str, filt
     return references
 
 
-def retrieve(context: dict, user_id: str, settings: dict, deadline: float, stream, filters: dict, client: ChatClient) -> HragResult:
-    from core.service.chat import ChatProviderError, ChatUnavailableError
-
+def retrieve(context: dict, user_id: str, settings: dict, stream, filters: dict, client: ChatClient) -> HragResult:
     if not Config.HRAG_ENABLED:
         raise ChatUnavailableError("HRAG is disabled")
     result = HragResult(notices=[LIMIT_NOTICE], filters=filters)
@@ -356,10 +361,9 @@ def retrieve(context: dict, user_id: str, settings: dict, deadline: float, strea
     references = []
     retrieved = False
     try:
-        if not _graph_available():
-            raise ValueError("Graph generation unavailable")
-        graph_deadline = (time.monotonic() + deadline) / 2
-        planner = ChatClient(settings, deadline=graph_deadline, feature="graph_planning")
+        graph_deadline = (time.monotonic() + client.deadline) / 2
+        if not (planner := _graph_planner(settings, graph_deadline)):
+            raise ValueError("Graph planning unavailable")
         planner.usage = client.usage
         planner.check_access = client.check_access
         db.session.rollback()
@@ -378,17 +382,18 @@ def retrieve(context: dict, user_id: str, settings: dict, deadline: float, strea
         stream.stage("searching")
         graph_deadline = min(graph_deadline, time.monotonic() + 30)
         with _retrieval_user(user_id, graph_deadline) as user:
-            graph = _graph_references(user, plan, result.filters, graph_deadline)
-        references.extend(graph)
+            references.extend(_graph_references(user, plan, filters, graph_deadline))
         retrieved = True
     except Exception:
         db.session.rollback()
         logger.error("HRAG graph retrieval failed")
-        result.notices.append(
-            "Graph retrieval is unavailable; the answer uses vector evidence where available."
-            if plan is not None
-            else "Graph planning is unavailable; vector matching uses the Chat-resolved filters."
-        )
+        if references:
+            result.notices.append("Graph search stopped early. Only partial graph results are available.")
+            retrieved = True
+        elif plan is not None:
+            result.notices.append("Graph retrieval is unavailable. The answer uses vector evidence where available.")
+        else:
+            result.notices.append("Graph planning is unavailable. Vector matching uses the Chat-resolved filters.")
     try:
         if not (source := _embedding_source()):
             raise ValueError("Embedding generation unavailable")
@@ -398,7 +403,7 @@ def retrieve(context: dict, user_id: str, settings: dict, deadline: float, strea
         endpoint_id = generation.config["endpoint_id"]
         db.session.rollback()
         # Reserve half the remaining turn for synthesis, even if a provider stalls.
-        vector_deadline = (time.monotonic() + deadline) / 2
+        vector_deadline = (time.monotonic() + client.deadline) / 2
         vector, usage = query_embedding(context["latest_message"], endpoint, dimensions, vector_deadline)
         client.usage.append(
             {
@@ -428,7 +433,7 @@ def retrieve(context: dict, user_id: str, settings: dict, deadline: float, strea
             if EmbeddingDimensionMismatch.public_message in result.notices
             else "HRAG retrieval failed"
         )
-    result.evidence = reauthorize(references, user_id, result.filters)
+    result.evidence = reauthorize(references, user_id, (time.monotonic() + client.deadline) / 2, filters)
     return result
 
 
@@ -438,13 +443,3 @@ def reference_metadata(result: HragResult) -> dict:
         "notices": result.notices,
         "filters": result.filters,
     }
-
-
-def display_result(metadata: dict, user_id: str) -> HragResult:
-    references = [EvidenceReference.model_validate(value) for value in metadata.get("references", [])]
-    # Reopening rechecks access and freshness only; retrieval-time Assess filters (such as unread) do not withdraw answers.
-    evidence = reauthorize(references, user_id)
-    notices = list(metadata.get("notices", []))
-    if len(evidence) < len(references):
-        notices.append("Some evidence is no longer available or has changed.")
-    return HragResult(evidence=evidence, notices=notices, filters=metadata.get("filters", {}))

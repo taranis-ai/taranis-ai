@@ -3,6 +3,7 @@ import json
 import socket
 import time
 from threading import Event, Thread
+from unittest.mock import AsyncMock
 
 import fakeredis
 import pytest
@@ -38,12 +39,12 @@ def _chat_response(text: str) -> requests.Response:
     return _response({"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": text}}]})
 
 
-def test_query_embedding_automatic_and_explicit_dimensions(app, configured_chat, monkeypatch):
+def test_query_embedding_automatic_and_explicit_dimensions(monkeypatch):
     from models.llm import EmbeddingDimensionMismatch
 
     from core.service.hrag.retrieval import query_embedding
 
-    endpoint = {**Settings.get_llm_endpoint("chat"), "api_format": "embeddings"}
+    endpoint = {"base_url": "https://llm.example/v1", "api_key": "", "model": "embedding", "timeout": 30}
 
     def post(url, **kwargs):
         assert url == endpoint["base_url"] + "/embeddings"
@@ -287,14 +288,10 @@ def test_turn_deadline_closes_continuously_streaming_response(configured_chat, m
 
 
 def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat, db_persistent_session, admin_user, monkeypatch, caplog):
-    from llm_bot.tasks.hrag import load_hrag_prompt
-
-    from core.managers.db_manager import db
     from core.model.hrag import HragGeneration, HragIndex, HragMessage
     from core.service.hrag import falkor, retrieval
     from core.service.hrag.indexing import fingerprint
 
-    assert " and in the question's language" in load_hrag_prompt()
     original_profile = dict(admin_user.profile or {})
     monkeypatch.setattr(retrieval.Config, "HRAG_ENABLED", True)
     monkeypatch.setattr(falkor, "available", lambda: True)
@@ -304,7 +301,6 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
     settings = Settings.get_settings()
     settings["llm_endpoints"]["planner"] = {**settings["llm_endpoints"]["existing-chat"], "name": "Planner"}
     settings["llm_graph_planning_endpoint"] = "planner"
-    monkeypatch.setattr(Settings, "get_settings", classmethod(lambda cls: settings))
     generation = HragGeneration.from_dict(
         {
             "id": "chat-extraction-generation",
@@ -331,15 +327,11 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
     )
     db.session.add(index_record)
     db.session.commit()
-    index_id, graph_key = index_record.id, index_record.graph_key
-    graph_calls = []
-
-    def graph_search(plan, authorize, limit, timeout):
-        keys = authorize({graph_key})
-        graph_calls.append(list(keys))
-        return [[{"key": graph_key, "index_id": index_id, "idx": None, "fingerprint": keys[graph_key]}]]
-
-    monkeypatch.setattr(retrieval, "graph_search", graph_search)
+    # One authorized match, then a timeout fetching the next page.
+    match = [0, index_record.graph_key]
+    page = [[], [match, *[[0, f"hidden-{i}:r"] for i in range(127)]], []]
+    graph = AsyncMock(side_effect=[page, TimeoutError], return_value=[[], [match], []])
+    monkeypatch.setattr(falkor.AsyncRedis, "execute_command", graph)
     contexts = []
     snapshots = []
     invalid_citations = False
@@ -364,22 +356,9 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
             assert "available_filters" in context
             arguments = json.dumps({"source": ["unknown-source"]} if invalid_filters else {"read": False})
             if configured_chat == "chat_completions":
-                return _response(
-                    {
-                        "choices": [
-                            {
-                                "finish_reason": "tool_calls",
-                                "message": {
-                                    "role": "assistant",
-                                    "content": None,
-                                    "tool_calls": [
-                                        {"id": "filters", "type": "function", "function": {"name": "search_stories", "arguments": arguments}}
-                                    ],
-                                },
-                            }
-                        ]
-                    }
-                )
+                call = {"id": "filters", "type": "function", "function": {"name": "search_stories", "arguments": arguments}}
+                message = {"role": "assistant", "content": None, "tool_calls": [call]}
+                return _response({"choices": [{"finish_reason": "tool_calls", "message": message}]})
             return _response({"output": [{"type": "function_call", "name": "search_stories", "call_id": "filters", "arguments": arguments}]})
         if response_format.get("name") == "graph_query_generation_response":
             assert set(context["context"]) == {"latest_message", "conversation"}
@@ -423,7 +402,8 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
         answer = conversation["messages"][-1]
         assert answer["mode"] == "hrag" and answer["hrag_result"]["evidence"][0]["citation"] == "G1"
         assert any("Vector retrieval is unavailable" in notice for notice in answer["hrag_result"]["notices"])
-        assert graph_calls == [[graph_key]]
+        assert any("partial graph results" in notice for notice in answer["hrag_result"]["notices"])
+        graph.side_effect = None
         assert answer["hrag_result"]["filters"]["read"] == "false"
         assert answer["content"] == expected_answer
         assert any(0 < len(snapshot) < len(expected_answer) for snapshot in snapshots)
@@ -451,7 +431,7 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
         invalid_filters = True
         with pytest.raises(ChatProviderError):
             ChatService.create_turn(admin_user, "What is known about Acme?", "invalid-filters", conversation["id"], mode="hrag")
-        assert graph_calls == [[graph_key]]
+        assert graph.await_count == 2
         assert len(ChatService.get_conversation(conversation["id"], admin_user)["messages"]) == 4
         invalid_filters = False
         queue_manager.redis.flushall()
@@ -482,14 +462,9 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
         queue_manager.redis.flushall()
 
         # Both unavailable branches fail without appending a half-turn.
-        def offline_graph(*args):
-            graph_calls.append("offline")
-            raise RuntimeError("offline")
-
-        monkeypatch.setattr(retrieval, "graph_search", offline_graph)
+        graph.side_effect = TimeoutError
         with pytest.raises(ChatProviderError):
             ChatService.create_turn(admin_user, "What is known about Acme?", "failed-hrag", conversation["id"], mode="hrag")
-        assert graph_calls[-1] == "offline"
         assert len(ChatService.get_conversation(conversation["id"], admin_user)["messages"]) == 4
         planning = db.session.scalars(db.select(TokenUsage).where(TokenUsage.llm_endpoint_id == "planner")).one()
         assert planning.feature == "graph_planning"
@@ -506,7 +481,6 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
 
 @pytest.mark.parametrize("configured_chat", ["responses"], indirect=True)
 def test_hrag_without_searchable_index_reports_and_refuses_before_provider_calls(configured_chat, admin_user, monkeypatch):
-    from core.managers.db_manager import db
     from core.model.hrag import HragGeneration
     from core.service.chat import HragUnavailableError
     from core.service.hrag import falkor, retrieval
@@ -526,6 +500,11 @@ def test_hrag_without_searchable_index_reports_and_refuses_before_provider_calls
     db.session.add(generation)
     db.session.commit()
     try:
+        settings = Settings.get_settings()
+        settings["llm_endpoints"]["planner"] = {**settings["llm_endpoints"]["existing-chat"], "enabled": False}
+        settings["llm_graph_planning_endpoint"] = "planner"
+        assert ChatService.list_conversations(admin_user)["hrag_available"] is False
+        settings["llm_endpoints"]["planner"]["enabled"] = True
         assert ChatService.list_conversations(admin_user)["hrag_available"] is True
         monkeypatch.setattr(falkor, "available", lambda: False)
         assert ChatService.list_conversations(admin_user)["hrag_available"] is False

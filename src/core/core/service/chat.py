@@ -245,7 +245,7 @@ class ChatClient(ProviderTransport):
         self.endpoint_id = Settings.get_llm_endpoint_id(feature, settings)
         self.endpoint_name = endpoint["name"]
         self.feature = feature
-        self.check_access: Callable[[], None] | None = None
+        self.check_access: Callable[[float], None] | None = None
         # Usage of each accepted provider response; the turn stores it together with its messages.
         self.usage: list[dict[str, Any]] = []
         self.api_format = endpoint["api_format"]
@@ -313,7 +313,7 @@ class ChatClient(ProviderTransport):
             if streaming and self.api_format == "chat_completions":
                 request["stream_options"] = {"include_usage": True}
             if self.check_access:
-                self.check_access()
+                self.check_access((time.monotonic() + self.deadline) / 2)
             with self._response(request) as response:
                 if streaming and response.status_code in {400, 404, 405, 415, 422}:
                     continue
@@ -584,23 +584,21 @@ class ChatService:
             saved_mode = metadata.metadata_json.get("mode", "chat") if metadata else "chat"
             if saved_mode != mode:
                 raise ChatTurnConflictError
-            return cls._conversation_detail(saved, user_id)
+            return cls._conversation_detail(saved, user_id, deadline)
         if mode == "hrag":
             from core.service.hrag.retrieval import search_available
 
             if not search_available():
                 raise HragUnavailableError("HRAG has no searchable index")
 
-        history, history_dependencies = cls._history_context(conversation, user_id)
+        history, history_dependencies = cls._history_context(conversation, user_id, deadline)
         # Keep one history snapshot. Check its evidence and any added citations before each request and before saving.
         required_evidence = history_dependencies.copy()
 
-        def check_access() -> None:
-            if not required_evidence:
-                return
+        def check_access(access_deadline: float) -> None:
             from core.service.hrag.retrieval import reauthorize
 
-            if len(reauthorize(required_evidence, user_id)) != len(required_evidence):
+            if len(reauthorize(required_evidence, user_id, access_deadline)) != len(required_evidence):
                 raise ChatProviderError("Conversation evidence changed during this turn")
 
         catalog = FilterData.get_assess_filterlists(user=user)
@@ -643,7 +641,7 @@ class ChatService:
 
                 messages = [{"role": message["role"], "content": message["content"]} for message in history]
                 graph_context = {"latest_message": content, "conversation": messages}
-                hrag_result = retrieve(graph_context, user_id, settings, deadline, stream, query_params, client)
+                hrag_result = retrieve(graph_context, user_id, settings, stream, query_params, client)
                 required_evidence.extend(hrag_result.evidence)
                 stream.stage("answering")
                 answer = synthesize(content, messages, hrag_result, client, stream)
@@ -651,7 +649,7 @@ class ChatService:
                 answer, search_result = cls._chat_answer(
                     calls, response, input_items, query_params, settings, user_id, client, stream, no_results_answer
                 )
-            check_access()
+            check_access(deadline)
             client.remaining_time()
             conversation = ChatConversation.get_for_user(conversation_id, user_id) if conversation_id else None
             if conversation_id and not conversation:
@@ -688,7 +686,7 @@ class ChatService:
                 stream.retract()
             raise
         stream.complete()
-        return cls._conversation_detail(conversation, user_id)
+        return cls._conversation_detail(conversation, user_id, deadline)
 
     @classmethod
     def _chat_answer(
@@ -782,17 +780,17 @@ class ChatService:
         return "No matching stories found."
 
     @classmethod
-    def _conversation_detail(cls, conversation: ChatConversation, user_id: str) -> dict:
+    def _conversation_detail(cls, conversation: ChatConversation, user_id: str, deadline: float | None = None) -> dict:
         detail = conversation.to_detail_dict()
-        cls._withhold_stale_messages(detail["messages"], user_id)
+        cls._withhold_stale_messages(detail["messages"], user_id, deadline)
         return detail
 
     @staticmethod
-    def _withhold_stale_messages(messages: list[dict[str, Any]], user_id: str) -> list:
+    def _withhold_stale_messages(messages: list[dict[str, Any]], user_id: str, deadline: float | None) -> list:
         """Redact answers whose evidence changed; return saved references of messages left visible."""
-        from models.hrag import EvidenceReference
+        from models.hrag import EvidenceReference, HragResult
 
-        from core.service.hrag.retrieval import display_result, reauthorize
+        from core.service.hrag.retrieval import reauthorize
 
         if not messages:
             return []
@@ -805,11 +803,14 @@ class ChatService:
                 continue
             references = [EvidenceReference.model_validate(value) for value in metadata.get("references", [])]
             dependencies = [EvidenceReference.model_validate(value) for value in metadata.get("dependencies", [])]
-            result = display_result(metadata, user_id)
+            evidence = reauthorize(references, user_id, deadline)
             message["mode"] = metadata.get("mode", "hrag")
             if message["mode"] == "hrag":
+                result = HragResult(evidence=evidence, notices=metadata.get("notices", []), filters=metadata.get("filters", {}))
+                if len(evidence) < len(references):
+                    result.notices.append("Some evidence is no longer available or has changed.")
                 message["hrag_result"] = result.model_dump()
-            if len(result.evidence) < len(references) or len(reauthorize(dependencies, user_id)) < len(dependencies):
+            if len(evidence) < len(references) or len(reauthorize(dependencies, user_id, deadline)) < len(dependencies):
                 message["content"] = "This answer's evidence has changed or is no longer accessible. Ask again for a current answer."
                 continue
             for reference in [*references, *dependencies]:
@@ -817,12 +818,12 @@ class ChatService:
         return list(visible_references.values())
 
     @classmethod
-    def _history_context(cls, conversation: ChatConversation | None, user_id: str) -> tuple[list[dict[str, Any]], list]:
+    def _history_context(cls, conversation: ChatConversation | None, user_id: str, deadline: float) -> tuple[list[dict[str, Any]], list]:
         """Provider history and the evidence it depends on, from one authorization pass over the latest messages."""
         if not conversation:
             return [], []
         messages = [message.to_dict() for message in conversation.messages[-CHAT_HISTORY_CONTEXT_MESSAGES:]]
-        dependencies = cls._withhold_stale_messages(messages, user_id)
+        dependencies = cls._withhold_stale_messages(messages, user_id, deadline)
         history = [
             {"role": message["role"], "content": message["content"], "search_result": message["search_result"]} for message in messages
         ]

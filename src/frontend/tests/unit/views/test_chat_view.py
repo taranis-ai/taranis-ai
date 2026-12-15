@@ -84,29 +84,11 @@ def test_new_chat_pushes_conversation_url(authenticated_client_basic, responses,
     conversation = _conversation("Evidence [V1], also [G1]. Another source [V2].")
     monkeypatch.setitem(app.config, "HRAG_ENABLED", True)
     conversation["messages"][0]["mode"] = "hrag"
+    source = {"story_id": "story", "news_item_id": "item", "title": "Evidence title", "fingerprint": "fingerprint"}
     conversation["messages"][0]["hrag_result"] = {
         "evidence": [
-            {
-                "citation": "G1",
-                "index_id": "index",
-                "fingerprint": "fingerprint",
-                "branch": "graph",
-                "news_item_id": "item",
-                "story_id": "story",
-                "title": "Evidence title",
-                "quote": "<script>private()</script>",
-            },
-            {
-                "citation": "V1",
-                "index_id": "embedding-index",
-                "fingerprint": "fingerprint",
-                "branch": "vector",
-                "chunk_index": 0,
-                "news_item_id": "item",
-                "story_id": "story",
-                "title": "Evidence title",
-                "quote": "Supporting passage",
-            },
+            {**source, "citation": "G1", "index_id": "index", "branch": "graph", "quote": "<script>private()</script>"},
+            {**source, "citation": "V1", "index_id": "embedding-index", "branch": "vector", "chunk_index": 0, "quote": "Supporting passage"},
             {
                 "citation": "V2",
                 "index_id": "other-index",

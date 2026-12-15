@@ -25,15 +25,15 @@ Chat defaults off. Set `CHAT_ENABLED=true` on Core and frontend. Each turn resol
 ## HRAG turns
 
 - Resolve Assess filters before retrieval. The planner sees original-language names, types, relationships and hop limits. Graph and vector search each get half the remaining turn time to leave time for synthesis. The graph query has at most 30 seconds including authorization. SQL enforces story visibility and filters before vector ranking. Source, group and language also restrict individual NewsItems.
-- Check source ACLs, source/item/story TLP and fingerprints before admitting evidence. Check graph paths in pages of 128, authorize every edge by full revision key and count reverse paths once. For vectors, authorize ranked batches and cap chunks per item and overall.
+- Check source ACLs, source/item/story TLP and fingerprints before admitting evidence. Check graph paths in pages of 128, authorize every edge by full revision key and count reverse paths once. If a later page times out, recheck completed paths and flag partial results. For vectors, authorize ranked batches and cap chunks per item and overall.
 - Only validated CVEs join document revisions. Traverse allowed relationship types shortest path first. Classification selects the extraction vocabulary. Unclassified and disinformation items use the cybersecurity profile. A profile change invalidates extraction independently of embeddings.
 - New embeddings include up to 256 title characters. Reconstruct passages from the generation’s chunk settings, current fingerprint and original offsets. Older generations keep their original inputs.
 - Stream only answer text. Inline and structured citations must agree with the supplied IDs. Allow one repair within the deadline and retract text on failure. Number Assess links per NewsItem in first-citation order across graph and passage evidence.
-- Save references and inherited dependencies in `HragMessage`. Recheck the history and evidence sent to the provider before each request and before saving. On reload, recheck access and freshness independently of saved search filters. Current evidence from replaced generations remains citable.
+- Save references and inherited dependencies in `HragMessage`. Recheck history and evidence in a fresh transaction before each provider request and before saving. Bound each PostgreSQL statement by the remaining budget, reserving half for the upcoming provider call. On reload, recheck access and freshness independently of saved search filters. Current evidence from replaced generations remains citable.
 
 ### Indexing and recovery
 
-PostgreSQL owns results, vectors, leases and cursors. Extraction and embedding generations activate independently once usable, scanned and settled. See [HRAG endpoint requirements](llm-endpoints.md#hrag-endpoints).
+PostgreSQL owns results, vectors, leases and cursors. Extraction and embedding generations activate independently after scanning and settling. A replacement with only failed items cannot activate. Core checks the [embedding size and time limits](../../docker/README.md#hybrid-retrieval-hrag) before inference. See [HRAG endpoint requirements](llm-endpoints.md#hrag-endpoints).
 
 [Indexing](../../src/core/core/service/hrag/indexing.py) scans 500 items per page and queues up to 50 jobs per pipeline. Continuations check the cursor. Item callbacks dispatch more work. Misc workers resume unfinished scans and due items on RQ maintenance (normally every ten minutes), even with cron off. This recovers failed dispatches and expired 15-minute leases without starting new scans. Count crashes toward the eight paid attempts per input. Cached projections need no new inference. Queue reprocessing before clearing ready results.
 
@@ -41,7 +41,7 @@ Graph citations bind to `index_id:revision`, which identifies the input fingerpr
 
 ### Missing stores
 
-Core ignores `HRAG_ENABLED` without `CHAT_ENABLED` and starts even if either store is unavailable. Restart Core after installing pgvector to create the chunk table. Missing stores pause indexing until worker maintenance resumes it. Chat needs an active index with either reachable FalkorDB or both pgvector and a usable embedding endpoint. Otherwise disable the mode and return 503 before inference.
+Core ignores `HRAG_ENABLED` without `CHAT_ENABLED` and starts even if either store is unavailable. Restart Core after installing pgvector to create the chunk table. Missing stores pause indexing until worker maintenance resumes it. Chat needs an active graph index with reachable FalkorDB and a realtime planner, or an active vector index with pgvector and a usable embedding endpoint. Otherwise disable the mode and return 503 before inference.
 
 `dev/test_master_to_branch_migration.sh` tests startup on plain PostgreSQL from `origin/master` by default. Set `BASE_REF=<release-tag>` to test a release upgrade.
 

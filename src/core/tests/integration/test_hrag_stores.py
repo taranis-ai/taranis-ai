@@ -1,6 +1,7 @@
 """Opt-in real-store check; database names/credentials must refer to disposable services."""
 
 import os
+import time
 import uuid
 
 import pytest
@@ -118,32 +119,33 @@ def test_authorized_paths_vector_ranking_projection_retry_and_deletion(hrag_stor
     def alpha_only(page):
         return dict.fromkeys(page & {keys[0]}, "current")
 
-    assert falkor.graph_search(GraphPlan(names=["Al"], hops=0), all_keys, 50) == []
-    full = falkor.graph_search(plan, all_keys, 50)
+    deadline = time.monotonic() + 30
+    assert list(falkor.graph_search(GraphPlan(names=["Al"], hops=0), all_keys, deadline)) == []
+    full = list(falkor.graph_search(plan, all_keys, deadline))
     assert any(len(path) == 2 for path in full)
     assert not any(row["key"] == keys[2] for path in full for row in path)
-    groups = falkor.graph_search(GraphPlan(entity_types=["GROUP"], hops=2), all_keys, 50)
+    groups = list(falkor.graph_search(GraphPlan(entity_types=["GROUP"], hops=2), all_keys, deadline))
     assert [path for path in groups if len(path) == 2] == [full[1]]
-    filtered = falkor.graph_search(plan, alpha_only, 50)
+    filtered = list(falkor.graph_search(plan, alpha_only, deadline))
     assert len(filtered) == 1 and len(filtered[0]) == 1
-    assert falkor.graph_search(GraphPlan(names=["Alpha"], relationships=["EXPLOITS"]), alpha_only, 50) == filtered
-    assert falkor.graph_search(GraphPlan(names=["Alpha"], relationships=["USES"]), all_keys, 50) == []
-    assert falkor.graph_search(GraphPlan(names=["Alpha"], hops=0), alpha_only, 50) == [
+    assert list(falkor.graph_search(GraphPlan(names=["Alpha"], relationships=["EXPLOITS"]), alpha_only, deadline)) == filtered
+    assert list(falkor.graph_search(GraphPlan(names=["Alpha"], relationships=["USES"]), all_keys, deadline)) == []
+    assert list(falkor.graph_search(GraphPlan(names=["Alpha"], hops=0), alpha_only, deadline)) == [
         [{"key": keys[0], "index_id": f"{prefix}-0", "fingerprint": "current", "idx": None}]
     ]
-    assert falkor.graph_search(GraphPlan(names=["'; MATCH (n) DETACH DELETE n //"]), all_keys, 50) == []
-    assert falkor.graph_search(plan, lambda page: {}, 50) == []
+    assert list(falkor.graph_search(GraphPlan(names=["'; MATCH (n) DETACH DELETE n //"]), all_keys, deadline)) == []
+    assert list(falkor.graph_search(plan, lambda page: {}, deadline)) == []
     # A stale callback creates its own revision projection and cannot replace current evidence.
     falkor.project_graph(f"{prefix}-0", "old", "0", prefix, result)
-    assert falkor.graph_search(plan, alpha_only, 50) == filtered
+    assert list(falkor.graph_search(plan, alpha_only, deadline)) == filtered
     projected = falkor.graph_snapshot()
     obsolete = [(key, write_id) for key, write_id in projected.items() if key != keys[0]]
     # A projection rewritten after the snapshot survives pruning.
     falkor.project_graph(f"{prefix}-1", "current", "1", prefix, results[1])
     falkor.prune_graph(obsolete)
     assert set(falkor.graph_snapshot()) == {keys[0], keys[1]}
-    assert falkor.graph_search(plan, all_keys, 50) == full
-    assert falkor.graph_search(GraphPlan(names=["Beta"], hops=0), alpha_only, 50) == []
+    assert list(falkor.graph_search(plan, all_keys, deadline)) == full
+    assert list(falkor.graph_search(GraphPlan(names=["Beta"], hops=0), alpha_only, deadline)) == []
 
 
 def test_falkor_snapshot_and_visibility_at_scale(hrag_stores):
@@ -159,7 +161,8 @@ def test_falkor_snapshot_and_visibility_at_scale(hrag_stores):
         """UNWIND $keys AS key CREATE (d:Document {key:key})-[:MENTIONS]->(:Entity {name:$name})""",
         {"keys": [keys[0], hidden], "name": name},
     )
-    paths = falkor.graph_search(GraphPlan(names=[name], hops=0), lambda page: dict.fromkeys(page.intersection(keys), "current"), 50)
+    deadline = time.monotonic() + 30
+    paths = falkor.graph_search(GraphPlan(names=[name], hops=0), lambda page: dict.fromkeys(page.intersection(keys), "current"), deadline)
     assert [row["key"] for path in paths for row in path] == [keys[0]]
     # An entire denied page must leave room for a later accessible match.
     falkor.query(
@@ -172,7 +175,7 @@ def test_falkor_snapshot_and_visibility_at_scale(hrag_stores):
             falkor.query("MATCH (d:Document {key:$key}) DETACH DELETE d", {"key": keys[0]})
         return dict.fromkeys(page & {keys[128]}, "current")
 
-    paths = falkor.graph_search(GraphPlan(names=["paged"], hops=0), allow_last, 1)
+    paths = falkor.graph_search(GraphPlan(names=["paged"], hops=0), allow_last, deadline)
     assert [row["key"] for path in paths for row in path] == [keys[128]]
     falkor.client().delete(Config.HRAG_FALKORDB_GRAPH)
     assert falkor.graph_snapshot() == {}

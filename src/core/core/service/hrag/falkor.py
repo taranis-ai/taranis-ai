@@ -6,7 +6,7 @@ import os
 import re
 import time
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from functools import lru_cache
 from uuid import uuid4
 
@@ -207,19 +207,19 @@ def _path_query(plan: GraphPlan, depth: int, after: bool) -> str:
     return statement + f" RETURN {','.join(sort)} ORDER BY {','.join(sort)} LIMIT $limit"
 
 
-def graph_search(plan: GraphPlan, authorize: Callable[[set[str]], dict[str, str]], limit: int, timeout: float = 30) -> list[list[dict]]:
-    deadline = time.monotonic() + timeout
+def graph_search(plan: GraphPlan, authorize: Callable[[set[str]], dict[str, str]], deadline: float) -> Iterator[list[dict]]:
+    """Yield whole authorized paths so a later page failure cannot discard earlier matches."""
     with asyncio.Runner() as runner:
         connection = AsyncRedis.from_url(
             Config.HRAG_FALKORDB_URL, password=Config.HRAG_FALKORDB_PASSWORD or None, decode_responses=True, protocol=2
         )
         try:
-            return _search_pages(runner, connection, plan, authorize, limit, deadline)
+            yield from _search_pages(runner, connection, plan, authorize, deadline)
         finally:
             runner.run(connection.aclose())
 
 
-def _search_pages(runner, connection, plan, authorize, limit, deadline):
+def _search_pages(runner, connection, plan, authorize, deadline):
     params: dict = {}
     if plan.names:
         names = "|".join("[ -]".join(re.escape(part) for part in re.split("[ -]", name)) for name in plan.names)
@@ -227,12 +227,11 @@ def _search_pages(runner, connection, plan, authorize, limit, deadline):
         params["normalized"] = [name.replace("-", "").replace(" ", "") for name in plan.names]
     if plan.entity_types:
         params["types"] = plan.entity_types
-    paths = []
     # Shorter paths rank first. Denied paths never consume a result slot.
     page_size = 128
     for depth in range(1, plan.hops + 1) if plan.hops else (0,):
         cursor = {}
-        while len(paths) < limit:
+        while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("Graph search deadline elapsed")
@@ -247,23 +246,18 @@ def _search_pages(runner, connection, plan, authorize, limit, deadline):
             for row in rows:
                 if not all(key in allowed for key in row[::2]):
                     continue
-                paths.append(
-                    [
-                        {
-                            "key": key,
-                            "index_id": key.rsplit(":", 1)[0],
-                            "fingerprint": allowed[key],
-                            "idx": int(row[i + 1]) if depth else None,
-                        }
-                        for i, key in enumerate(row)
-                        if i % 2 == 0
-                    ]
-                )
-                if len(paths) == limit:
-                    return paths
+                yield [
+                    {
+                        "key": key,
+                        "index_id": key.rsplit(":", 1)[0],
+                        "fingerprint": allowed[key],
+                        "idx": int(row[i + 1]) if depth else None,
+                    }
+                    for i, key in enumerate(row)
+                    if i % 2 == 0
+                ]
             if len(rows) < page_size:
                 break
             cursor = {"match_rank": ranked[-1][0]}
             for i, value in enumerate(rows[-1]):
                 cursor[f"{'i' if i % 2 else 'k'}{i // 2}"] = value
-    return paths
