@@ -32,23 +32,15 @@ def _mapping(kind, remote_id):
     return db.session.get(MirroredObject, (kind, str(remote_id)))
 
 
-def _catalog_identity(record, model, builtin) -> tuple[str, str | None]:
+def _catalog_identity(record, model) -> tuple[str, str, str | None]:
+    # Keep local and mirrored catalogs separate even when two installations share seed data.
     remote_id = str(record.id)
-    if model.get(remote_id) and (builtin is None or builtin.id != remote_id):
-        raise SyncConflict(record.kind, remote_id)
-    name, key = record.name, record.key
-    if not builtin:
-        existing = db.session.scalar(db.select(model).where(model.name == name))
-        if existing:
-            if not _mapping(record.kind, existing.id):
-                raise SyncConflict(f"{record.kind} name", remote_id)
-            # A provider may recreate an old name under a new ID. Keep both local identities.
-            name = f"{name} ({remote_id})"
-        if alias := model.get_by_key(key):
-            if not _mapping(record.kind, alias.id):
-                raise SyncConflict(f"{record.kind} key", remote_id)
-            key = None
-    return name, key
+    local_id = model.uuid7_str() if model.get(remote_id) else remote_id
+    name = record.name
+    if db.session.scalar(db.select(model.id).where(model.name == name)):
+        name = f"{name} ({remote_id})"
+    key = None if model.get_by_key(record.key) else record.key or None
+    return local_id, name, key
 
 
 def _source(record: Source) -> None:
@@ -58,11 +50,10 @@ def _source(record: Source) -> None:
         if row is None:
             raise SyncConflict("source reference", record.id)
     else:
-        builtin = OSINTSource.get_manual() if record.manual else None
-        name, key = _catalog_identity(record, OSINTSource, builtin)
-        row = builtin
+        row = OSINTSource.get_manual() if record.manual else None
         if row is None:
-            row = OSINTSource(name, record.description or "", "MANUAL_COLLECTOR", id=str(record.id), enabled=False)
+            local_id, name, key = _catalog_identity(record, OSINTSource)
+            row = OSINTSource(name, record.description or "", "MANUAL_COLLECTOR", id=local_id, enabled=False)
             row.type, row.rank, row.key = record.type, record.rank, key
             row.parameters = {"TLP_LEVEL": record.tlp}
             if record.icon:
@@ -86,11 +77,10 @@ def _group(record: Group) -> None:
         if row is None:
             raise SyncConflict("group reference", record.id)
     else:
-        builtin = OSINTSourceGroup.get_default() if record.default else None
-        name, key = _catalog_identity(record, OSINTSourceGroup, builtin)
-        row = builtin
+        row = OSINTSourceGroup.get_default() if record.default else None
         if row is None:
-            row = OSINTSourceGroup(name, record.description or "", id=str(record.id))
+            local_id, name, key = _catalog_identity(record, OSINTSourceGroup)
+            row = OSINTSourceGroup(name, record.description or "", id=local_id)
             row.key = key
             db.session.add(row)
         db.session.add(MirroredObject("group", str(record.id), row.id))
@@ -122,6 +112,14 @@ def _story(record: PublishedStory, tag_keys: set[tuple[str, str]]) -> bool:
     if Story.get(key) or db.session.scalar(db.select(duplicate)):
         logger.warning("Skipping Taranis story %s that conflicts with local content", key)
         return False
+    sources = {}
+    for source_id in {article.osint_source_id for article in record.articles if article.osint_source_id}:
+        mapping = _mapping("source", source_id)
+        if not mapping or not (source := OSINTSource.get(mapping.local_id)):
+            logger.warning("Skipping Taranis story %s with missing source %s", key, source_id)
+            return False
+        sources[source_id] = source
+
     story = Story(
         title=record.title or "",
         id=key,
@@ -134,17 +132,13 @@ def _story(record: PublishedStory, tag_keys: set[tuple[str, str]]) -> bool:
     story.attributes = _attributes(record.attributes)
     db.session.add(story)
     for article in record.articles:
-        item_id = str(article.id)
-        mapping = _mapping("source", article.osint_source_id) if article.osint_source_id else None
-        source = OSINTSource.get(mapping.local_id) if mapping else None
-        if article.osint_source_id and not source:
-            raise SyncConflict("source reference", article.osint_source_id)
+        source = sources.get(article.osint_source_id)
         item = NewsItem(
-            id=item_id,
+            id=str(article.id),
             # NewsItem accepts HTML input; the wire fields already contain plain text.
             title=escape(article.title or ""),
             content=escape(article.content or ""),
-            osint_source_id=mapping.local_id if mapping else "manual",
+            osint_source_id=source.id if source else "manual",
             author=article.author or "",
             link=article.link or "",
             review=article.review or "",
@@ -153,7 +147,7 @@ def _story(record: PublishedStory, tag_keys: set[tuple[str, str]]) -> bool:
             last_change=article.last_change,
         )
         item.hash = article.hash
-        if not mapping:
+        if not source:
             item.osint_source = None
         item.collected, item.published, item.updated = _utc(article.collected), _utc(article.published), _utc(article.updated)
         item.attributes = _attributes(article.attributes)

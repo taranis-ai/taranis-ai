@@ -254,7 +254,7 @@ paths:
               - required: [failed]
       responses:
         '200':
-          description: A page returns the committed position and completion flag. Stories with duplicate IDs or article hashes are skipped. A failure report returns an empty object.
+          description: A page returns the committed position and completion flag. Stories with missing sources, duplicate IDs or duplicate article hashes are skipped. A failure report returns an empty object.
           content:
             application/json:
               schema:

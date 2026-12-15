@@ -6,13 +6,14 @@ import pytest
 from models.taranis_connector import FeedPage
 from redis.exceptions import RedisError
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 
 from core.managers import queue_manager
 from core.model.bot import Bot
 from core.model.ioc import IOC
 from core.model.news_item import NewsItem
 from core.model.news_item_attribute import NewsItemAttribute
-from core.model.news_item_tag import NewsItemTag
+from core.model.news_item_tag import NewsItemTag, NewsItemTagCluster
 from core.model.osint_source import OSINTSource, OSINTSourceGroup
 from core.model.story import Story
 from core.model.taranis_connector import PULL_TASK, FeedRecord, TaranisConnector, TaranisSubscriber
@@ -327,7 +328,7 @@ def test_subscriber_import_is_atomic_and_idempotent(client, session, auth_header
     endpoint, receive = subscriber
     page = subscriber_page
     pos = page["position"]
-    _, group_record, snapshot = page["records"]
+    source_record, group_record, snapshot = page["records"]
     story = snapshot["id"]
     article = snapshot["articles"][0]
     now = datetime.fromisoformat(article["updated"])
@@ -348,13 +349,14 @@ def test_subscriber_import_is_atomic_and_idempotent(client, session, auth_header
     assert receive(page, None).status_code == 400
     assert TaranisConnector.current().position is None and TaranisConnector.current().last_run is None
     article["tags"].pop()
-    conflict = OSINTSource("Provider Newsroom", "", "RSS_COLLECTOR", enabled=False)
+    conflict = OSINTSource("Provider Newsroom", "", "RSS_COLLECTOR", id=source_record["id"], enabled=False)
+    conflict.key = source_record["key"] = "newsroom"
     session.add(conflict)
     session.commit()
-    assert receive(page, None).status_code == 409
+    with monkeypatch.context() as collision:
+        collision.setattr(NewsItemTagCluster, "refresh_for_keys", Mock(side_effect=IntegrityError(None, None, Exception())))
+        assert receive(page, None).status_code == 409
     assert TaranisConnector.current().position is None and TaranisConnector.current().error and not Story.get(story)
-    conflict.name = "Local newsroom"
-    session.commit()
     raw = {key: value for key, value in pos.items() if key != "scope"}
     tlp_count = select(func.count()).select_from(NewsItemAttribute).where(NewsItemAttribute.key == "TLP")
     before_import = session.scalar(tlp_count)
@@ -381,8 +383,11 @@ def test_subscriber_import_is_atomic_and_idempotent(client, session, auth_header
     assert not mirrored.ordered_news_items[0].link
     assert IOC.get_by_value("CVE-123").updated_at == now
     assert IOC.get_by_value("CVE-456") is None
-    assert {g.id for g in mirrored.news_items[0].osint_source.groups} == {group_record["id"], OSINTSourceGroup.get_default().id}
-    assert not mirrored.news_items[0].osint_source.enabled
+    imported = mirrored.news_items[0].osint_source
+    assert imported.id != conflict.id and imported.key is None and imported.name == f"Provider Newsroom ({conflict.id})"
+    assert conflict.name == "Provider Newsroom" and conflict.key == "newsroom" and not conflict.connector_managed
+    assert {g.id for g in imported.groups} == {group_record["id"], OSINTSourceGroup.get_default().id}
+    assert imported.connector_managed and not imported.enabled
 
 
 def test_subscriber_preserves_local_changes_and_source_identity(client, session, auth_header, admin_user, subscriber, subscriber_page):
@@ -420,9 +425,10 @@ def test_subscriber_preserves_local_changes_and_source_identity(client, session,
     # An article already present locally must not block a later story in the page.
     duplicate = {**snapshot, "id": str(uuid4()), "articles": [{**article, "id": str(uuid4())}]}
     fresh = {**snapshot, "id": str(uuid4()), "articles": [{**article, "id": str(uuid4()), "hash": "another-hash"}]}
+    missing = {**snapshot, "id": str(uuid4()), "articles": [{**fresh["articles"][0], "osint_source_id": str(uuid4())}]}
     next_pos = {**pos, "after": 4}
-    assert receive({**page, "records": [snapshot, duplicate, fresh], "position": next_pos}, pos).status_code == 200
-    assert Story.get(duplicate["id"]) is None and Story.get(fresh["id"])
+    assert receive({**page, "records": [snapshot, duplicate, missing, fresh], "position": next_pos}, pos).status_code == 200
+    assert Story.get(duplicate["id"]) is None and Story.get(missing["id"]) is None and Story.get(fresh["id"])
     assert mirrored.title == "Local edit" and mirrored.summary == "Provider summary"
     assert mirrored.important and mirrored.read and mirrored.likes == 1
     assert [row.id for row in mirrored.ordered_news_items] == [item, local_item.id]
