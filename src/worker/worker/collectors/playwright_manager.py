@@ -132,7 +132,7 @@ class PlaywrightManager:
             pass
         return None
 
-    def fetch_content_with_js(self, url: str, xpath: str = "", allow_missing_xpath: bool = False) -> tuple[str, str | None]:
+    def fetch_content_with_js(self, url: str, xpath: str = "") -> tuple[str, str | None]:
         self._ensure_started()
         page = self.page
         if page is None:
@@ -157,9 +157,7 @@ class PlaywrightManager:
                 try:
                     page.locator(f"xpath={xpath}").first.wait_for(state="attached")
                 except TimeoutError:
-                    if not allow_missing_xpath:
-                        raise
-                    return page.content() or "", last_modified
+                    logger.debug("Browser XPath did not match before content extraction")
             try:
                 page.wait_for_load_state("networkidle")
             except TimeoutError:

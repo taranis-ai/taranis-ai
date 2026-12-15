@@ -255,7 +255,7 @@ class RSSCollector(BaseWebCollector):
             if self.xpath and content and (extracted := self.xpath_extraction(content, self.xpath)):
                 content = extracted
         elif link:
-            web_content = self.extract_web_content(link, self.xpath, enclosures, allow_missing_xpath=True)
+            web_content = self.extract_web_content(link, self.xpath, enclosures)
             select_images = web_content["select_images"]
             content = str(web_content.get("content") or "")
             author = author or str(web_content.get("author"))

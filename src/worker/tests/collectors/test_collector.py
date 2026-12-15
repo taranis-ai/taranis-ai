@@ -451,7 +451,7 @@ def test_gather_news_items_uses_playwright(browser_web_collector_mock, browser_w
     with browser_web_collector_instance.open_source(source):
         items = list(browser_web_collector_instance.collect_news())
     browser_web_collector_mock.fetch_content_with_js.assert_called_once_with(
-        browser_web_collector_instance.web_url, web_collector_source_xpath, False
+        browser_web_collector_instance.web_url, web_collector_source_xpath
     )
     browser_web_collector_mock.stop_playwright_if_needed.assert_called_once()
     assert "If-Modified-Since" not in browser_web_collector_mock.request_headers
@@ -497,6 +497,20 @@ def test_browser_xpath_collects_first_match(simple_web_collector, xpath):
     [item] = simple_web_collector.preview_collector(source)
 
     assert item["content"] == "First article"
+
+
+def test_browser_xpath_timeout_extracts_loaded_page():
+    manager = PlaywrightManager()
+    try:
+        manager._ensure_started()
+        assert manager.page is not None
+        manager.page.set_default_timeout(1_000)
+
+        html, _ = manager.fetch_content_with_js("data:text/html,<article>Loaded article</article>", "//main")
+
+        assert "Loaded article" in html
+    finally:
+        manager.stop_playwright_if_needed()
 
 
 def test_rss_browser_xpath_miss_keeps_feed_title(rss_collector, requests_mock, monkeypatch):
