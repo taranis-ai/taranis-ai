@@ -509,6 +509,11 @@ def test_browser_xpath_timeout_extracts_loaded_page():
         html, _ = manager.fetch_content_with_js("data:text/html,<article>Loaded article</article>", "//main")
 
         assert "Loaded article" in html
+
+        url = "https://example.test/stalled"
+        manager.page.route(url, lambda route: None)
+        with pytest.raises(requests.exceptions.Timeout):
+            manager.fetch_content_with_js(url, "//main")
     finally:
         manager.stop_playwright_if_needed()
 

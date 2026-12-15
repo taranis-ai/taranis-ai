@@ -562,9 +562,7 @@ def test_digest_fails_without_publishing_when_every_link_fails(current_job, requ
     publish = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={})
     tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
 
-    message = "Could not fetch any linked articles (3 failed)."
-    if digest_source["type"] == "rss_collector":
-        message = "No usable articles remained in the digest (3 failed)."
+    message = "No usable articles remained in the digest (3 failed)."
     with pytest.raises(RuntimeError) as error:
         collector_tasks.collector_task(digest_source["id"])
 
@@ -816,21 +814,59 @@ def test_fetch_single_news_item_accepts_simple_web_source_payload_and_persists_s
     assert saved["result"]["data"] == result
 
 
-def test_fetch_single_news_item_persists_failure_result(current_job, requests_mock):
-    requests_mock.get("https://example.com/story", status_code=500, reason="private connection details")
+@pytest.mark.parametrize("linked", [False, True])
+def test_fetch_single_news_item_persists_failure_result(current_job, requests_mock, linked):
+    url = "https://example.com/story"
+    parameters = {"WEB_URL": url}
+    if linked:
+        parameters.update(DIGEST_SPLITTING=True, XPATH="//main")
+        requests_mock.get(url, text="<main>No links</main>")
+    else:
+        requests_mock.get(url, status_code=500, reason="private connection details")
     requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
-    with pytest.raises(RuntimeError, match="Failed to fetch news items") as error:
-        collector_tasks.fetch_single_news_item(
-            {"id": "manual", "type": "simple_web_collector", "parameters": {"WEB_URL": "https://example.com/story"}}
-        )
+    expected_message = "No usable articles remained in the digest" if linked else "Failed to fetch news items"
+    with pytest.raises(RuntimeError, match=expected_message) as error:
+        collector_tasks.fetch_single_news_item({"id": "manual", "type": "simple_web_collector", "parameters": parameters})
     assert "private connection details" not in str(error.value)
     post_calls = [req for req in requests_mock.request_history if req.method == "POST" and req.url.endswith("/tasks")]
     assert len(post_calls) == 1
     saved = post_calls[0].json()
     assert saved["status"] == "FAILURE"
-    assert saved["result"]["reason"] == "collection_failed"
+    assert saved["result"]["reason"] == ("digest_article_fetch_failed" if linked else "collection_failed")
     assert saved["result"]["message"] == str(error.value)
     assert saved["result"]["data"] == {"source_id": "https://example.com/story"}
+
+
+@pytest.mark.parametrize("usable", [True, False])
+def test_manual_digest_reports_skipped_articles(current_job, requests_mock, usable):
+    url = "https://example.com/index"
+    parameters = {"WEB_URL": url, "DIGEST_SPLITTING": True, "XPATH": "//main"}
+    source = {"id": "manual", "type": "simple_web_collector", "parameters": parameters}
+    requests_mock.get(url, text='<main><a href="/broken">Broken</a><a href="/article">Article</a></main>')
+    requests_mock.get("https://example.com/broken", status_code=404)
+    requests_mock.get(
+        "https://example.com/article", text="<html><title>First</title><p>First article</p></html>" if usable else "<html></html>"
+    )
+    publish = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"story_ids": ["story"], "news_item_ids": ["item"]})
+    tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={})
+
+    if usable:
+        result = collector_tasks.fetch_single_news_item(source)
+        assert publish.call_count == 1
+        assert result["story_ids"] == ["story"]
+        assert result["news_item_ids"] == ["item"]
+        assert "1 skipped" in result["warning"]
+        assert result["warning"] in result["message"]
+        task = tasks.last_request.json()
+        assert task["status"] == "WARNING"
+        assert task["result"]["data"] == result
+    else:
+        with pytest.raises(RuntimeError, match="2 failed"):
+            collector_tasks.fetch_single_news_item(source)
+        assert not publish.called
+        task = tasks.last_request.json()
+        assert task["status"] == "FAILURE"
+        assert task["result"]["reason"] == "digest_article_fetch_failed"
 
 
 @pytest.mark.parametrize("from_url", [False, True])

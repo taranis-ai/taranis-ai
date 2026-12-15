@@ -436,6 +436,9 @@ def fetch_single_news_item(parameters: dict[str, Any]):
                     "story_ids": exc.story_ids,
                     "news_item_ids": exc.news_item_ids,
                 }
+            if collection_warning := collector.collection_warning:
+                result["warning"] = f"{result['warning']} {collection_warning[1]}" if result.get("warning") else collection_warning[1]
+                result["message"] += f" {collection_warning[1]}"
             if (
                 collector.collect_images
                 and result["story_ids"]
@@ -468,9 +471,12 @@ def fetch_single_news_item(parameters: dict[str, Any]):
                 )
 
             return {"message": result_message}
-        except Exception:
+        except Exception as exc:
             logger.exception("Failed to fetch news items from URL")
             message = "Failed to fetch news items. Check the URL and collection settings, or see worker logs for details."
+            reason = "collection_failed"
+            if isinstance(exc, LinkedArticleFetchError):
+                reason, message = exc.reason, exc.public_message
             if job:
                 core_api.save_task_result(
                     job.id,
@@ -480,7 +486,7 @@ def fetch_single_news_item(parameters: dict[str, Any]):
                     worker_type=worker_type,
                     result=build_failure_task_result(
                         message,
-                        reason="collection_failed",
+                        reason=reason,
                         data={"source_id": worker_id},
                     ),
                 )

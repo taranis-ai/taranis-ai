@@ -354,7 +354,7 @@ class RSSCollector(BaseWebCollector):
 
         validator_date = self.http_validators.get("last_modified") if self.http_validators else None
         published_fallback = feed_updated or (parse_datetime(validator_date) if validator_date else None)
-        return self.parse_digests(published_fallback, entry_limit_warning=self.entry_limit_warning, count_unusable=True)
+        return self.parse_digests(published_fallback, entry_limit_warning=self.entry_limit_warning)
 
     def get_digest_url_list(self, feed_entries: list[feedparser.FeedParserDict]) -> list[str]:
         urls = []

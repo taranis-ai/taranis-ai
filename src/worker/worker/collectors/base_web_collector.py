@@ -395,22 +395,16 @@ class BaseWebCollector(BaseCollector):
     def parse_digests(
         self,
         published_fallback: datetime.datetime | None = None,
-        *,
         entry_limit_warning: str | None = None,
-        count_unusable: bool = False,
     ) -> Iterator[NewsItem]:
         has_articles = False
         max_elements = min(len(self.split_digest_urls), self.digest_splitting_limit)
         for split_digest_url in self.split_digest_urls[:max_elements]:
             try:
                 item = self.news_item_from_article(split_digest_url, published_fallback=published_fallback)
-            except (requests.exceptions.RequestException, HTTPNotModifiedError) as e:
+            except (requests.exceptions.RequestException, HTTPNotModifiedError, ValueError) as e:
                 self.failed_articles += 1
-                logger.warning(f"Failed to fetch linked digest article ({type(e).__name__})")
-            except ValueError as e:
-                if count_unusable:
-                    self.failed_articles += 1
-                logger.warning(f"Failed to parse digest ({type(e).__name__})")
+                logger.warning(f"Failed to collect linked digest article ({type(e).__name__})")
             except Exception as e:
                 logger.error(f"Failed digest splitting ({type(e).__name__})")
                 raise
@@ -418,7 +412,6 @@ class BaseWebCollector(BaseCollector):
                 has_articles = True
                 yield item
 
-        if self.failed_articles and not has_articles:
-            if count_unusable:
-                raise LinkedArticleFetchError(self.failed_articles, entry_limit_warning, message="No usable articles remained in the digest")
-            raise LinkedArticleFetchError(self.failed_articles, entry_limit_warning)
+        if not has_articles:
+            self.failed_articles += max_elements == 0
+            raise LinkedArticleFetchError(self.failed_articles, entry_limit_warning, message="No usable articles remained in the digest")
