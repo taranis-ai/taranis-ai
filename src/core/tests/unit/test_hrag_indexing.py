@@ -144,6 +144,9 @@ def test_durable_index_lifecycle_cutoffs_retries_and_generations(configured_inde
         db.session.commit()
         assert indexing.reconcile()["queued"] >= 1
         fresh = indexing.claim(extraction.id)
+        # The claim wakes its item after the lease, so a crashed worker cannot strand it without another pass.
+        assert queue_manager.enqueue_at.call_args.kwargs["index_id"] == extraction.id
+        assert queue_manager.enqueue_at.call_args.args[2] == (extraction.lease_until + indexing.LEASE_RECOVERY_DELAY).replace(tzinfo=UTC)
         item.content += " edited during extraction"
         db.session.commit()
         stale = IndexSubmission(token=fresh["token"], fingerprint=fresh["fingerprint"], extraction=ExtractionResult())

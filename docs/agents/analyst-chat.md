@@ -35,7 +35,7 @@ Chat defaults off. Set `CHAT_ENABLED=true` on Core and frontend. Each turn resol
 
 PostgreSQL owns results, vectors, leases and cursors. Extraction and embedding generations activate independently once usable, scanned and settled. See [HRAG endpoint requirements](llm-endpoints.md#hrag-endpoints).
 
-[Indexing](../../src/core/core/service/hrag/indexing.py) scans 500 items per page and queues up to 50 jobs per pipeline. Continuations check the cursor. Item callbacks dispatch more work. A matching claim whose input changed schedules a fresh claim. Broker recovery resumes cursors and unfinished items at their lease or retry deadlines, including in manual mode. After eight failed attempts, an item needs changed input or explicit reprocessing. Queue reprocessing before clearing ready results.
+[Indexing](../../src/core/core/service/hrag/indexing.py) scans 500 items per page and queues up to 50 jobs per pipeline. Continuations check the cursor. Item callbacks dispatch more work. A matching claim whose input changed schedules a fresh claim. Each claim also schedules a wakeup 30 seconds after its 15-minute lease, so a crashed worker's item resumes without another pass. Broker recovery resumes cursors and unfinished items at their lease or retry deadlines, including in manual mode. After eight failed attempts, an item needs changed input or explicit reprocessing. Queue reprocessing before clearing ready results.
 
 Graph citations bind to `index_id:revision`, which identifies the input fingerprint and accepted result. Only full passes repair or prune projections. Prune obsolete snapshot entries only if they have not been rewritten since.
 

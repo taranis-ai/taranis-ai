@@ -34,6 +34,8 @@ SCAN_BATCH_SIZE = 500
 MAX_ATTEMPTS = 8
 # FalkorDB availability is cached for 30 seconds; paused extraction checks again after this delay.
 GRAPH_RETRY_DELAY = timedelta(minutes=1)
+# A claim wakes its item shortly after the lease ends, so a crashed worker cannot strand it in manual mode.
+LEASE_RECOVERY_DELAY = timedelta(seconds=30)
 
 
 def current_configuration(pipeline: str, settings: dict) -> dict | None:
@@ -425,7 +427,15 @@ def claim(index_id: str) -> dict | None:
     }
     if title_limit := generation.config.get("title_limit"):
         payload["title"] = bounded_content(item.title, title_limit)
+    recovery = (
+        index_record.id,
+        index_record.lease_until + LEASE_RECOVERY_DELAY,
+        "embeddings" if generation.pipeline == "embedding" else "hrag",
+    )
     db.session.commit()
+    # A finished item ignores this wakeup; an expired lease is claimed again. Indexing passes also recover a lost wakeup.
+    if not _schedule_retry(*recovery):
+        logger.warning("HRAG lease recovery could not be queued")
     return payload
 
 
