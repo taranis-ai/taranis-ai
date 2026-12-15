@@ -20,8 +20,8 @@ def cleanup_sources(app):
         }
 
         # Ensure we start without any dangling sources from previous runs that reuse this name
-        existing_sources = OSINTSource.get_by_filter({"search": source_data["name"]}) or []
-        for existing in existing_sources:
+        query = OSINTSource.get_filter_query({"search": source_data["name"]})
+        for existing in OSINTSource.get_filtered(query) or []:
             if existing.id != source_data["id"]:
                 OSINTSource.delete(existing.id, force=True)
 

@@ -33,14 +33,6 @@ class BaseModel(db.Model):  # ty: ignore[unsupported-base]  # Flask-SQLAlchemy c
     def __repr__(self) -> str:
         return f"{self.__class__.__name__}"
 
-    def update(self, item: dict[str, Any]) -> tuple[dict, int]:
-        for key, value in item.items():
-            if hasattr(self, key) and key != "id":
-                setattr(self, key, value)
-
-        db.session.commit()
-        return {"message": f"{self.__class__.__name__} successfully updated"}, 200
-
     @staticmethod
     def utcnow() -> datetime:
         return datetime.now(UTC).replace(tzinfo=None)
@@ -67,7 +59,10 @@ class BaseModel(db.Model):  # ty: ignore[unsupported-base]  # Flask-SQLAlchemy c
     def serialize_datetime(cls, value: datetime) -> str:
         return cls.as_utc_aware(value).isoformat()
 
-    def to_dict(self, exclude: set[str] | frozenset[str] = frozenset()) -> dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
+        return self._column_dict()
+
+    def _column_dict(self, exclude: set[str] | frozenset[str] = frozenset()) -> dict[str, Any]:
         table = getattr(self, "__table__", None)
         if table is None:
             return {}
@@ -142,7 +137,7 @@ class BaseModel(db.Model):  # ty: ignore[unsupported-base]  # Flask-SQLAlchemy c
         return list(db.session.execute(db.select(cls).filter(cls.id.in_(item_ids))).scalars().all())
 
     @classmethod
-    def get_for_api(cls, item_id, **kwargs) -> tuple[dict[str, Any], int]:
+    def get_for_api(cls, item_id: str) -> tuple[dict[str, Any], int]:
         if item := cls.get(item_id):
             return item.to_detail_dict(), 200
         return {"error": f"{cls.__name__} not found"}, 404
@@ -167,10 +162,6 @@ class BaseModel(db.Model):  # ty: ignore[unsupported-base]  # Flask-SQLAlchemy c
     @classmethod
     def get_first(cls, query: Select) -> Self | None:
         return db.session.execute(query).scalar()
-
-    @classmethod
-    def get_by_filter(cls, filter_args: dict) -> Sequence[Self] | None:
-        return cls.get_filtered(cls.get_filter_query(filter_args))
 
     @classmethod
     def default_sort_column(cls) -> str:
