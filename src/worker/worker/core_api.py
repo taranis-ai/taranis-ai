@@ -4,7 +4,7 @@ from urllib.parse import urlencode
 
 import niquests as requests
 from models.product import WorkerProduct as Product
-from models.task import TaskChangeNotice, TaskResult, TaskSubmission
+from models.task import BotPipelineStoriesRequest, TaskChangeNotice, TaskResult, TaskSubmission
 from niquests.typing import MultiPartFilesAltType
 from opentelemetry.propagate import inject
 from pydantic import ValidationError
@@ -439,7 +439,8 @@ class CoreApi:
         return self.api_get("/worker/stories", params=filter_dict) or []
 
     def get_pipeline_stories(self, filters: dict[str, dict], pending_item_ids: list[str] | None) -> dict | None:
-        return self.api_post("/worker/bot-pipeline/stories", {"filters": filters, "pending_item_ids": pending_item_ids or []})
+        payload = BotPipelineStoriesRequest(filters=filters, pending_item_ids=pending_item_ids if pending_item_ids is not None else [])
+        return self.api_post("/worker/bot-pipeline/stories", payload.model_dump(mode="json"))
 
     def get_tags(self) -> dict | None:
         return self.api_get("/worker/tags")

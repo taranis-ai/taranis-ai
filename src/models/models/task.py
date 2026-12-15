@@ -44,6 +44,13 @@ TASK_CHANGE_MAX_USERS = 100
 COLLECTION_STOPPED_MESSAGE = "Collection is stopped by an administrator."
 
 
+class BotPipelineStoriesRequest(PydanticBaseModel):
+    model_config = ConfigDict(strict=True)
+
+    filters: dict[str, dict[str, Any]] = Field(min_length=1)
+    pending_item_ids: list[str] = Field(default_factory=list)
+
+
 class TaskChangeNotice(TaranisBaseModel):
     """Owners whose task views changed; an empty list refreshes only the scheduler."""
 

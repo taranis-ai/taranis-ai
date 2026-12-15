@@ -60,6 +60,8 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         )
         PendingEnrichment.mark([first_item_id])
         isolated_commits.commit()
+        invalid = client.post("/api/worker/bot-pipeline/stories", json={"filters": filters, "pending_item_ids": [1]}, headers=api_header)
+        assert invalid.status_code == 400
         snapshot_response = client.post("/api/worker/bot-pipeline/stories", json={"filters": filters}, headers=api_header)
         assert snapshot_response.status_code == 200
         snapshot = snapshot_response.json

@@ -2,7 +2,7 @@ from datetime import timedelta
 
 from flask import Blueprint, Flask, Response, jsonify, make_response, request, send_file
 from flask.views import MethodView
-from models.task import TaskChangeNotice
+from models.task import BotPipelineStoriesRequest, TaskChangeNotice
 from models.types import TLPLevel
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -274,16 +274,10 @@ class Stories(MethodView):
 class BotPipelineStories(MethodView):
     @api_key_required
     def post(self):
-        payload = request.get_json(silent=True)
-        if not isinstance(payload, dict):
+        try:
+            payload = BotPipelineStoriesRequest.model_validate(request.get_json(silent=True))
+        except ValidationError:
             return {"error": "Invalid bot pipeline filters"}, 400
-        filters = payload.get("filters")
-        if not isinstance(filters, dict) or not filters or any(not isinstance(item, dict) for item in filters.values()):
-            return {"error": "Invalid bot pipeline filters"}, 400
-
-        pending_ids = payload.get("pending_item_ids", [])
-        if not isinstance(pending_ids, list) or any(not isinstance(item, str) for item in pending_ids):
-            return {"error": "Invalid pending article IDs"}, 400
 
         selected: dict[str, list[str]] = {}
         collection_ids: set[str] = set()
@@ -300,14 +294,12 @@ class BotPipelineStories(MethodView):
                     connection.exec_driver_sql("BEGIN")
             # A queued article may have moved to another story before this snapshot.
             owners = set()
-            if pending_ids:
+            if pending_ids := payload.pending_item_ids:
                 owner_query = (
                     select(NewsItem.story_id).join(PendingEnrichment).where(NewsItem.id.in_(pending_ids), NewsItem.story_id.is_not(None))
                 )
                 owners = set(db.session.scalars(owner_query))
-            for bot_id, raw_filter in filters.items():
-                if not isinstance(bot_id, str):
-                    return {"error": "Invalid bot pipeline filters"}, 400
+            for bot_id, raw_filter in payload.filters.items():
                 filter_args = Stories.supported_filters(raw_filter)
                 for key in ("source", "group", "story_ids"):
                     if key in filter_args and not isinstance(filter_args[key], list):
