@@ -21,23 +21,22 @@ cd taranis-ai
 
 ### HRAG development services
 
-The optional `dev/compose.hrag.yml` overlay adds FalkorDB and selects the PostgreSQL 18 pgvector image. Set `HRAG_FALKORDB_PASSWORD` (generate with `openssl rand -hex 32`) and `POSTGRES_PASSWORD` in a mode-0600 Compose environment file. Set Core's `DB_PASSWORD` to match PostgreSQL. For an existing Alpine PostgreSQL instance, take a logical dump and restore into a fresh volume before switching Core. The two images use different libc implementations. A separate Compose project and a free loopback port allow a side-by-side cutover.
+The HRAG overlay starts PostgreSQL 18 with pgvector and FalkorDB for host-run services. Create a private (mode 0600) environment file with `POSTGRES_PASSWORD` and a random `HRAG_FALKORDB_PASSWORD` (`openssl rand -hex 32`). Restore a logical dump into the fresh volume when moving an existing Alpine database.
+
+Run from the repository root. This separate project uses a free loopback database port and the same environment for startup and shutdown.
 
 ```bash
-# Example using a fresh project. Set DB_URL=127.0.0.1:55432 in Core for this port.
-HRAG_ENV_FILE="$HOME/.config/taranis/hrag.env"  # Path to the private Compose environment file created above.
-TARANIS_DATABASE_PORT=127.0.0.1:55432 podman-compose --env-file "$HRAG_ENV_FILE" \
-  -p taranis-hrag -f dev/compose.yml -f dev/compose.hrag.yml up -d --no-deps database falkordb
+export TARANIS_DATABASE_PORT=127.0.0.1:55432
+hrag_compose() {
+  podman-compose --env-file "$HOME/.config/taranis/hrag.env" -p taranis-hrag \
+    -f dev/compose.yml -f dev/compose.hrag.yml "$@"
+}
+hrag_compose up -d --no-deps database falkordb
+# When finished
+hrag_compose stop database falkordb
 ```
 
-Stop this project with the same environment and Compose files:
-
-```bash
-TARANIS_DATABASE_PORT=127.0.0.1:55432 podman-compose --env-file "$HRAG_ENV_FILE" \
-  -p taranis-hrag -f dev/compose.yml -f dev/compose.hrag.yml stop database falkordb
-```
-
-Set `HRAG_ENABLED=true` in Core and frontend and `HRAG_FALKORDB_URL=redis://127.0.0.1:6380` with the matching password in Core's private environment. Restart those processes in their tmux panes. Core installs `vector` on startup. See the [provider and indexing setup](../docker/README.md#hybrid-retrieval-hrag).
+Set `HRAG_ENABLED=true` on Core and frontend. Give Core `DB_URL=127.0.0.1:55432`, `HRAG_FALKORDB_URL=redis://127.0.0.1:6380` and the matching `DB_PASSWORD` and `HRAG_FALKORDB_PASSWORD`. Restart both processes and follow [provider and indexing setup](../docker/README.md#hybrid-retrieval-hrag).
 
 ### Create sample data
 
@@ -300,6 +299,14 @@ export DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix)/lib${DYLD_FALLBACK_LIBRARY_P
 If Pango is not installed, run `brew install pango` first (the automated setup installs it).
 
 ## Development Tools
+
+### Python type checking
+
+Run `uv run --frozen --all-extras ty check` inside a component directory. Each component uses its own Python environment and checks its application package and entry points. Tests, migrations and generated stubs are outside this scope.
+
+ty infers return types for ordinary unannotated helpers and treats potentially unbound names as errors. Annotate async functions and generators explicitly.
+
+Pre-commit checks the affected component. Changes to shared Models also check Core, Frontend and Worker. The local pipeline and CI check all four components.
 
 ### Migration Test Harness
 

@@ -30,19 +30,19 @@ Open file `.env` and defaults if needed
 
 ### Hybrid retrieval (HRAG)
 
-Set `CHAT_ENABLED=true` and a random hexadecimal `HRAG_FALKORDB_PASSWORD` (generate with `openssl rand -hex 32`) in the Compose `.env`, then start the optional overlay from this directory:
+The overlay runs dedicated indexing workers, private FalkorDB storage and PostgreSQL 18 with pgvector. Back up existing data first. Upgrade older PostgreSQL major versions with `pg_upgrade` or restore a logical dump into a fresh PostgreSQL 18 volume. Core needs permission to install `vector`.
+
+Set `CHAT_ENABLED=true` and a random `HRAG_FALKORDB_PASSWORD` (generate with `openssl rand -hex 32`) in the private Compose `.env`. From this directory run
 
 ```bash
 docker compose -f compose.yml -f compose.hrag.yml up -d
 ```
 
-The overlay enables HRAG on Core/frontend, uses PostgreSQL with pgvector, and adds persistent FalkorDB storage and dedicated extraction/embedding workers. Core must be able to install the `vector` extension. The overlay uses PostgreSQL 18; a data directory from an older major version (for example `POSTGRES_TAG=17-alpine`) does not start with it. Back up first, then upgrade with `pg_upgrade` or restore a logical dump into a new PostgreSQL 18 volume before starting the overlay. Core uses a dedicated graph named `taranis_hrag`. The graph service is private to the Compose network.
+1. In **Admin Settings → LLM Endpoints**, assign Chat, embeddings, graph planning and extraction. Enable realtime Decisions if using optional relationship verification.
+2. In **Admin Settings → Chat**, choose chunking, retrieval limits and indexing frequency (default 60 minutes, 0 for manual). Run topic classification first if you want indexing to use each item’s topic. Select **Start indexing**. If saving the interval reports a scheduling failure, save it again.
+3. After changing a model or indexing settings, activate the ready replacement generation. Verify retrieval with a Chat answer containing graph and passage citations.
 
-In **Admin Settings > LLM Endpoints**, assign Chat, HRAG embeddings, graph planning and extraction. Relationship verification is optional and requires Decisions. **Admin Settings > Chat** controls character chunking, retrieval limits and the indexing interval (default 60 minutes; 0 means manual only). Extraction defaults to Low reasoning. Run topic classification before indexing to select the general/cybersecurity extraction profile; unclassified and disinformation items retain the extended vocabulary.
-
-Click **Start indexing** to start a pass. Each pass drains pending batches and continues corpus scans without waiting for the next interval. Changed models or indexing settings create replacement generations; activate a ready replacement to switch retrieval to it. After a broker outage, queue restoration resumes outstanding scan pages and retries. In manual mode, **Start indexing** resumes a pass after Redis is available. If saving the interval reports a scheduling failure, save the same interval again. Core owns durable results in PostgreSQL; the graph is a rebuildable projection. Back up both database volumes when preserving a complete running deployment.
-
-To rebuild an empty FalkorDB volume, start the overlay and run **Start indexing**. Core restores graph projections from accepted extractions in PostgreSQL. Verify a Chat answer with graph and vector citations.
+Back up both database volumes. PostgreSQL holds accepted extractions. To rebuild an empty FalkorDB volume, start the overlay and select **Start indexing**.
 
 ### Settings preseeding
 
@@ -66,7 +66,7 @@ Core registers internal inference on every startup and selects it when no shared
 
 Set `LLM_INFERENCE_API_KEY` in the private `.env`; Core and inference share it. Restart both after rotation. Blank disables authentication and clears the stored internal key.
 
-Configure providers in **Admin Settings > LLM Endpoints** for Chat, clustering, summarization/titles, NER, sentiment, and topic classification. A provider can enable multiple API formats with separate models. Topic classification uses its realtime Decisions format; see the [upgrade instructions](../deploy/README.md#topic-classification-upgrade). Bot selection overrides its feature assignment, then the shared default. Workers must reach the selected providers.
+In **Admin Settings → LLM Endpoints**, assign providers for [Chat](../docs/user/admin/chat.md) and [bots](../docs/user/getting-started/08_llm-bot.md). Before upgrading, review [topic classification](../deploy/README.md#topic-classification-upgrade) and [sentiment](../deploy/README.md#sentiment-decisions-upgrade).
 
 Endpoint checks contact every saved provider, including unassigned ones. HTTP sends credentials and request content without encryption; use HTTPS across untrusted networks. Keys are stored in the database, so protect access and backups.
 

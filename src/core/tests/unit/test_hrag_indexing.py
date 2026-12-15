@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import UTC, timedelta
 from unittest.mock import Mock
 
 import pytest
@@ -23,7 +23,7 @@ def configured_index(db_persistent_session, monkeypatch):
                 "extract": {
                     "name": "Extraction",
                     "base_url": "https://example.invalid/v1",
-                    "api_formats": {"responses": {"model": "extract"}},
+                    "api_formats": {"chat_completions": {"model": "extract"}},
                     "enabled": True,
                 },
                 "embed": {
@@ -151,7 +151,9 @@ def test_durable_index_lifecycle_cutoffs_retries_and_generations(configured_inde
         assert indexing.restore_pending_wakeups()
         assert extraction.status == "pending" and extraction.retry_after > HragIndex.utcnow()
         # Deferred retries wake themselves; repeated failures stop consuming provider calls.
-        assert queue_manager.enqueue_at.call_args.args[:2] == ("hrag", "hrag_index")
+        wakeups = {call.kwargs["index_id"]: call.args for call in queue_manager.enqueue_at.call_args_list}
+        assert wakeups[extraction.id] == ("hrag", "hrag_index", extraction.retry_after.replace(tzinfo=UTC))
+        assert wakeups[embedding.id] == ("embeddings", "hrag_index", embedding.lease_until.replace(tzinfo=UTC))
         assert indexing.claim(extraction.id) is None
         extraction.retry_after, extraction.attempts = None, indexing.MAX_ATTEMPTS - 1
         db.session.commit()
@@ -181,6 +183,11 @@ def test_durable_index_lifecycle_cutoffs_retries_and_generations(configured_inde
         extraction_generations = list(db.session.scalars(db.select(HragGeneration).where(HragGeneration.pipeline == "extraction")))
         assert len(extraction_generations) == 2
         original_generation = db.session.get(HragGeneration, extraction.generation_id)
+        formats = configured_index["llm_endpoints"]["extract"]["api_formats"]
+        formats["responses"] = {"base_url": "https://new.example.invalid/v1"}
+        assert indexing.generation_endpoint(original_generation)["api_format"] == "chat_completions"
+        formats["chat_completions"]["base_url"] = "https://moved.example.invalid/v1"
+        assert indexing.generation_endpoint(original_generation) is None
         frozen = indexing.generation_verification_endpoint(original_generation)
         assert frozen["model"] == "verify" and frozen["api_key"] == "rotated-key"
         assert "api_key" not in original_generation.config["verification"]

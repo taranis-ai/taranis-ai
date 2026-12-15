@@ -1,12 +1,13 @@
 """HTTP connections owned by one task, with separate service and source policies."""
 
 import errno
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from typing import Any
 
 import niquests
+from niquests.cookies import RequestsCookieJar
 
 from worker.config import Config
 from worker.log import logger
@@ -16,16 +17,16 @@ _sessions: ContextVar[dict[str, niquests.Session] | None] = ContextVar("http_ses
 
 
 @contextmanager
-def http_session_scope() -> Iterator[None]:
+def http_session_scope() -> Generator[dict[str, niquests.Session]]:
     """Reuse connections in nested calls and close them when the outer task exits."""
-    if _sessions.get() is not None:
-        yield
+    if (active := _sessions.get()) is not None:
+        yield active
         return
 
     sessions: dict[str, niquests.Session] = {}
     token = _sessions.set(sessions)
     try:
-        yield
+        yield sessions
     finally:
         _sessions.reset(token)
         with ExitStack() as cleanup:
@@ -42,24 +43,30 @@ def _is_message_too_long(error: BaseException | None) -> bool:
 
 
 def http_request(
-    method: str, url: str, *, external: bool = False, follow_redirects: bool = True, timeout: float = 60, **kwargs: Any
+    method: str,
+    url: str,
+    *,
+    external: bool = False,
+    follow_redirects: bool = True,
+    timeout: float = 60,
+    source_cookies: RequestsCookieJar | None = None,
+    **kwargs: Any,
 ) -> niquests.Response:
-    """Fetch a buffered response using a temporary session outside tasks.
-
-    Require named options because swapping external and follow_redirects can
+    """Require named options because swapping external and follow_redirects can
     enable redirects on a service request.
 
-    Credentials and proxies remain request-local. External requests keep cookies
-    within a redirect chain, but never carry them into the next fetch.
+    Credentials and proxies remain request-local. Only an explicit source cookie
+    jar carries cookies between article and image GETs across transport fallback.
     """
-    with http_session_scope():
-        sessions = _sessions.get()
-        assert sessions is not None
+    with http_session_scope() as sessions:
 
         def send(pool: str) -> niquests.Response:
             if pool not in sessions:
                 sessions[pool] = niquests.Session(retries=0, disable_http3=pool != "external", allow_incoming_cookies=external)
             session = sessions[pool]
+            original_cookies = session.cookies
+            if source_cookies is not None:
+                session.cookies = source_cookies
             try:
                 return session.request(
                     method,
@@ -69,7 +76,8 @@ def http_request(
                     **kwargs,
                 )
             finally:
-                session.cookies.clear()
+                session.cookies = original_cookies
+                original_cookies.clear()
 
         if external:
             if Config.DISABLE_HTTP3 or "external_tcp" in sessions:

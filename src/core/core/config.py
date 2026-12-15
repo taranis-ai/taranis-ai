@@ -109,7 +109,7 @@ class Settings(BaseSettings):
     TEMPLATE_CHECK_TIMEOUT: Annotated[float, Field(gt=0)] = 3.0
     TEMPLATE_CHECK_MEMORY_LIMIT_MB: Annotated[int, Field(gt=0)] = 256
 
-    @model_validator(mode="after")  # type: ignore
+    @model_validator(mode="after")
     def set_sqlalchemy_uri(self) -> "Settings":
         if not self.SQLALCHEMY_DATABASE_URI or len(self.SQLALCHEMY_DATABASE_URI) < 1:
             object.__setattr__(

@@ -12,8 +12,10 @@ from mastodon.errors import (
 )
 from models.assess import NewsItem
 from models.task import FAILURE_MESSAGES
+from requests import Session
 
-from worker.collectors.base_collector import BaseCollector, NoChangeError
+from worker.collectors.base_collector import BaseCollector, CollectedArticle, CollectionPublishError, ImageSelection, NoChangeError
+from worker.collectors.news_images import read_http_image, resolve_candidates
 from worker.log import logger
 
 
@@ -38,6 +40,7 @@ class MastodonCollector(BaseCollector):
         self.instance_url = ""
         self.timeline = ""
         self.target = ""
+        self.collect_images = False
         self.collection_mode = "complete"
         self.has_access_token = False
         self.mastodon_cursor: dict[str, str] | None = None
@@ -75,8 +78,9 @@ class MastodonCollector(BaseCollector):
             return MastodonCollectorError("mastodon_api_error")
         return MastodonCollectorError("mastodon_collection_failed")
 
-    def _setup(self, source: dict[str, Any]) -> None:
+    def _setup(self, source: dict[str, Any], session: Session) -> None:
         parameters = source["parameters"]
+        self.collect_images = parameters.get("COLLECT_IMAGES", False)
         self.instance_url = str(parameters["INSTANCE_URL"]).rstrip("/")
         self.timeline = str(parameters["TIMELINE"])
         self.collection_mode = str(parameters.get("COLLECTION_MODE", "complete"))
@@ -87,15 +91,19 @@ class MastodonCollector(BaseCollector):
         if self.has_access_token and not self.instance_url.startswith("https://"):
             raise MastodonCollectorError("mastodon_https_required")
 
+        if proxy_server := parameters.get("PROXY_SERVER"):
+            # Keep the deployment CA bundle when taking proxy selection away from the environment.
+            session.verify = session.merge_environment_settings(self.instance_url, {}, None, None, None)["verify"]
+            session.trust_env = False
+            session.proxies.update({"http": proxy_server, "https": proxy_server})
         self.client = Mastodon(
+            session=session,
             access_token=access_token or None,
             api_base_url=self.instance_url,
             ratelimit_method="throw",
             request_timeout=60,
             user_agent=parameters.get("USER_AGENT") or "TaranisAI/1.0",
         )
-        if proxy_server := parameters.get("PROXY_SERVER"):
-            self.client.session.proxies.update({"http": proxy_server, "https": proxy_server})
 
         if self.timeline == "hashtag":
             self.target = str(parameters["HASHTAG"]).lstrip("#").strip()
@@ -104,6 +112,10 @@ class MastodonCollector(BaseCollector):
         else:
             account = str(parameters["ACCOUNT"]).lstrip("@").strip()
             self.target = str(self.client.account_lookup(account)["id"])
+
+    def fetch_image(self, url: str) -> bytes | None:
+        assert self.client is not None
+        return read_http_image(self.client.session.get, url, user_agent=self.client.user_agent)
 
     def _timeline_key(self) -> str:
         target = self.target.casefold() if self.timeline == "hashtag" else self.target
@@ -142,10 +154,7 @@ class MastodonCollector(BaseCollector):
 
             statuses: list[Any] = []
             forward_cursor = last_status_id
-            while True:
-                page = self._fetch_page(min_id=forward_cursor)
-                if not page:
-                    break
+            while page := self._fetch_page(min_id=forward_cursor):
                 next_cursor = self._status_id(page[0])
                 if next_cursor == forward_cursor:
                     break
@@ -176,7 +185,16 @@ class MastodonCollector(BaseCollector):
         if not title:
             title = f"Mastodon post by {author or 'unknown account'}"
 
-        return NewsItem(
+        def post_images() -> ImageSelection:
+            media_images = (
+                (str(media["url"]), media.get("description"))
+                for media in post.get("media_attachments") or []
+                if media.get("type") == "image" and media.get("url")
+            )
+            return resolve_candidates(link, media_images), {}
+
+        return CollectedArticle(
+            select_images=post_images if self.collect_images and post.get("media_attachments") else None,
             osint_source_id=source_id,
             author=author,
             title=title,
@@ -187,9 +205,9 @@ class MastodonCollector(BaseCollector):
             language=post.get("language"),
         )
 
-    def _gather(self, source: dict[str, Any], use_cursor: bool) -> tuple[list[Any], list[NewsItem]]:
+    def _gather(self, source: dict[str, Any], session: Session, use_cursor: bool) -> tuple[list[Any], list[NewsItem]]:
         try:
-            self._setup(source)
+            self._setup(source, session)
             statuses = self._fetch_statuses(use_cursor=use_cursor)
             return statuses, [self._news_item(status, str(source["id"])) for status in statuses]
         except MastodonError as exc:
@@ -200,28 +218,30 @@ class MastodonCollector(BaseCollector):
             raise MastodonCollectorError("mastodon_invalid_response") from exc
 
     def collect(self, source: dict[str, Any], manual: bool = False):
-        statuses, news_items = self._gather(source, use_cursor=True)
-        previous_cursor = self.mastodon_cursor
-        if not statuses:
-            raise NoChangeError("No new Mastodon statuses")
+        with Session() as session:
+            statuses, news_items = self._gather(source, session, use_cursor=True)
+            if not statuses:
+                raise NoChangeError("No new Mastodon statuses")
 
-        next_cursor = {"timeline": self._timeline_key(), "last_status_id": self._status_id(statuses[0])}
-        try:
-            result = self.publish(news_items, source)
-        except NoChangeError as exc:
+            next_cursor = {"timeline": self._timeline_key(), "last_status_id": self._status_id(statuses[0])}
+            try:
+                result = self.publish(news_items, source)
+            except NoChangeError as exc:
+                self.mastodon_cursor = next_cursor
+                if self.skipped_statuses:
+                    raise NoChangeError(f"{exc}; {MASTODON_SKIP_MESSAGE}") from exc
+                raise
+            except Exception as exc:
+                if isinstance(exc, CollectionPublishError) and (exc.story_ids or exc.news_item_ids):
+                    raise
+                logger.exception("Publishing Mastodon statuses failed")
+                raise MastodonCollectorError("mastodon_publish_failed") from exc
             self.mastodon_cursor = next_cursor
             if self.skipped_statuses:
-                raise NoChangeError(f"{exc}; {MASTODON_SKIP_MESSAGE}") from exc
-            raise
-        except Exception as exc:
-            self.mastodon_cursor = previous_cursor
-            logger.exception("Publishing Mastodon statuses failed")
-            raise MastodonCollectorError("mastodon_publish_failed") from exc
-        self.mastodon_cursor = next_cursor
-        if self.skipped_statuses:
-            return f"{result}; {MASTODON_SKIP_MESSAGE}"
-        return result
+                return f"{result}; {MASTODON_SKIP_MESSAGE}"
+            return result
 
     def preview_collector(self, source: dict[str, Any]) -> list[dict[str, Any]]:
-        _, news_items = self._gather(source, use_cursor=False)
-        return self.preview(news_items, source)
+        with Session() as session:
+            _, news_items = self._gather(source, session, use_cursor=False)
+            return self.preview(news_items, source)

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import re
 import time
 from collections import defaultdict
 from collections.abc import Callable
@@ -157,7 +158,7 @@ def _path_query(plan: GraphPlan, depth: int, bucketed: bool, filter_keys: bool, 
     predicates = []
     exact_name = "replace(replace(n.name, '-', ''), ' ', '') IN $normalized"
     if plan.names:
-        predicates.append(f"({exact_name} OR any(name IN $names WHERE (' ' + replace(n.name, '-', ' ') + ' ') CONTAINS (' ' + name + ' ')))")
+        predicates.append(f"({exact_name} OR n.name =~ $name_pattern)")
     if plan.entity_types:
         predicates.append("n.entity_type IN $types")
     pattern = "(n:Entity)"
@@ -215,7 +216,8 @@ async def _search_pages(connection, plan, allowed_keys, limit, deadline):
     buckets = visibility_buckets(allowed_keys) if isinstance(allowed_keys, list) else None
     params: dict = {"allowed": allowed_keys} if isinstance(allowed_keys, list) and not buckets else {}
     if plan.names:
-        params["names"] = [name.replace("-", " ") for name in plan.names]
+        names = "|".join("[ -]".join(re.escape(part) for part in re.split("[ -]", name)) for name in plan.names)
+        params["name_pattern"] = rf"(^|[^\p{{L}}\p{{N}}])(?:{names})($|[^\p{{L}}\p{{N}}])"
         params["normalized"] = [name.replace("-", "").replace(" ", "") for name in plan.names]
     if plan.entity_types:
         params["types"] = plan.entity_types

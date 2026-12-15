@@ -5,7 +5,7 @@ import time
 from dataclasses import replace
 
 from llm_bot.embedding_client import EmbeddingClient
-from llm_bot.schemas import GraphQueryGenerationRequest
+from llm_bot.schemas import GraphQueryGenerationRequest, ImageInput
 from llm_bot.tasks.graph_query_generation import prepare_graph_query_generation
 from models.hrag import (
     EmbeddingResult,
@@ -52,7 +52,9 @@ class PlanningClient:
         self.endpoint = endpoint
         self.deadline = deadline
 
-    async def create_response(self, system_input: str, user_input: str, response_format: dict | None = None) -> dict:
+    async def create_response(self, system_input: str, user_input: str | ImageInput, response_format: dict | None = None) -> dict:
+        if not isinstance(user_input, str):
+            raise TypeError("HRAG requires text input")
         client = endpoint_client(self.endpoint, self.deadline)
         return client.create_response(
             [{"role": "user", "content": user_input}],

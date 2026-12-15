@@ -1,8 +1,8 @@
 import re
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Self
 
 from models.assess import NewsItem as AssessNewsItem
 from models.assess import Story as StoryPayload
@@ -14,20 +14,22 @@ from sqlalchemy import func, inspect, or_, select
 from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.hybrid import hybrid_property
-from sqlalchemy.orm import Mapped, aliased, relationship, selectinload
+from sqlalchemy.orm import Mapped, aliased, column_property, relationship, selectinload, undefer
 from sqlalchemy.sql import Select
 from sqlalchemy.sql.expression import false, true
 
 from core.log import logger
 from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
-from core.model.news_item import NewsItem
+from core.model.news_item import NewsItem, NewsItemNewsItemAttribute
+from core.model.news_item_attachment import NewsItemAttachment
 from core.model.news_item_attribute import NewsItemAttribute
 from core.model.news_item_tag import NewsItemTag
 from core.model.osint_source import OSINTSource, OSINTSourceGroup, OSINTSourceGroupOSINTSource
 from core.model.revision import StoryRevision, advance_revision, advance_revisions, check_edit_revision
 from core.model.role import TLPLevel
 from core.model.role_based_access import ItemType
+from core.model.settings import Settings
 from core.model.user import User
 from core.service.role_based_access import RBACQuery, RoleBasedAccessService
 from core.service.story_operations import NewsItemOwnershipChanged, StoryOperationsService, StoryWriteAccessDenied
@@ -38,6 +40,9 @@ class Story(BaseModel):
     __table_args__ = (
         db.Index("ix_story_created", "created").ddl_if(dialect="postgresql"),
         db.Index("ix_story_updated", "updated").ddl_if(dialect="postgresql"),
+        # SQLite needs the complete sort order to stop checking visibility once the page is full.
+        db.Index("ix_story_created_page", "created", "title", "id").ddl_if(dialect="sqlite"),
+        db.Index("ix_story_updated_page", "updated", "title", "id").ddl_if(dialect="sqlite"),
     )
 
     id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), primary_key=True, default=BaseModel.uuid7_str)
@@ -57,7 +62,16 @@ class Story(BaseModel):
     summary: Mapped[str] = db.Column(db.Text, default="")
     revision: Mapped[int] = db.Column(db.Integer, nullable=False, default=0)
     __mapper_args__: ClassVar[dict] = {"version_id_col": revision, "version_id_generator": False}
-    news_items: Mapped[list["NewsItem"]] = relationship("NewsItem")
+    news_items: Mapped[list["NewsItem"]] = relationship("NewsItem", back_populates="story")
+    image_count: Mapped[int] = column_property(
+        select(func.count())
+        .select_from(NewsItem)
+        .join(NewsItemAttachment, NewsItemAttachment.news_item_id == NewsItem.id)
+        .where(NewsItem.story_id == id, NewsItemAttachment.is_image)
+        .correlate_except(NewsItem, NewsItemAttachment)
+        .scalar_subquery(),
+        deferred=True,
+    )
     news_item_order: Mapped[list[str]] = db.Column(db.JSON, nullable=False, default=list)
     last_change: Mapped[str] = db.Column(db.String())
     attributes: Mapped[list["NewsItemAttribute"]] = relationship(
@@ -371,11 +385,48 @@ class Story(BaseModel):
         return matching_items
 
     @classmethod
+    def within_tlp_limit(cls, level: str):
+        maximum = TLPLevel.get_tlp_level(level)
+        allowed = maximum.get_accessible_levels() if maximum else []
+        tlp = NewsItemAttribute.key == "TLP"
+        within_limit = NewsItemAttribute.value.in_(allowed)
+        outside = db.or_(NewsItemAttribute.value.is_(None), ~within_limit)
+        # A source or global TLP edit can raise an item's classification after the story was saved.
+        item_tlps = (
+            select(NewsItemNewsItemAttribute.news_item_id, within_limit.label("allowed"))
+            .join(NewsItemAttribute, NewsItemAttribute.id == NewsItemNewsItemAttribute.news_item_attribute_id)
+            .where(tlp, NewsItemAttribute.value != "")
+            .subquery()
+        )
+        default_tlp = (
+            select(Settings.settings["default_tlp_level"].as_string()).filter_by(singleton_key=Settings.SINGLETON_KEY).scalar_subquery()
+        )
+        inherited = func.coalesce(func.nullif(OSINTSource.parameters["TLP_LEVEL"].as_string(), ""), default_tlp, TLPLevel.CLEAR.value)
+        items = select(NewsItem.id).outerjoin(NewsItem.osint_source).where(NewsItem.story_id == cls.id).correlate(cls)
+        if db.engine.dialect.name == "sqlite":
+            # SQLite otherwise materializes every item's overrides, even for one image.
+            override = select(func.min(item_tlps.c.allowed)).where(item_tlps.c.news_item_id == NewsItem.id).scalar_subquery()
+        else:
+            items = items.outerjoin(item_tlps, item_tlps.c.news_item_id == NewsItem.id)
+            override = item_tlps.c.allowed
+        permitted = func.coalesce(override, inherited.in_(allowed))
+        # Compare as integers so PostgreSQL keeps the date index for paged queries.
+        restricted_item = items.where(db.cast(permitted, db.Integer) == 0).exists()
+        return cls.attributes.any(tlp & within_limit) & ~cls.attributes.any(tlp & outside) & ~restricted_item
+
+    @classmethod
     def get_filter_query(cls, filter_args: dict) -> Select:
         matching_items = (
             db.select(NewsItem.id).join(OSINTSource, NewsItem.osint_source_id == OSINTSource.id).where(NewsItem.story_id == cls.id)
         )
         query = db.select(cls)
+
+        if "image_max_tlp" in filter_args:
+            query = query.where(cls.within_tlp_limit(filter_args["image_max_tlp"]))
+        if str(filter_args.get("missing_image_description", "")).lower() == "true":
+            query = query.where(
+                cls.news_items.any(NewsItem.attachments.any(NewsItemAttachment.is_image & NewsItemAttachment.description.is_(None)))
+            )
 
         if item_id := filter_args.get("story_id"):
             return query.where(matching_items.exists(), cls.id == item_id)
@@ -498,7 +549,13 @@ class Story(BaseModel):
     def _add_sqlite_search_query(cls, search: str, query: Select) -> Select:
         pattern = f"%{search}%"
 
-        news_exists = cls.news_items.any(or_(NewsItem.title.ilike(pattern), NewsItem.content.ilike(pattern)))
+        news_exists = cls.news_items.any(
+            or_(
+                NewsItem.title.ilike(pattern),
+                NewsItem.content.ilike(pattern),
+                NewsItem.attachments.any(NewsItemAttachment.description.ilike(pattern)),
+            )
+        )
 
         return query.where(
             or_(
@@ -516,6 +573,9 @@ class Story(BaseModel):
 
             elif sort == "date_asc":
                 query = query.order_by(db.asc(cls.created), db.asc(cls.title), db.asc(cls.id))
+
+            elif sort == "id_asc":
+                query = query.order_by(cls.id)
 
             elif sort == "relevance":
                 query = query.order_by(db.desc(cls.relevance), db.desc(cls.created), db.desc(cls.id))
@@ -595,6 +655,7 @@ class Story(BaseModel):
             selectinload(cls.news_items).selectinload(NewsItem.osint_source),
         )
         if filter_args.get("worker", False) or not user:
+            query = query.options(selectinload(cls.news_items).selectinload(NewsItem.attachments))
             return [s.to_worker_dict() for s in cls.get_filtered(query.options(*serialization_options)) or []], None
 
         story_ids = list(db.session.scalars(query.with_only_columns(cls.id)))
@@ -603,7 +664,7 @@ class Story(BaseModel):
             if story_ids:
                 query = query.order_by(db.case({story_id: position for position, story_id in enumerate(story_ids)}, value=cls.id))
 
-        query = query.options(*serialization_options)
+        query = query.options(*serialization_options, undefer(cls.image_count))
         writable_sources = set(
             db.session.scalars(
                 RoleBasedAccessService.filter_query_with_acl(
@@ -694,9 +755,13 @@ class Story(BaseModel):
         }
 
     @classmethod
-    def add(cls, data, user: User | None = None, actor: str | None = None) -> "tuple[dict[str, Any], int]":
+    def add(
+        cls, data, user: User | None = None, actor: str | None = None, captured_images: list[NewsItemAttachment] | None = None
+    ) -> "tuple[dict[str, Any], int]":
         try:
             story = cls.new_story(data, user, actor)
+            if captured_images:
+                story.news_items[0].attachments.extend(captured_images)
             result = story.save_new(user)
             db.session.commit()
             logger.info(f"Story added successfully: {story.id}")
@@ -707,14 +772,15 @@ class Story(BaseModel):
             logger.exception("Story already exists")
             db.session.rollback()
             return {"error": "Story already exists"}, 400
-
         except Exception:
             logger.exception("Failed to add story")
             db.session.rollback()
             return {"error": "Failed to add story"}, 400
 
     @classmethod
-    def add_from_news_item(cls, news_item: AssessNewsItem, user: User | None = None) -> "tuple[dict, int]":
+    def add_from_news_item(
+        cls, news_item: AssessNewsItem, user: User | None = None, captured_images: list[NewsItemAttachment] | None = None
+    ) -> "tuple[dict, int]":
         if news_item_obj := NewsItem.get_by_payload_identity(news_item):
             logger.warning("Identical news item found. Skipping...")
             return {
@@ -728,7 +794,7 @@ class Story(BaseModel):
             "news_items": [news_item.to_core_dict()],
         }
 
-        return cls.add(data, user=user)
+        return cls.add(data, user=user, captured_images=captured_images)
 
     @classmethod
     def check_news_item_data(cls, news_item: dict[str, Any]) -> tuple[AssessNewsItem | None, dict[str, str] | None]:
@@ -772,7 +838,6 @@ class Story(BaseModel):
                     skipped_count += 1
                     continue
                 message, status = cls.add_from_news_item(normalized_news_item, user=user)
-                # Release a skipped item's source lock before processing another source.
                 db.session.commit()
                 if status > 299:
                     skipped_count += 1
@@ -824,19 +889,20 @@ class Story(BaseModel):
         missing = [story_id for story_id in unique_ids if story_id not in stories_by_id]
         return stories, missing
 
-    def allowed_to_update(self, user: User, writable_sources: set[str | None] | None = None) -> bool:
-        accessible_tlps = user.get_highest_tlp().get_accessible_levels()
-        return (
-            "ASSESS_UPDATE" in user.get_permissions()
-            and not any(attribute.key == "rt_id" for attribute in self.attributes)
-            and self.tlp_level.value in accessible_tlps
-            and all(
-                item.osint_source_id in writable_sources
-                if writable_sources is not None
-                else item.allowed_with_acl(user, require_write_access=True)
-                for item in self.news_items
-            )
-        )
+    def allowed_to_update(self, user: User) -> bool:
+        return self.allowed_to_update_all([self], user)
+
+    @classmethod
+    def allowed_to_update_all(cls, stories: Collection["Story"], user: User) -> bool:
+        if not all(story._is_editable(user) for story in stories):
+            return False
+        ids = {story.id for story in stories}
+        query = select(cls.id).where(cls.id.in_(ids), cls.within_tlp_limit(user.get_highest_tlp()))
+        query = RoleBasedAccessService.filter_story_query_with_acl(query, user, require_write_access=True)
+        return set(db.session.scalars(query)) == ids
+
+    def _is_editable(self, user: User) -> bool:
+        return "ASSESS_UPDATE" in user.get_permissions() and not any(attribute.key == "rt_id" for attribute in self.attributes)
 
     @classmethod
     def update(
@@ -1069,6 +1135,7 @@ class Story(BaseModel):
             select(cls)
             .where(cls.id.in_(story_ids))
             .options(
+                selectinload(cls.attributes),
                 selectinload(cls.news_items).selectinload(NewsItem.attributes),
                 selectinload(cls.news_items).selectinload(NewsItem.tags),
             )
@@ -1148,6 +1215,7 @@ class Story(BaseModel):
         actor: str | None = None,
         commit: bool = True,
         batch_stories: Mapping[str, "Story"] | None = None,
+        reserved_revisions: dict[str, int] | None = None,
         expected_revisions: dict[str, tuple[int, str]] | None = None,
     ):
         actor = cls.resolve_actor(user=user, actor=actor)
@@ -1176,7 +1244,7 @@ class Story(BaseModel):
                 return {"error": "Story not found"}, 404
             source_stories = [stories[sid] for sid in dict.fromkeys(story_ids[1:]) if sid in stories and sid != first_story.id]
             items = (item for source in source_stories for item in source.ordered_news_items)
-            sources = StoryOperationsService.transfer_news_items_to_story(first_story, items, stories, user)
+            sources = StoryOperationsService.transfer_news_items_to_story(first_story, items, stories, user, reserved_revisions)
             if expected_revisions is not None:
                 # A reimport can reuse the story ID and number. Check snapshots while the versioned writes hold the rows.
                 snapshots = select(StoryRevision.story_id, StoryRevision.revision, StoryRevision.id).where(
@@ -1456,16 +1524,30 @@ class Story(BaseModel):
         return ordered + [items[item_id] for item_id in sorted(items)]
 
     def to_dict(
-        self, user: User | None = None, writable_sources: set[str | None] | None = None, bookmarked: bool | None = None
+        self,
+        user: User | None = None,
+        writable_sources: set[str | None] | None = None,
+        bookmarked: bool | None = None,
+        include_attachments: bool = False,
     ) -> dict[str, Any]:
         data = super().to_dict()
         if user is not None:
-            data["can_edit"] = self.allowed_to_update(user, writable_sources=writable_sources)
+            # User-facing reads already passed the story visibility filter.
+            data["can_edit"] = self._is_editable(user) and all(
+                item.osint_source_id in writable_sources
+                if writable_sources is not None
+                else item.allowed_with_acl(user, require_write_access=True)
+                for item in self.news_items
+            )
             data["bookmarked"] = bookmarked if bookmarked is not None else self.id in StoryBookmark.bookmarked_story_ids([self.id], user)
         data.pop("news_item_order", None)
         data["tlp_level"] = self.tlp_level.value
         data["attributes"] = [attribute.to_small_dict() for attribute in self.attributes]
-        data["news_items"] = [news_item.to_detail_dict() for news_item in self.ordered_news_items]
+        data["news_items"] = [news_item.to_detail_dict(include_attachments=include_attachments) for news_item in self.ordered_news_items]
+        if not include_attachments:
+            data["image_count"] = self.image_count or 0
+        elif user:
+            data["image_count"] = sum(attachment.is_image for item in self.news_items for attachment in item.attachments)
         data["tags"] = [tag.to_dict() for tag in self.tags]
         data["links"] = self.links
         if self.misp_auto_update:
@@ -1474,7 +1556,7 @@ class Story(BaseModel):
         return data
 
     def to_detail_dict(self, user: User | None = None) -> dict[str, Any]:
-        data = self.to_dict(user=user)
+        data = self.to_dict(user=user, include_attachments=True)
         data["detail_view"] = True
         data["in_reports_count"] = ReportItemStory.count(self.id)
         data["revision_count"] = self.get_revision_count()
@@ -1485,15 +1567,22 @@ class Story(BaseModel):
         return {"id": self.id, "title": self.title, "summary": self.summary, "important": self.important, "links": self.links}
 
     def to_export_dict(self) -> dict[str, Any]:
-        data = self.to_dict()
+        data = self.to_dict(include_attachments=True)
         data["attributes"] = [attribute.to_small_dict() for attribute in self.attributes]
         return data
 
     def to_worker_dict(self) -> dict[str, Any]:
         data = super().to_dict()
         data.pop("news_item_order", None)
-        data["tlp_level"] = self.tlp_level.value
-        data["news_items"] = [news_item.to_dict() for news_item in self.news_items]
+        data["news_items"] = [news_item.to_worker_dict() for news_item in self.news_items]
+        # A later pipeline stage can group this story before Image2Text runs.
+        try:
+            levels = [TLPLevel(attribute.value) for attribute in self.attributes if attribute.key == "TLP"]
+            if levels:
+                levels.extend(TLPLevel(item["tlp_level"]) for item in data["news_items"])
+            data["tlp_level"] = TLPLevel.get_most_restrictive_tlp(levels).value if levels else None
+        except ValueError:
+            data["tlp_level"] = None
         data["tags"] = {tag.name: tag.to_dict() for tag in self.tags}
         if self.misp_auto_update:
             data["misp_auto_update"] = self.misp_auto_update.to_dict()
@@ -1554,7 +1643,7 @@ class NewsItemVote(BaseModel):
         self.dislike = dislike
 
     @classmethod
-    def get_by_filter(cls, item_id: str, user_id: str):
+    def get_by_filter(cls, item_id: str, user_id: str) -> Self | None:
         return cls.get_first(db.select(cls).filter_by(item_id=item_id, user_id=user_id))
 
     @classmethod
@@ -1829,7 +1918,7 @@ class StoryBookmark(BaseModel):
     def _get_accessible_stories_by_id(cls, story_ids: list[str], user: User) -> dict[str, Story]:
         if not story_ids:
             return {}
-        query = Story.visible_query(user, Story.get_filter_query({"story_ids": story_ids}))
+        query = Story.visible_query(user, Story.get_filter_query({"story_ids": story_ids})).options(undefer(Story.image_count))
         return {story.id: story for story in db.session.execute(query).scalars().all()}
 
     @classmethod

@@ -1,6 +1,6 @@
 import json
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from concurrent.futures import Future
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import requests
 from models.assess import AssessSearchFilters
 from redis.exceptions import LockError, RedisError
+from sqlalchemy import select
 
 from core.config import Config
 from core.log import logger
@@ -155,7 +156,7 @@ class ProviderTransport:
         return remaining
 
     @contextmanager
-    def _response(self, payload: dict[str, Any]) -> Iterator[requests.Response]:
+    def _response(self, payload: dict[str, Any]) -> Generator[requests.Response]:
         pending: Future[requests.Response] = Future()
 
         def post() -> None:
@@ -763,7 +764,7 @@ class ChatService:
 
     @staticmethod
     @contextmanager
-    def _turn_lease(user_id: str, conversation_id: str | None) -> Iterator[None]:
+    def _turn_lease(user_id: str, conversation_id: str | None) -> Generator[None]:
         redis = queue_manager.queue_manager.redis
         if redis is None:
             raise ChatCoordinationUnavailableError
@@ -817,7 +818,7 @@ class ChatService:
         if not messages:
             return []
         ids = [message["id"] for message in messages]
-        query = db.select(HragMessage.message_id, HragMessage.metadata_json).where(HragMessage.message_id.in_(ids))
+        query = select(HragMessage.message_id, HragMessage.metadata_json).where(HragMessage.message_id.in_(ids))
         saved_metadata = dict(db.session.execute(query).all())
         visible_references = {}
         for message in messages:

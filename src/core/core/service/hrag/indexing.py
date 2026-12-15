@@ -104,10 +104,11 @@ def _frozen_endpoint(configuration: dict, feature: str) -> dict | None:
     if not provider or not provider.get("enabled", True):
         return None
     normalized = LLMProvider.model_validate(provider)
-    if not normalized.supports(feature):
+    api_format = configuration["api_format"]
+    if api_format not in normalized.feature_formats(feature) or api_format not in normalized.api_formats:
         return None
-    endpoint = normalized.for_feature(feature)
-    if not endpoint or endpoint["processing_mode"] != "realtime":
+    endpoint = normalized.for_format(api_format)
+    if endpoint["processing_mode"] != "realtime":
         return None
     # Credentials belong to the provider's current destination. A moved endpoint must not
     # send its key to the frozen URL; build a replacement generation instead.
@@ -207,7 +208,7 @@ def reconcile(generation_id: str | None = None, reset: bool = False, cursor: str
     if snapshot is not None:
         # Rows accepted after the snapshot may have projections the snapshot cannot contain.
         ready = db.session.execute(
-            db.select(HragIndex.id, HragIndex.revision)
+            select(HragIndex.id, HragIndex.revision)
             .join(HragGeneration)
             .where(
                 HragGeneration.pipeline == "extraction",
@@ -322,16 +323,18 @@ def restore_pending_wakeups() -> bool:
     """Resume only in-flight work after a broker outage, including in manual mode."""
     from core.managers.queue_manager import queue_manager
 
-    for generation_id, cursor in db.session.execute(db.select(HragGeneration.id, HragGeneration.cursor).where(HragGeneration.cursor != "")):
+    for generation_id, cursor in db.session.execute(select(HragGeneration.id, HragGeneration.cursor).where(HragGeneration.cursor != "")):
         if not queue_manager.enqueue_task("misc", "hrag_reconcile", generation_id=generation_id, cursor=cursor, job_timeout=720):
             return False
-    retries = (
-        select(HragIndex.id, HragIndex.retry_after, HragGeneration.pipeline)
+    unfinished = (
+        select(HragIndex.id, HragIndex.retry_after, HragIndex.lease_until, HragGeneration.pipeline)
         .join(HragGeneration)
-        .where(HragIndex.status == "pending", HragIndex.retry_after.is_not(None))
+        .where(HragIndex.status.in_(("pending", "queued", "running")))
     )
-    for index_id, retry_after, pipeline in db.session.execute(retries.execution_options(yield_per=100)):
-        if not _schedule_retry(index_id, retry_after, "embeddings" if pipeline == "embedding" else "hrag"):
+    now = HragIndex.utcnow()
+    for index_id, retry_after, lease_until, pipeline in db.session.execute(unfinished.execution_options(yield_per=100)):
+        wake_at = max(now, lease_until or now, retry_after or now)
+        if not _schedule_retry(index_id, wake_at, "embeddings" if pipeline == "embedding" else "hrag"):
             return False
     return True
 
@@ -491,7 +494,7 @@ def index_status(news_item_ids: list[str] | None = None) -> dict:
     generations = []
     for generation in db.session.scalars(db.select(HragGeneration).order_by(HragGeneration.created)):
         chunking = generation.config["chunking"] if generation.pipeline == "embedding" else None
-        query = db.select(HragIndex.status, db.func.count()).where(HragIndex.generation_id == generation.id)
+        query = select(HragIndex.status, db.func.count()).where(HragIndex.generation_id == generation.id)
         if news_item_ids:
             query = query.where(HragIndex.news_item_id.in_(news_item_ids))
         counts = dict(db.session.execute(query.group_by(HragIndex.status)).all())

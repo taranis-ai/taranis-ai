@@ -72,7 +72,7 @@ def test_authorized_paths_vector_ranking_projection_retry_and_deletion(hrag_stor
     assert ranked_chunks(2) == []
 
     keys = []
-    for index, (actor, assertion) in enumerate((("Alpha", "affirmed"), ("Beta", "affirmed"), ("Gamma", "negated"))):
+    for index, (actor, assertion) in enumerate((("Alpha, Inc.", "affirmed"), ("Beta", "affirmed"), ("Gamma", "negated"))):
         content = f"{actor} exploits CVE-2026-9999." if assertion == "affirmed" else f"{actor} does not exploit CVE-2026-9999."
         cve_start = content.index("CVE")
         result = ExtractionResult.model_validate(

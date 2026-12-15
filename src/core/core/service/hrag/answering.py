@@ -4,7 +4,7 @@ import re
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from llm_bot.schemas import HragRequest, HragResponse
+from llm_bot.schemas import HragRequest, HragResponse, ImageInput
 from llm_bot.tasks.hrag import prepare_hrag
 from llm_bot.tasks.llm_utils import InvalidLLMOutputError, MissingOutputTextError
 from pydantic_core import from_json
@@ -23,7 +23,9 @@ class AnswerClient:
         self.client = client
         self.stream = stream
 
-    async def create_response(self, system_input: str, user_input: str, response_format: dict | None = None) -> dict:
+    async def create_response(self, system_input: str, user_input: str | ImageInput, response_format: dict | None = None) -> dict:
+        if not isinstance(user_input, str):
+            raise TypeError("HRAG requires text input")
         buffer = ""
         self.stream.content = ""
 
