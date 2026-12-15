@@ -30,19 +30,19 @@ Open file `.env` and defaults if needed
 
 ### Hybrid retrieval (HRAG)
 
-The overlay runs dedicated indexing workers, private FalkorDB storage and PostgreSQL 18 with pgvector. Back up existing data first. Upgrade older PostgreSQL major versions with `pg_upgrade` or restore a logical dump into a fresh PostgreSQL 18 volume. Core needs permission to install `vector`.
+The overlay adds dedicated indexing workers, FalkorDB and PostgreSQL 18 with pgvector. Back up the database volumes before upgrading. For an older PostgreSQL major version, use `pg_upgrade` or restore a logical dump into a fresh volume. Core needs permission to install `vector`.
 
-Set `CHAT_ENABLED=true` and a random `HRAG_FALKORDB_PASSWORD` (generate with `openssl rand -hex 32`) in the private Compose `.env`. From this directory run
+Set `CHAT_ENABLED=true` and `HRAG_FALKORDB_PASSWORD` (`openssl rand -hex 32`) in the private Compose `.env`, then run
 
 ```bash
 docker compose -f compose.yml -f compose.hrag.yml up -d
 ```
 
-1. In **Admin Settings → LLM Endpoints**, assign Chat, embeddings, graph planning and extraction. Enable realtime Decisions if using optional relationship verification.
-2. In **Admin Settings → Chat**, choose chunking, retrieval limits and indexing frequency (default 60 minutes, 0 for manual). Run topic classification first if you want indexing to use each item’s topic. Select **Start indexing**. If saving the interval reports a scheduling failure, save it again.
-3. After changing a model or indexing settings, activate the ready replacement generation. Verify retrieval with a Chat answer containing graph and passage citations.
+1. In **Admin Settings → LLM Endpoints**, assign Chat, embeddings, graph planning and extraction. Optional relationship verification needs realtime Decisions.
+2. In **Admin Settings → Chat**, set chunking, retrieval limits and the indexing interval (60 minutes by default, 0 for manual). Run topic classification first for topic-specific extraction. Select **Start indexing**. If scheduling fails, save the interval again.
+3. After a model or indexing change, activate the ready replacement generation. Check a Chat answer for graph and passage citations.
 
-Back up both database volumes. PostgreSQL holds accepted extractions. To rebuild an empty FalkorDB volume, start the overlay and select **Start indexing**.
+**Start indexing** also rebuilds an empty FalkorDB from extractions stored in PostgreSQL.
 
 ### Settings preseeding
 

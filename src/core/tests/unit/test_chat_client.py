@@ -299,7 +299,8 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
     story.read = False
     item = story.news_items[0]
     settings = Settings.get_settings()
-    settings["llm_graph_planning_endpoint"] = "existing-chat"
+    settings["llm_endpoints"]["planner"] = {**settings["llm_endpoints"]["existing-chat"], "name": "Planner"}
+    settings["llm_graph_planning_endpoint"] = "planner"
     monkeypatch.setattr(Settings, "get_settings", classmethod(lambda cls: settings))
     generation = HragGeneration.from_dict(
         {
@@ -381,6 +382,9 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
             assert all(set(message) == {"role", "content"} for message in context["context"]["conversation"])
             assert context["question"] == "What is known about Acme?"
             answer = json.dumps({"names": ["Acme"], "hops": 0})
+            if configured_chat == "chat_completions":
+                return _chat_stream({"content": answer}, usage_event={"choices": [], "usage": CHAT_USAGE})
+            return _response({"output_text": answer, "usage": RESPONSES_USAGE})
         elif response_format.get("name") == "hrag_response":
             assert "in the question's language" not in system_prompt
             assert "one ID per bracket" in system_prompt
@@ -475,10 +479,13 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
             ChatService.create_turn(admin_user, "What is known about Acme?", "failed-hrag", conversation["id"], mode="hrag")
         assert graph_calls[-1] == "offline"
         assert len(ChatService.get_conversation(conversation["id"], admin_user)["messages"]) == 4
+        planning = db.session.scalars(db.select(TokenUsage).where(TokenUsage.llm_endpoint_id == "planner")).one()
+        assert (planning.input_tokens, planning.output_tokens, float(planning.provider_cost)) == (120, 30, 0.0000058)
     finally:
         if conversation:
             ChatService.delete_conversation(conversation["id"], admin_user)
         admin_user.profile = original_profile
+        db.session.execute(db.delete(TokenUsage).where(TokenUsage.llm_endpoint_id == "planner"))
         db.session.delete(generation)
         db.session.delete(story)
         db.session.commit()

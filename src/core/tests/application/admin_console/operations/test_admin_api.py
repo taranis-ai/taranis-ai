@@ -244,24 +244,15 @@ class TestAdminApi(BaseTest):
         )
         assert response.status_code == 400
         assignments = {"llm_chat_endpoint": endpoint_id, "llm_default_endpoint": override_id}
+        monkeypatch.setattr("core.model.settings.Config.HRAG_ENABLED", True)
         response = client.patch(self.concat_url("settings"), json={"settings": assignments}, headers=auth_header)
         assert response.status_code == 400 and "hrag" in response.json["error"].lower()
-        assignments.update(llm_extraction_endpoint=endpoint_id, llm_graph_planning_endpoint=endpoint_id)
+        monkeypatch.setattr("core.model.settings.Config.HRAG_ENABLED", False)
         self.assert_patch_ok(client, "settings", {"settings": assignments}, auth_header)
+        self.assert_post_ok(client, f"llm-endpoints/{override_id}", {"processing_mode": "realtime"}, auth_header)
+        self.assert_post_ok(client, f"llm-endpoints/{override_id}", {"processing_mode": "openrouter_batch"}, auth_header)
         assert client.get(worker_url, headers=worker_headers).json["llm_endpoint"]["processing_mode"] == "openrouter_batch"
-        self.assert_patch_ok(
-            client,
-            "settings",
-            {
-                "settings": {
-                    "llm_default_endpoint": endpoint_id,
-                    "llm_chat_endpoint": "",
-                    "llm_extraction_endpoint": "",
-                    "llm_graph_planning_endpoint": "",
-                }
-            },
-            auth_header,
-        )
+        self.assert_patch_ok(client, "settings", {"settings": {"llm_default_endpoint": endpoint_id, "llm_chat_endpoint": ""}}, auth_header)
         self.assert_patch_ok(client, "settings", {"settings": {f"llm_{feature}_endpoint": override_id}}, auth_header)
         assert client.get(worker_url, headers=worker_headers).get_json()["llm_endpoint"]["base_url"] == "http://local-model/v1"
         self.assert_post_ok(client, f"llm-endpoints/{override_id}", {"enabled": False}, auth_header)

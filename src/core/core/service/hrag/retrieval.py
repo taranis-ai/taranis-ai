@@ -34,6 +34,7 @@ from core.model.role import TLPLevel
 from core.model.settings import Settings
 from core.model.story import Story
 from core.model.user import User
+from core.service.chat import ChatClient
 from core.service.hrag.falkor import graph_search
 from core.service.hrag.indexing import fingerprint, generation_endpoint
 from core.service.hrag.stores import ranked_chunk_query
@@ -48,28 +49,19 @@ LIMIT_NOTICE = (
 class PlanningClient:
     """Adapt the existing deadline-aware Chat transport to the library task API."""
 
-    def __init__(self, endpoint: dict, deadline: float):
-        self.endpoint = endpoint
-        self.deadline = deadline
+    def __init__(self, client: ChatClient):
+        self.client = client
 
     async def create_response(self, system_input: str, user_input: str | ImageInput, response_format: dict | None = None) -> dict:
         if not isinstance(user_input, str):
             raise TypeError("HRAG requires text input")
-        client = endpoint_client(self.endpoint, self.deadline)
-        return client.create_response(
+        return self.client.create_response(
             [{"role": "user", "content": user_input}],
             lambda _delta: None,
             prompt=system_input,
             response_format=response_format,
             use_answer_language=False,
         )
-
-
-def endpoint_client(endpoint: dict, deadline: float):
-    from core.service.chat import ChatClient
-
-    settings = Settings.with_defaults({"llm_endpoints": {"hrag": endpoint}, "llm_chat_endpoint": "hrag"})
-    return ChatClient(settings, deadline=deadline)
 
 
 def query_embedding(question: str, endpoint: dict, dimensions: int, deadline: float) -> EmbeddingResult:
@@ -321,7 +313,7 @@ def _vector_references(user: User, vector: list[float], generation_id: str, filt
     return references
 
 
-def retrieve(context: dict, user_id: str, settings: dict, deadline: float, stream, filters: dict) -> HragResult:
+def retrieve(context: dict, user_id: str, settings: dict, deadline: float, stream, filters: dict, usage: list[dict]) -> HragResult:
     from core.service.chat import ChatProviderError, ChatUnavailableError
 
     if not Config.HRAG_ENABLED:
@@ -332,12 +324,10 @@ def retrieve(context: dict, user_id: str, settings: dict, deadline: float, strea
     graph_ok = False
     vector_ok = False
     try:
-        endpoint = Settings.get_llm_endpoint("graph_planning", settings)
-        if not endpoint or endpoint["processing_mode"] != "realtime":
-            raise ValueError("Graph planning endpoint unavailable")
         now = time.monotonic()
         graph_deadline = now + (deadline - now) / 2
-        client = PlanningClient(endpoint, graph_deadline)
+        planner = ChatClient(settings, deadline=graph_deadline, feature="graph_planning")
+        planner.usage = usage
         db.session.rollback()
         request = GraphQueryGenerationRequest.model_validate(
             {"question": context["latest_message"], "schema": extraction_vocabulary(), "context": context}
@@ -349,7 +339,7 @@ def retrieve(context: dict, user_id: str, settings: dict, deadline: float, strea
             + "\nPreserve entity names as written in the question or conversation, including their language and spelling.\n"
             + relationship_instructions(),
         )
-        proposed = run_inference(task.run(client), graph_deadline)
+        proposed = run_inference(task.run(PlanningClient(planner)), graph_deadline)
         plan = GraphPlan.model_validate(proposed.model_dump())
         plan_ok = True
         stream.stage("searching")

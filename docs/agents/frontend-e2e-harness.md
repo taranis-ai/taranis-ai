@@ -4,8 +4,8 @@ Load for: Playwright stack setup, `--e2e-ci`, Compose service selection, RQ read
 
 ## Harness Contracts
 
-- Stack-backed tests start Core, Redis and the scripted Chat provider. Mark worker/cron cases `e2e_full_stack` to also start worker, cron, testdata, FalkorDB and PostgreSQL with pgvector and C collation. This enables HRAG and pins the default RQ timeout to 1800 seconds.
-- Each session uses an isolated Compose project, fresh state and random host ports. Only the uv cache is shared. Fast E2E uses SQLite unless a full-stack test is selected. `--full-e2e` selects PostgreSQL even without workers. Wait for Core’s `/isalive`; worker tests also wait for authenticated RQ registration and cron leadership.
+- Core, Redis and the scripted Chat provider start in an isolated Compose project with fresh state and random ports. Only the uv cache is shared. Fast E2E uses SQLite. `--full-e2e` or a selected `e2e_full_stack` case enables PostgreSQL with pgvector and C collation.
+- Mark worker/cron cases `e2e_full_stack` to also start worker, cron, testdata and FalkorDB with HRAG enabled and a default RQ timeout of 1800 seconds. Readiness checks use Core’s `/isalive`, authenticated worker registration and cron leadership.
 - HTTP test services use matching `DEBUG=true` / `FLASK_DEBUG=1` so production Secure cookies and HSTS do not interfere with the isolated HTTP stack. Production cookie/header behavior has dedicated request-level coverage.
 - The frontend runs in a session-scoped spawned Werkzeug process. `pytest-flask`'s fork-based live server is unsafe with native threads on Python 3.14; the separate process also isolates Core requests from per-test HTTP mocks.
 - Worker prepares the shared RQ environment once; cron waits for `.e2e-ready`.
@@ -31,5 +31,3 @@ Load for: Playwright stack setup, `--e2e-ci`, Compose service selection, RQ read
 ## Harness Diagnostics
 
 From `src/frontend`, minimal-stack smoke targets `tests/playwright/test_e2e_admin.py::TestEndToEndAdmin::test_login`; full-stack smoke targets `tests/playwright/test_e2e_rq_tasks.py`. Run either target with `uv run --extra dev pytest <target> --full-e2e`. Render `tests/playwright/compose.e2e.yml` both with and without `--profile rq` when changing service selection. Feature signoff remains the [full pipeline](development-workflow.md#feature-signoff-loop).
-
-The Chat workflow backfills and activates its own generations with the scripted provider, then verifies citations and reloaded history against both stores.

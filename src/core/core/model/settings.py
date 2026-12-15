@@ -195,7 +195,7 @@ class Settings(BaseModel):
                         "error": f"Assign {LLM_FEATURES[feature].lower()} to an enabled Decisions endpoint before changing its default."
                     }, 400
         # Clearing the default is allowed. Replacing it must preserve capabilities that features inherit.
-        if update_data.get("llm_default_endpoint"):
+        if Config.HRAG_ENABLED and update_data.get("llm_default_endpoint"):
             for feature in HRAG_FEATURES:
                 if (
                     not assignments[f"llm_{feature}_endpoint"]
@@ -221,8 +221,9 @@ class Settings(BaseModel):
         verification_settings = {**current_settings, **update_data}
         if (
             verification_settings["hrag_relationship_verification_enabled"]
-            and {"hrag_relationship_verification_enabled", "llm_extraction_verification_endpoint", "llm_default_endpoint"}.intersection(
-                update_data
+            and (
+                {"hrag_relationship_verification_enabled", "llm_extraction_verification_endpoint"}.intersection(update_data)
+                or (Config.HRAG_ENABLED and "llm_default_endpoint" in update_data)
             )
             and not cls.get_llm_endpoint("extraction_verification", verification_settings)
         ):
@@ -415,7 +416,7 @@ class Settings(BaseModel):
             feature for feature in LLM_FEATURES if provider and previous and previous.supports(feature) and not provider.supports(feature)
         }
         for feature in HRAG_FEATURES:
-            if provider and endpoint_id == cls.get_llm_endpoint_id(feature, values):
+            if Config.HRAG_ENABLED and provider and endpoint_id == cls.get_llm_endpoint_id(feature, values):
                 was_realtime = previous and (previous.for_feature(feature) or {}).get("processing_mode") == "realtime"
                 if (values.get(f"llm_{feature}_endpoint") or was_realtime) and (provider.for_feature(feature) or {}).get(
                     "processing_mode"

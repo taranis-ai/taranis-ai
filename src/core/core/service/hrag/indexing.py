@@ -401,6 +401,23 @@ def claim(index_id: str) -> dict | None:
     return payload
 
 
+def _retry_item(index_record: HragIndex, generation: HragGeneration, input_changed: bool) -> tuple[dict, int]:
+    # A new input gets a fresh claim immediately. Only failures against the same input back off.
+    delay = 0 if input_changed else min(3600, 30 * 2 ** min(index_record.attempts, 7))
+    index_record.status, index_record.token = "pending", None
+    index_record.lease_until = None
+    index_record.updated = HragIndex.utcnow()
+    index_record.retry_after = index_record.updated + timedelta(seconds=delay)
+    retry = (index_record.id, index_record.retry_after, "embeddings" if generation.pipeline == "embedding" else "hrag")
+    db.session.commit()
+    if not _schedule_retry(*retry):
+        return {"error": "Retry saved but could not be queued. Restore the queue or start indexing after the retry time."}, 503
+    if input_changed:
+        return {"error": "Stale HRAG result"}, 409
+    _continue_indexing(generation.id)
+    return {"message": "HRAG retry scheduled"}, 200
+
+
 def submit(index_id: str, submission: IndexSubmission) -> tuple[dict, int]:
     news_item_id = db.session.scalar(db.select(HragIndex.news_item_id).where(HragIndex.id == index_id))
     if not Config.HRAG_ENABLED or news_item_id is None:
@@ -413,8 +430,10 @@ def submit(index_id: str, submission: IndexSubmission) -> tuple[dict, int]:
     if index_record.token != submission.token or index_record.fingerprint != submission.fingerprint:
         return {"error": "Stale HRAG result"}, 409
     generation = db.session.get(HragGeneration, index_record.generation_id)
-    if item is None or generation is None or fingerprint(item, generation) != index_record.fingerprint:
+    if item is None or generation is None:
         return {"error": "Stale HRAG result"}, 409
+    if fingerprint(item, generation) != index_record.fingerprint:
+        return _retry_item(index_record, generation, input_changed=True)
     if generation.pipeline == "extraction" and generation.config["schema"] != HRAG_EXTRACTION_SCHEMA_VERSION:
         return {"error": "Stale HRAG extraction schema"}, 409
     if index_record.status == "ready":
@@ -427,16 +446,7 @@ def submit(index_id: str, submission: IndexSubmission) -> tuple[dict, int]:
         _continue_indexing(generation.id)
         return {"message": "HRAG item marked failed"}, 200
     if submission.failed:
-        index_record.status = "pending"
-        index_record.retry_after = HragIndex.utcnow() + timedelta(seconds=min(3600, 30 * 2 ** min(index_record.attempts, 7)))
-        index_record.lease_until = None
-        index_record.updated = HragIndex.utcnow()
-        retry = (index_record.id, index_record.retry_after, "embeddings" if generation.pipeline == "embedding" else "hrag")
-        db.session.commit()
-        if not _schedule_retry(*retry):
-            return {"error": "Retry saved but could not be queued. Restore the queue or start indexing after the retry time."}, 503
-        _continue_indexing(generation.id)
-        return {"message": "HRAG retry scheduled"}, 200
+        return _retry_item(index_record, generation, input_changed=False)
     content = bounded_content(item.content, generation.config["limit"])
     if generation.pipeline == "extraction":
         if submission.extraction is None or submission.chunks is not None:
@@ -473,16 +483,16 @@ def submit(index_id: str, submission: IndexSubmission) -> tuple[dict, int]:
     item = db.session.scalar(db.select(NewsItem).where(NewsItem.id == news_item_id).with_for_update())
     index_record = db.session.scalar(db.select(HragIndex).where(HragIndex.id == index_id).with_for_update())
     if (
-        index_record is None
+        item is None
+        or index_record is None
         or index_record.token != submission.token
         or index_record.fingerprint != submission.fingerprint
         or index_record.revision != accepted_revision
     ):
         db.session.rollback()
         return {"error": "Stale HRAG result"}, 409
-    if item is None or fingerprint(item, generation) != index_record.fingerprint:
-        db.session.rollback()
-        return {"error": "Stale HRAG result"}, 409
+    if fingerprint(item, generation) != index_record.fingerprint:
+        return _retry_item(index_record, generation, input_changed=True)
     index_record.status, index_record.lease_until, index_record.retry_after = "ready", None, None
     index_record.updated = HragIndex.utcnow()
     db.session.commit()

@@ -144,6 +144,15 @@ def test_durable_index_lifecycle_cutoffs_retries_and_generations(configured_inde
         db.session.commit()
         assert indexing.reconcile()["queued"] >= 1
         fresh = indexing.claim(extraction.id)
+        item.content += " edited during extraction"
+        db.session.commit()
+        stale = IndexSubmission(token=fresh["token"], fingerprint=fresh["fingerprint"], extraction=ExtractionResult())
+        assert indexing.submit(extraction.id, stale)[1] == 409
+        assert extraction.status == "pending" and extraction.lease_until is None
+        assert queue_manager.enqueue_at.call_args.kwargs["index_id"] == extraction.id
+        fresh = indexing.claim(extraction.id)
+        assert fresh["content"] == item.content
+        assert indexing.submit(extraction.id, stale)[1] == 409 and extraction.token == fresh["token"]
         failure = IndexSubmission(token=fresh["token"], fingerprint=fresh["fingerprint"], failed=True)
         queue_manager.enqueue_at.return_value = False
         assert indexing.submit(extraction.id, failure)[1] == 503

@@ -230,14 +230,14 @@ class ProviderTransport:
 
 
 class ChatClient(ProviderTransport):
-    def __init__(self, settings: dict[str, Any] | None = None, deadline: float | None = None, language: str = "en"):
+    def __init__(self, settings: dict[str, Any] | None = None, deadline: float | None = None, language: str = "en", feature: str = "chat"):
         self.language = "de" if language.split("-", maxsplit=1)[0].lower() == "de" else "en"
         self.deadline = deadline if deadline is not None else time.monotonic() + CHAT_TURN_TIMEOUT_SECONDS
         settings = settings if settings is not None else Settings.get_settings()
-        endpoint = Settings.get_llm_endpoint("chat", settings)
-        if not endpoint:
+        endpoint = Settings.get_llm_endpoint(feature, settings)
+        if not endpoint or endpoint["processing_mode"] != "realtime":
             raise ChatUnavailableError("Chat provider is not configured")
-        self.endpoint_id = Settings.get_llm_endpoint_id("chat", settings)
+        self.endpoint_id = Settings.get_llm_endpoint_id(feature, settings)
         self.endpoint_name = endpoint["name"]
         # Usage of each accepted provider response; the turn stores it together with its messages.
         self.usage: list[dict[str, Any]] = []
@@ -683,7 +683,7 @@ class ChatService:
             "latest_message": content,
             "conversation": [{"role": message["role"], "content": message["content"]} for message in history],
         }
-        hrag_result = retrieve(graph_context, user_id, settings, deadline, stream, filters=query_params)
+        hrag_result = retrieve(graph_context, user_id, settings, deadline, stream, query_params, client.usage)
         retrieved = [
             EvidenceReference.model_validate(e.model_dump(include=set(EvidenceReference.model_fields))) for e in hrag_result.evidence
         ]

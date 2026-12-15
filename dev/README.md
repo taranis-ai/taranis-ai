@@ -21,9 +21,7 @@ cd taranis-ai
 
 ### HRAG development services
 
-The HRAG overlay starts PostgreSQL 18 with pgvector and FalkorDB for host-run services. Create a private (mode 0600) environment file with `POSTGRES_PASSWORD` and a random `HRAG_FALKORDB_PASSWORD` (`openssl rand -hex 32`). Restore a logical dump into the fresh volume when moving an existing Alpine database.
-
-Run from the repository root. This separate project uses a free loopback database port and the same environment for startup and shutdown.
+For host-run services, start the databases in a separate Compose project. Put `POSTGRES_PASSWORD` and a random `HRAG_FALKORDB_PASSWORD` (`openssl rand -hex 32`) in `~/.config/taranis/hrag.env` with mode 0600. From the repository root run
 
 ```bash
 export TARANIS_DATABASE_PORT=127.0.0.1:55432
@@ -32,11 +30,9 @@ hrag_compose() {
     -f dev/compose.yml -f dev/compose.hrag.yml "$@"
 }
 hrag_compose up -d --no-deps database falkordb
-# When finished
-hrag_compose stop database falkordb
 ```
 
-Set `HRAG_ENABLED=true` on Core and frontend. Give Core `DB_URL=127.0.0.1:55432`, `HRAG_FALKORDB_URL=redis://127.0.0.1:6380` and the matching `DB_PASSWORD` and `HRAG_FALKORDB_PASSWORD`. Restart both processes and follow [provider and indexing setup](../docker/README.md#hybrid-retrieval-hrag).
+Set `CHAT_ENABLED=true` and `HRAG_ENABLED=true` on Core and frontend. Configure Core with `DB_URL=127.0.0.1:55432`, `HRAG_FALKORDB_URL=redis://127.0.0.1:6380` and matching database passwords (`DB_PASSWORD`, `HRAG_FALKORDB_PASSWORD`). Restart both processes. For existing Alpine data, restore a logical dump into the new volume. Follow the [HRAG provider and indexing setup](../docker/README.md#hybrid-retrieval-hrag). To stop the databases, run `hrag_compose stop database falkordb`.
 
 ### Create sample data
 

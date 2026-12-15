@@ -39,9 +39,9 @@ Read for provider settings, Chat, LLM bots and health checks.
 
 ## HRAG endpoints
 
-- Extraction and graph planning require realtime generation. Optional relationship verification requires an enabled Decisions format. Extraction defaults to low reasoning effort. Changing the effort or extraction assignment triggers a probe with the saved effort. Provider failures surface during probing or indexing.
-- Embeddings use the Embeddings format. An explicit dimension (1–16000) is sent with requests. With automatic dimensions, probes omit the size, validate a finite nonzero vector and cache its dimension against the endpoint fingerprint. A new generation waits for discovery.
-- Each generation freezes the format, destination, model, dimension and request mode. Credentials can rotate at the same destination. Removing the saved format or moving its URL requires a replacement generation. See [HRAG indexing and retrieval](analyst-chat.md#hrag-turns).
+- Extraction and graph planning require realtime generation. With HRAG disabled, its inherited assignments allow a batch default. Extraction defaults to low reasoning effort. Changing effort or assignment probes the saved configuration.
+- Embeddings send explicit dimensions (1–16000) or omit them for discovery. Cache the dimension of a finite, nonzero probe vector by endpoint fingerprint before building an automatic generation.
+- Generations freeze format, URL, model, dimension and request mode. Credentials can rotate at the same URL. Moving the URL or removing the format requires a replacement generation.
 
 ## Code and Tests
 
