@@ -2,7 +2,9 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from models.assess import TAG_MAX_LENGTH, Tag
+from psycopg.errors import UniqueViolation
 from sqlalchemy import Index, func, literal_column, or_, select, tuple_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, relationship
 
 from core.managers.db_manager import db
@@ -196,8 +198,16 @@ class NewsItemTagCluster(BaseModel):
         if not keys:
             return
         session = session or db.session
-        cls._delete_keys(keys, session=session)
-        cls._insert_current_keys(keys, session=session)
+        if session.get_bind().dialect.name == "postgresql":
+            try:
+                with session.begin_nested():
+                    cls._replace_keys(keys, session)
+                return
+            except IntegrityError as exc:
+                if not isinstance(exc.orig, UniqueViolation) or exc.orig.diag.table_name != cls.__tablename__:
+                    raise
+                # Another writer created the same summary. Recount once with its committed tags.
+        cls._replace_keys(keys, session)
 
     @classmethod
     def rebuild_all(cls, session=None) -> None:
@@ -214,8 +224,9 @@ class NewsItemTagCluster(BaseModel):
         cls._insert_current_keys(keys, session=session)
 
     @classmethod
-    def _delete_keys(cls, keys: set[tuple[str, str]], session) -> None:
+    def _replace_keys(cls, keys: set[tuple[str, str]], session) -> None:
         session.execute(db.delete(cls).where(tuple_(cls.name, cls.tag_type_key).in_(keys)))
+        cls._insert_current_keys(keys, session)
 
     @classmethod
     def _insert_current_keys(cls, keys: set[tuple[str, str]], session) -> None:
