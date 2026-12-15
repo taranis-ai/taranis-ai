@@ -6,6 +6,7 @@ import uuid
 import pytest
 from flask import Flask
 from models.hrag import ChunkEmbedding, ExtractionResult, GraphPlan
+from redis import ConnectionPool, Redis
 from sqlalchemy import select, text
 
 from core.config import Config
@@ -34,10 +35,14 @@ def hrag_stores(monkeypatch):
         # Register PostgreSQL cleanup before pgvector setup, which can fail independently.
         try:
             chunk_embeddings.create(db.engine)
-            try:
-                yield schema
-            finally:
-                falkor.client().delete(Config.HRAG_FALKORDB_GRAPH)
+            # The shared app fixture redirects Redis.from_url to FakeRedis.
+            pool = ConnectionPool.from_url(url, password=Config.HRAG_FALKORDB_PASSWORD or None, decode_responses=True, protocol=2)
+            with Redis.from_pool(pool) as connection:
+                monkeypatch.setattr(falkor, "client", lambda: connection)
+                try:
+                    yield schema
+                finally:
+                    connection.delete(Config.HRAG_FALKORDB_GRAPH)
         finally:
             db.session.remove()
             with db.engine.begin() as conn:
@@ -72,6 +77,7 @@ def test_authorized_paths_vector_ranking_projection_retry_and_deletion(hrag_stor
     assert ranked_chunks(2) == []
 
     keys = []
+    results = []
     for index, (actor, assertion) in enumerate((("Alpha, Inc.", "affirmed"), ("Beta", "affirmed"), ("Gamma", "negated"))):
         content = f"{actor} exploits CVE-2026-9999." if assertion == "affirmed" else f"{actor} does not exploit CVE-2026-9999."
         cve_start = content.index("CVE")
@@ -101,65 +107,72 @@ def test_authorized_paths_vector_ranking_projection_retry_and_deletion(hrag_stor
         falkor.project_graph(index_id, "current", str(index), prefix, result)
         falkor.project_graph(index_id, "current", str(index), prefix, result)  # Idempotent replay.
         keys.append(f"{index_id}:current")
+        results.append(result)
     rows = falkor.query("MATCH (:Entity)-[r]->(:Entity) WHERE r.key IN $keys RETURN type(r)", {"keys": keys}, read=True)
     assert rows == [["EXPLOITS"]] * 3
     plan = GraphPlan(names=["Alpha"], hops=3)
-    assert falkor.graph_search(GraphPlan(names=["Al"], hops=0), keys, 50) == []
-    full = falkor.graph_search(plan, keys, 50)
+
+    def all_keys(page):
+        return dict.fromkeys(page.intersection(keys), "current")
+
+    def alpha_only(page):
+        return dict.fromkeys(page & {keys[0]}, "current")
+
+    assert falkor.graph_search(GraphPlan(names=["Al"], hops=0), all_keys, 50) == []
+    full = falkor.graph_search(plan, all_keys, 50)
     assert any(len(path) == 2 for path in full)
     assert not any(row["key"] == keys[2] for path in full for row in path)
-    filtered = falkor.graph_search(plan, [keys[0]], 50)
-    assert falkor.graph_search(plan, lambda batch: batch & {keys[0]}, 50) == filtered
+    groups = falkor.graph_search(GraphPlan(entity_types=["GROUP"], hops=2), all_keys, 50)
+    assert [path for path in groups if len(path) == 2] == [full[1]]
+    filtered = falkor.graph_search(plan, alpha_only, 50)
     assert len(filtered) == 1 and len(filtered[0]) == 1
-    assert falkor.graph_search(GraphPlan(names=["Alpha"], relationships=["EXPLOITS"]), [keys[0]], 50) == filtered
-    assert falkor.graph_search(GraphPlan(names=["Alpha"], relationships=["USES"]), keys, 50) == []
-    assert falkor.graph_search(GraphPlan(names=["Alpha"], hops=0), [keys[0]], 50) == [
-        [{"key": keys[0], "index_id": f"{prefix}-0", "idx": None}]
+    assert falkor.graph_search(GraphPlan(names=["Alpha"], relationships=["EXPLOITS"]), alpha_only, 50) == filtered
+    assert falkor.graph_search(GraphPlan(names=["Alpha"], relationships=["USES"]), all_keys, 50) == []
+    assert falkor.graph_search(GraphPlan(names=["Alpha"], hops=0), alpha_only, 50) == [
+        [{"key": keys[0], "index_id": f"{prefix}-0", "fingerprint": "current", "idx": None}]
     ]
-    assert falkor.graph_search(GraphPlan(names=["'; MATCH (n) DETACH DELETE n //"]), keys, 50) == []
-    assert falkor.graph_search(plan, [], 50) == []
+    assert falkor.graph_search(GraphPlan(names=["'; MATCH (n) DETACH DELETE n //"]), all_keys, 50) == []
+    assert falkor.graph_search(plan, lambda page: {}, 50) == []
     # A stale callback creates its own revision projection and cannot replace current evidence.
     falkor.project_graph(f"{prefix}-0", "old", "0", prefix, result)
-    assert falkor.graph_search(plan, [keys[0]], 50) == filtered
-    projected, cutoff = falkor.graph_snapshot()
-    obsolete = sorted(key for key in projected if key.startswith(prefix) and key != keys[0])
+    assert falkor.graph_search(plan, alpha_only, 50) == filtered
+    projected = falkor.graph_snapshot()
+    obsolete = [(key, write_id) for key, write_id in projected.items() if key != keys[0]]
     # A projection rewritten after the snapshot survives pruning.
-    falkor.project_graph(f"{prefix}-1", "current", "1", prefix, result)
-    falkor.prune_graph(obsolete, cutoff)
-    assert {key for key in falkor.graph_snapshot()[0] if key.startswith(prefix)} == {keys[0], keys[1]}
-    assert falkor.graph_search(plan, keys, 50) == filtered
-    assert falkor.graph_search(GraphPlan(names=["Beta"], hops=0), [keys[2]], 50) == []
-    db.metadata.drop_all(bind=db.session.connection(), tables=[HragIndex.__table__, chunk_embeddings])
-    db.session.commit()
+    falkor.project_graph(f"{prefix}-1", "current", "1", prefix, results[1])
+    falkor.prune_graph(obsolete)
+    assert set(falkor.graph_snapshot()) == {keys[0], keys[1]}
+    assert falkor.graph_search(plan, all_keys, 50) == full
+    assert falkor.graph_search(GraphPlan(names=["Beta"], hops=0), alpha_only, 50) == []
 
 
 def test_falkor_snapshot_and_visibility_at_scale(hrag_stores):
     # The default server row cap must never make reconciliation requeue accepted documents.
     falkor.query("UNWIND range(1,10001) AS i CREATE (:Document {taranis_hrag:true,key:toString(i)})", {})
-    assert len(falkor.graph_snapshot()[0]) == 10001
+    assert len(falkor.graph_snapshot()) == 10001
 
-    # Both revisions land in the same bucket. Only the complete authorized key may match.
-    keys = [f"{uuid.UUID(int=i)}:{'af' * 32}" for i in range(512)]
+    # Only the complete authorized key may match.
+    keys = [f"{uuid.UUID(int=i)}:{'af' * 32}" for i in range(130)]
     hidden = keys[0][:-1] + "0"
     name = 'quoted "group" with \\ slash'
     falkor.query(
         """UNWIND $keys AS key CREATE (d:Document {key:key})-[:MENTIONS]->(:Entity {name:$name})""",
         {"keys": [keys[0], hidden], "name": name},
     )
-    paths = falkor.graph_search(GraphPlan(names=[name], hops=0), keys, 50)
+    paths = falkor.graph_search(GraphPlan(names=[name], hops=0), lambda page: dict.fromkeys(page.intersection(keys), "current"), 50)
     assert [row["key"] for path in paths for row in path] == [keys[0]]
     # An entire denied page must leave room for a later accessible match.
     falkor.query(
         "UNWIND $keys AS key MERGE (d:Document {key:key}) CREATE (d)-[:MENTIONS]->(:Entity {name:'paged'})",
-        {"keys": keys[:130]},
+        {"keys": keys},
     )
 
     def allow_last(page):
         if keys[0] in page:
             falkor.query("MATCH (d:Document {key:$key}) DETACH DELETE d", {"key": keys[0]})
-        return page & {keys[128]}
+        return dict.fromkeys(page & {keys[128]}, "current")
 
     paths = falkor.graph_search(GraphPlan(names=["paged"], hops=0), allow_last, 1)
     assert [row["key"] for path in paths for row in path] == [keys[128]]
     falkor.client().delete(Config.HRAG_FALKORDB_GRAPH)
-    assert falkor.graph_snapshot() == (set(), 0)
+    assert falkor.graph_snapshot() == {}

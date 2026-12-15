@@ -37,7 +37,6 @@ class HragIndex(BaseModel):
     status: Mapped[str] = db.Column(db.String(16), nullable=False, default="pending", index=True)
     token: Mapped[str | None] = db.Column(db.String(UUID_STR_LENGTH))
     lease_until: Mapped[datetime | None] = db.Column(db.DateTime)
-    retry_after: Mapped[datetime | None] = db.Column(db.DateTime)
     attempts: Mapped[int] = db.Column(db.Integer, nullable=False, default=0)
     # SQL NULL marks an absent result; JSON null would match IS NOT NULL predicates.
     result: Mapped[dict | None] = db.Column(db.JSON(none_as_null=True))

@@ -75,8 +75,10 @@ def test_worker_claim_extraction_and_cached_retry(requests_mock, monkeypatch):
     for vector in ([1, 0], [float("nan"), 1, 0]):
         requests_mock.post("https://provider.invalid/v1/embeddings", json={"data": [{"embedding": vector}]})
         message = "^Embedding output dimensions do not match" if len(vector) == 2 else "^HRAG indexing failed$"
+        previous = submitted.call_count
         with pytest.raises(RuntimeError, match=message):
             index_item("test-index")
+        assert submitted.call_count == previous + 1
         assert submitted.last_request.json()["failed"] is True
         assert "NaN" not in submitted.last_request.text
     requests_mock.post(

@@ -42,7 +42,9 @@ docker compose -f compose.yml -f compose.hrag.yml up -d
 2. In **Admin Settings → Chat**, set chunking, retrieval limits and the indexing interval (60 minutes by default, 0 for manual). Run topic classification first for topic-specific extraction. Select **Start indexing**. If scheduling fails, save the interval again.
 3. After a model or indexing change, activate the ready replacement generation. Check a Chat answer for graph and passage citations.
 
-**Start indexing** also rebuilds an empty FalkorDB from extractions stored in PostgreSQL.
+**Start indexing** also rebuilds an empty FalkorDB from saved extractions. Keep a worker on the `misc` queue. Its maintenance pass resumes unfinished work even in manual mode.
+
+Core skips inference and marks an item failed if its chunk count and vector dimensions could exceed `MAX_CONTENT_LENGTH` (50 MiB by default). Increase chunk size or lower the indexed content limit, then start indexing again.
 
 ### Settings preseeding
 

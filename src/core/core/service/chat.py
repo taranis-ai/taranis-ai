@@ -21,6 +21,7 @@ from core.managers.db_manager import db
 from core.managers.realtime_publisher import realtime_publisher
 from core.model.chat import ChatConversation, ChatMessage
 from core.model.filter_data import FilterData
+from core.model.hrag import HragMessage
 from core.model.settings import Settings
 from core.model.story import Story
 from core.model.token_usage import TokenUsage
@@ -243,6 +244,8 @@ class ChatClient(ProviderTransport):
             raise ChatUnavailableError("Chat provider is not configured")
         self.endpoint_id = Settings.get_llm_endpoint_id(feature, settings)
         self.endpoint_name = endpoint["name"]
+        self.feature = feature
+        self.check_access: Callable[[], None] | None = None
         # Usage of each accepted provider response; the turn stores it together with its messages.
         self.usage: list[dict[str, Any]] = []
         self.api_format = endpoint["api_format"]
@@ -309,6 +312,8 @@ class ChatClient(ProviderTransport):
             request = {**payload, "stream": streaming}
             if streaming and self.api_format == "chat_completions":
                 request["stream_options"] = {"include_usage": True}
+            if self.check_access:
+                self.check_access()
             with self._response(request) as response:
                 if streaming and response.status_code in {400, 404, 405, 415, 422}:
                     continue
@@ -341,6 +346,7 @@ class ChatClient(ProviderTransport):
         reported_model = result.get("model")
         self.usage.append(
             {
+                "feature": self.feature,
                 "endpoint_id": self.endpoint_id,
                 "endpoint_name": self.endpoint_name,
                 "model": self.model or (reported_model if isinstance(reported_model, str) else ""),
@@ -574,6 +580,10 @@ class ChatService:
             saved = ChatConversation.get_for_user(previous.conversation_id, user_id)
             if not saved or (conversation_id and saved.id != conversation_id) or previous.content != content:
                 raise ChatTurnConflictError
+            metadata = db.session.get(HragMessage, user_message_id)
+            saved_mode = metadata.metadata_json.get("mode", "chat") if metadata else "chat"
+            if saved_mode != mode:
+                raise ChatTurnConflictError
             return cls._conversation_detail(saved, user_id)
         if mode == "hrag":
             from core.service.hrag.retrieval import search_available
@@ -581,13 +591,23 @@ class ChatService:
             if not search_available():
                 raise HragUnavailableError("HRAG has no searchable index")
 
-        # History text and its evidence dependencies are collected together, so revocation
-        # between the two cannot hide a dependency of text sent to the provider.
         history, history_dependencies = cls._history_context(conversation, user_id)
+        # Keep one history snapshot. Check its evidence and any added citations before each request and before saving.
+        required_evidence = history_dependencies.copy()
+
+        def check_access() -> None:
+            if not required_evidence:
+                return
+            from core.service.hrag.retrieval import reauthorize
+
+            if len(reauthorize(required_evidence, user_id)) != len(required_evidence):
+                raise ChatProviderError("Conversation evidence changed during this turn")
+
         catalog = FilterData.get_assess_filterlists(user=user)
         recent_results = cls._recent_result_references(history, user)
         settings = Settings.get_settings()
         client = ChatClient(settings, deadline=deadline, language=str((user.profile or {}).get("language") or "en"))
+        client.check_access = check_access
         db.session.rollback()
 
         context = {
@@ -618,19 +638,20 @@ class ChatService:
         search_result = None
         try:
             if mode == "hrag":
-                answer, hrag_result, history_dependencies = cls._hrag_answer(
-                    content, history, history_dependencies, conversation_id, user_id, settings, deadline, stream, client, query_params
-                )
+                from core.service.hrag.answering import synthesize
+                from core.service.hrag.retrieval import retrieve
+
+                messages = [{"role": message["role"], "content": message["content"]} for message in history]
+                graph_context = {"latest_message": content, "conversation": messages}
+                hrag_result = retrieve(graph_context, user_id, settings, deadline, stream, query_params, client)
+                required_evidence.extend(hrag_result.evidence)
+                stream.stage("answering")
+                answer = synthesize(content, messages, hrag_result, client, stream)
             else:
                 answer, search_result = cls._chat_answer(
                     calls, response, input_items, query_params, settings, user_id, client, stream, no_results_answer
                 )
-            if history_dependencies:
-                from core.service.hrag.retrieval import reauthorize
-
-                if len(reauthorize(history_dependencies, user_id)) != len(history_dependencies):
-                    raise ChatProviderError("Conversation evidence changed during this turn")
-
+            check_access()
             client.remaining_time()
             conversation = ChatConversation.get_for_user(conversation_id, user_id) if conversation_id else None
             if conversation_id and not conversation:
@@ -648,7 +669,6 @@ class ChatService:
             client.remaining_time()
             conversation.updated = ChatConversation.utcnow()
             if hrag_result is not None or history_dependencies:
-                from core.model.hrag import HragMessage
                 from core.service.hrag.retrieval import reference_metadata
 
                 db.session.flush()
@@ -661,7 +681,7 @@ class ChatService:
                         HragMessage.from_dict({"message_id": conversation.messages[-2].id, "metadata_json": {"references": [], "mode": mode}})
                     )
             for entry in client.usage:
-                TokenUsage.record("chat", **entry)
+                TokenUsage.record(**entry)
             db.session.commit()
         except Exception:
             if mode == "hrag" or history_dependencies:
@@ -669,58 +689,6 @@ class ChatService:
             raise
         stream.complete()
         return cls._conversation_detail(conversation, user_id)
-
-    @classmethod
-    def _hrag_answer(
-        cls,
-        content: str,
-        history: list[dict[str, Any]],
-        history_dependencies: list,
-        conversation_id: str | None,
-        user_id: str,
-        settings: dict,
-        deadline: float,
-        stream: ChatTurnStream,
-        client: ChatClient,
-        query_params: dict,
-    ) -> tuple[str, Any, list]:
-        from models.hrag import EvidenceReference
-
-        from core.service.hrag.answering import synthesize
-        from core.service.hrag.retrieval import reauthorize, retrieve
-
-        if history_dependencies and len(reauthorize(history_dependencies, user_id)) != len(history_dependencies):
-            raise ChatProviderError("Conversation evidence changed during this turn")
-        graph_context = {
-            "latest_message": content,
-            "conversation": [{"role": message["role"], "content": message["content"]} for message in history],
-        }
-        hrag_result = retrieve(graph_context, user_id, settings, deadline, stream, query_params, client.usage)
-        retrieved = [
-            EvidenceReference.model_validate(e.model_dump(include=set(EvidenceReference.model_fields))) for e in hrag_result.evidence
-        ]
-        hrag_result.evidence = reauthorize(retrieved, user_id, hrag_result.filters)
-        # Persisted references and the final check cover exactly the evidence supplied to synthesis.
-        used = [EvidenceReference.model_validate(e.model_dump(include=set(EvidenceReference.model_fields))) for e in hrag_result.evidence]
-        stream.stage("answering")
-        if not hrag_result.evidence:
-            answer = (
-                "Die indexierten Belege reichen nicht aus, um diese Frage zu beantworten."
-                if client.language == "de"
-                else "Insufficient indexed evidence to answer this question."
-            )
-            stream.add(answer)
-        else:
-            # Recheck saved evidence after retrieval, immediately before synthesis.
-            current_conversation = ChatConversation.get_for_user(conversation_id, user_id) if conversation_id else None
-            history, current_dependencies = cls._history_context(current_conversation, user_id)
-            db.session.rollback()
-            dependencies = {reference.model_dump_json(): reference for reference in [*history_dependencies, *current_dependencies]}
-            history_dependencies = list(dependencies.values())
-            answer = synthesize(content, history, hrag_result, client, stream)
-        if len(reauthorize(used, user_id)) != len(used):
-            raise ChatProviderError("Evidence changed during this turn; retry the question")
-        return answer, hrag_result, history_dependencies
 
     @classmethod
     def _chat_answer(
@@ -824,7 +792,6 @@ class ChatService:
         """Redact answers whose evidence changed; return saved references of messages left visible."""
         from models.hrag import EvidenceReference
 
-        from core.model.hrag import HragMessage
         from core.service.hrag.retrieval import display_result, reauthorize
 
         if not messages:
@@ -854,7 +821,7 @@ class ChatService:
         """Provider history and the evidence it depends on, from one authorization pass over the latest messages."""
         if not conversation:
             return [], []
-        messages = conversation.to_detail_dict()["messages"][-CHAT_HISTORY_CONTEXT_MESSAGES:]
+        messages = [message.to_dict() for message in conversation.messages[-CHAT_HISTORY_CONTEXT_MESSAGES:]]
         dependencies = cls._withhold_stale_messages(messages, user_id)
         history = [
             {"role": message["role"], "content": message["content"], "search_result": message["search_result"]} for message in messages

@@ -10,26 +10,12 @@ from core.managers.db_manager import db
 from core.model.hrag import Vector, chunk_embeddings
 
 
-# Positive answers only: Core creates the table at startup, and installing pgvector needs a restart.
-_vector_tables: set[str] = set()
-
-
 def vectors_supported() -> bool:
     """Chunk vectors need PostgreSQL with pgvector and the table Core creates at startup."""
-    if db.engine.dialect.name != "postgresql":
-        return False
-    url = db.engine.url.render_as_string(hide_password=True)
-    if url not in _vector_tables:
-        with db.engine.connect() as conn:
-            if not conn.scalar(text("SELECT to_regclass('news_item_chunk_embedding') IS NOT NULL")):
-                return False
-        _vector_tables.add(url)
-    return True
+    return db.engine.dialect.name == "postgresql" and bool(db.session.scalar(text("SELECT to_regclass('news_item_chunk_embedding')")))
 
 
 def save_chunks(index_id: str, chunks: list[ChunkEmbedding]):
-    if not vectors_supported():
-        return
     db.session.execute(text("DELETE FROM news_item_chunk_embedding WHERE index_id = :id"), {"id": index_id})
     if chunks:
         db.session.execute(

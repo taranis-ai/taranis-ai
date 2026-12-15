@@ -139,7 +139,7 @@ class CoreApi:
         return self.check_response(response, url)
 
     def api_put_status(self, url: str, json_data=None) -> int | None:
-        """PUT and return the HTTP status, or None when Core is unreachable."""
+        """Return the PUT status, or None on a request error, including a rejected redirect."""
         url = f"{self.api_url}{url}"
         try:
             response = http_request(

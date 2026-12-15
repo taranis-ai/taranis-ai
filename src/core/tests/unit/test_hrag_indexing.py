@@ -1,4 +1,4 @@
-from datetime import UTC, timedelta
+from datetime import timedelta
 from unittest.mock import Mock
 
 import pytest
@@ -49,10 +49,11 @@ def configured_index(db_persistent_session, monkeypatch):
     monkeypatch.setattr("core.managers.queue_manager.queue_manager.enqueue_task", Mock(return_value=True))
     monkeypatch.setattr("core.managers.queue_manager.queue_manager.enqueue_at", Mock(return_value=True))
     monkeypatch.setattr(indexing, "vectors_supported", lambda: True)
+    monkeypatch.setattr(indexing, "save_chunks", Mock())
     monkeypatch.setattr(indexing, "prune_graph", Mock())
     monkeypatch.setattr(indexing, "project_graph", Mock())
     monkeypatch.setattr(
-        indexing, "graph_snapshot", lambda: ({w.graph_key for w in db.session.scalars(db.select(HragIndex)) if w.revision}, 0)
+        indexing, "graph_snapshot", lambda: {w.graph_key: "write" for w in db.session.scalars(db.select(HragIndex)) if w.revision}
     )
     yield settings
     db.session.rollback()
@@ -142,16 +143,13 @@ def test_durable_index_lifecycle_cutoffs_retries_and_generations(configured_inde
         # Simulate a lost RQ job and an expired durable lease.
         extraction.lease_until = HragIndex.utcnow() - timedelta(seconds=1)
         db.session.commit()
-        assert indexing.reconcile()["queued"] >= 1
+        assert indexing.resume_pending()["queued"] >= 1
         fresh = indexing.claim(extraction.id)
-        # The claim wakes its item after the lease, so a crashed worker cannot strand it without another pass.
-        assert queue_manager.enqueue_at.call_args.kwargs["index_id"] == extraction.id
-        assert queue_manager.enqueue_at.call_args.args[2] == (extraction.lease_until + indexing.LEASE_RECOVERY_DELAY).replace(tzinfo=UTC)
         item.content += " edited during extraction"
         db.session.commit()
         stale = IndexSubmission(token=fresh["token"], fingerprint=fresh["fingerprint"], extraction=ExtractionResult())
         assert indexing.submit(extraction.id, stale)[1] == 409
-        assert extraction.status == "pending" and extraction.lease_until is None
+        assert extraction.status == "pending" and extraction.lease_until <= HragIndex.utcnow()
         assert queue_manager.enqueue_at.call_args.kwargs["index_id"] == extraction.id
         fresh = indexing.claim(extraction.id)
         assert fresh["content"] == item.content
@@ -160,14 +158,10 @@ def test_durable_index_lifecycle_cutoffs_retries_and_generations(configured_inde
         queue_manager.enqueue_at.return_value = False
         assert indexing.submit(extraction.id, failure)[1] == 503
         queue_manager.enqueue_at.return_value = True
-        assert indexing.restore_pending_wakeups()
-        assert extraction.status == "pending" and extraction.retry_after > HragIndex.utcnow()
-        # Deferred retries wake themselves; repeated failures stop consuming provider calls.
-        wakeups = {call.kwargs["index_id"]: call.args for call in queue_manager.enqueue_at.call_args_list}
-        assert wakeups[extraction.id] == ("hrag", "hrag_index", extraction.retry_after.replace(tzinfo=UTC))
-        assert wakeups[embedding.id] == ("embeddings", "hrag_index", embedding.lease_until.replace(tzinfo=UTC))
+        indexing.resume_pending()
+        assert extraction.status == "pending" and extraction.lease_until > HragIndex.utcnow()
         assert indexing.claim(extraction.id) is None
-        extraction.retry_after, extraction.attempts = None, indexing.MAX_ATTEMPTS - 1
+        extraction.lease_until, extraction.attempts = None, indexing.MAX_ATTEMPTS - 1
         db.session.commit()
         fresh = indexing.claim(extraction.id)
         assert indexing.submit(extraction.id, IndexSubmission(token=fresh["token"], fingerprint=fresh["fingerprint"], failed=True))[1] == 200
@@ -188,6 +182,11 @@ def test_durable_index_lifecycle_cutoffs_retries_and_generations(configured_inde
         assert indexing.claim(pending_index.id)["dimensions"] == 2
         assert indexing.activate(pending.id)[1] == 409
         db.session.rollback()
+        # A worker killed on its last attempt cannot send a failure callback.
+        pending_index.lease_until, pending_index.attempts = HragIndex.utcnow(), indexing.MAX_ATTEMPTS
+        db.session.commit()
+        indexing.resume_pending()
+        assert indexing.claim(pending_index.id) is None and pending_index.status == "failed"
         configured_index["llm_endpoints"]["verify"]["api_key"] = "rotated-key"
         configured_index["llm_endpoints"]["verify"]["api_formats"]["systemone"]["model"] = "replacement-verifier"
         configured_index["hrag_extraction_reasoning_effort"] = "none"
@@ -246,8 +245,6 @@ def test_durable_index_lifecycle_cutoffs_retries_and_generations(configured_inde
 def test_runtime_chunk_sizes_build_independent_generations(configured_index, monkeypatch):
     content = "First paragraph. " * 50 + "\n\n" + "Relevant final paragraph. " * 50
     story = create_story(news_items=[build_news_item_payload(content=content)])
-    saved = Mock()
-    monkeypatch.setattr(indexing, "save_chunks", saved)
     layouts = ((2000, True), (500, True), (3000, True), (500, False))
     counts = []
     original_active = None
@@ -277,7 +274,7 @@ def test_runtime_chunk_sizes_build_independent_generations(configured_index, mon
             assert indexing.submit(index_record.id, invalid)[1] == 400
             db.session.rollback()
             assert indexing.submit(index_record.id, submission)[1] == 200
-            assert saved.call_args.args[1] == chunks
+            assert indexing.save_chunks.call_args.args[1] == chunks
             assert indexing.submit(index_record.id, submission)[1] == 200
             reference = EvidenceReference(
                 citation="V1", index_id=index_record.id, fingerprint=index_record.fingerprint, chunk_index=len(chunks) - 1
@@ -351,7 +348,7 @@ def test_backfill_drains_dispatch_batches_and_continues_scans(configured_index, 
                     indexing.reconcile(generation.id, reset=True)
                 queue_manager.enqueue_task.side_effect = None
                 calls = len(queue_manager.enqueue_task.call_args_list)
-                assert indexing.restore_pending_wakeups()
+                assert indexing.resume_pending()["queued"]
             else:
                 indexing.reconcile(generation.id, cursor=cursor)
             assert generation.cursor and not generation.scanned
@@ -374,26 +371,26 @@ def test_unreachable_graph_pauses_paid_extraction(configured_index, monkeypatch)
 
     monkeypatch.setattr(indexing, "graph_available", lambda: False)
     story = create_story(news_items=[build_news_item_payload(content="Acme reported an incident.")])
-    indexing.reconcile()
-    # Extraction results could not be projected, so no extraction job is paid for during the outage.
-    assert {call.args[0] for call in queue_manager.enqueue_task.call_args_list} == {"embeddings"}
-    extraction = db.session.scalar(
-        db.select(HragIndex)
-        .join(HragGeneration)
-        .where(HragIndex.news_item_id == story.news_items[0].id, HragGeneration.pipeline == "extraction")
-    )
-    # The pause schedules its own wakeup, so a manual-only interval still resumes after the outage.
-    deferred = {call.kwargs["index_id"] for call in queue_manager.enqueue_at.call_args_list}
-    assert deferred and all(db.session.get(HragIndex, index_id).retry_after for index_id in deferred)
-    queue_manager.enqueue_at.reset_mock()
-    extraction.retry_after = None
-    db.session.commit()
-    assert indexing.claim(extraction.id) is None
-    assert extraction.status == "pending" and extraction.attempts == 0
-    assert extraction.id in {call.kwargs["index_id"] for call in queue_manager.enqueue_at.call_args_list}
-    assert any("FalkorDB is unreachable" in error for error in indexing.index_status()["configuration_errors"])
+    try:
+        indexing.reconcile()
+        assert {call.args[0] for call in queue_manager.enqueue_task.call_args_list} == {"embeddings"}
+        extraction = db.session.scalar(
+            db.select(HragIndex)
+            .join(HragGeneration)
+            .where(HragIndex.news_item_id == story.news_items[0].id, HragGeneration.pipeline == "extraction")
+        )
+        assert indexing.claim(extraction.id) is None
+        assert extraction.status == "pending" and extraction.attempts == 0
+        assert any("FalkorDB is unreachable" in error for error in indexing.index_status()["configuration_errors"])
 
-    monkeypatch.setattr(indexing, "graph_available", lambda: True)
-    extraction.retry_after = None
-    db.session.commit()
-    assert indexing.claim(extraction.id)["pipeline"] == "extraction"
+        monkeypatch.setattr(indexing, "graph_available", lambda: True)
+        queue_manager.enqueue_task.return_value = False
+        with pytest.raises(RuntimeError, match="dispatch"):
+            indexing.resume_pending()
+        assert extraction.status == "pending" and extraction.lease_until is None
+        queue_manager.enqueue_task.return_value = True
+        assert indexing.resume_pending()["queued"]
+        assert indexing.claim(extraction.id)["pipeline"] == "extraction"
+    finally:
+        db.session.delete(story)
+        db.session.commit()

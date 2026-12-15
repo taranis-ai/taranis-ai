@@ -13,7 +13,7 @@ from urllib3.response import HTTPResponse
 from core.managers.db_manager import db
 from core.model.settings import Settings
 from core.model.token_usage import TokenUsage
-from core.service.chat import ChatClient, ChatProviderError, ChatProviderTimeoutError, ChatService
+from core.service.chat import ChatClient, ChatProviderError, ChatProviderTimeoutError, ChatService, ChatTurnConflictError
 from tests.application.support.builders import build_news_item_payload, create_story
 
 
@@ -52,14 +52,16 @@ def test_query_embedding_automatic_and_explicit_dimensions(app, configured_chat,
             assert "dimensions" not in kwargs["json"]
         assert kwargs["json"]["input"] == "Which incidents?"
         assert kwargs["json"]["encoding_format"] == "float"
-        return _response({"data": [{"embedding": [1, 0, 0]}]})
+        return _response({"data": [{"embedding": [1, 0, 0]}], "usage": {"prompt_tokens": 3}})
 
     monkeypatch.setattr(requests, "post", post)
-    assert query_embedding("Which incidents?", endpoint, 3, time.monotonic() + 30).embedding == [1, 0, 0]
+    result, usage = query_embedding("Which incidents?", endpoint, 3, time.monotonic() + 30)
+    assert result.embedding == [1, 0, 0] and usage == {"prompt_tokens": 3}
     with pytest.raises(EmbeddingDimensionMismatch):
         query_embedding("Which incidents?", endpoint, 4, time.monotonic() + 30)
     endpoint["dimensions"] = 3
-    assert query_embedding("Which incidents?", endpoint, 3, time.monotonic() + 30).embedding == [1, 0, 0]
+    result, _ = query_embedding("Which incidents?", endpoint, 3, time.monotonic() + 30)
+    assert result.embedding == [1, 0, 0]
 
 
 CHAT_USAGE = {"prompt_tokens": 120, "completion_tokens": 30, "completion_tokens_details": {"reasoning_tokens": 12}, "cost": 0.0000058}
@@ -289,12 +291,13 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
 
     from core.managers.db_manager import db
     from core.model.hrag import HragGeneration, HragIndex, HragMessage
-    from core.service.hrag import retrieval
+    from core.service.hrag import falkor, retrieval
     from core.service.hrag.indexing import fingerprint
 
     assert " and in the question's language" in load_hrag_prompt()
     original_profile = dict(admin_user.profile or {})
     monkeypatch.setattr(retrieval.Config, "HRAG_ENABLED", True)
+    monkeypatch.setattr(falkor, "available", lambda: True)
     story = create_story(news_items=[build_news_item_payload(content="Acme reported an incident.")])
     story.read = False
     item = story.news_items[0]
@@ -331,9 +334,10 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
     index_id, graph_key = index_record.id, index_record.graph_key
     graph_calls = []
 
-    def graph_search(plan, keys, limit, timeout):
-        graph_calls.append(keys)
-        return [[{"key": graph_key, "index_id": index_id, "idx": None}]]
+    def graph_search(plan, authorize, limit, timeout):
+        keys = authorize({graph_key})
+        graph_calls.append(list(keys))
+        return [[{"key": graph_key, "index_id": index_id, "idx": None, "fingerprint": keys[graph_key]}]]
 
     monkeypatch.setattr(retrieval, "graph_search", graph_search)
     contexts = []
@@ -389,9 +393,14 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
             assert "in the question's language" not in system_prompt
             assert "one ID per bracket" in system_prompt
             if invalid_citations:
+                if invalid_replies:
+                    assert snapshots[-1] == ""
+                    invalid = {"answer": "private-provider-detail [G999]", "citations": ["G1"], "insufficient_evidence": False}
+                else:
+                    invalid = {"answer": "private-provider-detail [G1, V999]", "citations": [], "insufficient_evidence": True}
                 invalid_replies.append(context)
-                invalid = json.dumps({"answer": "private-provider-detail [G999]", "citations": ["G1"], "insufficient_evidence": False})
-                return _chat_response(invalid) if configured_chat == "chat_completions" else _response({"output_text": invalid})
+                text = json.dumps(invalid)
+                return _chat_response(text) if configured_chat == "chat_completions" else _response({"output_text": text})
             assert "Acme" in context["graph_facts"][0]["fact"]
             answer = json.dumps({"answer": expected_answer, "citations": ["G1"], "insufficient_evidence": False})
             chunks = [answer[index : index + 3] for index in range(0, len(answer), 3)]
@@ -435,6 +444,9 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
         queue_manager.redis.flushall()
         retried = ChatService.create_turn(admin_user, "What is known about Acme?", "hrag-turn", mode="hrag")
         assert retried["id"] == conversation["id"] and len(retried["messages"]) == 4
+        queue_manager.redis.flushall()
+        with pytest.raises(ChatTurnConflictError):
+            ChatService.create_turn(admin_user, "What is known about Acme?", "hrag-turn", mode="chat")
         queue_manager.redis.flushall()
         invalid_filters = True
         with pytest.raises(ChatProviderError):
@@ -480,6 +492,7 @@ def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat,
         assert graph_calls[-1] == "offline"
         assert len(ChatService.get_conversation(conversation["id"], admin_user)["messages"]) == 4
         planning = db.session.scalars(db.select(TokenUsage).where(TokenUsage.llm_endpoint_id == "planner")).one()
+        assert planning.feature == "graph_planning"
         assert (planning.input_tokens, planning.output_tokens, float(planning.provider_cost)) == (120, 30, 0.0000058)
     finally:
         if conversation:

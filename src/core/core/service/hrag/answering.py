@@ -27,7 +27,7 @@ class AnswerClient:
         if not isinstance(user_input, str):
             raise TypeError("HRAG requires text input")
         buffer = ""
-        self.stream.content = ""
+        self.stream.retract()
 
         def receive(delta: str) -> None:
             nonlocal buffer
@@ -46,10 +46,18 @@ class AnswerClient:
 
 
 def synthesize(question: str, history: list[dict], result: "HragResult", client: "ChatClient", stream: "ChatTurnStream") -> str:
+    if not result.evidence:
+        message = (
+            "Die indexierten Belege reichen nicht aus, um diese Frage zu beantworten."
+            if client.language == "de"
+            else "Insufficient indexed evidence to answer this question."
+        )
+        stream.add(message)
+        return message
     request = HragRequest.model_validate(
         {
             "question": question,
-            "conversation": [{"role": message["role"], "content": message["content"]} for message in history],
+            "conversation": history,
             "notices": result.notices,
             "passages": [
                 {"id": evidence.citation, "source": evidence.news_item_id, "text": evidence.quote}
@@ -70,23 +78,22 @@ def synthesize(question: str, history: list[dict], result: "HragResult", client:
     task = prepare_hrag(request)
     # ChatClient adds the analyst's profile language; drop the library's question-language directive.
     prompt = task.system_input.replace(" and in the question's language", "")
-    task = replace(
-        task,
-        system_input=prompt + "\nReturn an object with answer, citations and insufficient_evidence. "
+    prompt += (
+        "\nReturn an object with answer, citations and insufficient_evidence. "
         "Use one ID per bracket in the answer, for example [G1][V1]. "
-        'In citations, list the distinct IDs used inline in answer as bare strings, for example ["G1", "V1"].',
+        'In citations, list the distinct IDs used inline in answer as bare strings, for example ["G1", "V1"].'
     )
     parse_response = task.parse_response
-    supplied_ids = {evidence.citation for evidence in result.evidence}
 
     def parse(body: dict) -> HragResponse:
         answer = parse_response(body)
-        inline_ids = set(re.findall(r"\[([GV]\d+)\]", answer.answer))
-        if inline_ids - supplied_ids or inline_ids != set(answer.citations):
+        # The library validates the structured IDs. The renderer requires exactly one ID per bracket.
+        inline_ids = {group for group in re.findall(r"\[([^\[\]]+)\]", answer.answer) if re.search(r"\b[GV]\d+\b", group)}
+        if inline_ids != set(answer.citations):
             raise InvalidLLMOutputError("Answer citations do not match supplied evidence")
         return answer
 
-    task = replace(task, parse_response=parse)
+    task = replace(task, system_input=prompt, parse_response=parse)
     try:
         answer = run_inference(task.run(AnswerClient(client, stream)), client.deadline)
     except (ValueError, MissingOutputTextError):

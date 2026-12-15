@@ -32,32 +32,41 @@ from worker.telemetry import instrument_job
 @instrument_job
 @http_session_scope()
 def reconcile_index(generation_id: str | None = None, reset: bool = False, cursor: str | None = None):
-    payload = {"action": "reconcile", "generation_id": generation_id, "reset": reset, "cursor": cursor} if generation_id else None
+    job = get_current_job()
+    scheduled = job is not None and job.id.startswith("cron_hrag_reconcile_")
+    payload = {"action": "scheduled" if scheduled else "reconcile"}
+    if generation_id:
+        payload.update(generation_id=generation_id, reset=reset, cursor=cursor)
     core = CoreApi()
     if core.api_post("/worker/hrag/reconcile", payload) is None:
         raise RuntimeError("HRAG reconciliation unavailable")
-    if (job := get_current_job()) and job.id.startswith("cron_hrag_reconcile_"):
-        core.save_task_result(job.id, "hrag_reconcile", "SUCCESS", result=build_success_task_result(default_message="HRAG index reconciled"))
+    if scheduled and job:
+        result = build_success_task_result(default_message="HRAG index reconciled")
+        if not core.save_task_result(job.id, "hrag_reconcile", "SUCCESS", result=result):
+            raise RuntimeError("HRAG reconciliation completed but the run status could not be saved")
 
 
-async def infer(job: IndexJob) -> dict:
+def infer(job: IndexJob) -> IndexSubmission:
+    submission = IndexSubmission(token=job.token, fingerprint=job.fingerprint)
     if job.cached_result is not None:
-        return job.cached_result
-    if job.pipeline == "embedding":
-        chunks = []
+        submission.extraction = ExtractionResult.model_validate(job.cached_result)
+    elif job.pipeline == "embedding":
+        submission.chunks = []
         for offset in range(0, len(job.chunks), 32):
             batch = job.chunks[offset : offset + 32]
             passages = [job.content[span.start : span.end] for span in batch]
             if job.title:
                 passages = [f"{job.title}\n\n{passage}" for passage in passages]
             vectors = create_embeddings(passages, job.endpoint.model_dump(), job.dimensions)
-            chunks.extend(
-                ChunkEmbedding(**span.model_dump(), embedding=vector).model_dump() for span, vector in zip(batch, vectors, strict=True)
+            submission.chunks.extend(
+                ChunkEmbedding(start=span.start, end=span.end, embedding=vector) for span, vector in zip(batch, vectors, strict=True)
             )
-        return {"chunks": chunks}
-    if not job.content:
-        return ExtractionResult().model_dump()
+    else:
+        submission.extraction = asyncio.run(extract(job))
+    return submission
 
+
+async def extract(job: IndexJob) -> ExtractionResult:
     def validate(result: CompactExtractionResult) -> CompactExtractionResult:
         try:
             result.resolve(job.content, quarantine_invalid_relations=True, profile=job.extraction_profile)
@@ -81,7 +90,7 @@ async def infer(job: IndexJob) -> dict:
         f"HRAG extraction: verification={job.verification_endpoint is not None} quarantined={len(proposals.relations) - len(resolved.relations)} "
         f"rejected={len(resolved.relations) - len(result.relations)} accepted={len(result.relations)}"
     )
-    return result.model_dump()
+    return result
 
 
 @instrument_job
@@ -101,13 +110,8 @@ def index_item(index_id: str):
         if isinstance(payload.get("token"), str) and isinstance(payload.get("fingerprint"), str):
             _report_failure(core, route, payload["token"], payload["fingerprint"])
         raise RuntimeError("HRAG claim payload is invalid") from None
-    submission = IndexSubmission(token=job.token, fingerprint=job.fingerprint)
     try:
-        result = asyncio.run(infer(job))
-        if job.pipeline == "embedding":
-            submission.chunks = [ChunkEmbedding.model_validate(chunk) for chunk in result["chunks"]]
-        else:
-            submission.extraction = ExtractionResult.model_validate(result)
+        submission = infer(job)
         status = core.api_put_status(route, submission.model_dump(mode="json"))
     except JobTimeoutException:
         _report_failure(core, route, job.token, job.fingerprint)

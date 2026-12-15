@@ -9924,7 +9924,7 @@ paths:
       - APIKey: []
       tags: [bots]
       operationId: worker.hrag_reconcile.post
-      description: Reconcile durable index records with current inputs and graph projections. Scans continue in bounded jobs and completed index jobs dispatch remaining pending items. An optional generation ID limits the pass to that generation.
+      description: An empty body starts reconciliation. Only reconcile accepts generation options. Scheduled passes respect manual mode. Resume only dispatches unfinished scans and due items.
       requestBody:
         required: false
         content:
@@ -9936,9 +9936,15 @@ paths:
               properties:
                 action:
                   type: string
-                  enum: [reconcile]
+                  enum: [reconcile, scheduled, resume]
                 generation_id:
                   type: string
+                  maxLength: 64
+                reset:
+                  type: boolean
+                  description: Reprocess the specified generation
+                cursor:
+                  type: [string, "null"]
                   maxLength: 64
       responses:
         '200':
@@ -9948,7 +9954,7 @@ paths:
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '503':
-          description: Reconciliation unavailable
+          description: Reconciliation or dispatch failed. Worker maintenance retries saved work.
   /worker/hrag/index/{index_id}:
     parameters:
     - name: index_id
@@ -11328,7 +11334,7 @@ components:
             $ref: '#/components/schemas/chat_conversation_summary'
         hrag_available:
           type: boolean
-          description: HRAG is enabled and at least one of its evidence stores (pgvector, FalkorDB) is available
+          description: HRAG has an active graph index in reachable FalkorDB or an active pgvector index with a usable embedding endpoint
       required:
       - items
       - hrag_available

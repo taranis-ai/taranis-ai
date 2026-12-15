@@ -504,15 +504,24 @@ class HragReconcile(MethodView):
     def post(self):
         from models.hrag import IndexAction
 
-        from core.service.hrag.indexing import reconcile
+        from core.service.hrag.indexing import DispatchError, reconcile, resume_pending
 
         try:
-            payload = IndexAction.model_validate(request.get_json(silent=True) or {"action": "reconcile"})
+            data = request.get_json(silent=True) if request.get_data() else {"action": "reconcile"}
+            if data == {"action": "resume"}:
+                return resume_pending(), 200
+            if data == {"action": "scheduled"}:
+                return reconcile(scheduled=True), 200
+            payload = IndexAction.model_validate(data)
             if payload.action != "reconcile":
                 return {"error": "Invalid HRAG reconciliation request"}, 400
             return reconcile(payload.generation_id or None, reset=payload.reset, cursor=payload.cursor), 200
         except ValidationError:
             return {"error": "Invalid HRAG reconciliation request"}, 400
+        except DispatchError:
+            db.session.rollback()
+            logger.exception("HRAG indexing dispatch failed")
+            return {"error": "HRAG work saved but dispatch failed. Worker maintenance will retry."}, 503
         except Exception:
             db.session.rollback()
             logger.exception("HRAG reconciliation failed")
