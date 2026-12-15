@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block content %}
+  <section class="p-6 space-y-4">
+    <h1 class="text-3xl font-bold">{{ collection.name }}</h1>
+    <ul class="divide-y divide-base-300 bg-base-100">
+      {% for story in collection.stories %}
+        <li class="p-3"><a class="link" href="{{ url_for('assess.story', story_id=story.id) }}">{{ story.title }}</a></li>
+      {% else %}
+        <li class="p-3">No visible stories in this collection.</li>
+      {% endfor %}
+    </ul>
+    {% for label, page in [('Previous', collection.page-1), ('Next', collection.page+1)] %}
+      {% if (label == "Previous" and page > 0) or (label == "Next" and collection.more) %}
+        <a class="btn btn-sm"
+           href="{{ url_for(request.endpoint, item_id=request.view_args.item_id, key=request.args.get('key'), page=page) }}">{{ label }}</a>
+      {% endif %}
+    {% endfor %}
+  </section>
+{% endblock content %}

@@ -7,6 +7,7 @@ from frontend.cache import get_cache_keys, get_cached_users
 from frontend.data_persistence import DataPersistenceLayer
 from frontend.omnisearch import build_omnisearch_context, build_omnisearch_navigation, needs_assess_filter_lists
 from frontend.views import AuthView, DashboardView, OnboardingPromptView
+from frontend.views.dashboard_library import library
 from frontend.views.story_views import StoryView
 
 
@@ -173,4 +174,5 @@ def init(app: Flask):
     base_bp.add_url_rule("/list_cache_keys", view_func=ListCacheKeys.as_view("list_cache_keys"))
     base_bp.add_url_rule("/list_user_cache", view_func=ListUserCache.as_view("list_user_cache"))
 
+    base_bp.register_blueprint(library)
     app.register_blueprint(base_bp)
