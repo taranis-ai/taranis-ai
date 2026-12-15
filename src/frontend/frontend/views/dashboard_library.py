@@ -26,14 +26,21 @@ library = Blueprint("library", __name__, url_prefix="/dashboard/library")
 
 @library.errorhandler(ValidationError)
 @library.errorhandler(RequestException)
-def library_unavailable(error):
-    if isinstance(error, HTTPError) and error.response is not None and error.response.status_code in {400, 401, 403, 404, 409}:
-        return current_app.handle_http_exception(default_exceptions[error.response.status_code]())
-
-    logger.warning(f"Dashboard library request failed ({type(error).__name__})")
-    notification = {"message": "Dashboard library unavailable.", "error": True}
+def library_error(error):
+    status = error.response.status_code if isinstance(error, HTTPError) and error.response is not None else 502
     inline_pin = request.endpoint == "base.library.pin" and is_htmx_request()
-    return render_template("notification/index.html", notification=notification, oob=not inline_pin), 502
+    if status not in {400, 401, 403, 404, 409}:
+        logger.warning(f"Dashboard library request failed ({type(error).__name__})")
+        status, message = 502, "Dashboard library unavailable."
+    elif request.method != "POST":
+        return current_app.handle_http_exception(default_exceptions[status]())
+    elif status == 409:
+        message = "The item changed. Reload and try again."
+    elif inline_pin:
+        message = "Could not update pinned items. Reload and try again."
+    else:
+        return default_exceptions[status]()
+    return render_template("notification/index.html", notification={"message": message, "error": True}, oob=not inline_pin), status
 
 
 def _navigation():
@@ -78,12 +85,7 @@ def pin(item_id):
         response = persistence.delete_object(DashboardLibraryDetail, pin_id)
     else:
         response = persistence.update_object(DashboardLibraryDetail, pin_id)
-    if not response.ok:
-        status = 404 if response.status_code == 404 else 502
-        if not is_htmx_request():
-            abort(status)
-        notification = {"message": "Could not update pinned items. Reload and try again.", "error": True}
-        return render_template("notification/index.html", notification=notification, oob=False), status
+    response.raise_for_status()
     back = request.form.get("back")
     if back in {"search", "bookmark"} and is_htmx_request():
         pins = assess_pins(back)
@@ -110,8 +112,7 @@ def sharing(kind, source_id):
             response = persistence.update_object(DashboardSourceSharing, source_key)
         else:
             response = persistence.delete_object(DashboardSourceSharing, source_key)
-        if not response.ok:
-            abort(404 if response.status_code == 404 else 502)
+        response.raise_for_status()
         return redirect(url_for("base.library.sharing", kind=kind, source_id=source_id), 303)
     return render_template(
         "dashboard/sharing.html",
@@ -178,10 +179,9 @@ def editor(item_id=None):
             error = "Could not save this dashboard. Check its name and selected cards."
         else:
             response = persistence.update_object(layout, str(item_id)) if item_id else persistence.store_object(layout)
-            if response.ok:
-                return redirect(url_for("base.library.item", item_id=DashboardSaved.model_validate(response.json()).id), 303)
             if response.status_code != 400:
-                abort(404 if response.status_code == 404 else 502)
+                response.raise_for_status()
+                return redirect(url_for("base.library.item", item_id=DashboardSaved.model_validate(response.json()).id), 303)
             error = "Could not save this dashboard. Check its name and selected cards."
     return render_template(
         "dashboard/editor.html",
@@ -196,7 +196,5 @@ def editor(item_id=None):
 @library.post("/items/<uuid:item_id>/delete")
 @auth_required()
 def delete_board(item_id):
-    response = DataPersistenceLayer().delete_object(DashboardLibraryDetail, str(item_id))
-    if not response.ok:
-        abort(404 if response.status_code == 404 else 502)
+    DataPersistenceLayer().delete_object(DashboardLibraryDetail, str(item_id)).raise_for_status()
     return redirect(url_for("base.dashboard"), 303)

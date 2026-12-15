@@ -1886,6 +1886,7 @@ class StoryBookmark(BaseModel):
     def delete_for_api(cls, bookmark_id: str, user: User | None) -> tuple[dict[str, Any], int]:
         if user is None:
             return {"error": "Bookmark collection not found"}, 404
+        db.session.refresh(user, ["profile"], with_for_update=True)
         bookmark = db.session.scalar(select(cls).filter_by(id=bookmark_id, user_id=user.id).with_for_update())
         if bookmark is None:
             return {"error": "Bookmark collection not found"}, 404
@@ -1955,10 +1956,7 @@ class StoryBookmark(BaseModel):
         if not stories:
             return {"error": "One of the provided stories was not found"}, 404
         try:
-            # Serialize automatic default creation across this user's concurrent quick saves.
-            db.session.execute(
-                db.select(User).where(User.id == user.id).with_for_update().execution_options(populate_existing=True)
-            ).scalar_one()
+            db.session.refresh(user, ["profile"], with_for_update=True)
             bookmark = cls.get_for_user(user.profile.get("default_bookmark_id"), user)
             if bookmark is None:
                 bookmark = cls.get_first(db.select(cls).where(cls.user_id == user.id, cls.name == "Bookmarks"))
