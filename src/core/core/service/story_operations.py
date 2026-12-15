@@ -169,10 +169,12 @@ class StoryOperationsService:
         news_items: Iterable[NewsItem],
         stories: Mapping[str, Story],
         user: User | None = None,
+        reserved_revisions: dict[str, int] | None = None,
     ) -> list[Story]:
         from core.model.news_item import NewsItem
         from core.model.news_item_attribute import NewsItemAttribute
         from core.model.role import TLPLevel
+        from core.model.story import Story
 
         moved = {item.id: item for item in news_items if item.story_id != target_story.id}
         expected_owners = {item_id: item.story_id for item_id, item in moved.items()}
@@ -181,21 +183,27 @@ class StoryOperationsService:
             raise NewsItemOwnershipChanged("A story disappeared during transfer")
         sources = [stories[source_id] for source_id in source_ids]
         if user is not None:
+            if not Story.allowed_to_update_all(stories.values(), user):
+                raise StoryWriteAccessDenied
             unowned_items = [item for item in moved.values() if item.story_id is None]
-            osint_source_ids = {item.osint_source_id for story in stories.values() for item in story.news_items}
-            osint_source_ids.update(item.osint_source_id for item in unowned_items)
-            access = RBACQuery(user, ItemType.OSINT_SOURCE, require_write_access=True)
-            query = select(OSINTSource.id).where(OSINTSource.id.in_(osint_source_ids))
-            writable: set[str | None] = set(db.session.scalars(RoleBasedAccessService.filter_query_with_acl(query, access)))
-            if None in osint_source_ids and RoleBasedAccessService.user_has_access_to_resource(access):
-                writable.add(None)
-            if any(not story.allowed_to_update(user, writable) for story in stories.values()):
-                raise StoryWriteAccessDenied
-            accessible_tlps = user.get_highest_tlp().get_accessible_levels()
-            if any(item.osint_source_id not in writable or item.tlp_level.value not in accessible_tlps for item in unowned_items):
-                raise StoryWriteAccessDenied
+            if unowned_items:
+                osint_source_ids = {item.osint_source_id for item in unowned_items}
+                access = RBACQuery(user, ItemType.OSINT_SOURCE, require_write_access=True)
+                query = select(OSINTSource.id).where(OSINTSource.id.in_(osint_source_ids))
+                writable: set[str | None] = set(db.session.scalars(RoleBasedAccessService.filter_query_with_acl(query, access)))
+                if None in osint_source_ids and RoleBasedAccessService.user_has_access_to_resource(access):
+                    writable.add(None)
+                accessible_tlps = user.get_highest_tlp().get_accessible_levels()
+                if any(item.osint_source_id not in writable or item.tlp_level.value not in accessible_tlps for item in unowned_items):
+                    raise StoryWriteAccessDenied
         # Versioned UPDATEs must succeed before the bulk article write and its search triggers.
-        advance_revisions(stories.values())
+        # A pipeline may already have advanced the first revision for this stage.
+        if reserved_revisions:
+            advance_revisions(story for story in stories.values() if story.id not in reserved_revisions)
+            for story_id in stories:
+                reserved_revisions.pop(story_id, None)
+        else:
+            advance_revisions(stories.values())
         if not moved:
             return []
 

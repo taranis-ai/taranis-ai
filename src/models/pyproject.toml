@@ -42,6 +42,7 @@ fallback_version = "0.0.0"
 root = "../.."
 
 [project.optional-dependencies]
+images = ["Pillow"]
 dev = ["ruff", "ty>=1.2.0", "pytest", "wheel"]
 
 [project.urls]

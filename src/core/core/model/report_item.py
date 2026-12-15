@@ -562,8 +562,9 @@ class ReportItem(BaseModel):
         if missing_story_ids:
             return cls._stories_not_found_error(missing_story_ids)
         number = advance_revision(report_item)
+        revisions = ReportStorySyncService.advance_story_revisions(stories)
         report_item.stories.extend(stories)
-        ReportStorySyncService.sync_report_membership(report_item, stories, "attach", user=user)
+        ReportStorySyncService.sync_report_membership(report_item, stories, "attach", user=user, revisions=revisions)
         if stories:
             ReportStorySyncService.clear_product_renders([report_item])
         report_item.record_revision(user, note="add_stories", number=number)
@@ -582,8 +583,9 @@ class ReportItem(BaseModel):
         selected_ids = set(story_ids)
         stories_to_remove = [story for story in report_item.stories if story.id in selected_ids]
         number = advance_revision(report_item)
+        revisions = ReportStorySyncService.advance_story_revisions(stories_to_remove)
         report_item.stories = [story for story in report_item.stories if story not in stories_to_remove]
-        ReportStorySyncService.sync_report_membership(report_item, stories_to_remove, "detach", user=user)
+        ReportStorySyncService.sync_report_membership(report_item, stories_to_remove, "detach", user=user, revisions=revisions)
         if stories_to_remove:
             ReportStorySyncService.clear_product_renders([report_item])
         report_item.record_revision(user, note="remove_stories", number=number)
@@ -637,15 +639,16 @@ class ReportItem(BaseModel):
                 db.session.rollback()
                 return {"error": "TLP is above your clearance"}, 403
 
+        revisions = ReportStorySyncService.advance_story_revisions([*affected, *added])
         for story in removed:
             report_item.stories.remove(story)
         if renamed:
             for story in report_item.stories:
                 StoryService.add_report_attribute(story, report_item)
-                story.record_revision(user, note="report_renamed")
+                story.record_revision(user, note="report_renamed", number=revisions[story.id])
         report_item.stories.extend(added)
-        ReportStorySyncService.sync_report_membership(report_item, removed, "detach", user=user)
-        ReportStorySyncService.sync_report_membership(report_item, added, "attach", user=user)
+        ReportStorySyncService.sync_report_membership(report_item, removed, "detach", user=user, revisions=revisions)
+        ReportStorySyncService.sync_report_membership(report_item, added, "attach", user=user, revisions=revisions)
         if content_changed or removed or added:
             ReportStorySyncService.clear_product_renders([report_item])
         report_item.record_revision(user, note="update", number=number)
@@ -680,8 +683,9 @@ class ReportItem(BaseModel):
             return {"error": "Report is used in a product"}, 409
 
         affected_stories = list(report.stories)
+        revisions = ReportStorySyncService.advance_story_revisions(affected_stories)
         report.stories = []
-        ReportStorySyncService.sync_report_membership(report, affected_stories, "detach", user=user)
+        ReportStorySyncService.sync_report_membership(report, affected_stories, "detach", user=user, revisions=revisions)
         db.session.delete(report)
         db.session.commit()
         ReportStorySyncService.refresh_auto_update_jobs(affected_stories)
@@ -690,13 +694,13 @@ class ReportItem(BaseModel):
     @classmethod
     def delete_all(cls) -> tuple[dict[str, Any], int]:
         reports = list(db.session.execute(db.select(cls)).scalars())
+        affected_stories = [story for report in reports for story in report.stories]
+        revisions = ReportStorySyncService.advance_story_revisions(affected_stories)
         ReportStorySyncService.clear_product_renders(reports)
-        affected_stories = []
         for report in reports:
             report_stories = list(report.stories)
-            affected_stories.extend(report_stories)
             report.stories = []
-            ReportStorySyncService.sync_report_membership(report, report_stories, "detach")
+            ReportStorySyncService.sync_report_membership(report, report_stories, "detach", revisions=revisions)
             db.session.delete(report)
 
         db.session.commit()

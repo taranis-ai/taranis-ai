@@ -123,7 +123,15 @@ def test_bot_timeouts_apply_to_manual_chained_and_cron_jobs(app, session, redis_
 def test_dag_preview_uses_candidate_state(app, session, bot_type, parameters, existing):
     with app.app_context():
         from core.model.bot import Bot
+        from core.model.settings import Settings
 
+        preview_parameters = {"RUN_AFTER_COLLECTOR": "true", "RUN_AFTER_BOTS": ""}
+        if bot_type == "cybersec_classifier_bot":
+            endpoint, status = Settings.save_llm_endpoint(
+                {"name": "Decisions", "base_url": "https://decisions.example", "api_formats": {"systemone": {}}, "enabled": True}
+            )
+            assert status == 200
+            preview_parameters["LLM_ENDPOINT"] = endpoint["id"]
         bot = Bot.add({"name": "Preview bot", "type": bot_type, "parameters": parameters, "enabled": False})
         preview = Bot.get_dag_preview(
             {
@@ -131,7 +139,7 @@ def test_dag_preview_uses_candidate_state(app, session, bot_type, parameters, ex
                 "type": bot.type,
                 "index": bot.index,
                 "enabled": True,
-                "parameters": {"RUN_AFTER_COLLECTOR": "true", "RUN_AFTER_BOTS": ""},
+                "parameters": preview_parameters,
             }
         )
 
@@ -162,6 +170,10 @@ def test_bot_dependency_validation(app, session, scenario):
 def test_duplicate_bot_types_use_instance_ids_in_dependencies(app, session):
     with app.app_context():
         from core.model.bot import Bot
+        from core.model.settings import Settings
+
+        default_id = Settings.get_settings()["llm_default_endpoint"]
+        assert Settings.save_llm_endpoint({"api_formats": {"responses": {}, "systemone": {}}}, default_id)[1] == 200
 
         original_ioc = _bot("ioc_bot")
         duplicate_ioc = Bot.add(

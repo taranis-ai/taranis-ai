@@ -40,6 +40,12 @@ taranis-ai
 
 Production (`DEBUG=false`) enables Secure JWT/CSRF and session cookies plus browser security headers. Serve browser traffic over HTTPS, keep DEBUG aligned with frontend, and use `DEBUG=true` only for isolated HTTP development.
 
+## News item attachments
+
+News item details and revisions include attachment metadata. Fetch the original bytes with
+`GET /api/assess/attachments/{id}`. Core checks current story and source access on each request.
+Only validated JPEG, PNG and WebP images display inline. Collectors still submit `captured_images`.
+
 ## Optional Queue
 
 `QUEUE_ENABLED=true` is the default. Core requires a working Redis connection at startup
@@ -86,6 +92,14 @@ kubectl exec -it deploy/core -- taranis-cli set-roles user Admin User
 ```
 
 `set-roles` replaces the user's full role list. Prefer the interactive prompt or `--password-stdin` for passwords so secrets do not land in shell history.
+
+## Story revisions
+
+When grouping stories, Core checks current source write access and TLP clearance for every selected story and its items. A permission change can block grouping with HTTP 403 even when the story revisions still match.
+
+Collection, bots, report edits, forced source deletion, and reordering check and advance story revisions atomically. Multi-story writes proceed in ID order. Reload after HTTP 409. [Revision access](../../docs/agents/rbac-acl.md) requires current story access and clearance for the snapshot’s story and items.
+
+[Forced source deletion](../../docs/agents/osint-source-management.md) clears linked Product renders. Published copies remain public.
 
 ## Frontend Cache Invalidation
 
