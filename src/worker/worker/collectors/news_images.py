@@ -6,7 +6,8 @@ from functools import partial
 from time import monotonic
 from urllib.parse import parse_qs, urldefrag, urljoin, urlsplit
 
-from lxml import etree, html
+from lxml import html
+from lxml.etree import ParserError  # ty: ignore[import-not-found]  # Compiled lxml extension.
 from models.news_image import MAX_IMAGE_BYTES, MAX_IMAGE_CANDIDATES, normalize_alt_text
 from pydantic import HttpUrl
 from urllib3.exceptions import HTTPError as RequestsStreamError
@@ -163,7 +164,7 @@ def markup_images(
         return resolve_candidates(page_url, enclosures.items()), {}
     try:
         doc = html.document_fromstring(markup.encode("utf-8"), parser=html.HTMLParser(encoding="utf-8"))
-    except etree.ParserError:
+    except ParserError:
         return resolve_candidates(page_url, enclosures.items()), {}
     base = _image_url(page_url, doc.xpath("string((//base[@href])[1]/@href)")) or page_url
     displayed = {}
@@ -240,7 +241,7 @@ def markup_images(
         ):
             paired[sibling] = url
         fallback = next(img.iterancestors("noscript"), None)
-        if fallback in paired and (primary := paired[fallback]) != url:
+        if fallback is not None and (primary := paired.get(fallback)) is not None and primary != url:
             fallbacks.setdefault(primary, url)
             preferred.setdefault(url, set()).add(primary)
             url = primary

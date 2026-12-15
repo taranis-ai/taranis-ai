@@ -4,7 +4,7 @@ Read before application edits, validation, development setup changes, or local s
 
 ## Environment and Startup
 
-- Use `uv`, not `pip`. In each `src` component, install with `uv sync --all-extras --dev` and run commands with `uv run` (or activate `.venv`). Dependency versions live in `pyproject.toml`; regenerate lockfiles with their tools rather than manually merging them.
+- Use `uv`, not `pip`. In each `src` component, install with `uv sync --all-extras` and run commands with `uv run` (or activate `.venv`). Dependency versions live in `pyproject.toml`; regenerate lockfiles with their tools rather than manually merging them.
 - Before suggesting startup, ask which workflow the developer wants: `./dev/start_dev.sh` (default if no preference), manual non-tmux startup, or the tmux workflow in `dev/README.md`. Do not assume tmux.
 - Manual non-tmux startup: `docker compose -f dev/compose.yml up -d`, then run `./install_and_run_dev.sh` separately in `src/core`, `src/frontend`, and `src/worker`.
 - Automatic collection/scheduled bots require the opt-in cron process (`WITH_CRON_RQ=1`); the default launcher runs workers only. Manual jobs and queued retries still run. To exclude collectors/bots entirely, use the worker `WORKER_TYPES` override documented in `dev/README.md`. Core's legacy `DISABLE_SCHEDULER` setting does not stop standalone cron.
@@ -18,7 +18,7 @@ Run component commands from that component's directory; CI definitions are in `.
 - For documentation-only changes (`docs/` or Markdown anywhere), check the affected links, examples, and formatting. For development tooling such as scripts under `dev/`, lint and exercise the changed tool. These changes can skip E2E and local signoff when application behavior, service integration, and the E2E harness are unaffected.
 - When broader checks are useful, run `./dev/testpipeline.sh --skip-e2e` or `SKIP_E2E=1 ./dev/testpipeline.sh` for audits, lint, and unit tests. The default pipeline includes fast frontend E2E. Use `--full-e2e` or `FULL_E2E=1` for the full headless suite.
 - For urgent security fixes, temporarily set a package-specific upload cutoff at the reviewed release. Remove it after the one-week delay.
-- Lint changed components with `uv run ruff check`; use `--fix` and `uv run ruff format` as appropriate. After Python edits, run `./dev/check_pyrefly.sh` from the repository root.
+- Lint changed components with `uv run ruff check`; use `--fix` and `uv run ruff format` as appropriate. After Python edits, run `uv run --frozen --all-extras ty check` in each affected component. For shared Models changes, check all four components.
 - Fast E2E uses SQLite. Full E2E runs Core against disposable PostgreSQL, including concurrency and search checks.
 - Models has no unit tests. Worker browser-scraping tests require Playwright browsers. The spawned-worker lifecycle check runs in the existing frontend E2E worker service and shares its isolated Redis; worker unit tests use in-process Redis fakes.
 - Core tests use a per-session temporary SQLite database and in-process Redis fakes to avoid affecting concurrent test runs or running instances. Do not uncomment disabled E2E admin tests on `master` without proving they pass.

@@ -17,7 +17,7 @@ Timeout failures identify the stalled operation; RQ deadlines and killed workers
 ## Install
 
 ```bash
-uv sync --all-extras --dev
+uv sync --all-extras
 ```
 
 ## Usage

@@ -1,5 +1,6 @@
 import json
 
+import niquests
 import pytest
 
 from tests.publishers.publishers_data import product_text
@@ -77,6 +78,12 @@ def test_taxii_publisher_rejects_non_bundle_payload(taxii_publisher):
 
     with pytest.raises(ValueError, match="Rendered product must be a STIX bundle"):
         taxii_publisher.publish(publisher_data, product_text, rendered_product)
+
+
+def test_taxii_bearer_auth_sets_authorization_header(taxii_publisher):
+    kwargs = taxii_publisher._build_client_kwargs({"AUTH_TYPE": "bearer", "API_TOKEN": "example-token"})
+    request = niquests.Request("GET", "https://taxii.example/", auth=kwargs["auth"]).prepare()
+    assert request.headers["Authorization"] == "Bearer example-token"
 
 
 def test_taxii_publisher_requires_token_for_bearer_auth(taxii_publisher):

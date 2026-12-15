@@ -1202,8 +1202,13 @@ class WorkerInstances(MethodView):
         return queue_manager.queue_manager.ping_workers()
 
 
+type ParameterResource = (
+    osint_source.OSINTSource | bot.Bot | connector.Connector | product_type.ProductType | publisher_preset.PublisherPreset
+)
+
+
 class ParameterSecrets(MethodView):
-    _RESOURCES: ClassVar[dict[str, tuple[type, str]]] = {
+    _RESOURCES: ClassVar[dict[str, tuple[type[ParameterResource], str]]] = {
         "sources": (osint_source.OSINTSource, "CONFIG_OSINT_SOURCE_UPDATE"),
         "bots": (bot.Bot, "CONFIG_BOT_UPDATE"),
         "connectors": (connector.Connector, "CONFIG_CONNECTOR_UPDATE"),

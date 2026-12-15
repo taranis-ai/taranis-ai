@@ -314,12 +314,8 @@ class RSSCollector(BaseWebCollector):
         published_fallback = feed_updated or (parse_datetime(validator_date) if validator_date else None)
         return self.parse_digests(published_fallback)
 
-    def get_digest_url_list(self, feed_entries: list[feedparser.FeedParserDict]) -> list:
-        return [
-            result
-            for feed_entry in feed_entries
-            for result in self.get_urls(self.feed_url, feed_entry.get("summary"))  # type: ignore
-        ]  # Flat list of URLs
+    def get_digest_url_list(self, feed_entries: list[feedparser.FeedParserDict]) -> list[str]:
+        return [url for entry in feed_entries if (summary := entry.get("summary")) for url in self.get_urls(self.feed_url, summary)]
 
     def get_feed(self, source: dict) -> feedparser.FeedParserDict:
         """Send GET request to URL of RSS feed."""
@@ -373,10 +369,10 @@ class RSSCollector(BaseWebCollector):
         self.last_attempted = self.get_last_attempted(source)
         self.configure_primary_http_resource(source, self.feed_url, manual=manual)
         feed = self.get_feed(source)
-        self.language = feed.feed.get("language", feed.feed.get("lang", ""))  # type: ignore
+        self.language = feed.feed.get("language", feed.feed.get("lang", ""))
 
         if not self.last_attempted and not source.get("http_validators"):
-            self.update_favicon_from_feed(feed.feed, source["id"])  # type: ignore
+            self.update_favicon_from_feed(feed.feed, source["id"])
 
         logger.info(f"RSS feed returned {len(feed['entries'])} entries")
 

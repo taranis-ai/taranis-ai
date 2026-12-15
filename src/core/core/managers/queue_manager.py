@@ -38,7 +38,7 @@ from collections.abc import Callable, Iterable, Sequence
 from copy import copy
 from datetime import UTC, datetime
 from functools import partial
-from typing import Any
+from typing import Any, cast
 
 from croniter import croniter
 from flask import Flask
@@ -1698,7 +1698,7 @@ class QueueManager:
         payload = json.dumps(spec.model_dump(mode="json")).encode()
         next_ts: float | None = None
         try:
-            next_ts = croniter(spec.cron, datetime.now(UTC)).get_next(float) if spec.cron else time.time() + (spec.interval or 0)
+            next_ts = cast(float, croniter(spec.cron, datetime.now(UTC)).get_next(float)) if spec.cron else time.time() + (spec.interval or 0)
         except Exception as exc:
             logger.warning(f"Unable to precompute next run for cron job {spec.job_id}: {exc}")
 

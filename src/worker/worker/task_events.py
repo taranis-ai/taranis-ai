@@ -60,7 +60,7 @@ class TaskEventScheduler(RQScheduler):
                     pipeline.execute()
             except WatchError:
                 continue  # The next scheduler pass reads the current gate and jobs.
-            user_ids = list(dict.fromkeys(job.meta.get("user_id") for job in jobs if job and job.meta.get("user_id")))
+            user_ids = list(dict.fromkeys(user_id for job in jobs if job and (user_id := job.meta.get("user_id"))))
             api = CoreApi()
             # The internal notice accepts bounded batches, including background-only work.
             for offset in range(0, max(1, len(user_ids)), TASK_CHANGE_MAX_USERS):

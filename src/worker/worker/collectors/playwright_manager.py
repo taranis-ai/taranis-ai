@@ -1,7 +1,18 @@
 from urllib.parse import urlparse
 
 from models.news_image import MAX_IMAGE_BYTES
-from playwright.sync_api import Browser, BrowserContext, CDPSession, Error, Page, Playwright, Request, TimeoutError, sync_playwright
+from playwright.sync_api import (
+    Browser,
+    BrowserContext,
+    CDPSession,
+    Error,
+    Page,
+    Playwright,
+    ProxySettings,
+    Request,
+    TimeoutError,
+    sync_playwright,
+)
 
 from worker.collectors.news_images import IMAGE_TIMEOUT_SECONDS
 from worker.log import logger
@@ -25,7 +36,7 @@ class PlaywrightManager:
             return
 
         self.playwright = sync_playwright().start()
-        self.browser = self.playwright.chromium.launch(proxy=self.parse_proxies(self.proxies))  # type: ignore
+        self.browser = self.playwright.chromium.launch(proxy=self.parse_proxies(self.proxies))
         self.context = self.browser.new_context(user_agent=self.headers.get("User-Agent"))
         self.page = self.context.new_page()
         if self.collect_images:
@@ -57,7 +68,7 @@ class PlaywrightManager:
             original = original.redirected_from
         self._loaded_images[original.url] = request
 
-    def parse_proxies(self, proxies: dict | None = None) -> dict | None:
+    def parse_proxies(self, proxies: dict | None = None) -> ProxySettings | None:
         http_proxy = proxies.get("http") if proxies else None
         if not http_proxy:
             return None
