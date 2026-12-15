@@ -1,10 +1,12 @@
 from unittest.mock import patch
 from uuid import UUID
 
+import sentry_sdk
 from flask import Flask
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from sentry_sdk.client import get_options
 
 from frontend import setup
 from frontend.config import Config
@@ -48,3 +50,17 @@ def test_setup_telemetry_instruments_flask_requests(monkeypatch):
     assert metrics_data is not None
     assert all(resource.resource.attributes["service.instance.id"] == instance_id for resource in metrics_data.resource_metrics)
     assert any(scope.metrics for resource in metrics_data.resource_metrics for scope in resource.scope_metrics)
+
+
+def test_sentry_startup_options(monkeypatch):
+    monkeypatch.setattr(Config, "TARANIS_FRONTEND_SENTRY_DSN", "https://public@example.invalid/1")
+    monkeypatch.setattr(Config, "SENTRY_ENABLE_LOGS", True)
+    monkeypatch.setattr(Config, "SENTRY_SEND_DEFAULT_PII", True)
+
+    with patch.object(sentry_sdk, "init") as init:
+        setup.setup_telemetry(Flask(__name__))
+
+    options = get_options(**init.call_args.kwargs)
+    assert options["profile_lifecycle"] == "trace"
+    assert options["data_collection"]["user_info"] is True
+    assert options["data_collection"]["http_bodies"] == []
