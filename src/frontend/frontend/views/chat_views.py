@@ -78,6 +78,7 @@ class ChatView(BaseView):
     ) -> dict[str, Any]:
         conversations, chat_not_configured = cls._load_conversations()
         hrag_available = current_app.config.get("HRAG_ENABLED", False) and conversations.hrag_available
+        mode = conversation.messages[-1].mode if hrag_available and conversation and conversation.messages else "chat"
         return {
             "_show_sidebar": False,
             "conversations": conversations.items,
@@ -88,9 +89,7 @@ class ChatView(BaseView):
             "draft": draft,
             "hrag_enabled": current_app.config.get("HRAG_ENABLED", False),
             "hrag_available": hrag_available,
-            "mode": (request.form.get("mode") or (conversation.messages[-1].mode if conversation and conversation.messages else "chat"))
-            if hrag_available
-            else "chat",
+            "mode": request.form.get("mode", "chat") if draft else mode,
             "turn_id": turn_id or str(uuid.uuid7()),
         }
 
@@ -129,21 +128,15 @@ class ChatView(BaseView):
                 timeout=(5.0, Config.CHAT_REQUEST_TIMEOUT),
             )
         except requests.RequestException:
-            conversation = cls._load_conversation(conversation_id) if conversation_id else None
-            return cls._render_workspace(
-                conversation=conversation,
-                notification=cls.render_response_notification({"error": "Chat request timed out or could not reach core."}),
-                draft=draft,
-                turn_id=str(payload.turn_id),
-            ), 200
+            response = None
 
-        if not response.ok:
-            conversation = cls._load_conversation(conversation_id) if conversation_id else None
+        if response is None or not response.ok:
+            error = cls._response_payload(response) or {"error": "Chat request timed out or could not reach core."}
             return cls._render_workspace(
-                conversation=conversation,
-                notification=cls.get_notification_from_response(response),
+                conversation=cls._load_conversation(conversation_id) if conversation_id else None,
+                notification=cls.render_response_notification(error),
                 draft=draft,
-                turn_id=str(payload.turn_id),
+                turn_id=None if error.get("code") == "turn_id_reused" else str(payload.turn_id),
             ), 200
 
         turn = ChatTurnResponse.model_validate(response.json())

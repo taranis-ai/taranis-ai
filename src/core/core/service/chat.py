@@ -92,6 +92,10 @@ class ChatTurnConflictError(RuntimeError):
     pass
 
 
+class ChatTurnMismatchError(ChatTurnConflictError):
+    pass
+
+
 class ChatCoordinationUnavailableError(RuntimeError):
     pass
 
@@ -115,9 +119,6 @@ class ChatTurnStream:
             self._publish("answering")
             if self.enabled:
                 self.last_content_snapshot_at = now
-
-    def complete(self) -> None:
-        self._publish("completed")
 
     def retract(self) -> None:
         """Withdraw streamed text from a turn that failed validation or evidence checks."""
@@ -551,7 +552,9 @@ class ChatService:
 
     @classmethod
     def create_turn(cls, user: User, content: str, turn_id: str, conversation_id: str | None = None, mode: str = "chat") -> dict[str, Any]:
-        with cls._turn_lease(user.id, conversation_id):
+        target = f"conversation:{conversation_id}" if conversation_id else f"new:{user.id}"
+        # A retry can reach another conversation before the first request saves its message.
+        with cls._turn_lease(target), cls._turn_lease(f"request:{user.id}:{turn_id}"):
             deadline = time.monotonic() + CHAT_TURN_TIMEOUT_SECONDS
             try:
                 return cls._create_turn(user, content, turn_id, conversation_id, deadline, mode)
@@ -578,12 +581,10 @@ class ChatService:
         user_message_id = str(uuid5(NAMESPACE_URL, f"taranis:chat:{user_id}:{turn_id}"))
         if previous := db.session.get(ChatMessage, user_message_id):
             saved = ChatConversation.get_for_user(previous.conversation_id, user_id)
-            if not saved or (conversation_id and saved.id != conversation_id) or previous.content != content:
-                raise ChatTurnConflictError
             metadata = db.session.get(HragMessage, user_message_id)
             saved_mode = metadata.metadata_json.get("mode", "chat") if metadata else "chat"
-            if saved_mode != mode:
-                raise ChatTurnConflictError
+            if not saved or (conversation_id and saved.id != conversation_id) or previous.content != content or saved_mode != mode:
+                raise ChatTurnMismatchError
             return cls._conversation_detail(saved, user_id, deadline)
         if mode == "hrag":
             from core.service.hrag.retrieval import search_available
@@ -618,23 +619,22 @@ class ChatService:
             "latest_message": content,
         }
         input_items = [{"role": "user", "content": json.dumps(context, ensure_ascii=False, default=str)}]
-        response = client.create_response(
-            input_items,
-            (lambda _delta: None) if mode == "hrag" else stream.add,
-            search=True,
-            require_search=mode == "hrag",
-        )
-        calls = [item for item in response.get("output", []) if item.get("type") == "function_call"]
-        query_params = {}
-        if calls:
-            call = calls[0]
-            filters = cls._search_filters(call.get("arguments"), catalog, {item["id"] for item in recent_results})
-            query_params = cls._query_params(filters, timezone_name)
-        elif mode == "hrag":
-            raise ChatProviderError("Chat provider did not resolve HRAG search filters")
-        hrag_result = None
-        search_result = None
         try:
+            response = client.create_response(
+                input_items,
+                (lambda _delta: None) if mode == "hrag" else stream.add,
+                search=True,
+                require_search=mode == "hrag",
+            )
+            calls = [item for item in response.get("output", []) if item.get("type") == "function_call"]
+            query_params = {}
+            if calls:
+                filters = cls._search_filters(calls[0].get("arguments"), catalog, {item["id"] for item in recent_results})
+                query_params = cls._query_params(filters, timezone_name)
+            elif mode == "hrag":
+                raise ChatProviderError("Chat provider did not resolve HRAG search filters")
+            hrag_result = None
+            search_result = None
             if mode == "hrag":
                 from core.service.hrag.answering import synthesize
                 from core.service.hrag.retrieval import retrieve
@@ -681,12 +681,14 @@ class ChatService:
             for entry in client.usage:
                 TokenUsage.record(**entry)
             db.session.commit()
+            detail = cls._conversation_detail(conversation, user_id, deadline)
         except Exception:
             if mode == "hrag" or history_dependencies:
                 stream.retract()
             raise
-        stream.complete()
-        return cls._conversation_detail(conversation, user_id, deadline)
+        stream.content = detail["messages"][-1]["content"]
+        stream.stage("completed")
+        return detail
 
     @classmethod
     def _chat_answer(
@@ -742,11 +744,10 @@ class ChatService:
 
     @staticmethod
     @contextmanager
-    def _turn_lease(user_id: str, conversation_id: str | None) -> Generator[None]:
+    def _turn_lease(target: str) -> Generator[None]:
         redis = queue_manager.queue_manager.redis
         if redis is None:
             raise ChatCoordinationUnavailableError
-        target = f"conversation:{conversation_id}" if conversation_id else f"new:{user_id}"
         lock = redis.lock(
             f"taranis:chat:turn:{target}",
             timeout=CHAT_TURN_TIMEOUT_SECONDS + CHAT_TURN_CLEANUP_SECONDS,
@@ -782,7 +783,13 @@ class ChatService:
     @classmethod
     def _conversation_detail(cls, conversation: ChatConversation, user_id: str, deadline: float | None = None) -> dict:
         detail = conversation.to_detail_dict()
-        cls._withhold_stale_messages(detail["messages"], user_id, deadline)
+        try:
+            cls._withhold_stale_messages(detail["messages"], user_id, deadline)
+        except ChatProviderTimeoutError:
+            # Only saved turns reach this read. Never return partially checked answers.
+            for message in detail["messages"]:
+                if message["role"] == "assistant":
+                    message.update(content="Answer saved. Reload the conversation to view it.", hrag_result=None, search_result=None)
         return detail
 
     @staticmethod

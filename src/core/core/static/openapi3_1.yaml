@@ -1463,7 +1463,7 @@ paths:
         '403':
           description: assess permission required
         '409':
-          description: another new-conversation turn is already running for this user
+          description: another new-conversation turn is running for this user or the turn ID was reused for a different request (code turn_id_reused)
         '502':
           description: configured provider returned an invalid or unsuccessful response
         '503':
@@ -1555,7 +1555,7 @@ paths:
         '404':
           $ref: '#/components/responses/404NotFound'
         '409':
-          description: another turn is already running for this conversation
+          description: another turn is running for this conversation or the turn ID was reused for a different request (code turn_id_reused)
         '502':
           description: configured provider returned an invalid or unsuccessful response
         '503':

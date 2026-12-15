@@ -16,6 +16,7 @@ from core.service.chat import (
     ChatProviderTimeoutError,
     ChatService,
     ChatTurnConflictError,
+    ChatTurnMismatchError,
     ChatUnavailableError,
     HragUnavailableError,
 )
@@ -31,6 +32,11 @@ def _turn_error(exc: Exception) -> tuple[dict[str, str], int]:
     db.session.rollback()
     if isinstance(exc, ChatConversationNotFoundError):
         return {"error": "Chat conversation not found"}, 404
+    if isinstance(exc, ChatTurnMismatchError):
+        return {
+            "error": "A different message was already saved for this turn. Send again to start a new turn.",
+            "code": "turn_id_reused",
+        }, 409
     if isinstance(exc, ChatTurnConflictError):
         return {"error": "Another response is already being generated for this chat"}, 409
     if isinstance(exc, ChatCoordinationUnavailableError):

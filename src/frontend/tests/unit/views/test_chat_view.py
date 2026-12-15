@@ -141,20 +141,33 @@ def test_unavailable_hrag_disables_the_mode_switch(authenticated_client_basic, r
     assert 'data-testid="chat-hrag-unavailable"' in response.text
 
 
-def test_chat_provider_error_keeps_draft_retryable(authenticated_client_basic, responses):
+def test_chat_provider_error_keeps_draft_retryable(authenticated_client_basic, responses, app, monkeypatch):
+    monkeypatch.setitem(app.config, "HRAG_ENABLED", True)
     responses.post(
         f"{Config.TARANIS_CORE_URL}/chat/conversations",
         json={"error": "Chat provider request failed"},
         status=502,
     )
+    responses.post(
+        f"{Config.TARANIS_CORE_URL}/chat/conversations",
+        json={"error": "Turn already saved", "code": "turn_id_reused"},
+        status=409,
+    )
     responses.get(f"{Config.TARANIS_CORE_URL}/chat/conversations", json={"items": []}, status=200)
 
-    response = authenticated_client_basic.post(url_for("chat.send_message"), data={"content": "Retry me"})
+    draft = {"content": "Retry me", "turn_id": MESSAGE_ID, "mode": "hrag"}
+    response = authenticated_client_basic.post(url_for("chat.send_message"), data=draft)
 
     body = response.get_data(as_text=True)
     assert response.status_code == 200
     assert "Chat provider request failed" in body
     assert ">Retry me</textarea>" in body
+    assert MESSAGE_ID in body and '<option value="hrag" selected' in body
+    assert 'disabled aria-describedby="chat-hrag-unavailable"' not in body
+
+    draft.update(content="Edited draft", mode="chat")
+    response = authenticated_client_basic.post(url_for("chat.send_message"), data=draft)
+    assert ">Edited draft</textarea>" in response.text and MESSAGE_ID not in response.text
 
 
 def test_delete_chat_refreshes_history(authenticated_client_basic, responses):

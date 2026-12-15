@@ -297,30 +297,22 @@ def _graph_references(user: User, plan: GraphPlan, filters: dict, deadline: floa
 
     limit = min(50, max(1, Config.HRAG_GRAPH_LIMIT))
     count = 0
-    seen = set()
     for path_number, path in enumerate(falkor.graph_search(plan, authorize, deadline), start=1):
-        supports = list(dict.fromkeys(row["key"] for row in path))
-        additions = []
-        for row in path:
-            identity = (row["key"], row["idx"], tuple(supports))
-            if identity in seen:
-                continue
-            seen.add(identity)
-            additions.append(
-                EvidenceReference(
-                    citation=f"G{count + len(additions) + 1}",
-                    index_id=row["index_id"],
-                    fingerprint=row["fingerprint"],
-                    revision=row["key"].partition(":")[2],
-                    support_ids=supports,
-                    relation_index=row["idx"],
-                    path_id=path_number,
-                )
-            )
-        count += len(additions)
-        if count > limit:
+        # Falkor already returns distinct paths. Shared edges belong to each path.
+        if count + len(path) > limit:
             return
-        yield from additions
+        supports = list(dict.fromkeys(row["key"] for row in path))
+        for row in path:
+            count += 1
+            yield EvidenceReference(
+                citation=f"G{count}",
+                index_id=row["index_id"],
+                fingerprint=row["fingerprint"],
+                revision=row["key"].partition(":")[2],
+                support_ids=supports,
+                relation_index=row["idx"],
+                path_id=path_number,
+            )
         if count == limit:
             return
 

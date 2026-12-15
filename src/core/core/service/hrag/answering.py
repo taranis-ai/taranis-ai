@@ -37,7 +37,7 @@ class AnswerClient:
             except ValueError:
                 return
             answer = partial.get("answer") if isinstance(partial, dict) else None
-            if isinstance(answer, str) and answer.startswith(self.stream.content):
+            if isinstance(answer, str) and len(answer) > len(self.stream.content) and answer.startswith(self.stream.content):
                 self.stream.add(answer[len(self.stream.content) :])
 
         return self.client.create_response(

@@ -130,11 +130,6 @@
             <p class="mt-4 border-t border-base-300 pt-4 text-xs text-base-content/60">
               {{ _("Messages and selected story summaries are sent to the configured LLM provider.") }}
             </p>
-            {% if hrag_enabled %}
-              <p class="mt-2 text-xs text-base-content/60">
-                {{ _("In HRAG mode, the embedding provider receives your question. The graph planner and answering provider receive your question and recent messages. The answering provider also receives excerpts from matching news items.") }}
-              </p>
-            {% endif %}
           </div>
         </div>
       {% endif %}
@@ -170,11 +165,14 @@
                   name="mode"
                   class="select select-bordered select-sm"
                   data-testid="chat-mode"
-                  {% if not hrag_available %}disabled aria-describedby="chat-hrag-unavailable"{% endif %}>
+                  {% if not hrag_available and mode != "hrag" %}disabled aria-describedby="chat-hrag-unavailable"{% endif %}>
             <option value="chat" {% if mode == 'chat' %}selected{% endif %}>{{ _("Chat") }}</option>
             <option value="hrag" {% if mode == 'hrag' %}selected{% endif %}>{{ _("HRAG") }}</option>
           </select>
         </label>
+        <p class="mb-2 text-xs text-base-content/70">
+          {{ _("In HRAG mode, the embedding provider receives your question. The graph planner and answering provider receive your question and recent messages. The answering provider also receives excerpts from matching news items.") }}
+        </p>
         {% if not hrag_available %}
           <p id="chat-hrag-unavailable" class="mb-2 text-xs text-base-content/70" data-testid="chat-hrag-unavailable">
             {{ _("HRAG is unavailable until a search index is active and its store is reachable. Ask an administrator to check indexing in Admin Settings.") }}
