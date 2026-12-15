@@ -24,7 +24,7 @@ from core.model.product_type import ProductType
 from core.model.publisher_preset import PublisherPreset
 from core.model.report_item import ReportItem
 from core.model.settings import Settings
-from core.model.story import Story, StoryMispAutoUpdate
+from core.model.story import Story
 from core.model.word_list import WordList
 from core.service.cache_invalidation import (
     SCOPE_ASSESS_VIEWS,
@@ -32,10 +32,11 @@ from core.service.cache_invalidation import (
     SCOPE_STORY_REPORT_VIEWS,
     invalidate_frontend_cache_on_success,
 )
-from core.service.misp_auto_update import cancel_misp_auto_update_jobs
+from core.service.misp_import import import_misp_stories
 from core.service.news_item import NewsItemService
 from core.service.news_item_tag import NewsItemTagService
 from core.service.product import ProductService
+from core.service.story_import import import_story
 from core.service.task import TaskService
 from core.service.task_events import notify_task_change
 
@@ -210,17 +211,6 @@ class SourceIcon(MethodView):
             return {"error": "Internal server error"}, 500
 
 
-def _configured_misp_story_ids() -> set[str]:
-    return set(StoryMispAutoUpdate.get_story_ids())
-
-
-def _cancel_deleted_misp_story_jobs(story_ids: set[str]) -> None:
-    if not story_ids:
-        return
-    surviving_ids = {story.id for story in Story.get_bulk(list(story_ids))}
-    cancel_misp_auto_update_jobs(story_ids - surviving_ids)
-
-
 class Stories(MethodView):
     @api_key_required
     def get(self):
@@ -257,9 +247,8 @@ class Stories(MethodView):
 
     @api_key_required
     def post(self):
-        configured_story_ids = _configured_misp_story_ids()
-        response, status = Story.add_or_update(request.json)
-        _cancel_deleted_misp_story_jobs(configured_story_ids)
+        response, status = import_story(request.json)
+        invalidate_frontend_cache_on_success(status, scopes=(SCOPE_ASSESS_VIEWS, SCOPE_STORY_REPORT_VIEWS))
         return make_response(jsonify(response), status)
 
 
@@ -324,11 +313,10 @@ class MISPStories(MethodView):
             return {"error": "No data provided"}, 400
         if not isinstance(data, list):
             return {"error": "Expected a list of stories"}, 400
-        configured_story_ids = _configured_misp_story_ids()
-        result, status = Story.add_or_update_for_misp(data)
-        _cancel_deleted_misp_story_jobs(configured_story_ids)
-        if 200 <= status < 300:
+        result, status = import_misp_stories(data)
+        if result.get("details", {}).get("story_ids"):
             realtime_publisher.assess_changed()
+            invalidate_frontend_cache_on_success(200, scopes=(SCOPE_ASSESS_VIEWS, SCOPE_STORY_REPORT_VIEWS))
         return make_response(jsonify(result), status)
 
     @api_key_required

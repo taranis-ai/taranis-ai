@@ -4,7 +4,7 @@ from sqlalchemy import event
 
 from core.managers.db_manager import db
 from tests.application.support.api_test_base import BaseTest
-from tests.application.support.builders import build_news_item_payload, create_story
+from tests.application.support.builders import build_news_item_payload, create_story, reviewed_stories
 
 
 class TestStoryBookmarks(BaseTest):
@@ -247,7 +247,9 @@ class TestStoryBookmarks(BaseTest):
         bookmark_id = self._create_bookmark(client, auth_header, f"Ungroup {uuid4()}")
         self._add_stories(client, auth_header, bookmark_id, [source_story_id])
 
-        response = client.put(self.concat_url("stories/ungroup"), headers=auth_header, json=[source_story_id])
+        response = client.put(
+            self.concat_url("stories/ungroup"), headers=auth_header, json=reviewed_stories(client, auth_header, source_story_id)
+        )
 
         assert response.status_code == 200
         detail_response = client.get(self.concat_url(f"bookmarks/{bookmark_id}"), headers=auth_header)

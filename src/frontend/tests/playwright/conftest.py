@@ -34,15 +34,11 @@ from tests.external_e2e import (
     wait_for_server_to_be_alive,
     wait_for_server_to_be_healthy,
 )
-from tests.playwright.e2e_harness import (
-    docker_cleanup_commands,
-    docker_setup_commands,
-    require_docker_compose_command,
-)
+from tests.playwright import e2e_harness
 from tests.playwright.fixtures.test_news_item_list import news_items_list  # noqa: F401
 from tests.playwright.fixtures.test_story_list_enriched import story_list_enriched  # noqa: F401
 from tests.playwright.htmx_helpers import install_htmx_support
-from tests.playwright.story_seed_payloads import load_playwright_story_fixtures, normalize_playwright_story_payload
+from tests.playwright.story_seed_payloads import load_playwright_story_fixtures, normalize_playwright_story_payload, reviewed_stories
 
 
 FRONTEND_E2E_COMPOSE_FILE = Path(__file__).parent / "compose.e2e.yml"
@@ -149,13 +145,20 @@ def e2e_stack(request) -> str:
 
 
 @pytest.fixture(scope="session")
-def docker_compose_command(e2e_stack: str) -> str:
-    command = require_docker_compose_command()
-    with pytest.MonkeyPatch.context() as patcher:
+def docker_compose_command(e2e_stack: str, pytestconfig):
+    command = e2e_harness.require_docker_compose_command()
+    if e2e_stack == "full":
+        command += " --profile rq"
+    with pytest.MonkeyPatch.context() as env:
+        env.delenv("TARANIS_E2E_DATABASE_URI", raising=False)
+        env.delenv("TARANIS_E2E_HRAG_ENABLED", raising=False)
         if e2e_stack == "full":
-            patcher.setenv("TARANIS_E2E_DATABASE_URI", "postgresql+psycopg://taranis:test@database:5432/taranis")
-            patcher.setenv("TARANIS_E2E_HRAG_ENABLED", "true")
-        yield f"{command} --profile rq" if e2e_stack == "full" else command
+            env.setenv("TARANIS_E2E_HRAG_ENABLED", "true")
+        if pytestconfig.getoption("--e2e-ci") == "full":
+            command += " --profile postgres"
+        if e2e_stack == "full" or pytestconfig.getoption("--e2e-ci") == "full":
+            env.setenv("TARANIS_E2E_DATABASE_URI", "postgresql+psycopg://core_test:core_test@postgres/core_test")
+        yield command
 
 
 @pytest.fixture(scope="session")
@@ -174,12 +177,17 @@ def docker_setup(docker_compose_command: str, e2e_stack: str):
         volume_create = ["docker", "volume", "create"]
     subprocess.run([*volume_create, "taranis-e2e-uv-cache"], check=True, stdout=subprocess.DEVNULL)
     services = () if e2e_stack == "full" else ("core",)
-    return docker_setup_commands(docker_compose_command, *services)
+    return e2e_harness.docker_setup_commands(docker_compose_command, *services)
 
 
 @pytest.fixture(scope="session")
 def docker_cleanup():
-    return docker_cleanup_commands()
+    return [e2e_harness.COMPOSE_DOWN]
+
+
+def pytest_configure(config):
+    # Session fixture hooks must be registered on the session, outside the Playwright subtree.
+    config.pluginmanager.register(e2e_harness)
 
 
 @pytest.fixture(scope="session")
@@ -209,18 +217,15 @@ def run_core_local(docker_services, e2e_stack: str):
     Config.TARANIS_CORE_HOST = f"http://127.0.0.1:{core_port}"
     Config.TARANIS_CORE_URL = core_url
 
-    try:
-        print("Starting Taranis Core Docker service for E2E tests (pytest-docker)")
-        print(f"Waiting for Taranis Core to be alive at: {core_url}/isalive")
-        wait_for_server_to_be_alive(f"{core_url}/isalive", taranis_core_start_timeout)
-        if e2e_stack == "full":
-            from tests.playwright.rq_e2e_fixtures import _wait_for_worker_registration
+    print("Starting Taranis Core Docker service for E2E tests (pytest-docker)")
+    print(f"Waiting for Taranis Core to be alive at: {core_url}/isalive")
+    wait_for_server_to_be_alive(f"{core_url}/isalive", taranis_core_start_timeout)
+    if e2e_stack == "full":
+        from tests.playwright.rq_e2e_fixtures import _wait_for_worker_registration
 
-            # Configured bot services may be down while Core and RQ are ready.
-            _wait_for_worker_registration(core_url, timeout_seconds=taranis_core_start_timeout)
-        return core_url
-    except Exception as e:
-        pytest.fail(str(e))
+        # Configured bot services may be down while Core and RQ are ready.
+        _wait_for_worker_registration(core_url, timeout_seconds=taranis_core_start_timeout)
+    return core_url
 
 
 @pytest.fixture(scope="session")
@@ -293,6 +298,8 @@ def e2e_server_local(run_core, app, build_tailwindcss):
     try:
         server.start()
         yield server
+    except RuntimeError as exc:
+        pytest.exit(f"Frontend startup failed: {exc}", returncode=pytest.ExitCode.TESTS_FAILED)
     finally:
         server.stop()
         app.config["SERVER_NAME"] = original_server_name
@@ -347,6 +354,16 @@ def setup_test_templates(core_request_client):
     for template_name in uploaded_templates:
         with contextlib.suppress(Exception):
             core_request_client.delete(f"/config/templates/{template_name}", timeout_seconds=30)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = yield
+    retry_file = os.getenv("TARANIS_E2E_TRACE_RETRY_FILE")
+    if report.failed and retry_file and "taranis_browser_context" in item.funcargs:
+        with Path(retry_file).open("a", encoding="utf-8") as failed:
+            print(item.nodeid, file=failed)
+    return report
 
 
 def _trace_enabled(request) -> bool:
@@ -647,9 +664,9 @@ def forward_console_and_page_errors_non_admin(request, non_admin_logged_in_page)
             ]
         )
     if request.node.name == "test_ungroup_last_news_item_of_report_story_requires_confirmation":
-        # The workflow deliberately rejects one confirmation to verify that the dialog stays open.
+        # The workflow checks stale membership and a rejected confirmation.
         allow_patterns.append(
-            r"(?i)\[console\.error\].*/ungroup/[^/]+:0:0 :: Failed to load resource: the server responded with a status of 403 \(forbidden\)$"
+            r"(?i)\[console\.error\].*/ungroup/[^/]+:0:0 :: Failed to load resource: the server responded with a status of (?:403 \(forbidden\)|409 \(conflict\))$"
         )
     yield from _forward_console_and_page_errors(request, non_admin_logged_in_page, extra_allow_patterns=allow_patterns)
 
@@ -780,9 +797,7 @@ def stories(core_request_client, api_header, fake_source):
     ]
 
     for group in story_groups:
-        group_ids = list(group)
-        r = core_request_client.put("/assess/stories/group", json_data=group_ids)
-        print(f"Grouped stories {group_ids} -> {r.status_code}")
+        core_request_client.put("/assess/stories/group", json_data={"stories": reviewed_stories(core_request_client, group)})
 
     result_stories = core_request_client.json_request("GET", "/worker/stories", headers=api_header, authenticated=False)
     return result_stories, request_responses

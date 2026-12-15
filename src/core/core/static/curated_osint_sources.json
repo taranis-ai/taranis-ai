@@ -591,6 +591,16 @@
       }
     },
     {
+      "name": "Intezer Research",
+      "description": "Malware analysis and threat research from Intezer",
+      "rank": 0,
+      "type": "rss_collector",
+      "parameters": {
+        "FEED_URL": "https://research.intezer.com/blog/index.xml",
+        "USE_FEED_CONTENT": "true"
+      }
+    },
+    {
       "name": "Full Disclosure",
       "description": "Vendor-neutral disclosure and discussion of vulnerabilities and exploitation techniques.",
       "rank": 0,
@@ -739,7 +749,8 @@
         "Troy Hunt",
         "TaoSecurity Blog",
         "Securosis",
-        "ClearSky Cyber Security"
+        "ClearSky Cyber Security",
+        "Intezer Research"
       ]
     },
     {
@@ -780,7 +791,8 @@
         "WeLiveSecurity",
         "Kaspersky Official Blog",
         "ClearSky Cyber Security",
-        "CrowdStrike Blog"
+        "CrowdStrike Blog",
+        "Intezer Research"
       ]
     },
     {

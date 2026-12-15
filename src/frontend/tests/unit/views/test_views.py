@@ -69,6 +69,20 @@ def _json_request_body(call: Any) -> dict[str, Any]:
     return json.loads(body or "{}")
 
 
+def test_story_resolution_continues_to_article_review(authenticated_client, responses_mock, htmx_header):
+    responses_mock.put(
+        f"{Config.TARANIS_CORE_URL}/connectors/conflicts/stories/story-1",
+        json={"incoming_story_id": "story-1"},
+        status=202,
+    )
+    response = authenticated_client.post(
+        url_for("base.story_conflict_resolve", story_id="story-1"),
+        data={"resolved_story": "{}", "version": "reviewed"},
+        headers=htmx_header,
+    )
+    assert response.headers["HX-Redirect"] == url_for("base.news_item_conflicts")
+
+
 def test_dashboard_limits_recent_tags_and_shows_saved_filters(authenticated_client, auth_user, responses_mock, mock_core_get_endpoints):
     _ = mock_core_get_endpoints
     saved_user = auth_user.model_copy(deep=True)

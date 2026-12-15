@@ -1,4 +1,5 @@
 import hashlib
+import json
 import unicodedata
 from collections.abc import Sequence
 from datetime import datetime, timedelta
@@ -16,7 +17,7 @@ from sqlalchemy.orm import Mapped, relationship
 from sqlalchemy.sql import Select
 
 from core.log import logger
-from core.managers.db_manager import db
+from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
 from core.model.news_item_attribute import NewsItemAttribute
 from core.model.news_item_tag import NewsItemTag
@@ -434,6 +435,8 @@ class NewsItem(BaseModel):
                 update_story=update_story,
                 commit=commit,
             )
+        except TRANSACTION_ERRORS:
+            raise
         except Exception:
             logger.exception("Update News Item Tags Failed")
             db.session.rollback()
@@ -470,18 +473,20 @@ class NewsItem(BaseModel):
             if replace:
                 self.remove_tags(self.get_tags_to_remove(parsed_tags))
 
+        result: dict[str, Any] = {"message": "News item tags updated"}
         if update_story and (story := self.story):
             from core.model.story import Story
 
             actor = Story.resolve_actor(user=user, actor=actor)
             story.update_status(change=actor)
             story.record_revision(user or Story.user_for_actor(actor), note="set_news_item_tags")
+            result["revision"] = story.revision
 
         db.session.flush()
         self.refresh_tag_summaries(summary_keys)
         if commit:
             db.session.commit()
-        return {"message": "News item tags updated"}, 200
+        return result, 200
 
     def get_tag_summary_keys(self) -> set[tuple[str, str]]:
         summary_keys = set()
@@ -526,6 +531,11 @@ class NewsItem(BaseModel):
     def tlp_with_source(self, source_tlp: TLPLevel) -> TLPLevel:
         overrides = [attr.tlp_level for attr in self.attributes if attr.key == "TLP" and attr.value]
         return TLPLevel.get_most_restrictive_tlp(overrides) if overrides else source_tlp
+
+    @staticmethod
+    def collection_hash(source_id: str, link: str | None, title: str | None, content: str | None) -> str:
+        identity = [source_id, link] if link else [source_id, title, content]
+        return hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
 
     def update_item(self, data, actor: str | None = None) -> tuple[dict, int]:
         if not self.osint_source or self.osint_source.key != "manual":
