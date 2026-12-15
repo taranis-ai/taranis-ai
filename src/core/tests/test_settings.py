@@ -114,6 +114,11 @@ def test_realtime_secrets_have_no_usable_defaults():
         )
 
 
+def test_hrag_requires_chat():
+    assert Settings(CHAT_ENABLED=False, HRAG_ENABLED=True).HRAG_ENABLED is False
+    assert Settings(CHAT_ENABLED=True, HRAG_ENABLED=True).HRAG_ENABLED is True
+
+
 def test_core_sentry_dsn_is_read_from_settings():
     settings = Settings(TARANIS_CORE_SENTRY_DSN="https://core@example.invalid/2")
 

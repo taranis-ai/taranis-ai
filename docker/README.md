@@ -370,6 +370,7 @@ Taranis Python clients use redis-py's default RESP3 protocol with maintenance no
 | `TARANIS_BASE_PATH`           | Path under which Taranis AI is reachable   | `/`           |
 | `GRANIAN_WORKERS_MAX_RSS`     | Per-worker Granian RSS recycle limit in MiB| `4096`        |
 | `CHAT_ENABLED`                | Enable the optional analyst Chat API; configure the provider in Admin Settings > LLM Endpoints | `false` |
+| `HRAG_ENABLED`                | Enable hybrid retrieval in Chat (`compose.hrag.yml` sets it); ignored with a warning unless `CHAT_ENABLED` is true | `false` |
 
 The supplied Centrifugo configuration enables presence only for `global:events`, which every authenticated browser already receives. Core uses the server API to provide the `ADMIN_OPERATIONS`-protected connected-client snapshot on the Admin Notifications page; browsers are not granted presence access, and organization/user channel presence remains disabled.
 
