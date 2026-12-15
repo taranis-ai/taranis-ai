@@ -34,9 +34,11 @@ You can create one Taranis AI connector per instance. It starts **Off** and requ
 
 Every article’s source must belong to the group at publication and download. Regrouping or removing a source can temporarily hide stories. Deleting the group pauses downloads. Revocation leaves downloaded copies intact.
 
+Pulling MISP content is **best effort**. MISP synchronization and recovery are outside the scope of this connector. MISP articles may arrive incomplete or fail to transfer.
+
 ### Subscriber
 
-1. Enable the `connectors` worker queue and RQ cron. Select **Subscriber** and enter the credential and final HTTPS base URL, including any deployment path. Redirects fail. HTTP exposes credentials and content.
+1. Enable the `connectors` worker queue and RQ cron. Select **Subscriber** and enter the credential and final base URL, including any deployment path. Both HTTP (plaintext) and HTTPS (TLS) are supported. Redirects fail.
 2. Leave **Initial history in days** blank for all history, enter a positive number for whole stories with an article collected in that window, or enter zero to start at the first pull. That pull fixes the URL and history setting.
 3. Set **Sync interval in minutes** and save. Reopen to check **Last successful sync** or run **Sync now**. You can follow the initial and manual pulls in **My Tasks** while they are queued or running.
 
@@ -44,10 +46,10 @@ Every article’s source must belong to the group at publication and download. R
 
 The provider releases new articles on the next pull after enrichment succeeds or fails, or after 24 hours of waiting. The history window uses collection dates even when enrichment delays delivery. Articles published together keep their order, dates, tags and enrichment. Later additions arrive separately. Provider edits and deletions leave local copies intact. Snapshots omit captured images, collector URLs, integration controls and tags with names or types over 255 characters.
 
-All history settings include the group and read-only sources. Manual articles use local Manual permissions.
+All history settings include the group and read-only sources. Subscribers cannot delete a mirrored group. Manual articles use local Manual permissions.
 
 ### Recovery and removal
 
 - After a queue outage, restore the queue and use **Sync now** for subscribers or save **Off** or **Provider** again.
-- Resolve reported ID, name, key or hash conflicts. For an oversized record, raise the limiting proxy or Core request size. Pulls resume from the last saved position.
+- If another write interrupts a pull, the next pull resumes from the last saved position. Resolve persistent ID, name, key or hash conflicts locally. For an oversized record, raise the limiting proxy or Core request size.
 - Save **Off** before deleting. Deletion revokes credentials and clears the subscriber secret but retains copies, publication history, URL and progress. Protect backups. Subscribers store the credential itself and providers store a digest.

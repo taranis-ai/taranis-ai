@@ -5,7 +5,7 @@
   {% set mode = values.MODE or "off" %}
   <p class="text-sm mb-3">Each instance supports one Taranis AI connector. Select Off to pause publishing or synchronization.</p>
   <div class="space-y-4 mb-5"
-       x-data="{{ {'mode': mode, 'providerUrl': values.PROVIDER_URL or '', 'group': values.SOURCE_GROUP_ID or '', 'risky': state.source_groups | selectattr('has_integrations') | map(attribute='id') | list} | tojson | forceescape }}">
+       x-data="{{ {'mode': mode, 'group': values.SOURCE_GROUP_ID or '', 'risky': state.source_groups | selectattr('has_integrations') | map(attribute='id') | list} | tojson | forceescape }}">
     {% if values.GENERATION %}<input type="hidden" name="parameters[GENERATION]" value="{{ values.GENERATION }}">{% endif %}
     <label class="block">
       Mode
@@ -39,19 +39,13 @@
         Provider base URL
         <input class="input w-full"
                name="parameters[PROVIDER_URL]"
-               x-model="providerUrl"
                type="url"
                placeholder="https://taranis.example"
                value="{{ values.PROVIDER_URL or '' }}"
                :required="mode === 'subscriber'"
                {% if state.initialized or not can_approve %}readonly{% endif %}>
       </label>
-      <p role="alert" class="alert alert-warning" x-show="providerUrl.trim().toLowerCase().startsWith('http:')" x-cloak>
-        HTTP sends the subscriber credential and feed data without encryption. Use HTTPS on untrusted networks.
-      </p>
-      <noscript>
-        <p class="text-sm">Use HTTPS to encrypt the subscriber credential and feed data. HTTP sends both in plain text.</p>
-      </noscript>
+      <p class="text-sm">Enter the final HTTP or HTTPS base URL, including any deployment path.</p>
       {% if not can_approve %}
         <p class="text-sm">Changing the destination requires Config connector update permission.</p>
       {% endif %}
