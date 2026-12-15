@@ -459,9 +459,7 @@ class Bot(BaseModel):
 
         settings = Settings.get_settings()
         failed_endpoints = {
-            endpoint_id
-            for endpoint_id, config in settings["llm_endpoints"].items()
-            if get_status("llm", endpoint_id, config)["status"] == "down"
+            endpoint_id for endpoint_id in settings["llm_endpoints"] if get_status("llm", endpoint_id, settings)["status"] == "down"
         }
         failed_ids = [bot.id for bot in cls.get_all_for_collector() if bot.get_llm_endpoint_id(settings) in failed_endpoints]
         return db.or_(cls._latest_task_status() == "FAILURE", cls.id.in_(failed_ids))

@@ -60,9 +60,7 @@ def current_configuration(pipeline: str, settings: dict) -> dict | None:
     if pipeline == "embedding":
         from core.service.endpoint_health import get_status
 
-        dimensions = endpoint.get("dimensions") or get_status("llm", endpoint_id, settings["llm_endpoints"][endpoint_id]).get(
-            "embedding_dimensions"
-        )
+        dimensions = endpoint.get("dimensions") or get_status("llm", endpoint_id, settings).get("embedding_dimensions")
         if dimensions is None:
             return None
     configuration = {

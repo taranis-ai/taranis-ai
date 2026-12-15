@@ -171,25 +171,12 @@ class TaskChanges(MethodView):
 class EndpointHealth(MethodView):
     @api_key_required
     def get(self, kind: str, endpoint_id: str):
-        from core.service.endpoint_health import endpoint_config, extraction_probe, fingerprint, read_state
+        from core.service.endpoint_health import current_probe, read_state
 
-        config = endpoint_config(kind, endpoint_id)
         state = read_state(kind, endpoint_id)
-        if (
-            not config
-            or not config.get("enabled", True)
-            or not state.get("check_id")
-            or state.get("check_id") != request.args.get("check_id")
-            or state.get("fingerprint") != fingerprint(config)
-        ):
-            response = jsonify({"skip": True})
-        else:
-            response = jsonify(
-                {
-                    "config": config,
-                    "extraction": extraction_probe(endpoint_id),
-                }
-            )
+        check_id = request.args.get("check_id")
+        probe = current_probe(kind, endpoint_id, state) if check_id and state.get("check_id") == check_id else None
+        response = jsonify(probe or {"skip": True})
         response.headers["Cache-Control"] = "no-store"
         return response
 
