@@ -1756,23 +1756,28 @@ def test_story_share_failure_redirects_to_story_without_htmx(authenticated_clien
         assert session["_flashes"] == [("error", "Failed to share stories with connector.")]
 
 
-def test_story_report_page_lists_reports_without_htmx(authenticated_client_basic, responses_mock):
-    story_id = "story-1"
-    report_id = "report-1"
-
+def test_story_report_page_searches_older_reports_without_htmx(authenticated_client_basic, responses_mock):
+    story_ids = ["story-1", "story-2"]
     responses_mock.get(
         f"{Config.TARANIS_CORE_URL}/analyze/report-items",
-        json={"total_count": 1, "items": [{"id": report_id, "title": "Weekly report", "report_item_type_id": "report-type-1"}]},
+        json={"total_count": 21, "items": [{"id": "report-1", "title": "Weekly & monthly report", "report_item_type_id": "report-type-1"}]},
     )
 
-    response = authenticated_client_basic.get(url_for("assess.report_story", story_ids=story_id))
+    response = authenticated_client_basic.get(
+        url_for("assess.report_story", story_ids=story_ids, bookmark_id="collection", search="Weekly & monthly", page=2)
+    )
 
     assert response.status_code == 200
+    assert parse_qs(urlparse(responses_mock.calls[-1].request.url).query) == {"page": ["2"], "limit": ["20"], "search": ["Weekly & monthly"]}
     tree = html.fromstring(response.text)
-    report_form = tree.xpath('//form[@action="/story/report"]')[0]
-    assert report_form.get("method") == "post"
-    assert report_form.xpath('./input[@name="story_ids"]/@value') == [story_id]
-    assert report_form.xpath('.//option[@value="report-1"]/text()') == ["Weekly report"]
+    search_form = tree.xpath('//form[@method="get" and @action="/story/report"]')[0]
+    assert search_form.xpath('.//input[@name="search"]/@value') == ["Weekly & monthly"]
+    assert tree.xpath('//button[@name="page" and not(@disabled)]/@value') == ["1"]
+    report_form = tree.xpath('//form[@method="post" and @action="/story/report"]')[0]
+    for form in (search_form, report_form):
+        assert form.xpath('./input[@name="story_ids"]/@value') == story_ids
+        assert form.xpath('./input[@name="bookmark_id"]/@value') == ["collection"]
+    assert report_form.xpath('.//option[@value="report-1"]/text()') == ["Weekly & monthly report"]
 
 
 def test_story_report_dialog_closes_only_after_success(authenticated_client_basic, responses_mock, htmx_header):
@@ -1786,11 +1791,11 @@ def test_story_report_dialog_closes_only_after_success(authenticated_client_basi
         headers=htmx_header,
     )
 
-    button = html.fromstring(response.text).xpath('//*[@data-testid="share-to-report-dialog-button"]')[0]
-    assert button.get("hx-on::after:request") == (
+    form = html.fromstring(response.text).xpath('//form[@method="post"]')[0]
+    assert form.get("hx-on::after:request") == (
         "if (ctx.response.status < 400) document.getElementById('share_story_to_report_dialog')?.close()"
     )
-    assert [button.get(f"hx-status:{status}") for status in ("400", "4xx", "5xx")] == [
+    assert [form.get(f"hx-status:{status}") for status in ("400", "4xx", "5xx")] == [
         "target:#notification-bar",
         "target:#notification-bar",
         "target:#notification-bar",

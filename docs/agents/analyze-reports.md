@@ -12,6 +12,7 @@ Load for: Analyze lists, report editors, story-count sorting, report-type choice
 - Editing requires `ANALYZE_ACCESS`. The Publish dialog additionally requires `PUBLISH_ACCESS`; other users skip its catalog lookup. `/api/publish/product-choices` returns every visible Product's ID/title and Type title, ordered by title/ID, without renders or presenter parameters. It shares the `product` list-cache namespace with an endpoint-specific key.
 - Search debounces at 250 ms and preserves native GET submission.
 - Choose product opens the publishing product chooser; Add to report in Assess attaches the selected stories without sharing them through a connector.
+- Assess **Add to report** uses explicit `search`, `page`, and `limit` on `/api/analyze/report-items`. Core ignores `fetch_all` here. Keep the selected Story IDs and bookmark context in the picker across searches and page changes.
 
 ## Code and Tests
 
