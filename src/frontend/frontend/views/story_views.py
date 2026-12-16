@@ -631,18 +631,28 @@ class StoryView(BaseView):
         story_ids = request.args.getlist("story_ids")
         bookmark_id = cls._get_bookmark_id()
         logger.debug(f"Opening report dialog for stories {story_ids}")
-        reports = DataPersistenceLayer().get_objects(ReportItem)
+        page = max(1, request.args.get("page", 1, type=int))
+        limit = 20
+        paging = PagingData(
+            page=page,
+            limit=limit,
+            query_params={"page": str(page), "limit": str(limit), "search": request.args.get("search", "").strip()},
+        )
+        try:
+            reports = DataPersistenceLayer().get_objects(ReportItem, paging)
+        except ValueError:
+            logger.exception("Failed to load reports for story assignment")
+            if is_htmx_request() and request.headers.get("HX-Target", "").split("#")[-1] != "story-report-results":
+                return cls.render_response_notification({"error": "Unable to load reports. Please try again."}), 502
+            reports = None
+        status = 200 if reports is not None else 502
+        context: dict[str, Any] = {"reports": reports, "story_ids": story_ids, "bookmark_id": bookmark_id}
         if not is_htmx_request():
-            context: dict[str, Any] = {"reports": reports, "story_ids": story_ids, "bookmark_id": bookmark_id}
             context |= cls._common_context()
             context["_show_sidebar"] = False
-            return render_template("assess/story_report.html", **context), 200
+            return render_template("assess/story_report.html", **context), status
 
-        target = cls._get_story_action_target(story_ids)
-
-        return render_template(
-            "assess/story_report_dialog.html", story_ids=story_ids, reports=reports, target=target, bookmark_id=bookmark_id
-        ), 200
+        return render_template("assess/story_report_dialog.html", target=cls._get_story_action_target(story_ids), **context), status
 
     @classmethod
     @auth_required()
