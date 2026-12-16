@@ -40,7 +40,9 @@ News items collected by [Collectors](../admin/collectors/_index.md) become visib
 
 Use the arrows to adjust relevance. Charts show daily totals for the past week. Adjusting the line chart scale changes it for all visible items.
 
-Select stories for bulk actions. Press `Shift+R` to add them to a report or `Shift+B` to [bookmark them](bookmarks.md). Grouping and ungrouping require edit access to every affected story. If a story changes or is replaced, reopen the dialog and review the selection.
+Select stories for bulk actions. Press `Shift+R` to add them to a report or `Shift+B` to [bookmark them](bookmarks.md). In **Add to report**, search by report title or type, or use **Next** and **Previous** to browse the results. Select a report and choose **Add to report**.
+
+Grouping and ungrouping require edit access to every affected story. If a story changes or is replaced, reopen the dialog and review the selection.
 
 ### News item images
 

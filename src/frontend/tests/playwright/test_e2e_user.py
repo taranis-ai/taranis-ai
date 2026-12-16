@@ -1794,9 +1794,13 @@ class TestEndToEndUser(BaseE2ETest):
         def add_stories_to_report():
             select_report_stories_from_assess(story_search_term)
             page.get_by_role("button", name="Add to Report").click()
-            popup = page.get_by_label("Add Stories to report")
-            popup.click()
-            popup.get_by_text("Test report").click()
+            search = page.get_by_role("searchbox", name="Search reports")
+            search.fill("no matching report")
+            expect(page.get_by_text("No reports found.")).to_be_visible()
+            search.fill("Test report")
+            picker = page.get_by_test_id("select-report-input")
+            expect(picker).to_have_value("")
+            picker.select_option(value=report_uuid)
             page.locator("#share_story_to_report_dialog").get_by_role("button", name="Add to report").click()
             expect(page.get_by_text("In Reports").nth(1)).to_be_visible()
             expect(page.get_by_text("In Reports").nth(2)).to_be_visible()
@@ -1917,9 +1921,7 @@ class TestEndToEndUser(BaseE2ETest):
             def add_stories_to_new_report():
                 select_report_stories_from_assess(story_search_term)
                 page.get_by_role("button", name="Add to Report").click()
-                popup = page.get_by_label("Add Stories to report")
-                popup.click()
-                popup.get_by_text("all attr report").click()
+                page.get_by_test_id("select-report-input").select_option(label=f"all attr report — {self.ALL_ATTRIBUTE_REPORT_TYPE_LABEL}")
                 page.locator("#share_story_to_report_dialog").get_by_role("button", name="Add to report").click()
 
             def set_report_fields():
@@ -2061,9 +2063,9 @@ class TestEndToEndUser(BaseE2ETest):
             def add_stories_to_new_report_required():
                 select_report_stories_from_assess(story_search_term)
                 page.get_by_role("button", name="Add to Report").click()
-                popup = page.get_by_label("Add Stories to report")
-                popup.click()
-                popup.get_by_text("all attr report REQUIRED").click()
+                page.get_by_test_id("select-report-input").select_option(
+                    label=f"all attr report REQUIRED — {self.ALL_ATTRIBUTE_REQUIRED_REPORT_TYPE_LABEL}"
+                )
                 page.locator("#share_story_to_report_dialog").get_by_role("button", name="Add to report").click()
 
             def set_report_fields_required():
