@@ -81,7 +81,6 @@ class BaseWebCollector(BaseCollector):
 
         self.digest_splitting_limit: int
         self.digest_splitting = False
-        self.split_digest_urls: list = []
         self.failed_articles = 0
 
         self.source_cookies: RequestsCookieJar | None = None
@@ -394,21 +393,26 @@ class BaseWebCollector(BaseCollector):
             "review": "",
         }
 
-    def get_urls(self, collector_url: str, html_content: str) -> list:
+    @staticmethod
+    def get_digest_links(html_content: str) -> list[str]:
         soup = BeautifulSoup(html_content, "html.parser")
-        urls = [a["href"] for a in soup.find_all("a", href=True) if isinstance(a, Tag) and a.has_attr("href")]
-        return [urljoin(collector_url, url) for url in urls if isinstance(url, str)]
+        links = []
+        for anchor in soup.find_all("a", href=True):
+            if isinstance(anchor, Tag) and isinstance(href := anchor.get("href"), str) and href.strip():
+                links.append(href.strip())
+        return links
 
     def parse_digests(
         self,
+        base_url: str,
+        links: list[str],
         published_fallback: datetime.datetime | None = None,
         entry_limit_warning: str | None = None,
     ) -> Iterator[NewsItem]:
         has_articles = False
-        max_elements = min(len(self.split_digest_urls), self.digest_splitting_limit)
-        for split_digest_url in self.split_digest_urls[:max_elements]:
+        for href in links[: self.digest_splitting_limit]:
             try:
-                item = self.news_item_from_article(split_digest_url, published_fallback=published_fallback)
+                item = self.news_item_from_article(urljoin(base_url, href), published_fallback=published_fallback)
             except (requests.exceptions.RequestException, HTTPNotModifiedError, ValueError) as e:
                 self.failed_articles += 1
                 logger.warning(f"Failed to collect linked digest article ({type(e).__name__})")

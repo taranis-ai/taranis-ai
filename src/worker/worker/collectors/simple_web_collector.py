@@ -48,10 +48,10 @@ class SimpleWebCollector(BaseWebCollector):
         web_content, _ = self.fetch_article_content(self.web_url, self.xpath)
 
         if content := self.xpath_extraction(web_content, self.xpath, False):
-            self.split_digest_urls = self.get_urls(self.web_url, content)
-            logger.info(f"Digest splitting {self.osint_source_id} returned {len(self.split_digest_urls)} available URLs")
+            links = self.get_digest_links(content)
+            logger.info(f"Digest splitting {self.osint_source_id} returned {len(links)} available URLs")
 
-            return self.parse_digests()
+            return self.parse_digests(self.web_url, links)
 
         return []
 

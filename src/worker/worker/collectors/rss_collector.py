@@ -358,26 +358,26 @@ class RSSCollector(BaseWebCollector):
         feed_entries: list[feedparser.FeedParserDict],
         feed_updated: datetime.datetime | None = None,
     ) -> Iterable[NewsItem]:
-        self.split_digest_urls = self.get_digest_url_list(feed_entries)
-        logger.info(f"RSS feed returned {len(self.split_digest_urls)} digest URLs")
-        if not self.split_digest_urls and not self.failed_articles:
+        links = self.get_rss_digest_links(feed_entries)
+        logger.info(f"RSS feed returned {len(links)} digest URLs")
+        if not links and not self.failed_articles:
             return []
 
         validator_date = self.http_validators.get("last_modified") if self.http_validators else None
         published_fallback = feed_updated or (parse_datetime(validator_date) if validator_date else None)
-        return self.parse_digests(published_fallback, entry_limit_warning=self.entry_limit_warning)
+        return self.parse_digests(self.feed_url, links, published_fallback, entry_limit_warning=self.entry_limit_warning)
 
-    def get_digest_url_list(self, feed_entries: list[feedparser.FeedParserDict]) -> list[str]:
-        urls = []
+    def get_rss_digest_links(self, feed_entries: list[feedparser.FeedParserDict]) -> list[str]:
+        links = []
         for index, entry in enumerate(feed_entries, start=1):
             summary = entry.get("summary")
             summary = summary if isinstance(summary, str) else ""
-            entry_urls = self.get_urls(self.feed_url, summary) if summary else []
-            if not entry_urls and not BeautifulSoup(summary, "html.parser").get_text(strip=True):
+            entry_links = self.get_digest_links(summary) if summary else []
+            if not entry_links and not BeautifulSoup(summary, "html.parser").get_text(strip=True):
                 self.failed_articles += 1
                 logger.debug(f"Skipping RSS digest entry {index} with a missing or blank summary")
-            urls.extend(entry_urls)
-        return urls
+            links.extend(entry_links)
+        return links
 
     def get_feed(self, source: dict) -> feedparser.FeedParserDict:
         """Send GET request to URL of RSS feed."""

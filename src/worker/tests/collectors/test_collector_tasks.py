@@ -593,7 +593,7 @@ def test_rss_digest_with_only_text_returns_empty_result(current_job, requests_mo
         feed_url,
         text=(
             "<rss version='2.0'><channel>"
-            "<item><description><![CDATA[<p>Text only.</p>]]></description></item>"
+            "<item><description><![CDATA[<p>Text only.</p><a href=''>Empty link</a>]]></description></item>"
             "</channel></rss>"
         ),
     )
@@ -610,6 +610,41 @@ def test_rss_digest_with_only_text_returns_empty_result(current_job, requests_mo
     task = tasks.last_request.json()
     assert task["status"] == ("PREVIEW" if preview else "SUCCESS")
     assert task["result"]["reason"] is None
+
+
+def test_web_digest_skips_malformed_href_and_honors_limit(current_job, requests_mock):
+    url = "https://example.com/index"
+    source = {
+        "id": "source-1",
+        "type": "simple_web_collector",
+        "http_validators": {"url": url},
+        "parameters": {"WEB_URL": url, "XPATH": "//main", "DIGEST_SPLITTING": True, "DIGEST_SPLITTING_LIMIT": 3},
+    }
+    requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/osint-sources/source-1", json=source)
+    digest = requests_mock.get(
+        url,
+        text=(
+            '<main><a href="/first">First</a><a href="">Empty</a><a href="https://[broken">Malformed</a>'
+            '<a href="/last">Last</a><a href="/beyond">Beyond the limit</a></main>'
+        ),
+        headers={"ETag": '"digest"'},
+    )
+    articles = ["https://example.com/first", "https://example.com/last"]
+    for article in articles:
+        requests_mock.get(article, text="<html><title>Article</title><p>Article body</p></html>")
+    beyond_limit = requests_mock.get("https://example.com/beyond", status_code=404)
+    publish = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"message": "News items added"})
+    tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={})
+
+    collector_tasks.collector_task(source["id"])
+
+    assert digest.call_count == 1
+    assert not beyond_limit.called
+    assert [item["link"] for item in publish.last_request.json()] == articles
+    task = tasks.last_request.json()
+    assert task["status"] == "WARNING"
+    assert task["result"]["reason"] == "digest_article_fetch_failed"
+    assert "(1 skipped)" in task["result"]["message"]
 
 
 def test_rss_digest_skips_incomplete_entries_and_articles(current_job, requests_mock):
