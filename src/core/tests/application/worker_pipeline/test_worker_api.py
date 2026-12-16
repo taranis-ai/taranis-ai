@@ -338,7 +338,9 @@ class TestWorkerApi:
         assert item.title == story.title == "Opening, lines. Now"
 
         manual_endpoint = "/api/assess/news-items"
-        response = client.post(manual_endpoint, json={"content": original["content"], "link": original["link"]}, headers=auth_header)
+        response = client.post(
+            manual_endpoint, json={"title": item.title, "content": original["content"], "link": original["link"]}, headers=auth_header
+        )
         assert response.status_code == 409
         assert response.json["skipped_news_item_story_id"] == story.id
 
@@ -360,7 +362,7 @@ class TestWorkerApi:
         assert story.title == "Opening, lines. Now"
 
         unlinked_item = NewsItem.get(without_url["id"])
-        response = client.post(manual_endpoint, json={"content": without_url["content"]}, headers=auth_header)
+        response = client.post(manual_endpoint, json={"title": unlinked_item.title, "content": without_url["content"]}, headers=auth_header)
         assert response.status_code == 409
         assert response.json["skipped_news_item_story_id"] == unlinked_item.story_id
 
@@ -378,6 +380,11 @@ class TestWorkerApi:
 
         source = create_osint_source(rank=0)
         incoming = build_news_item_payload(source.id, content="Retained after a later failure")
+        oversized = build_news_item_payload(source.id) | {"tags": [{"name": "x" * 256}]}
+        response = client.post(f"{self.base_uri}/news-items", json=[incoming, oversized], headers=api_header)
+        assert response.status_code == 400
+        assert NewsItem.get(incoming["id"]) is None
+
         missing_source_item = build_news_item_payload(str(uuid.uuid4()))
         response = client.post(f"{self.base_uri}/news-items", json=[incoming, missing_source_item], headers=api_header)
         assert response.status_code == 400
@@ -1001,6 +1008,7 @@ class TestWorkerApi:
     def test_worker_post_to_misp_endpoint(self, client, story_payload_factory, api_header):
         """MISP retains the producer hash even when a linkless article changes."""
         event = story_payload_factory(index=0)
+        event["attributes"]["SUMMARY_BOT"] = "completed"
         story_id = event["id"]
         first = event["news_items"][0]
         first["link"] = ""
@@ -1010,6 +1018,8 @@ class TestWorkerApi:
         result = response.get_json()
         assert result.get("message") == "Stories added or updated successfully"
         assert result.get("details").get("story_ids")[0] == story_id
+        created = client.get(f"{self.base_uri}/stories", headers=api_header, query_string={"story_id": story_id})
+        assert "SUMMARY_BOT" not in created.json[0]["attributes"]
 
         second = first | {"id": str(uuid.uuid4()), "hash": "b" * 64, "content": "Another article"}
         event["news_items"] = [first | {"content": "Correction"}, second]
@@ -1033,7 +1043,8 @@ class TestWorkerApi:
         }
         for news_item in story["news_items"]:
             assert _tag_names(news_item["tags"]) == _tag_names(first["tags"])
-        assert len(story.get("attributes", {})) == len(event.get("attributes", [])) + 1
+        assert "SUMMARY_BOT" not in story["attributes"]
+        assert len(story["attributes"]) == len(event["attributes"])  # TLP replaces the imported bot marker.
 
     def test_worker_put_tags(self, client, stories, api_header, monkeypatch):
         story_1_id = stories[0]
@@ -1081,6 +1092,10 @@ class TestWorkerApi:
         response = client.put(f"{self.base_uri}/tags", json={news_item_id: "notalist"}, headers=api_header)
         assert response.status_code == 207
         assert "message" in response.get_json()
+
+        response = client.put(f"{self.base_uri}/tags", json={news_item_id: ["x" * 256]}, headers=api_header)
+        assert response.status_code == 207
+        assert "errors" in response.get_json()
 
         # Missing news item id
         response = client.put(f"{self.base_uri}/tags", json={"not_a_news_item_id": ["tag1"]}, headers=api_header)

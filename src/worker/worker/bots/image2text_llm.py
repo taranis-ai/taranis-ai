@@ -33,7 +33,11 @@ def _image_task(image_id: str, mime_type: str, read_image: Callable[[str], bytes
     except ValidationError:
         logger.warning(f"Invalid stored image for Image2Text: {image_id}")
         return None
-    return prepare_image2text(request)
+    task = prepare_image2text(request)
+    # Without alt text, llm-bot prepares the vision caption task directly.
+    if isinstance(task, LLMTask):
+        return task
+    raise TypeError("llm-bot returned an alt text review task for an image without alt text")
 
 
 def describe_with_llm(

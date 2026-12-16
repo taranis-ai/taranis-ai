@@ -157,7 +157,7 @@
                    title="{{ story.title }}">{{ story.title }}</a>
               {% endif %}
             </h2>
-            {% if story.links %}
+            {% if story.links and story.links[0] | article_link %}
               <a href="{{ story.links[0] }}"
                  target="_blank"
                  rel="noopener"

@@ -20,6 +20,10 @@ Always required:
 - When multiple deployments share a domain, set a unique `JWT_COOKIE_SUFFIX` such as `_q` for each deployment and keep it aligned between core and frontend. Helm exposes the same setting as `config.jwtCookieSuffix`.
 - The raw manifest keeps the public realtime endpoint at `/sse`; ingress rewrites it to Centrifugo's `/connection/uni_sse`.
 
+## Enabling the Taranis AI connector
+
+Upgrade Core and workers together. Drain old collection and bot jobs before [enabling Provider](../docs/user/admin/connectors.md#taranis-ai-connector) to avoid incomplete snapshots. Before rollback to a version without the connector, switch it **Off** and delete it to revoke credentials.
+
 ## Pending import reviews
 
 Resolve in-memory drafts before restarting older Core processes or replay the affected imports after upgrading. Upgrade Core and frontend together for the grouped conflict list and Story grouping. API clients grouping Stories must include each Story’s `revision_id` from the detail response alongside its `id` and `revision`. Core creates the review tables on startup. Older images cannot see pending database reviews, so finish them before rollback.

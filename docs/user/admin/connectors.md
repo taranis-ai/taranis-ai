@@ -1,57 +1,62 @@
 ---
 title: "Connectors"
-description: "Connectors are used to push information out of Taranis AI (experimental)"
+description: "Push stories to MISP or pull articles from another Taranis AI instance."
 weight: 6
 ---
 
-Supported options:
+Open **Admin → Processing and integrations → Connector**. Choose **New Connector**, enter a name and select a type. Even admins need **Config connector access** and the relevant **create**, **update** or **delete** permissions.
 
-- [MISP Connector](https://github.com/taranis-ai/taranis-ai/blob/master/src/worker/worker/connectors/misp_connector.py)
-  - [Usage of the MISP Connector](#usage-of-the-misp-connector)
+![Connector configuration](../images/admin_connectors.png)
 
 ## MISP Connector
 
-*The MISP connector is currently in an experimental stage. Please submit issues when you discover any problems or need support with its usage.*
+This experimental connector publishes stories as MISP events. The [Event Report](https://www.circl.lu/doc/misp/create-event-report/) contains the story description. To edit stories and articles in MISP, [import](https://www.misp-project.org/2021/03/17/MISP-Objects-101.html/) the [Taranis object definitions](https://github.com/taranis-ai/taranis-ai/tree/master/src/worker/worker/connectors/definitions/objects).
 
-> Until the [definitions of our MISP Objects](https://github.com/taranis-ai/taranis-ai/tree/master/src/worker/worker/connectors/definitions/objects) are not officially part of the MISP platform, feel free to import them manually (see [MISP Objects](https://www.misp-project.org/2021/03/17/MISP-Objects-101.html/)). This enables you to edit the objects of News Items and Story data directly in you MISP instances without Taranis AI.
+- Set `URL`, [`API_KEY`](https://www.circl.lu/doc/misp/automation/#automation-api) and `ORGANISATION_ID`. Verify the organization before sharing.
+- Enable `SSL_CHECK` for certificate verification. It defaults to off.
+- Configure [`DISTRIBUTION`](https://www.circl.lu/doc/misp/best-practices/#setting-distribution) and [`SHARING_GROUP_ID`](https://www.circl.lu/doc/misp/using-the-system/#create-and-manage-sharing-groups) as needed.
+- Optional settings include `REQUEST_TIMEOUT` (5 seconds), `USER_AGENT`, `PROXY_SERVER`, `USE_GLOBAL_PROXY`, `ADDITIONAL_HEADERS` and `REFRESH_INTERVAL`.
 
-MISP Connector enables Taranis AI to push Stories to [MISP](https://www.misp-project.org/) in the representation of MISP Events.
+### Usage of the MISP Connector
 
-The created events contain automatically an [Event Report](https://www.circl.lu/doc/misp/create-event-report/) based on the Story content (currently it encompasses the Story description and Story summary, if you feel the Event Report would benefit extending with more information, please open a feature request for it [here](https://github.com/taranis-ai/taranis-ai/issues)).
+With **Connector user access**, select **Share to Connector** in Assess. Resolve pending proposals before sharing updates. Other organizations receive proposals for review. For your own events, you can enable [MISP auto-update](../assess/misp-auto-update.md).
 
-First the user with administrative privileges needs to make sure, the permissions connected to Connectors usage are assigned appropriately, by default, they are not assigned to any user, not even the admins themselves. Then the Connector needs to be setup in the Admin section under the Connectors tab.
+![Share a story from Assess](../images/assess_share_to_connector.png)
 
-Explanation of individual permissions:
+## Taranis AI Connector
 
-- Connector user access - ability to share a story to a Connector
-- Config connector access - ability to access admin Connector configuration
-- Config connector create - ability to create a Connector
-- Config connector delete - ability to delete a Connector
-- Config connector update - ability to update a Connector configuration
+You can create one Taranis AI connector per instance. It starts **Off** and requires **Admin Operations**. Setting the provider URL or managing credentials also requires **Config connector update**.
 
-![admin_connectors](../images/admin_connectors.png)
+### Provider
 
-- Required parameters:
-  - URL: Base URL to the MISP instance (e.g. ```https://localhost```)
-  - API_KEY: API key to access the instance (see [MISP Automation API](https://www.circl.lu/doc/misp/automation/#automation-api))
-  - ORGANISATION_ID: ID of your organisation, usually starts with ID=1 (*It is very important that this value is correct, otherwise the tool will not work properly!*)
+1. Select **Provider** and save a non-default OSINT source group. **Every credential grants access to the entire published group, including restricted TLP material.** Check MISP events and Request Tracker tickets for sensitive or duplicate content.
+2. Reopen the connector and **Issue credential** for each subscriber. Copy it once and share it privately. Without JavaScript, retry a failed display within 60 seconds. After that, revoke and reissue.
 
-- Optional parameters:
-  - SSL_CHECK: if enabled, the SSL certificate will be validated
-  - SHARING_GROUP_ID: set to the ID of a sharing group, if you want to collect only one sharing group (see [Create and manage Sharing Groups](https://www.circl.lu/doc/misp/using-the-system/#create-and-manage-sharing-groups))
-  - DISTRIBUTION: Integer value of the distribution of the created events (see [Setting distribution](https://www.circl.lu/doc/misp/best-practices/#setting-distribution) and [Creating an event](https://www.circl.lu/doc/misp/using-the-system/#creating-an-event))
-  - REQUEST_TIMEOUT
-  - USER_AGENT
-  - PROXY_SERVER
-  - ADDITIONAL_HEADERS
-  - REFRESH_INTERVAL
+Use a dedicated provider. Subscribers can see report titles and IDs stored on shared stories. These labels do not create reports or link stories to local reports.
 
-  ### Usage of the MISP Connector
+Every article’s source must belong to the group at publication and download. Regrouping or deleting an article can hide the entire snapshot from later downloads. Deleting the group pauses downloads. Revocation leaves downloaded copies intact.
 
-  To send a story to MISP, use the button "Share to Connector" in Story options in Assess. When an update to the Story is later on made, it is recommended to share the change immediately, you need to do this manually like the first time.
+Pulling MISP content is **best effort**. MISP synchronization and recovery are outside the scope of this connector. MISP articles may arrive incomplete or fail to transfer.
 
-  > Before a Story is pushed repeatedly to update the MISP event, it is important to check if any proposals are pending in the MISP event, as it would override the original content of it and would make it difficult to resolve the proposals correctly.
+### Subscriber
 
-  ![assess_share_to_connector](../images/assess_share_to_connector.png)
+1. Enable the `connectors` worker queue and RQ cron. Select **Subscriber** and enter the credential and final base URL, including any deployment path. Both HTTP (plaintext) and HTTPS (TLS) are supported. Redirects fail.
+2. Leave **Initial history in days** blank for all history, enter a positive number for whole stories with an article collected in that window, or enter zero to start at the first pull. That pull fixes the URL and history setting.
+3. Set **Sync interval in minutes** and save. Reopen to check **Last successful sync** or run **Sync now**. You can follow the initial and manual pulls in **My Tasks** while they are queued or running.
 
-  When a Story is collected, that is not owned by your configured organisation, it is possible to update it in Taranis AI and by using the same "Share to Connector" button in the Story options a proposal to the event is created. Then the owning organisation should review this proposal, and approve or reject the changes.
+### What arrives
+
+Delivery is **best effort**. With post-collection bots enabled, the provider gives each story up to five minutes after collection or an update for enrichment. Other stories can go out immediately. Slow or missed jobs can leave a copy partially enriched. The history window still uses collection dates.
+
+Articles published together keep their order and dates. Later additions arrive separately. Provider edits and deletions leave local copies intact. Snapshots keep HTTP and HTTPS article links. They omit captured images, collector URLs, integration controls, invalid enrichment records and tags with names or types over 255 characters.
+
+The provider skips stories it cannot validate. The subscriber skips a whole story if a source is missing or if its ID or an article’s ID or hash already exists locally. Both log skipped story IDs and continue the pull.
+
+All history settings include the group and read-only sources. If a name is taken, the subscriber appends the provider’s ID and, if needed, a number. Subscribers cannot delete a mirrored group. Manual articles use local Manual permissions.
+
+### Recovery and removal
+
+- After a queue outage, restore the queue and use **Sync now** for subscribers or save **Off** or **Provider** again.
+- If **My Tasks** reports that the subscription changed during a pull, use **Sync now** to retry with the latest settings.
+- If another write interrupts a pull, the next pull resumes from the last saved position. Oversized pages retry with 10 records, then one. After a successful retry, the worker requests 50 records again. If a single record is still too large, raise the limiting proxy or Core request size.
+- Save **Off** before deleting. Deletion revokes credentials and clears the subscriber secret but retains copies, publication history, URL and progress. Protect backups. Subscribers store the credential itself and providers store a digest.

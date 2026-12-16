@@ -253,6 +253,7 @@ def test_story_card_shows_distinct_top_source_icons(authenticated_client, respon
             "osint_source_id": source_id,
             "source": f"Original source {source_id}",
             "content": "News content",
+            "link": "data:text/plain,unexpected",
         }
         for index, source_id in enumerate(source_ids)
     ]
@@ -276,6 +277,7 @@ def test_story_card_shows_distinct_top_source_icons(authenticated_client, respon
 
     assert response.status_code == 200
     tree = html.fromstring(response.text)
+    assert not tree.xpath('//a[@href="https://[malformed" or @href="data:text/plain,unexpected"]')
     expected_item_sources = [
         f"Source · Source {source_id}" if source_id in "abcdef" else f"Source · Original source {source_id}" for source_id in source_ids
     ]
@@ -284,6 +286,7 @@ def test_story_card_shows_distinct_top_source_icons(authenticated_client, respon
     responses_mock.get(f"{Config.TARANIS_CORE_URL}/assess/stories", json={"items": [story_payload]})
     details = authenticated_client.get(url_for("assess.story_details", story_id=story_payload["id"]))
     assert details.status_code == 200
+    assert 'href="data:text/plain,unexpected"' not in details.text
     detail_sources = html.fromstring(details.text).xpath('//*[@data-test-id="news-item-source"]')
     assert [badge.text_content().strip() for badge in detail_sources] == expected_item_sources
 
@@ -1283,6 +1286,10 @@ def test_assess_redirects_default_saved_filter_into_browser_url(authenticated_cl
     ]
     add_user_to_cache(saved_user.model_dump(mode="json"))
 
+    shared = url_for("base.library.item", item_id=UUID(int=1))
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}{shared}", json={"kind": "search", "name": "Old search", "filters": {"sort": "invalid"}})
+    assert authenticated_client.get(shared).status_code == 404
+
     responses_mock.get(
         f"{Config.TARANIS_CORE_URL}/assess/filter-lists",
         json={
@@ -1749,29 +1756,35 @@ def test_story_share_failure_redirects_to_story_without_htmx(authenticated_clien
         assert session["_flashes"] == [("error", "Failed to share stories with connector.")]
 
 
-def test_story_report_page_lists_reports_without_htmx(authenticated_client_basic, responses_mock):
-    story_id = "story-1"
-    report_id = "report-1"
-
+def test_story_report_page_searches_older_reports_without_htmx(authenticated_client_basic, responses_mock):
+    story_ids = ["story-1", "story-2"]
     responses_mock.get(
         f"{Config.TARANIS_CORE_URL}/analyze/report-items",
-        json={"total_count": 1, "items": [{"id": report_id, "title": "Weekly report", "report_item_type_id": "report-type-1"}]},
+        json={"total_count": 21, "items": [{"id": "report-1", "title": "Weekly & monthly report", "report_item_type_id": "report-type-1"}]},
     )
 
-    response = authenticated_client_basic.get(url_for("assess.report_story", story_ids=story_id))
+    response = authenticated_client_basic.get(
+        url_for("assess.report_story", story_ids=story_ids, bookmark_id="collection", search="Weekly & monthly", page=2)
+    )
 
     assert response.status_code == 200
+    assert parse_qs(urlparse(responses_mock.calls[-1].request.url).query) == {"page": ["2"], "limit": ["20"], "search": ["Weekly & monthly"]}
     tree = html.fromstring(response.text)
-    report_form = tree.xpath('//form[@action="/story/report"]')[0]
-    assert report_form.get("method") == "post"
-    assert report_form.xpath('./input[@name="story_ids"]/@value') == [story_id]
-    assert report_form.xpath('.//option[@value="report-1"]/text()') == ["Weekly report"]
+    search_form = tree.xpath('//form[@method="get" and @action="/story/report"]')[0]
+    assert search_form.xpath('.//input[@name="search"]/@value') == ["Weekly & monthly"]
+    assert tree.xpath('//button[@name="page" and not(@disabled)]/@value') == ["1"]
+    report_form = tree.xpath('//form[@method="post" and @action="/story/report"]')[0]
+    for form in (search_form, report_form):
+        assert form.xpath('./input[@name="story_ids"]/@value') == story_ids
+        assert form.xpath('./input[@name="bookmark_id"]/@value') == ["collection"]
+    assert report_form.xpath('.//option[@value="report-1"]/text()') == ["Weekly & monthly report"]
 
 
-def test_story_report_dialog_closes_only_after_success(authenticated_client_basic, responses_mock, htmx_header):
+def test_story_report_dialog_paging_and_submission(authenticated_client_basic, responses_mock, htmx_header):
+    reports_url = f"{Config.TARANIS_CORE_URL}/analyze/report-items"
     responses_mock.get(
-        f"{Config.TARANIS_CORE_URL}/analyze/report-items",
-        json={"total_count": 1, "items": [{"id": "report-1", "title": "Weekly report", "report_item_type_id": "report-type-1"}]},
+        reports_url,
+        json={"total_count": 21, "items": [{"id": "report-1", "title": "Weekly report", "report_item_type_id": "report-type-1"}]},
     )
 
     response = authenticated_client_basic.get(
@@ -1779,15 +1792,26 @@ def test_story_report_dialog_closes_only_after_success(authenticated_client_basi
         headers=htmx_header,
     )
 
-    button = html.fromstring(response.text).xpath('//*[@data-testid="share-to-report-dialog-button"]')[0]
-    assert button.get("hx-on::after:request") == (
+    form = html.fromstring(response.text).xpath('//form[@method="post"]')[0]
+    assert form.get("hx-on::after:request") == (
         "if (ctx.response.status < 400) document.getElementById('share_story_to_report_dialog')?.close()"
     )
-    assert [button.get(f"hx-status:{status}") for status in ("400", "4xx", "5xx")] == [
+    assert [form.get(f"hx-status:{status}") for status in ("400", "4xx", "5xx")] == [
         "target:#notification-bar",
         "target:#notification-bar",
         "target:#notification-bar",
     ]
+    assert form.xpath('.//button[@name="page" and not(@disabled)]/@value') == ["2"]
+
+    responses_mock.replace("GET", reports_url, json={"total_count": 20, "items": []})
+    response = authenticated_client_basic.get(
+        url_for("assess.report_story", story_ids="story-1", page=2),
+        headers={**htmx_header, "HX-Target": "story-report-results"},
+    )
+    results = html.fromstring(response.text).get_element_by_id("story-report-results")
+    assert results.xpath('.//button[@form="story-report-search" and @name="page" and not(@disabled)]/@value') == ["1"]
+    assert "No reports found." not in results.text_content()
+    assert results.xpath('.//button[@data-testid="share-to-report-dialog-button" and @disabled]')
 
 
 def test_story_dialog_actions_return_core_failure_status(authenticated_client_basic, responses_mock, htmx_header):

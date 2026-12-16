@@ -4,7 +4,7 @@ from urllib.parse import urlencode
 
 import niquests as requests
 from models.product import WorkerProduct as Product
-from models.task import TaskChangeNotice, TaskResult, TaskSubmission
+from models.task import BotPipelineStoriesRequest, TaskChangeNotice, TaskResult, TaskSubmission
 from niquests.typing import MultiPartFilesAltType
 from opentelemetry.propagate import inject
 from pydantic import ValidationError
@@ -147,12 +147,14 @@ class CoreApi:
         )
         return self.check_response(response, url)
 
-    def api_post(self, url, json_data=None):
+    def api_post_response(self, url, json_data=None):
         url = f"{self.api_url}{url}"
         if not json_data:
             json_data = {}
-        response = http_request("POST", url=url, headers=self.get_request_headers(), verify=self.verify, json=json_data, timeout=self.timeout)
-        return self.check_response(response, url)
+        return http_request("POST", url=url, headers=self.get_request_headers(), verify=self.verify, json=json_data, timeout=self.timeout)
+
+    def api_post(self, url, json_data=None):
+        return self.check_response(self.api_post_response(url, json_data), f"{self.api_url}{url}")
 
     def api_get(self, url: str, params=None):
         url = f"{self.api_url}{url}"
@@ -437,7 +439,8 @@ class CoreApi:
         return self.api_get("/worker/stories", params=filter_dict) or []
 
     def get_pipeline_stories(self, filters: dict[str, dict]) -> dict | None:
-        return self.api_post("/worker/bot-pipeline/stories", {"filters": filters})
+        payload = BotPipelineStoriesRequest(filters=filters)
+        return self.api_post("/worker/bot-pipeline/stories", payload.model_dump(mode="json"))
 
     def get_tags(self) -> dict | None:
         return self.api_get("/worker/tags")

@@ -142,10 +142,16 @@ return-type-inference = "always"
 possibly-unresolved-reference = "error"
 pydantic-discarded-extra-argument = "error"
 
-# ORM subclasses specialize BaseModel CRUD and serialization signatures per resource.
+# Some ORM methods use resource-specific parameter names.
 [[tool.ty.overrides]]
 include = ["core/model/**"]
 
 [tool.ty.overrides.rules]
-incompatible-method-override = "ignore"
 lost-keyword-for-regular-parameter = "ignore"
+
+# Assets require an organization and bookmarks require a user. Story and report creation return API responses.
+[[tool.ty.overrides]]
+include = ["core/model/asset.py", "core/model/report_item.py", "core/model/story.py"]
+
+[tool.ty.overrides.rules]
+incompatible-method-override = "ignore"

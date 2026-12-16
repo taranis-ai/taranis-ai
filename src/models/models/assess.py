@@ -14,7 +14,18 @@ from pydantic_core import PydanticCustomError
 from models.base import TaranisBaseModel
 from models.classification import Classification
 from models.news_image import IMAGE_MIME_TYPES, MAX_IMAGE_CANDIDATES
+from models.product import validate_linkable_url
 from models.types import CONNECTOR_TYPES, TLPLevel
+
+
+def article_link(value: str | None) -> str | None:
+    """Keep only absolute HTTP(S) links for imported and displayed articles."""
+    if not isinstance(value, str) or not value or value.startswith("/") or re.search(r"\s", value):
+        return None
+    try:
+        return validate_linkable_url(value)
+    except ValueError:
+        return None
 
 
 def validate_attribute(value: Any) -> Any:
@@ -26,6 +37,35 @@ def validate_attribute(value: Any) -> Any:
 
 
 Attribute = Annotated[dict[str, Any], BeforeValidator(validate_attribute)]
+TAG_MAX_LENGTH = 255
+
+
+class Tag(BaseModel):
+    name: str = Field(max_length=TAG_MAX_LENGTH)
+    tag_type: str = Field(max_length=TAG_MAX_LENGTH)
+
+    @classmethod
+    def parse_many(cls, tags: list | dict) -> dict[str, Self]:
+        """Accept tag lists and both name-to-type and name-to-object maps."""
+        if isinstance(tags, list):
+            by_name = {}
+            for tag in tags:
+                if isinstance(tag, str):
+                    by_name[tag] = "misc"
+                elif isinstance(tag, dict) and isinstance(tag.get("name"), str):
+                    by_name[tag["name"]] = tag
+            tags = by_name
+        parsed = {}
+        for key, value in tags.items():
+            if isinstance(value, dict):
+                name = value.get("name", key)
+                tag_type = value.get("tag_type") or "misc"
+            else:
+                name = key
+                tag_type = "misc" if value == "" else value
+            if isinstance(name, str) and (name := name.strip()):
+                parsed[name] = cls(name=name, tag_type=tag_type)
+        return parsed
 
 
 NEWS_ITEM_IMPORT_FIELDS = frozenset(
@@ -241,6 +281,8 @@ class NewsItem(TaranisBaseModel):
         """Untrusted input: run validators + sanitizers."""
         item = cls.model_validate(data)
         TypeAdapter(list[str | Attribute]).validate_python(item.attributes or [])
+        if item.tags:
+            Tag.parse_many(item.tags)
         return item
 
     @classmethod
@@ -290,6 +332,17 @@ class NewsItem(TaranisBaseModel):
 
     def to_core_dict(self) -> dict[str, Any]:
         return _dump_core_fields(self, NEWS_ITEM_IMPORT_FIELDS)
+
+
+MANUAL_NEWS_ITEM_TITLE_REQUIRED = "A title is required for a manual news item."
+
+
+class ManualNewsItem(NewsItem):
+    @model_validator(mode="after")
+    def check_required_fields(self) -> Self:
+        if not self.title:
+            raise PydanticCustomError("manual_title_required", MANUAL_NEWS_ITEM_TITLE_REQUIRED)
+        return self
 
 
 class CollectedNewsItem(NewsItem):

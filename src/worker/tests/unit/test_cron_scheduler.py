@@ -210,23 +210,21 @@ def test_enqueue_due_job_updates_next_run_and_notifies_wait_key(monkeypatch):
     redis_conn = fakeredis.FakeRedis(decode_responses=False)
 
     write_queue_state(redis_conn, "collectors", QueueState(stopped=False, resumed_at=0))
-    redis_conn.zadd(NEXT_KEY, {"osint_source_source-1": 1000})
+    job_id = "osint_source_source-1"
+    spec = {
+        "queue_name": "collectors",
+        "func_path": "collector_task",
+        "cron": "*/5 * * * *",
+        "args": ["source-1", False],
+        "meta": {"name": "Collector: Source 1"},
+        "job_options": {"job_timeout": 300},
+    }
+    redis_conn.hset(DEFS_KEY, job_id, json.dumps(spec))
+    redis_conn.zadd(NEXT_KEY, {job_id: 1000})
+    scheduled = _sync_next_index(redis_conn, 1000)[job_id]
 
     def enqueue_due():
-        return _enqueue_due_job(
-            redis_conn,
-            {},
-            "osint_source_source-1",
-            {
-                "queue_name": "collectors",
-                "func_path": "collector_task",
-                "cron": "*/5 * * * *",
-                "args": ["source-1", False],
-                "meta": {"name": "Collector: Source 1"},
-                "job_options": {"job_timeout": 300},
-            },
-            due_ts=1000.0,
-        )
+        return _enqueue_due_job(redis_conn, {}, job_id, scheduled, due_ts=1000.0)
 
     enqueue = Queue.enqueue
 
@@ -268,13 +266,10 @@ def test_enqueue_due_job_updates_next_run_and_notifies_wait_key(monkeypatch):
 def test_enqueue_due_job_maps_core_scheduled_short_names(func_path, queue_name, cron, expected_func_name, expected_next_ts):
     redis_conn = fakeredis.FakeRedis(decode_responses=False)
 
-    rq_job_id = _enqueue_due_job(
-        redis_conn,
-        {},
-        func_path,
-        {"queue_name": queue_name, "func_path": func_path, "cron": cron},
-        due_ts=1000.0,
-    )
+    redis_conn.hset(DEFS_KEY, func_path, json.dumps({"queue_name": queue_name, "func_path": func_path, "cron": cron}))
+    redis_conn.zadd(NEXT_KEY, {func_path: 1000})
+    spec = _sync_next_index(redis_conn, 1000)[func_path]
+    rq_job_id = _enqueue_due_job(redis_conn, {}, func_path, spec, due_ts=1000.0)
 
     assert rq_job_id == f"cron_{func_path}_1000"
     job = Queue(queue_name, connection=redis_conn).fetch_job(rq_job_id)
@@ -313,13 +308,17 @@ def test_enqueue_due_job_skips_unknown_short_name_and_reschedules(monkeypatch: p
 def test_enqueue_due_job_passes_dotted_func_path_through():
     redis_conn = fakeredis.FakeRedis(decode_responses=False)
 
-    rq_job_id = _enqueue_due_job(
-        redis_conn,
-        {},
-        "job-dotted",
-        {"queue_name": "misc", "func_path": "worker.misc.misc_tasks.cleanup_token_blacklist", "interval": 60},
-        due_ts=1000.0,
-    )
+    spec = {"queue_name": "misc", "func_path": "worker.misc.misc_tasks.cleanup_token_blacklist", "interval": 60}
+    redis_conn.hset(DEFS_KEY, "job-dotted", json.dumps(spec))
+    redis_conn.zadd(NEXT_KEY, {"job-dotted": 1000})
+    scheduled = _sync_next_index(redis_conn, 1000)["job-dotted"]
+    redis_conn.hset(DEFS_KEY, "job-dotted", json.dumps({**spec, "interval": 300}))
+    assert _enqueue_due_job(redis_conn, {}, "job-dotted", scheduled, 1000) is None
+    redis_conn.hset(DEFS_KEY, "job-dotted", json.dumps(spec))
+    assert _enqueue_due_job(redis_conn, {}, "job-dotted", scheduled, 999) is None
+    assert redis_conn.zscore(NEXT_KEY, "job-dotted") == 1000
+    assert Queue("misc", connection=redis_conn).count == 0
+    rq_job_id = _enqueue_due_job(redis_conn, {}, "job-dotted", scheduled, 1000)
 
     job = Queue("misc", connection=redis_conn).fetch_job(rq_job_id)
     assert job is not None

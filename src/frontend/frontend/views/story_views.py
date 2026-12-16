@@ -20,6 +20,7 @@ from models.assess import (
     BulkAction,
     Connector,
     FilterLists,
+    ManualNewsItem,
     NewsItem,
     Story,
     StoryBookmark,
@@ -49,6 +50,7 @@ from frontend.utils.form_data_parser import parse_formdata
 from frontend.utils.router_helpers import is_htmx_request, parse_paging_data
 from frontend.utils.validation_helpers import format_pydantic_errors
 from frontend.views.base_view import BaseView
+from frontend.views.dashboard_library import assess_pins
 from frontend.views.discussion_views import discussion_preview
 
 
@@ -452,6 +454,7 @@ class StoryView(BaseView):
         saved_filters = saved_filters if saved_filters is not None else cls._get_saved_assess_filters()
         return {
             "saved_filters": cls.get_saved_filter_links(saved_filters),
+            "pins": assess_pins("search"),
             "has_current_filters": bool(cls._extract_assess_filters_from_request()),
             "assess_saved_filter_name_max_length": ASSESS_SAVED_FILTER_NAME_MAX_LENGTH,
         }
@@ -628,18 +631,28 @@ class StoryView(BaseView):
         story_ids = request.args.getlist("story_ids")
         bookmark_id = cls._get_bookmark_id()
         logger.debug(f"Opening report dialog for stories {story_ids}")
-        reports = DataPersistenceLayer().get_objects(ReportItem)
+        page = max(1, request.args.get("page", 1, type=int))
+        limit = 20
+        paging = PagingData(
+            page=page,
+            limit=limit,
+            query_params={"page": str(page), "limit": str(limit), "search": request.args.get("search", "").strip()},
+        )
+        try:
+            reports = DataPersistenceLayer().get_objects(ReportItem, paging)
+        except ValueError:
+            logger.exception("Failed to load reports for story assignment")
+            if is_htmx_request() and request.headers.get("HX-Target", "").split("#")[-1] != "story-report-results":
+                return cls.render_response_notification({"error": "Unable to load reports. Please try again."}), 502
+            reports = None
+        status = 200 if reports is not None else 502
+        context: dict[str, Any] = {"reports": reports, "story_ids": story_ids, "bookmark_id": bookmark_id}
         if not is_htmx_request():
-            context: dict[str, Any] = {"reports": reports, "story_ids": story_ids, "bookmark_id": bookmark_id}
             context |= cls._common_context()
             context["_show_sidebar"] = False
-            return render_template("assess/story_report.html", **context), 200
+            return render_template("assess/story_report.html", **context), status
 
-        target = cls._get_story_action_target(story_ids)
-
-        return render_template(
-            "assess/story_report_dialog.html", story_ids=story_ids, reports=reports, target=target, bookmark_id=bookmark_id
-        ), 200
+        return render_template("assess/story_report_dialog.html", target=cls._get_story_action_target(story_ids), **context), status
 
     @classmethod
     @auth_required()
@@ -1401,9 +1414,9 @@ class StoryView(BaseView):
         item_data = parse_formdata(request.form)
         item_data["collected"] = datetime.datetime.now(datetime.UTC).isoformat()
         try:
-            news_item = NewsItem(**item_data)
+            news_item = ManualNewsItem(**item_data)
         except ValidationError as e:
-            return cls._validation_error_notification(e, NewsItem)
+            return cls._validation_error_notification(e, ManualNewsItem)
         core_response = CoreApi().api_post("/assess/news-items", json_data=news_item.to_core_dict())
         return cls.news_item_edit_view(core_response)
 
@@ -1412,9 +1425,9 @@ class StoryView(BaseView):
     def update_news_item(cls, news_item_id: str):
         form_data = parse_formdata(request.form)
         try:
-            news_item = NewsItem(**form_data)
+            news_item = ManualNewsItem(**form_data)
         except ValidationError as e:
-            return cls._validation_error_notification(e, NewsItem)
+            return cls._validation_error_notification(e, ManualNewsItem)
 
         core_response = CoreApi().api_put(f"/assess/news-items/{news_item_id}", json_data=news_item.to_core_dict())
 
