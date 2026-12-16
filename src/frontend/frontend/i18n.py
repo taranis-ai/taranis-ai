@@ -12,6 +12,28 @@ from frontend.log import logger
 babel = Babel()
 
 
+def N_(message: str) -> str:
+    """Mark a message for Babel extraction; translate it later with gettext."""
+    return message
+
+
+# Core returns these product restrictions as English text; keep them identical to core/model/product.py.
+CORE_MESSAGES = frozenset(
+    {
+        N_("Some linked reports are restricted; only title and description can be edited."),
+        N_("Some linked reports contain stories you are not allowed to read; only title and description can be edited."),
+        N_("Some linked reports or stories are restricted, so the render can't be shown or downloaded."),
+    }
+)
+
+
+def translate_core_message(message: Any) -> Any:
+    """Translate a known core message; leave any other value unchanged so it is never treated as a catalog entry."""
+    if isinstance(message, str) and message in CORE_MESSAGES:
+        return gettext(message)
+    return message
+
+
 def _supported_locales() -> list[str]:
     return list(current_app.config.get("BABEL_SUPPORTED_LOCALES", ["en"]))
 
@@ -124,3 +146,4 @@ def init(app: Flask) -> None:
         locale_selector=select_locale,
         timezone_selector=select_timezone,
     )
+    app.jinja_env.filters["translate_core_message"] = translate_core_message

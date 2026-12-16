@@ -1,6 +1,11 @@
 from datetime import datetime
+from pathlib import Path
 
 import pytest
+from babel.messages.frontend import CommandLineInterface
+from babel.messages.mofile import read_mo
+from babel.messages.pofile import read_po
+from flask import render_template
 from flask_babel import get_locale
 from flask_jwt_extended import create_access_token
 from models.user import ProfileSettings, UserProfile
@@ -12,6 +17,8 @@ from frontend.filters import format_datetime
 
 
 LOCAL_TIME = datetime(2026, 6, 11, 10, 30)
+FRONTEND_ROOT = Path(__file__).parents[2]
+TRANSLATIONS = FRONTEND_ROOT / "frontend" / "translations"
 
 
 def _user_with_language(language: str, timezone: str | None = None) -> UserProfile:
@@ -106,3 +113,37 @@ def test_unexpected_unauthenticated_i18n_logs_once_and_falls_back(app, monkeypat
 def test_timezone_cookie_does_not_affect_datetime_formatting(app):
     with _request_context(app, {"Accept-Language": "de", "Cookie": "taranis_timezone=Europe/Vienna"}):
         assert format_datetime(LOCAL_TIME) == "11. Juni 2026 10:30"
+
+
+def test_german_catalog_translates_every_extracted_string(tmp_path, monkeypatch):
+    monkeypatch.chdir(FRONTEND_ROOT)
+    extracted_pot = tmp_path / "messages.pot"
+    CommandLineInterface().run(["pybabel", "--quiet", "extract", "-F", "babel.cfg", "-o", str(extracted_pot), "frontend"])
+
+    def message_ids(catalog):
+        return {message.id for message in catalog if message.id}
+
+    with extracted_pot.open("rb") as extracted, (TRANSLATIONS / "messages.pot").open("rb") as template:
+        extracted_ids, template_ids = message_ids(read_po(extracted)), message_ids(read_po(template))
+    with (TRANSLATIONS / "de/LC_MESSAGES/messages.po").open("rb") as po, (TRANSLATIONS / "de/LC_MESSAGES/messages.mo").open("rb") as mo:
+        german, compiled = read_po(po), read_mo(mo)
+
+    # Source strings and catalogs must match both ways: nothing missing and nothing stale.
+    assert template_ids == extracted_ids
+    assert message_ids(german) == extracted_ids
+    assert not german.obsolete
+    untranslated = [message.id for message in german if message.id and (message.fuzzy or not message.string)]
+    assert untranslated == []
+    assert [(message.id, errors) for message, errors in german.check()] == []
+    assert {message.id: message.string for message in compiled if message.id} == {
+        message.id: message.string for message in german if message.id
+    }
+
+
+def test_core_restriction_messages_render_in_user_language(app, test_cache_backend):
+    restriction = "Some linked reports or stories are restricted, so the render can't be shown or downloaded."
+    render_notification = auth_required()(lambda message: render_template("notification/index.html", notification={"message": message}))
+
+    with _request_context(app, user=_user_with_language("de"), path="/frontend/settings"):
+        assert "weder angezeigt noch heruntergeladen" in render_notification(restriction)
+        assert "Unknown &lt;b&gt;error&lt;/b&gt;" in render_notification("Unknown <b>error</b>")

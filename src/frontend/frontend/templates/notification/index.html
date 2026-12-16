@@ -1,7 +1,7 @@
 <section id="notification-bar" x-data="{ show: true }"{% if oob is not defined or oob %} hx-swap-oob="true"{% endif %}>
   {% if notification %}
     {% set notification = notification if notification is mapping else {"message": notification} %}
-    {% set message = notification.get('message', "") %}
+    {% set message = notification.get('message', "") | translate_core_message %}
     {% set icon = "exclamation-triangle" if notification.get("error") else notification.get('icon', "information-circle") %}
     {% set class = "alert-error" if notification.get("error") else notification.get('class', "alert-info") %}
     {% set persistent = notification.get('persistent', false) %}

@@ -11,6 +11,7 @@ from frontend.cache_models import PagingData
 from frontend.core_api import CoreApi
 from frontend.data_persistence import DataPersistenceLayer
 from frontend.filters import render_count, render_datetime, render_item_type, render_story_count
+from frontend.i18n import translate_core_message
 from frontend.log import logger
 from frontend.views.base_view import BaseView
 from frontend.views.discussion_views import discussion_preview
@@ -101,7 +102,7 @@ class ProductView(BaseView):
             if source is None:
                 abort(404)
             if warning := getattr(source, "report_access_warning", None):
-                abort(403, description=warning)
+                abort(403, description=translate_core_message(warning))
             product = Product(
                 id="0",
                 product_type_id=source.product_type_id,

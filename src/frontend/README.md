@@ -117,6 +117,8 @@ Compile catalogs before runtime or packaging:
 uv run pybabel compile -d frontend/translations
 ```
 
+`tests/unit/test_i18n.py` fails when the catalogs miss, keep stale, or leave untranslated any extracted string, or when `messages.mo` is not recompiled. Core messages shown in the UI are translated by exact text: list them in `CORE_MESSAGES` in `frontend/i18n.py`.
+
 ## Development Setup
 
 ### 0. Read the documentation

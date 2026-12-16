@@ -8,25 +8,39 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-09-15 12:58+0200\n"
+"POT-Creation-Date: 2026-12-16 15:39+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-"Generated-By: Babel 2.18.0\n"
+"Generated-By: Babel 2.19.0\n"
 
-#: frontend/i18n.py:107
+#: frontend/i18n.py:23
+msgid ""
+"Some linked reports are restricted; only title and description can be "
+"edited."
+msgstr ""
+
+#: frontend/i18n.py:24
+msgid ""
+"Some linked reports contain stories you are not allowed to read; only "
+"title and description can be edited."
+msgstr ""
+
+#: frontend/i18n.py:25
+msgid ""
+"Some linked reports or stories are restricted, so the render can't be "
+"shown or downloaded."
+msgstr ""
+
+#: frontend/i18n.py:129
 msgid "English"
 msgstr ""
 
-#: frontend/i18n.py:108
+#: frontend/i18n.py:130
 msgid "German"
-msgstr ""
-
-#: frontend/templates/partials/navbar.html:16
-msgid "Debug mode"
 msgstr ""
 
 #: frontend/templates/base.html:6
@@ -45,15 +59,19 @@ msgstr ""
 msgid "Cancel"
 msgstr ""
 
-#: frontend/templates/analyze/attribute_macros.html:111
+#: frontend/templates/admin_dashboard/health_status.html:16
+msgid "Debug mode"
+msgstr ""
+
+#: frontend/templates/analyze/attribute_macros.html:110
 msgid "Add Story"
 msgstr ""
 
-#: frontend/templates/analyze/attribute_macros.html:112
+#: frontend/templates/analyze/attribute_macros.html:111
 msgid "No stories found"
 msgstr ""
 
-#: frontend/templates/analyze/attribute_macros.html:113
+#: frontend/templates/analyze/attribute_macros.html:112
 msgid "No stories to choose from"
 msgstr ""
 
@@ -61,52 +79,48 @@ msgstr ""
 msgid "Story details could not be loaded. These IDs are kept for retry."
 msgstr ""
 
-#: frontend/templates/analyze/report.html:168
+#: frontend/templates/analyze/report.html:183
 msgid ""
 "You are not allowed to read 1 story in this report due to permissions. "
 "Story ID:"
 msgstr ""
 
-#: frontend/templates/analyze/report.html:170
+#: frontend/templates/analyze/report.html:185
 #, python-format
 msgid ""
 "You are not allowed to read %(count)s stories in this report due to "
 "permissions. Story IDs:"
 msgstr ""
 
-#: frontend/templates/analyze/report.html:182
+#: frontend/templates/analyze/report.html:197
 #: frontend/templates/assess/simple_story_card.html:45
 msgid "Remove from report"
 msgstr ""
 
-#: frontend/templates/assess/assess_top_bar.html:68
+#: frontend/templates/assess/assess_top_bar.html:84
 msgid "Edit"
 msgstr ""
 
-#: frontend/templates/assess/assess_top_bar.html:82
+#: frontend/templates/assess/assess_top_bar.html:98
 msgid "Cluster"
 msgstr ""
 
-#: frontend/templates/assess/assess_top_bar.html:117
+#: frontend/templates/assess/assess_top_bar.html:134
 msgid "Remove selected"
 msgstr ""
 
-#: frontend/templates/assess/assess_top_bar.html:150
-msgid "Actions"
+#: frontend/templates/assess/assess_top_bar.html:168
+msgid "Select loaded stories"
 msgstr ""
 
-#: frontend/templates/assess/assess_top_bar.html:166
-msgid "Select all"
-msgstr ""
-
-#: frontend/templates/assess/assess_top_bar.html:180
+#: frontend/templates/assess/assess_top_bar.html:182
 msgid "Clear selection"
 msgstr ""
 
-#: frontend/templates/assess/bookmarks_bar.html:9
+#: frontend/templates/assess/bookmarks_bar.html:11
 #: frontend/templates/bookmarks/bookmark_detail.html:7
 #: frontend/templates/bookmarks/bookmark_list.html:4
-#: frontend/templates/partials/navbar.html:79
+#: frontend/templates/partials/navbar.html:83
 msgid "Bookmarks"
 msgstr ""
 
@@ -123,7 +137,7 @@ msgid "No attributes to choose from"
 msgstr ""
 
 #: frontend/templates/chat/workspace.html:5
-#: frontend/templates/chat/workspace.html:109
+#: frontend/templates/chat/workspace.html:115
 msgid "Planning…"
 msgstr ""
 
@@ -169,91 +183,91 @@ msgid ""
 "before sending a message."
 msgstr ""
 
-#: frontend/templates/chat/workspace.html:50
-#: frontend/templates/chat/workspace.html:101
+#: frontend/templates/chat/workspace.html:52
+#: frontend/templates/chat/workspace.html:107
 msgid "You"
 msgstr ""
 
-#: frontend/templates/chat/workspace.html:50
-#: frontend/templates/chat/workspace.html:105
+#: frontend/templates/chat/workspace.html:52
+#: frontend/templates/chat/workspace.html:111
 msgid "Taranis Chat"
 msgstr ""
 
-#: frontend/templates/chat/workspace.html:54
+#: frontend/templates/chat/workspace.html:60
 #, python-format
 msgid "View %(count)s matching stories in Assess"
 msgstr ""
 
-#: frontend/templates/chat/workspace.html:63
+#: frontend/templates/chat/workspace.html:69
 msgid "What can I ask?"
 msgstr ""
 
-#: frontend/templates/chat/workspace.html:65
+#: frontend/templates/chat/workspace.html:71
 msgid ""
 "Explore the stories you are allowed to access in Taranis, or ask general "
 "knowledge questions."
 msgstr ""
 
-#: frontend/templates/chat/workspace.html:69
+#: frontend/templates/chat/workspace.html:75
 msgid "Try asking"
 msgstr ""
 
-#: frontend/templates/chat/workspace.html:72
+#: frontend/templates/chat/workspace.html:78
 msgid "Show me important ransomware stories from the last seven days."
 msgstr ""
 
-#: frontend/templates/chat/workspace.html:73
+#: frontend/templates/chat/workspace.html:79
 msgid "How many unread stories mention Austria?"
 msgstr ""
 
-#: frontend/templates/chat/workspace.html:74
+#: frontend/templates/chat/workspace.html:80
 msgid "Summarize the latest German-language stories about energy."
 msgstr ""
 
-#: frontend/templates/chat/workspace.html:75
+#: frontend/templates/chat/workspace.html:81
 msgid "Show relevant cybersecurity stories included in a report."
 msgstr ""
 
-#: frontend/templates/chat/workspace.html:89
+#: frontend/templates/chat/workspace.html:95
 msgid ""
 "Story searches can use text, dates, sources, groups, tags, languages, and"
 " review statuses such as read, important, relevant, or included in a "
 "report. You can also ask follow-up questions about recent search results."
 msgstr ""
 
-#: frontend/templates/chat/workspace.html:92
+#: frontend/templates/chat/workspace.html:98
 msgid ""
 "Chat cannot inspect collector schedules, source configuration, worker "
 "status, report contents, or other administrative and system data."
 msgstr ""
 
-#: frontend/templates/chat/workspace.html:95
+#: frontend/templates/chat/workspace.html:101
 msgid ""
 "Messages and selected story summaries are sent to the configured LLM "
 "provider."
 msgstr ""
 
-#: frontend/templates/chat/workspace.html:125
+#: frontend/templates/chat/workspace.html:131
 msgid "Message"
 msgstr ""
 
-#: frontend/templates/chat/workspace.html:133
+#: frontend/templates/chat/workspace.html:139
 msgid "Ask Taranis…"
 msgstr ""
 
-#: frontend/templates/chat/workspace.html:136
+#: frontend/templates/chat/workspace.html:142
 msgid "Send"
 msgstr ""
 
-#: frontend/templates/dashboard/edit.html:35
+#: frontend/templates/dashboard/edit.html:41
 msgid "Select tags"
 msgstr ""
 
-#: frontend/templates/dashboard/edit.html:36
+#: frontend/templates/dashboard/edit.html:42
 msgid "No tags found"
 msgstr ""
 
-#: frontend/templates/dashboard/edit.html:37
+#: frontend/templates/dashboard/edit.html:43
 msgid "No tags to choose from"
 msgstr ""
 
@@ -272,7 +286,7 @@ msgstr ""
 
 #: frontend/templates/login/login.html:16
 #: frontend/templates/login/login.html:17
-#: frontend/templates/user_profile/settings_content.html:244
+#: frontend/templates/user_profile/settings_content.html:237
 msgid "Password"
 msgstr ""
 
@@ -284,19 +298,19 @@ msgstr ""
 msgid "Toggle sidebar"
 msgstr ""
 
-#: frontend/templates/partials/navbar.html:8
+#: frontend/templates/partials/navbar.html:9
 msgid "Taranis AI Logo"
 msgstr ""
 
-#: frontend/templates/partials/navbar.html:19
+#: frontend/templates/partials/navbar.html:23
 msgid "Administration"
 msgstr ""
 
-#: frontend/templates/partials/navbar.html:26
+#: frontend/templates/partials/navbar.html:30
 msgid "Dashboard"
 msgstr ""
 
-#: frontend/templates/partials/navbar.html:33
+#: frontend/templates/partials/navbar.html:37
 #: frontend/templates/user_profile/hotkey_kbd.html:9
 #: frontend/templates/user_profile/hotkey_kbd.html:20
 #: frontend/templates/user_profile/hotkey_kbd.html:42
@@ -306,43 +320,43 @@ msgstr ""
 msgid "Assess"
 msgstr ""
 
-#: frontend/templates/partials/navbar.html:40
+#: frontend/templates/partials/navbar.html:44
 msgid "Chat"
 msgstr ""
 
-#: frontend/templates/partials/navbar.html:49
+#: frontend/templates/partials/navbar.html:53
 #: frontend/templates/user_profile/hotkey_kbd.html:76
 msgid "Analyze"
 msgstr ""
 
-#: frontend/templates/partials/navbar.html:57
+#: frontend/templates/partials/navbar.html:61
 #: frontend/templates/user_profile/hotkey_kbd.html:77
 msgid "Publish"
 msgstr ""
 
-#: frontend/templates/partials/navbar.html:64
+#: frontend/templates/partials/navbar.html:68
 msgid "Assets"
 msgstr ""
 
-#: frontend/templates/partials/navbar.html:73
+#: frontend/templates/partials/navbar.html:77
 msgid "Profile"
 msgstr ""
 
-#: frontend/templates/partials/navbar.html:76
+#: frontend/templates/partials/navbar.html:80
 msgid "User Settings"
 msgstr ""
 
-#: frontend/templates/partials/navbar.html:82
-#: frontend/templates/user_tasks/index.html:5
+#: frontend/templates/partials/navbar.html:86
+#: frontend/templates/user_tasks/index.html:9
 msgid "My Tasks"
 msgstr ""
 
-#: frontend/templates/partials/navbar.html:85
+#: frontend/templates/partials/navbar.html:89
 #: frontend/templates/user_notifications/index.html:6
 msgid "Notification Center"
 msgstr ""
 
-#: frontend/templates/partials/navbar.html:92
+#: frontend/templates/partials/navbar.html:96
 msgid "Logout"
 msgstr ""
 
@@ -350,35 +364,40 @@ msgstr ""
 msgid "Live updates are unavailable. Data may require a manual refresh."
 msgstr ""
 
-#: frontend/templates/partials/realtime_notices.html:4
-#: frontend/templates/partials/realtime_notices.html:19
+#: frontend/templates/partials/realtime_notices.html:7
+#: frontend/templates/partials/realtime_notices.html:25
 msgid "Dismiss realtime notification"
 msgstr ""
 
-#: frontend/templates/partials/realtime_notices.html:4
-#: frontend/templates/partials/realtime_notices.html:19
-#: frontend/templates/partials/realtime_notices.html:27
+#: frontend/templates/partials/realtime_notices.html:7
+#: frontend/templates/partials/realtime_notices.html:25
+#: frontend/templates/partials/realtime_notices.html:36
+#: frontend/templates/schedule/completion_notice.html:76
 msgid "Dismiss"
 msgstr ""
 
-#: frontend/templates/partials/realtime_notices.html:12
+#: frontend/templates/partials/realtime_notices.html:15
 msgid "New data is available."
 msgstr ""
 
-#: frontend/templates/partials/realtime_notices.html:13
+#: frontend/templates/partials/realtime_notices.html:16
 msgid "New stories are available in Assess."
 msgstr ""
 
-#: frontend/templates/partials/realtime_notices.html:14
+#: frontend/templates/partials/realtime_notices.html:17
 msgid "Refresh"
 msgstr ""
 
-#: frontend/templates/partials/realtime_notices.html:15
+#: frontend/templates/partials/realtime_notices.html:18
 msgid "Load new stories"
 msgstr ""
 
-#: frontend/templates/partials/realtime_notices.html:27
+#: frontend/templates/partials/realtime_notices.html:36
 msgid "Dismiss broadcast notification"
+msgstr ""
+
+#: frontend/templates/partials/restricted_story_count.html:2
+msgid "Permission denied story count"
 msgstr ""
 
 #: frontend/templates/partials/taranis_login_logo_motion_snippet.html:4
@@ -393,16 +412,67 @@ msgstr ""
 msgid "Resolutions below WXGA+ are not supported"
 msgstr ""
 
-#: frontend/templates/product_type/product_type_form.html:29
+#: frontend/templates/product_type/product_type_form.html:37
 msgid "Select report types"
 msgstr ""
 
-#: frontend/templates/product_type/product_type_form.html:30
+#: frontend/templates/product_type/product_type_form.html:38
 msgid "No report types found"
 msgstr ""
 
-#: frontend/templates/product_type/product_type_form.html:31
+#: frontend/templates/product_type/product_type_form.html:39
 msgid "No report types to choose from"
+msgstr ""
+
+#: frontend/templates/publish/product.html:84
+msgid ""
+"Report Type permissions, TLP clearance, or access to linked stories block"
+" report links, type changes, publishing settings, copying, rendering, and"
+" publishing; saves preserve report links and existing output, and an "
+"administrator can review your access."
+msgstr ""
+
+#: frontend/templates/publish/product.html:88
+msgid "Why editing is limited"
+msgstr ""
+
+#: frontend/templates/publish/product.html:127
+msgid "Report Items (locked)"
+msgstr ""
+
+#: frontend/templates/publish/product.html:128
+msgid ""
+"Restricted reports show only their ID. All existing report links will be "
+"kept when you save."
+msgstr ""
+
+#: frontend/templates/publish/product.html:278
+msgid "Load preview"
+msgstr ""
+
+#: frontend/templates/publish/product.html:281
+msgid "Product preview"
+msgstr ""
+
+#: frontend/templates/publish/product.html:288
+msgid "Download rendered product"
+msgstr ""
+
+#: frontend/templates/publish/product.html:293
+msgid "PDF preview"
+msgstr ""
+
+#: frontend/templates/schedule/completion_notice.html:12
+msgid "1 job you were viewing has finished."
+msgstr ""
+
+#: frontend/templates/schedule/completion_notice.html:13
+#, python-brace-format
+msgid "{count} jobs you were viewing have finished."
+msgstr ""
+
+#: frontend/templates/schedule/completion_notice.html:75
+msgid "View completed runs"
 msgstr ""
 
 #: frontend/templates/user/user_form.html:112
@@ -423,11 +493,11 @@ msgid ""
 "server."
 msgstr ""
 
-#: frontend/templates/user_notifications/index.html:9
+#: frontend/templates/user_notifications/index.html:11
 msgid "Clear all"
 msgstr ""
 
-#: frontend/templates/user_notifications/index.html:12
+#: frontend/templates/user_notifications/index.html:16
 msgid "No notifications in this browser session."
 msgstr ""
 
@@ -549,99 +619,99 @@ msgstr ""
 msgid "Automatically load more results when you reach the bottom."
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:123
+#: frontend/templates/user_profile/settings_content.html:106
 msgid "Language"
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:132
+#: frontend/templates/user_profile/settings_content.html:115
 msgid "Choose the interface language."
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:133
+#: frontend/templates/user_profile/settings_content.html:116
 msgid "Experimental: currently only login and user settings are translated."
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:143
+#: frontend/templates/user_profile/settings_content.html:126
 msgid "Timezone"
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:150
+#: frontend/templates/user_profile/settings_content.html:133
 msgid "Select timezone"
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:151
+#: frontend/templates/user_profile/settings_content.html:134
 msgid "No timezones found"
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:152
+#: frontend/templates/user_profile/settings_content.html:135
 msgid "No timezones to choose from"
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:153
+#: frontend/templates/user_profile/settings_content.html:136
 msgid "Press to select"
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:159
+#: frontend/templates/user_profile/settings_content.html:144
 msgid "Use browser timezone"
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:162
+#: frontend/templates/user_profile/settings_content.html:147
 msgid "Choose how local times are displayed."
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:170
+#: frontend/templates/user_profile/settings_content.html:155
 msgid "End of shift"
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:174
+#: frontend/templates/user_profile/settings_content.html:163
 msgid "Used to plan notifications and highlights."
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:219
+#: frontend/templates/user_profile/settings_content.html:208
 msgid "Onboarding Tours"
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:220
+#: frontend/templates/user_profile/settings_content.html:209
 msgid "Reset your completed onboarding tours and show them again."
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:224
+#: frontend/templates/user_profile/settings_content.html:217
 msgid "Reset onboarding tours"
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:245
+#: frontend/templates/user_profile/settings_content.html:238
 msgid "Change your password"
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:246
+#: frontend/templates/user_profile/settings_content.html:239
 msgid "Keep this secure and avoid reusing passwords from other systems."
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:252
+#: frontend/templates/user_profile/settings_content.html:245
 msgid "Current password"
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:264
+#: frontend/templates/user_profile/settings_content.html:257
 msgid "New password"
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:271
+#: frontend/templates/user_profile/settings_content.html:269
 msgid "Confirm new password"
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:277
+#: frontend/templates/user_profile/settings_content.html:280
 msgid "Update password"
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:289
+#: frontend/templates/user_profile/settings_content.html:292
 msgid "Keyboard Shortcuts"
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:291
+#: frontend/templates/user_profile/settings_content.html:294
 msgid "HotKeys are currently static only."
 msgstr ""
 
-#: frontend/templates/user_profile/settings_content.html:293
+#: frontend/templates/user_profile/settings_content.html:296
 msgid "tracks progress on making them configurable."
 msgstr ""
 
@@ -667,6 +737,12 @@ msgstr ""
 msgid "Username and password are required"
 msgstr ""
 
+#: frontend/views/report_views.py:369
+msgid ""
+"You no longer have permission to read this Report. Your submitted changes"
+" are shown below."
+msgstr ""
+
 #: frontend/views/user_views.py:53
 msgid "Failed to change password."
 msgstr ""
@@ -675,14 +751,3 @@ msgstr ""
 msgid "Failed to update profile settings."
 msgstr ""
 
-#: frontend/templates/partials/restricted_story_count.html:2
-msgid "Permission denied story count"
-msgstr ""
-
-#: frontend/templates/publish/product.html:129
-msgid "Restricted reports show only their ID. All existing report links will be kept when you save."
-msgstr ""
-
-#: frontend/views/report_views.py:369
-msgid "You no longer have permission to read this Report. Your submitted changes are shown below."
-msgstr ""

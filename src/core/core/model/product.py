@@ -26,6 +26,7 @@ from core.service.role_based_access import RBACQuery, RoleBasedAccessService
 class Product(BaseModel):
     __tablename__ = "product"
 
+    # The frontend translates these by exact text (frontend/i18n.py CORE_MESSAGES); update both together.
     RESTRICTED_REPORTS_MESSAGE = "Some linked reports are restricted; only title and description can be edited."
     RESTRICTED_STORIES_MESSAGE = "Some linked reports contain stories you are not allowed to read; only title and description can be edited."
     RESTRICTED_RENDER_MESSAGE = "Some linked reports or stories are restricted, so the render can't be shown or downloaded."
