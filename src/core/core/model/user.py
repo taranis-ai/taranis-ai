@@ -88,9 +88,8 @@ class User(BaseModel):
     def find_by_role_name(cls, role_name: str) -> "Sequence[User]":
         return cls.get_filtered(db.select(cls).join(Role, Role.name == role_name)) or []
 
-    def to_dict(self):
-        data = super().to_dict()
-        del data["password"]
+    def to_dict(self) -> dict[str, Any]:
+        data = self._serialize_columns(exclude={"password"})
         data["organization"] = data.pop("organization_id")
         data["roles"] = [role.id for role in self.roles if role]
         data["permissions"] = self.get_permissions()
@@ -157,19 +156,6 @@ class User(BaseModel):
     def mark_last_login(self) -> None:
         self.last_login = self.utcnow()
         db.session.commit()
-
-    @classmethod
-    def get_for_api(cls, item_id) -> tuple[dict[str, Any], int]:
-        if item := cls.get(item_id):
-            return item.to_detail_dict(), 200
-        return {"error": f"{cls.__name__} not found"}, 404
-
-    @classmethod
-    def add(cls, data) -> "User":
-        item = cls.from_dict(data)
-        db.session.add(item)
-        db.session.commit()
-        return item
 
     @classmethod
     def update(cls, user_id, data) -> tuple[dict[str, Any], int]:

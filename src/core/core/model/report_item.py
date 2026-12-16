@@ -375,10 +375,6 @@ class ReportItem(BaseModel):
         }, 200
 
     @classmethod
-    def load_multiple(cls, data: list[dict[str, Any]]) -> list[ReportItem]:
-        return [cls.from_dict(report_item) for report_item in data]
-
-    @classmethod
     def add(cls, report_item_data: dict, user: User | None = None) -> tuple[ReportItem, Literal[200]] | tuple[dict[str, Any], int]:
         sanitized_data, error = cls._sanitize_create_payload(report_item_data)
         if error:
