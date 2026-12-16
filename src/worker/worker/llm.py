@@ -85,10 +85,20 @@ def run_decisions_tasks[T](tasks: list[DecisionsTask[T]], client: DecisionsClien
             continue
         saved = {}
         recorded_task = replace(task, parse_response=partial(_record_response, parser=task.parse_response, saved=saved))
-        results.append(run_llm_task(recorded_task.run(client)))
+        results.append(run_llm_task(_raise_invalid_decisions_output(recorded_task.run(client))))
         responses.append(saved["response"])
         save_state()
     return results
+
+
+async def _raise_invalid_decisions_output[T](task: Coroutine[Any, Any, T]) -> T:
+    try:
+        return await task
+    except UpstreamLLMError as exc:
+        # llm-bot reports unusable Decisions output as an upstream error caused by a ValueError.
+        if isinstance(exc.__cause__, ValueError):
+            raise InvalidLLMOutputError("Invalid decisions response") from exc
+        raise
 
 
 def run_llm_task[T](task: Coroutine[Any, Any, T]) -> T:

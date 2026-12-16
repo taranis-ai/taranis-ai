@@ -437,6 +437,39 @@ class TestAdminApi(BaseTest):
         self.assert_post_ok(client, f"llm-endpoints/{endpoint_id}/delete", {}, auth_header)
         self.assert_post_ok(client, f"llm-endpoints/{incompatible_id}/delete", {}, auth_header)
 
+    def test_decisions_format_removal_with_inherited_default(self, client, auth_header):
+        formats = {
+            "responses": {"model": "conversation-model"},
+            "systemone": {"model": "topic-model", "base_url": "https://provider.example/api/classify"},
+        }
+        endpoint_id = self.assert_post_ok(
+            client,
+            "llm-endpoints",
+            {"name": "Shared default", "base_url": "https://provider.example/v1", "enabled": True, "api_formats": formats},
+            auth_header,
+        ).json["id"]
+        classification_id = self.assert_post_ok(
+            client,
+            "llm-endpoints",
+            {"name": "Classification only", "base_url": "https://provider.example/v1/decisions", "api_format": "systemone", "enabled": True},
+            auth_header,
+        ).json["id"]
+        self.assert_patch_ok(
+            client,
+            "settings",
+            {"settings": {"llm_default_endpoint": endpoint_id, "llm_classification_endpoint": classification_id}},
+            auth_header,
+        )
+        # Sentiment inherits the default, so removing its Decisions format is rejected.
+        response = client.post(
+            self.concat_url(f"llm-endpoints/{endpoint_id}"), json={"api_formats": {"responses": formats["responses"]}}, headers=auth_header
+        )
+        assert response.status_code == 400
+        assert response.json["error"] == "Reassign sentiment analysis before changing this endpoint's API format."
+        self.assert_patch_ok(client, "settings", {"settings": {"llm_default_endpoint": "", "llm_classification_endpoint": ""}}, auth_header)
+        self.assert_post_ok(client, f"llm-endpoints/{classification_id}/delete", {}, auth_header)
+        self.assert_post_ok(client, f"llm-endpoints/{endpoint_id}/delete", {}, auth_header)
+
     @pytest.mark.parametrize(
         ("key", "value"),
         [("rss_collector_max_entries", value) for value in (0, -1, "invalid")]
