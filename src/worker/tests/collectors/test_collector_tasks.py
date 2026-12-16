@@ -206,6 +206,7 @@ def test_mastodon_failure_result_uses_curated_message_and_recovers(current_job, 
         ("simple_web_collector", "WEB_URL", None),
         ("rss_collector", "FEED_URL", "legacy"),
         ("simple_web_collector", "WEB_URL", "curated"),
+        ("rss_collector", "FEED_URL", "timeout"),
     ],
 )
 def test_collector_task_persists_http_not_modified_result(current_job, requests_mock, collector_type, url_parameter, previous_failure):
@@ -225,7 +226,12 @@ def test_collector_task_persists_http_not_modified_result(current_job, requests_
         if previous_failure == "legacy":
             previous_message = f"Error: Request failed for {source_url}"
             expected_message = FAILURE_MESSAGES[reason]
+        if previous_failure == "timeout":
+            reason = "job_timeout"
+            previous_message = expected_message = FAILURE_MESSAGES[reason]
         source["status"] = {"status": status, "result": {"reason": reason, "message": previous_message}}
+        if previous_failure == "timeout":
+            source["status"]["result"]["retryable"] = True
     requests_mock.get(
         f"{Config.TARANIS_CORE_URL}/worker/osint-sources/source-1",
         json=source,
@@ -247,7 +253,7 @@ def test_collector_task_persists_http_not_modified_result(current_job, requests_
         "result": {
             "message": result,
             "reason": reason,
-            "retryable": False,
+            "retryable": previous_failure == "timeout",
             "data": {
                 "source_id": "source-1",
                 "manual": False,

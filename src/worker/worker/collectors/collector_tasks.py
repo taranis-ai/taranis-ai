@@ -113,6 +113,7 @@ def _persist_and_return_result(
     meta_status: str | None = None,
     reason: str | None = None,
     data: Any = None,
+    retryable: bool = False,
 ) -> str:
     if not job:
         return result_message
@@ -133,6 +134,7 @@ def _persist_and_return_result(
         result=build_failure_task_result(
             result_message,
             reason=reason,
+            retryable=retryable,
             data=data,
         ),
     )
@@ -265,6 +267,7 @@ def collector_task(osint_source_id: str, manual: bool = False):
                         meta_status=previous_task_status,
                         reason=previous_result.get("reason"),
                         data=result_data,
+                        retryable=previous_result.get("retryable") is True,
                     )
         except CollectionPublishError as exc:
             data = _collector_result_data(osint_source_id, manual, collector_impl)
