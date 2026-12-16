@@ -274,18 +274,24 @@ def collector_task(osint_source_id: str, manual: bool = False):
             if validators := data.get("http_validators"):
                 validators.update(etag=None, last_modified=None)
             data.update(story_ids=exc.story_ids, news_item_ids=exc.news_item_ids)
+            message = f"Collection stopped after saving {len(exc.story_ids)} stories."
+            if exc.timed_out:
+                message = f"{FAILURE_MESSAGES['job_timeout']} {message}"
             _persist_and_return_result(
                 job,
                 core_api,
-                f"Collection stopped after saving {len(exc.story_ids)} stories.",
+                message,
                 worker_id=osint_source_id,
                 worker_type=worker_type,
                 meta_status="FAILURE",
-                reason="collection_failed",
+                reason="job_timeout" if exc.timed_out else "collection_failed",
                 data=data,
+                retryable=exc.timed_out,
             )
             if exc.story_ids:
                 core_api.run_post_collection_bots(osint_source_id, exc.story_ids)
+            if exc.timed_out:
+                raise JobTimeoutException(message) from None
             raise
         except JobTimeoutException:
             raise

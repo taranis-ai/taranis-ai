@@ -50,10 +50,11 @@ class LinkedArticleFetchError(Exception):
 
 
 class CollectionPublishError(RuntimeError):
-    def __init__(self, story_ids: set[str], news_item_ids: list[str]):
+    def __init__(self, story_ids: set[str], news_item_ids: list[str], timed_out: bool = False):
         super().__init__("Cannot add news items")
         self.story_ids = sorted(story_ids)
         self.news_item_ids = news_item_ids
+        self.timed_out = timed_out
 
 
 class BaseCollector:
@@ -186,9 +187,9 @@ class BaseCollector:
                 images_on_duplicates += result.get("images_on_duplicates", 0)
         except LinkedArticleFetchError:
             raise
-        except Exception:
+        except Exception as exc:
             logger.exception("Could not publish collected article")
-            raise CollectionPublishError(self.affected_story_ids, news_item_ids) from None
+            raise CollectionPublishError(self.affected_story_ids, news_item_ids, timed_out=isinstance(exc, JobTimeoutException)) from None
         message = f"Collected {len(self.affected_story_ids)} stories" if self.affected_story_ids else "All news items were skipped"
         if self.skipped_images:
             message += f". Skipped {self.skipped_images} images"

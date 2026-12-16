@@ -952,10 +952,8 @@ def test_manual_digest_reports_skipped_articles(current_job, requests_mock, usab
         assert task["result"]["reason"] == "digest_article_fetch_failed"
 
 
-@pytest.mark.parametrize("from_url", [False, True])
-def test_image_collection_keeps_progress_when_publication_stops(current_job, requests_mock, from_url):
-    from rq.timeouts import JobTimeoutException
-
+@pytest.mark.parametrize(("from_url", "image_timeout"), [(False, False), (False, True), (True, True)])
+def test_image_collection_keeps_progress_when_publication_stops(current_job, requests_mock, from_url, image_timeout):
     url = "https://example.com/index"
     parameters = {"COLLECT_IMAGES": True}
     if from_url:
@@ -966,7 +964,6 @@ def test_image_collection_keeps_progress_when_publication_stops(current_job, req
                 f"https://example.com/{title.lower()}",
                 text=f"<html><head><title>{title}</title></head><body><article><p>Article body for {title}.</p>{image}</article></body></html>",
             )
-        interrupted = requests_mock.get("https://example.com/chart.png", exc=JobTimeoutException)
     else:
         parameters |= {"FEED_URL": url, "USE_FEED_CONTENT": True}
         source = {
@@ -977,9 +974,15 @@ def test_image_collection_keeps_progress_when_publication_stops(current_job, req
             "http_validators": {"url": url, "etag": '"accepted"', "last_modified": None},
         }
         requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/osint-sources/source-1", json=source)
-        feed = "<rss version='2.0'><channel><title>Feed</title><item><title>First</title></item><item><title>Second</title></item></channel></rss>"
+        second_summary = '<description><![CDATA[<img src="/chart.png">]]></description>' if image_timeout else ""
+        feed = (
+            "<rss version='2.0'><channel><title>Feed</title><item><title>First</title></item>"
+            f"<item><title>Second</title>{second_summary}</item></channel></rss>"
+        )
         feed_request = requests_mock.get(url, text=feed, headers={"ETag": '"accepted"'})
 
+    if image_timeout:
+        interrupted = requests_mock.get("https://example.com/chart.png", exc=JobTimeoutException)
     prepare_url = f"{Config.TARANIS_CORE_URL}/worker/news-items/prepare"
     requests_mock.post(prepare_url, json={"needs_images": [0]})
     published = requests_mock.post(
@@ -996,20 +999,29 @@ def test_image_collection_keeps_progress_when_publication_stops(current_job, req
         assert "bot scheduling" in result["warning"]
         assert tasks.last_request.json()["status"] == "WARNING"
     else:
-        with pytest.raises(RuntimeError, match="Cannot add news items"):
+        error_type = JobTimeoutException if image_timeout else collector_tasks.CollectionPublishError
+        message = FAILURE_MESSAGES["job_timeout"] if image_timeout else "Cannot add news items"
+        with pytest.raises(error_type) as error:
             collector_tasks.collector_task("source-1")
+        assert message in str(error.value)
         task = tasks.last_request.json()
         assert task["status"] == "FAILURE"
+        assert task["result"]["reason"] == ("job_timeout" if image_timeout else "collection_failed")
+        assert task["result"]["retryable"] is image_timeout
         result = task["result"]["data"]
         assert result["http_validators"] == {"url": url, "etag": None, "last_modified": None}
         assert feed_request.last_request.headers["If-None-Match"] == '"accepted"'
-        assert published.call_count == 2
+        assert published.call_count == (1 if image_timeout else 2)
+        if image_timeout:
+            assert interrupted.called
 
     assert result["story_ids"] == ["first-story"]
     assert result["news_item_ids"] == ["first-item"]
     assert bots.call_count == 1
     assert bots.last_request.json()["story_ids"] == ["first-story"]
     if not from_url:
+        if image_timeout:
+            requests_mock.get("https://example.com/chart.png", status_code=404)
         source["http_validators"] = result["http_validators"]
         requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/osint-sources/source-1", json=source)
         requests_mock.post(prepare_url, [{"json": {"counts": {"unchanged": 1}}}, {"json": {"needs_images": [0]}}])
