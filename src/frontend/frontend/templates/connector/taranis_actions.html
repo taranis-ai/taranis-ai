@@ -1,0 +1,53 @@
+<div class="space-y-4 mt-5 w-1/2 ml-[10%]" id="taranis-actions">
+  {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+  {% if message %}<p role="status">{{ message }}</p>{% endif %}
+  {% if token %}
+    <label class="form-control">
+      Subscriber credential · copy now
+      <input class="input w-full" readonly value="{{ token }}" autocomplete="off">
+    </label>
+  {% endif %}
+  {% set endpoint = url_for('admin.edit_connector', connector_id=connector_id) %}
+  {% macro action_form(action) %}
+    <form method="post"
+          action="{{ endpoint }}"
+          hx-post="{{ endpoint }}"
+          hx-target="#taranis-actions"
+          hx-swap="outerHTML"
+          hx-status:400="target:#taranis-actions"
+          hx-status:4xx="target:#taranis-actions"
+          hx-status:5xx="target:#taranis-actions">
+      <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
+      <input type="hidden" name="action" value="{{ action }}">
+      {{ caller() }}
+    </form>
+  {% endmacro %}
+  {% if state.mode == "subscriber" %}
+    <p>Last successful sync · {{ state.last_success or 'Waiting for first sync' }}</p>
+    {% if state.provider_id %}<p>Provider ID · {{ state.provider_id }}</p>{% endif %}
+    {% if state.sync_error %}<p role="alert" class="alert alert-error">{{ state.sync_error }}</p>{% endif %}
+    {% call action_form("sync") %}
+      <button class="btn" type="submit">Sync now</button>
+    {% endcall %}
+  {% elif state.mode == "provider" %}
+    <h2 class="text-lg font-semibold">Subscribers</h2>
+    {% if not state.source_group_id %}
+      <p role="alert" class="alert alert-warning">Publishing is paused. Select a publishing OSINT source group to resume downloads.</p>
+    {% endif %}
+    <p>Each credential grants read access to the publishing group, including restricted TLP content.</p>
+    {% call action_form("issue") %}
+      <label>
+        Subscriber name
+        <input class="input" name="name" maxlength="160" required>
+      </label>
+      <button class="btn" type="submit" {% if not state.source_group_id %}disabled{% endif %}>Issue credential</button>
+    {% endcall %}
+    {% for subscriber in state.subscribers %}
+      {% call action_form("revoke") %}
+        <input type="hidden" name="id" value="{{ subscriber.id }}">
+        {{ subscriber.name }}
+        <button class="btn btn-sm" type="submit">Revoke</button>
+      {% endcall %}
+    {% endfor %}
+  {% endif %}
+</div>

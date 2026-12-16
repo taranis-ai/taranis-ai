@@ -75,22 +75,27 @@ runs:
       shell: bash
       env:
         E2E_OPTION: ${{ inputs.pytest-option }}
-      run: uv run --no-sync pytest tests/playwright "$E2E_OPTION" --durations=20
+        TARANIS_E2E_TRACE_RETRY_FILE: ${{ runner.temp }}/e2e-trace-retries.txt
+      run: |
+        : > "$TARANIS_E2E_TRACE_RETRY_FILE"
+        status=0
+        uv run --no-sync pytest tests/playwright "$E2E_OPTION" --durations=20 || status=$?
+        if [[ -s "$TARANIS_E2E_TRACE_RETRY_FILE" ]]; then
+          echo "retry=true" >> "$GITHUB_OUTPUT"
+        fi
+        exit "$status"
 
     - name: Re-run failing tests with traces
-      if: ${{ failure() && steps.run_e2e.outcome == 'failure' }}
+      if: ${{ failure() && steps.run_e2e.outputs.retry == 'true' }}
       env:
         E2E_OPTION: ${{ inputs.pytest-option }}
       working-directory: src/frontend
       shell: bash
-      run: |
-        docker compose --profile rq -p "$TARANIS_E2E_PROJECT_NAME" \
-          -f tests/playwright/compose.e2e.yml down -v --remove-orphans --timeout 1
-        uv run --no-sync pytest tests/playwright "$E2E_OPTION" --last-failed --e2e-trace
+      run: uv run --no-sync pytest @"$RUNNER_TEMP/e2e-trace-retries.txt" "$E2E_OPTION" --e2e-trace
 
     - name: Upload a e2e-test trace
       uses: actions/upload-artifact@v7
-      if: ${{ !cancelled() && steps.run_e2e.outcome == 'failure' }}
+      if: ${{ !cancelled() && steps.run_e2e.outputs.retry == 'true' }}
       with:
         retention-days: 7
         overwrite: true

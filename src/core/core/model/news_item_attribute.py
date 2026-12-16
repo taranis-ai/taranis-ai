@@ -45,7 +45,7 @@ class NewsItemAttribute(BaseModel):
 
     @classmethod
     def get_by_key(cls, attributes: list["NewsItemAttribute"], key: str) -> "NewsItemAttribute | None":
-        return next((attribute for attribute in attributes if attribute.key == key), None)  # type: ignore
+        return next((attribute for attribute in attributes if attribute.key == key), None)
 
     @property
     def tlp_level(self) -> TLPLevel:

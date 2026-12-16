@@ -251,7 +251,7 @@ See the [Playwright recording guide](../src/frontend/tests/playwright/README.md#
 
 ## Optional local signoff
 
-Run `./dev/testpipeline.sh` for audits, lint, unit tests, and fast frontend E2E. Choose `--full-e2e` or `FULL_E2E=1` for all headless tests, or `--skip-e2e` or `SKIP_E2E=1` to omit E2E. Both signoff scripts always run at least fast E2E and accept `--full-e2e`. See the [Playwright guide](../src/frontend/tests/playwright/README.md#run-headless-tests) for standalone runs.
+Run `./dev/testpipeline.sh` for audits, lint, unit tests, and fast frontend E2E on SQLite. Choose `--full-e2e` or `FULL_E2E=1` for all headless tests on disposable PostgreSQL, or `--skip-e2e` or `SKIP_E2E=1` to omit E2E. Both signoff scripts always run at least fast E2E and accept `--full-e2e`. See the [Playwright guide](../src/frontend/tests/playwright/README.md#run-headless-tests) for standalone runs.
 
 PR CI uses fast E2E. After approval, the Compose smoke workflow checks the deployment and runs full E2E on a separate isolated stack. A manual source-build smoke run checks both as well. The published-images-only option starts one Core and the workers together using Compose from the revision recorded on the published Core image. Source builds also exercise replica startup.
 
@@ -280,6 +280,14 @@ export DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix)/lib${DYLD_FALLBACK_LIBRARY_P
 If Pango is not installed, run `brew install pango` first (the automated setup installs it).
 
 ## Development Tools
+
+### Python type checking
+
+Run `uv run --frozen --all-extras ty check` inside a component directory. Each component uses its own Python environment and checks its application package and entry points. Tests, migrations and generated stubs are outside this scope.
+
+ty infers return types for ordinary unannotated helpers and treats potentially unbound names as errors. Annotate async functions and generators explicitly.
+
+Pre-commit checks the affected component. Changes to shared Models also check Core, Frontend and Worker. The local pipeline and CI check all four components.
 
 ### Migration Test Harness
 

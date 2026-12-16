@@ -84,7 +84,7 @@ class Asset(BaseModel):
         if not vulnerabilities:
             return
         for vulnerability in vulnerabilities:
-            vulnerability.asset.vulnerabilities_count -= 1  # type: ignore
+            vulnerability.asset.vulnerabilities_count -= 1
             db.session.delete(vulnerability)
 
     def add_vulnerability(self, report_item):

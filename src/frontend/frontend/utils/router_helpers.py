@@ -42,7 +42,7 @@ def convert_query_params(query_params: MultiDict[str, str], model: type[BaseMode
         **{
             key: value
             for key, value in query_params.to_dict(flat=False).items()
-            if key in model.model_fields and _is_list(model.model_fields[key].annotation)  # type: ignore
+            if key in model.model_fields and _is_list(model.model_fields[key].annotation)
         },
     }
 
@@ -69,7 +69,7 @@ def parse_paging_data(params: dict[str, list[str]] | None = None) -> PagingData:
     )
 
 
-def _is_list(type_: type) -> bool:
+def _is_list(type_: object) -> bool:
     origin = get_origin(type_)
     if origin is list:
         return True

@@ -25,12 +25,11 @@ class SFTPPublisher(BasePublisher):
 
     def publish(self, publisher: dict[str, Any], product, rendered_product):
         parameters = self._extract_parameters(publisher)
-        ftp_url = parameters.get("SFTP_URL")
         private_key = parameters.get("PRIVATE_KEY")
         timeout = effective_network_timeout(parameters)
 
         self.set_safe_remote_file_name(product)
-        server_config: ParseResult = urlparse(ftp_url)  # type: ignore
+        server_config = urlparse(parameters.get("SFTP_URL", ""))
         rendered_data = self._require_rendered_data(rendered_product)
 
         if rendered_product.mime_type in ["text/plain", "text/html"]:
@@ -38,8 +37,6 @@ class SFTPPublisher(BasePublisher):
         else:
             data_to_upload = BytesIO(b64decode(rendered_data))
 
-        if not server_config:
-            raise ValueError("Invalid SFTP URL")
         self.input_validation(server_config)
         if private_key:
             private_key = self.parse_private_key(private_key)

@@ -574,7 +574,8 @@ def apply_discovery(upload: AssetSbomUpload, job: DiscoveryImport, user: User, c
         if previous:
             before, after = previous.summary.get("generated_at"), record.summary.get("generated_at")
             try:
-                older = bool(before and after and datetime.fromisoformat(after) < datetime.fromisoformat(before))
+                # Mixed offset-aware and naive timestamps require review via TypeError below.
+                older = bool(before and after and datetime.fromisoformat(after) < datetime.fromisoformat(before))  # ty: ignore[unsupported-operator]
             except (ValueError, TypeError):
                 older = True
             if (older or previous.findings and not record.summary.get("vulnerabilities_supplied")) and (

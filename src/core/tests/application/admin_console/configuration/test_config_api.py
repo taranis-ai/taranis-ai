@@ -625,9 +625,13 @@ class TestSourcesConfigApi(BaseTest):
         assert response.json["message"] == "OSINT Source deleted"
         assert response.json["id"] == source_id
 
+    @pytest.mark.usefixtures("session")
     def test_bulk_delete_sources_is_atomic_and_requires_explicit_force(self, app, client, auth_header, monkeypatch):
         from core.managers.realtime_publisher import realtime_publisher
+        from core.model.news_item_conflict import NewsItemConflict
         from core.model.osint_source import OSINTSource
+        from core.model.story_conflict import StoryConflict
+        from core.service.story_import import import_story
 
         source_ids = [str(uuid.uuid7()), str(uuid.uuid7())]
 
@@ -643,7 +647,15 @@ class TestSourcesConfigApi(BaseTest):
                         "type": "rss_collector",
                     }
                 )
-            create_story(news_items=[build_news_item_payload(source_id=source_ids[1])])
+            shared = build_news_item_payload(source_id=source_ids[1])
+            create_story(news_items=[shared])
+            manual = build_news_item_payload()
+            destination = create_story(news_items=[manual]).id
+            incoming = build_news_item_payload(source_id=source_ids[0].replace("-", ""))
+            assert import_story({"id": destination, "conflict": True, "news_items": [manual, incoming]})[1] == 409
+            affected, unrelated = str(uuid.uuid7()), str(uuid.uuid7())
+            assert import_story({"id": affected, "news_items": [shared]})[1] == 409
+            assert import_story({"id": unrelated, "news_items": [manual]})[1] == 409
 
         try:
             invalid_force_response = client.delete(
@@ -669,12 +681,17 @@ class TestSourcesConfigApi(BaseTest):
             )
             with app.app_context():
                 assert all(OSINTSource.get(source_id) for source_id in source_ids)
+                assert StoryConflict.get(destination) and NewsItemConflict.get(affected)
 
             publication = Mock(return_value=False)
             monkeypatch.setattr(realtime_publisher, "publish", publication)
             response = client.delete(self.concat_url("osint-sources"), query_string={"ids": source_ids, "force": "true"}, headers=auth_header)
             assert response.status_code == 200
             publication.assert_called_once_with("global:events", "scheduler.changed", "invalidated")
+            with app.app_context():
+                assert StoryConflict.get(destination) is None
+                assert NewsItemConflict.get(affected) is None
+                assert NewsItemConflict.get(unrelated)
         finally:
             with app.app_context():
                 for source_id in source_ids:
@@ -1610,6 +1627,9 @@ class TestConnectorConfigApi(BaseTest):
 
     def test_patch_connector_state_and_pull(self, client, auth_header, cleanup_connector):
         connector_id = cleanup_connector["id"]
+        invalid = client.patch(self.concat_url(f"connectors/{connector_id}"), json={"parameters": {"DISTRIBUTION": "9"}}, headers=auth_header)
+        assert invalid.status_code == 400
+        assert "DISTRIBUTION" in invalid.json["error"]
 
         response = self.assert_patch_ok(client, uri=f"connectors/{connector_id}", json_data={"state": 1}, auth_header=auth_header)
         assert response.json["id"] == connector_id

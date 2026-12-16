@@ -14,7 +14,7 @@ from models.types import COLLECTOR_TYPES
 from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import String, and_, case, cast, func, literal, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Mapped, deferred, relationship
+from sqlalchemy.orm import Mapped, column_property, deferred, relationship, undefer
 from sqlalchemy.sql import Select
 
 from core.config import Config
@@ -26,6 +26,7 @@ from core.model.base_model import DB_INTEGER_MAX, UUID_STR_LENGTH, BaseModel
 from core.model.role import TLPLevel
 from core.model.role_based_access import ItemType, RoleBasedAccess
 from core.model.settings import Settings
+from core.model.taranis_connector import MirroredObject
 from core.model.task import Task as TaskModel
 from core.model.word_list import WordList
 from core.service.role_based_access import RBACQuery, RoleBasedAccessService
@@ -45,6 +46,11 @@ COLLECTION_PERIODS = {
 }
 DEFAULT_COLLECTION_PERIOD = "week"
 INVALID_COLLECTION_PERIOD_MESSAGE = "The period parameter must be day, week, or month"
+CONNECTOR_MANAGED_MESSAGE = "This source is managed by the Taranis AI connector and is read-only."
+
+
+class ConnectorManagedSourceError(ValueError):
+    pass
 
 
 class InvalidOSINTSourceIconError(ValueError):
@@ -128,6 +134,10 @@ class OSINTSource(BaseModel):
 
     id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), primary_key=True, default=BaseModel.uuid7_str)
     key: Mapped[str | None] = db.Column(db.String(64), unique=True, nullable=True)
+    connector_managed: Mapped[bool] = column_property(
+        key.is_distinct_from("manual") & id.in_(select(MirroredObject.local_id).where(MirroredObject.kind == "source")),
+        deferred=True,
+    )
     name: Mapped[str] = db.Column(db.String(), nullable=False, unique=True)
     description: Mapped[str] = db.Column(db.String())
     rank: Mapped[int] = db.Column(db.Integer, nullable=False, default=0)
@@ -141,7 +151,8 @@ class OSINTSource(BaseModel):
 
     icon: Any = deferred(db.Column(db.LargeBinary))
     enabled: Mapped[bool] = db.Column(db.Boolean, default=True)
-    news_items: Mapped[list["NewsItem"]] = relationship("NewsItem", back_populates="osint_source")
+    # Let the foreign key reject concurrent arrivals instead of silently detaching them.
+    news_items: Mapped[list["NewsItem"]] = relationship("NewsItem", back_populates="osint_source", passive_deletes="all")
     _ALLOWED_ICON_FORMATS = frozenset({"GIF", "ICO", "PNG", "JPEG", "WEBP"})
 
     def __init__(
@@ -323,7 +334,7 @@ class OSINTSource(BaseModel):
 
     @classmethod
     def from_payload(cls, payload: OSINTSourceModel) -> "OSINTSource":
-        return cls(**payload.model_dump(exclude={"status", "news_items_count", "collection_count", "collection_period"}))
+        return cls(**payload.model_dump(exclude={"status", "connector_managed", "news_items_count", "collection_count", "collection_period"}))
 
     def to_detail_dict(self, collection_period: str = DEFAULT_COLLECTION_PERIOD) -> dict[str, Any]:
         from core.model.news_item import NewsItem
@@ -459,7 +470,7 @@ class OSINTSource(BaseModel):
 
     @classmethod
     def get_filter_query(cls, filter_args: dict) -> Select:
-        query = db.select(cls)
+        query = db.select(cls).options(undefer(cls.connector_managed))
 
         if search := filter_args.get("search"):
             query = query.where(
@@ -493,6 +504,7 @@ class OSINTSource(BaseModel):
 
     def to_dict(self) -> dict[str, Any]:
         data = super().to_dict()
+        data["connector_managed"] = self.connector_managed
         data["parameters"] = configured_parameters(self.type, self.parameters)
         data["icon"] = base64.b64encode(self.icon).decode("utf-8") if self.icon else None
         if status := self.status:
@@ -613,6 +625,8 @@ class OSINTSource(BaseModel):
         osint_source = cls.get(source_id)
         if not osint_source:
             return {"error": "OSINT Source not found"}, 404
+        if osint_source.connector_managed:
+            return {"error": CONNECTOR_MANAGED_MESSAGE}, 409
 
         parameters = osint_source.parameters
         if state == "enabled":
@@ -645,6 +659,8 @@ class OSINTSource(BaseModel):
         osint_source = cls.get(osint_source_id)
         if not osint_source:
             return None
+        if osint_source.connector_managed:
+            raise ConnectorManagedSourceError
         validated_update = OSINTSourceUpdateModel.model_validate(data)
         update_fields = validated_update.model_fields_set
 
@@ -767,8 +783,8 @@ class OSINTSource(BaseModel):
     @batch_task_changes()
     def delete_many(cls, source_ids: list[str], force: bool = False) -> tuple[dict, int]:
         from core.managers import queue_manager
-        from core.model.news_item import NewsItem
-        from core.model.story import Story
+        from core.model.news_item_conflict import NewsItemConflict
+        from core.model.story_conflict import StoryConflict
         from core.service.misp_auto_update import cancel_misp_auto_update_jobs, refresh_misp_auto_update_jobs
         from core.service.news_item import NewsItemService
 
@@ -783,37 +799,33 @@ class OSINTSource(BaseModel):
         sources = list(sources_by_id.values())
         if any(source.key == "manual" for source in sources):
             return {"error": "The manual source cannot be deleted"}, 400
+        if db.session.scalar(
+            select(MirroredObject.remote_id).where(MirroredObject.kind == "source", MirroredObject.local_id.in_(source_ids))
+        ):
+            return {"error": "Sources used by a Taranis AI subscription cannot be deleted."}, 409
         if not force and NewsItemService.has_related_news_items(source_ids):
             return {
                 "error": "The OSINT source could not be deleted because related news items exist. Enable force deletion to delete the source and its related data."
             }, 409
 
         cleanup_jobs = [(source.cron_job_id, source.task_id, source.cron_run_prefix) for source in sources]
-        affected_story_ids: list[str] = []
-        deleted_story_ids: list[str] = []
+        surviving_story_ids: set[str] = set()
+        deleted_story_ids: set[str] = set()
         try:
             if force:
-                news_item_table = db.metadata.tables.get("news_item")
-                if news_item_table is not None:
-                    affected_story_ids = list(
-                        db.session.execute(
-                            db.select(news_item_table.c.story_id).where(news_item_table.c.osint_source_id.in_(source_ids)).distinct()
-                        )
-                        .scalars()
-                        .all()
-                    )
-                    db.session.execute(news_item_table.delete().where(news_item_table.c.osint_source_id.in_(source_ids)))
-                deleted_story_ids = list(
-                    db.session.execute(db.delete(Story).where(~db.exists().where(NewsItem.story_id == Story.id)).returning(Story.id))
-                    .scalars()
-                    .all()
-                )
+                surviving_story_ids, deleted_story_ids = NewsItemService.delete_for_sources(source_ids)
             for source in sources:
                 db.session.delete(source)
+            refs = set(source_ids) | {source.key for source in sources if source.key}
+            db.session.flush()
+            StoryConflict.delete_for_sources(refs)
+            NewsItemConflict.delete_for_sources(refs)
             db.session.commit()
-        except IntegrityError as e:
+        except IntegrityError:
             db.session.rollback()
-            logger.warning(f"IntegrityError: {e.orig}")
+            if NewsItemService.has_related_news_items(source_ids):
+                return {"error": "Source items changed during deletion. Retry the deletion."}, 409
+            logger.exception("Deleting OSINT source failed")
             return {"error": "Deleting OSINT Source failed"}, 500
 
         try:
@@ -826,9 +838,7 @@ class OSINTSource(BaseModel):
 
         try:
             cancel_misp_auto_update_jobs(deleted_story_ids)
-            if affected_story_ids:
-                surviving_story_ids = db.session.execute(db.select(Story.id).where(Story.id.in_(affected_story_ids))).scalars().all()
-                refresh_misp_auto_update_jobs(surviving_story_ids)
+            refresh_misp_auto_update_jobs(surviving_story_ids)
         except Exception:
             db.session.rollback()
             logger.exception("Failed to refresh MISP jobs after deleting OSINT sources")
@@ -1180,11 +1190,16 @@ class OSINTSource(BaseModel):
 
     @classmethod
     def delete_all(cls) -> tuple[dict[str, Any], int]:
+        from core.model.news_item_conflict import NewsItemConflict
+        from core.model.story_conflict import StoryConflict
+
         # Clear the association table entries
         db.session.execute(db.delete(OSINTSourceGroupOSINTSource).where(OSINTSourceGroupOSINTSource.osint_source_id.in_(db.select(cls.id))))
 
         # Delete all rows from the OSINTSource table
         db.session.execute(db.delete(cls))
+        db.session.execute(db.delete(StoryConflict))
+        db.session.execute(db.delete(NewsItemConflict))
         db.session.commit()
         logger.debug(f"All {cls.__name__} deleted")
         return {"message": f"All {cls.__name__} deleted"}, 200
@@ -1306,6 +1321,11 @@ class OSINTSourceGroup(BaseModel):
 
         if not osint_source_group.allowed_with_acl(user=user, require_write_access=True):
             return {"error": "User not allowed to update this group"}, 403
+
+        if db.session.scalar(
+            select(MirroredObject.remote_id).where(MirroredObject.kind == "group", MirroredObject.local_id == osint_source_group.id)
+        ):
+            return {"error": "Source groups used by a Taranis AI subscription cannot be deleted."}, 409
 
         db.session.delete(osint_source_group)
         db.session.commit()

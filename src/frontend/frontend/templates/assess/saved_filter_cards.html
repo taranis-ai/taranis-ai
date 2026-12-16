@@ -17,6 +17,7 @@
       <div class="flex shrink-0 flex-nowrap gap-2 md:justify-end" data-testid="saved-filter-actions">
         {% if show_apply_action %}<a class="btn btn-outline btn-xs whitespace-nowrap" href="{{ saved_filter.url }}">Apply</a>{% endif %}
         {% if show_management_actions %}
+          <a class="btn btn-outline btn-xs" href="{{ url_for('base.library.sharing', kind='search', source_id=saved_filter.id) }}">Sharing</a>
           <button type="button"
                   class="btn btn-outline btn-xs whitespace-nowrap"
                   hx-post="{{ url_for('assess.save_saved_filter') }}"

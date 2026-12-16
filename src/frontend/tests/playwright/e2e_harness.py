@@ -8,6 +8,9 @@ import pytest
 import requests
 
 
+COMPOSE_DOWN = "down -v --remove-orphans --timeout 1"
+
+
 def wait_for_http_ok(url: str, timeout_seconds: int = 20, poll_interval: float = 0.5) -> None:
     deadline = time.monotonic() + timeout_seconds
     last_exc: Exception | None = None
@@ -54,13 +57,9 @@ def require_docker_compose_command() -> str:
 def docker_setup_commands(docker_compose_command: str, *services: str) -> list[str]:
     up_cmd = ["up", "-d"]
     if "podman" not in docker_compose_command:
-        up_cmd.append("--wait")
+        up_cmd.extend(["--wait", "--quiet-pull"])
     up_cmd.extend(services)
     return [" ".join(up_cmd)]
-
-
-def docker_cleanup_commands() -> list[str]:
-    return ["down -v --remove-orphans --timeout 1"]
 
 
 def compose_logs(
@@ -68,6 +67,7 @@ def compose_logs(
     compose_file: str,
     *services: str,
     project_name: str | None = None,
+    tail: int | None = None,
 ) -> str:
     cmd = [*shlex.split(docker_compose_command)]
     if project_name:
@@ -75,6 +75,8 @@ def compose_logs(
     cmd.extend(["-f", compose_file, "logs"])
     if "podman" not in docker_compose_command:
         cmd.append("--no-color")
+    if tail is not None:
+        cmd.extend(["--tail", str(tail)])
     cmd.extend(services)
 
     result = subprocess.run(
@@ -87,4 +89,36 @@ def compose_logs(
     output = result.stdout.strip()
     if result.stderr.strip():
         output = f"{output}\n\nstderr:\n{result.stderr.strip()}".strip()
+    if tail is not None:
+        output = "\n".join(output.splitlines()[-tail:])
     return output or "(no compose logs available)"
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_fixture_setup(fixturedef, request):
+    """Report a shared stack failure once, before pytest repeats it for every dependent test."""
+    try:
+        return (yield)
+    except Exception as exc:
+        if fixturedef.argname not in {
+            "docker_setup",
+            "docker_services",
+            "run_core_local",
+            "core_process",
+            "redis_backend",
+            "worker_process",
+            "cron_process",
+        }:
+            raise
+
+        command = request.getfixturevalue("docker_compose_command")
+        project = request.getfixturevalue("docker_compose_project_name")
+        compose_file = request.getfixturevalue("docker_compose_file")
+        reason = "\n".join(str(exc).splitlines()[-10:])
+        logs = compose_logs(command, compose_file, project_name=project, tail=100)
+        if fixturedef.argname == "docker_services":
+            # pytest-docker only registers teardown after Compose up succeeds.
+            cleanup = subprocess.run([*shlex.split(command), "-p", project, "-f", compose_file, *shlex.split(COMPOSE_DOWN)], check=False)
+            if cleanup.returncode:
+                reason += f"\nCompose cleanup failed for {project}."
+        pytest.exit(f"E2E startup failed ({fixturedef.argname}): {reason}\n{logs}", returncode=pytest.ExitCode.TESTS_FAILED)

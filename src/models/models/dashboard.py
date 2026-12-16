@@ -132,6 +132,7 @@ class StoryConflict(TaranisBaseModel):
     _pretty_name = "Story Conflicts"
 
     story_id: str
+    version: str
     existing_story: str
     incoming_story: str
     has_proposals: str | None = None
@@ -143,11 +144,103 @@ class NewsItemConflict(TaranisBaseModel):
     _model_name = "news_item_conflict"
     _pretty_name = "News Item Conflicts"
 
+    version: str
     incoming_story_id: str
-    news_item_id: str
-    existing_story_id: str
     incoming_story: dict[str, Any]
-    misp_address: str | None = None
+    matches: list[dict[str, Any]]
+    local_story_ids: list[str]
+    unique_count: int
+
+
+DASHBOARD_LIBRARY_ENDPOINT = "/dashboard/library"
+
+
+class DashboardLibrarySummary(BaseModel):
+    id: str
+    kind: Literal["dashboard", "search", "bookmark"]
+    name: str
+    owner: str
+    owned: bool
+    pinned: bool
+
+
+class DashboardNavigation(TaranisBaseModel):
+    _core_endpoint = f"{DASHBOARD_LIBRARY_ENDPOINT}/navigation"
+    items: list[DashboardLibrarySummary]
+
+
+class DashboardDirectory(DashboardNavigation):
+    _core_endpoint = f"{DASHBOARD_LIBRARY_ENDPOINT}/directory"
+    page: int
+    more: bool
+
+
+class DashboardCardOption(BaseModel):
+    key: str
+    name: str
+    private: bool = False
+
+
+class DashboardCardOptions(TaranisBaseModel):
+    _core_endpoint = f"{DASHBOARD_LIBRARY_ENDPOINT}/options"
+    items: list[DashboardCardOption]
+
+
+class DashboardSourceSharing(TaranisBaseModel):
+    _core_endpoint = f"{DASHBOARD_LIBRARY_ENDPOINT}/sources"
+    name: str
+    shared: bool
+
+
+class DashboardCard(BaseModel):
+    key: str
+    name: str
+    kind: Literal["assess", "analyze", "publish", "connectors", "pizzint", "tag", "search", "bookmark", "unavailable"]
+    count: int | None = None
+    cluster: TrendingCluster | None = None
+
+
+class DashboardBookmarkStory(BaseModel):
+    id: str
+    title: str
+
+
+class DashboardLayoutInput(TaranisBaseModel):
+    model_config = ConfigDict(extra="ignore", coerce_numbers_to_str=False)
+    _core_endpoint = f"{DASHBOARD_LIBRARY_ENDPOINT}/items"
+
+    revision: int | None = Field(default=None, ge=1, strict=True)
+    name: str = Field(min_length=1, max_length=120, pattern=r"\S")
+    cards: list[str] = Field(max_length=100)
+    shared: bool = False
+
+    @model_validator(mode="after")
+    def unique_cards(self) -> Self:
+        self.name = self.name.strip()
+        if len(set(self.cards)) != len(self.cards):
+            raise ValueError("Choose each card only once")
+        return self
+
+
+class DashboardLibraryDetail(TaranisBaseModel):
+    _core_endpoint = DashboardLayoutInput._core_endpoint
+    revision: int | None = None
+    history: list[DashboardLayoutInput] = Field(default_factory=list)
+    kind: Literal["dashboard", "search", "bookmark"]
+    name: str
+    id: str | None = None
+    owned: bool = False
+    shared: bool = False
+    cards: list[DashboardCard] = Field(default_factory=list)
+    filters: dict[str, Any] = Field(default_factory=dict)
+    stories: list[DashboardBookmarkStory] = Field(default_factory=list)
+    page: int = 1
+    more: bool = False
+
+
+class DashboardSaved(BaseModel):
+    id: str
+    revision: int
 
 
 TOKEN_USAGE_DEFAULT_DAYS = 30

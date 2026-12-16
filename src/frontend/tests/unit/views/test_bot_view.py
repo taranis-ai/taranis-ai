@@ -260,6 +260,8 @@ def test_bot_run_order_controls_render_selected_dependencies(app):
     assert "[name='id']" in preview_include
     assert "[name='parameters[RUN_AFTER_COLLECTOR]']" in preview_include
     assert "[name='parameters[RUN_AFTER_BOTS][]']" in preview_include
+    assert "[name='parameters[LLM_ENDPOINT]']" in preview_include
+    assert "[name='parameters[CAPTIONING_API]']" in preview_include
     assert tree.xpath('//div[@id="bot-dag-preview"]')[0].get("hx-post") == url_for("admin.bot_dag_preview")
     assert "Collector Chain" in rendered
     assert "Wordlist Bot" in rendered

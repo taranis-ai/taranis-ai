@@ -28,16 +28,9 @@ For natural-language questions and summaries, use [Chat](../chat/_index.md) when
 
 ![AssessFilters](../images/assess-nav-annotated.png)
 
-##### Details:
+Filter by text, source or group, tag, language, read or important status, report membership, relevance, topic, editor or date. **First Day** uses the story creation date, usually the oldest publication date. **Last Day** uses the last update, initially the entry date for manual stories.
 
-- **First Day**: The Story's creation date, typically matching the oldest News Item's "published date."
-- **Last Day**: The Story's update date, usually reflecting the latest addition or change.
-
-For **manually created stories**, the "updated" timestamp is essentially the creation time. As a result, filtering by **Last day** for a manually created story will not return it, even if an older "published date" is set.
-
-Assess filters include search text, source, source group, tag, language, read state, important state, report membership, relevance, cybersecurity classification, changed-by actor, date range, and sort order.
-
-Users can save the current Assess filters from the **Saved filters** button. A saved filter can be marked as the default for the user profile. Dashboard shortcuts show saved Assess filters so frequently used queues can be opened directly. See [Filter Lists and Saved Filters](filter-lists.md).
+Use [Saved filters](filter-lists.md#saved-filters) to share a search, set a default or reopen a search from the dashboard.
 
 ### Items
 
@@ -45,31 +38,31 @@ News items collected by [Collectors](../admin/collectors/_index.md) become visib
 
 ![AssessStory](../images/assess-story.png)
 
-Detail view:
-* Relevance of item/aggregate can be changed with "up/down" buttons
+Use the arrows to adjust relevance. Charts show daily totals for the past week. Adjusting the line chart scale changes it for all visible items.
 
-Charts:
-* Each item displays a chart if data has been aggregated in the last 7 days.
-* Line and bar chart display the same data, which is the accumulation of items per day.
-* The y-axis of the line chart can be adapted and is the same for all charts in the current items list. Therefore, charts can be compared properly.
+Select stories for bulk actions. Press `Shift+R` to add them to a report or `Shift+B` to [bookmark them](bookmarks.md). Grouping and ungrouping require edit access to every affected story. If a story changes or is replaced, reopen the dialog and review the selection.
 
-Story actions include marking read/unread, marking important, sharing to connectors, ungrouping, version history, deleting, editing, adding to reports, and bookmarking. Bulk actions are available after selecting stories; visible shortcuts include `Shift+R` for adding to a report and `Shift+B` for bookmarking.
+### News item images
+
+Search captions and source descriptions in Assess. Open a story with an image count and choose **Open image** or **Open all images**.
+
+For manual imports, enable **From URL → Collect images (experimental)**. Use **Check status** to open the first saved story.
+
+**Edit Story → AI assisted actions → Regenerate image descriptions** replaces captions that [Image2Text](../admin/bots.md#image-descriptions) generates successfully. Failed attempts preserve existing text.
 
 ### Story import and export
 
-Use **Share → Export to JSON** to transfer an individual Story or a selection of Stories. Import either an Assess or Admin export through **Create manual news item → Create from file** or **Admin → Settings → Import Stories**. Both import screens accept complete Stories, including exports with metadata.
+Use **Share → Export to JSON** for one or more stories. Import Assess or Admin exports via **Create manual news item → Create from file** or **Admin → Settings → Import Stories**. Standalone items each get a new story. [Transfers](story-transfers.md) never overwrite existing content.
 
-Stories are the primary transfer format. Existing standalone News Item JSON can also be imported; each item receives a new parent Story. Transfers do not restore all instance state and do not merge or overwrite existing content. See [Story import and export](story-transfers.md) for formats, permissions, and limitations.
+Stories from a [Taranis AI connector](../admin/connectors.md#taranis-ai-connector) use local permissions. Edits, grouping, votes and flags stay local.
 
 ### Version history
 
-If a Story changes while you edit it, the editor keeps your draft. Open the latest Story in a new tab to reapply your changes. Stories keep a revision history. Use **Version History** from the Story actions menu to inspect saved revisions and compare the changes between adjacent revisions. Revision diffs are intended for audit and troubleshooting; they do not currently provide rollback.
+**Version History** compares adjacent revisions. Saving a new item order records a revision and preserves draft text. After a conflict, reloading the list leaves your draft on its original revision. Reapply edits to the latest story in a new tab.
 
 ### Bookmarks
 
-Bookmark collections are private per user. A story can be bookmarked from its action menu, or selected stories can be added to an existing or new collection from the Assess toolbar. If a user bookmarks a single story before creating any collections, Taranis AI creates a default collection named `Bookmarks`.
-
-The Assess page shows up to six bookmark collections in a compact bar. Use **All bookmarks** to open the full bookmark page, rename or delete collections, reorder them, and remove stories from a collection. Removing a story from a bookmark collection does not delete the story from Assess. See [Bookmarks](bookmarks.md).
+[Collections](bookmarks.md) are private by default. The first bookmark creates a default collection if needed. Assess shows up to six collections. Use **All bookmarks** to manage or share them. Removing a bookmark keeps the story.
 
 ### Story editor
 

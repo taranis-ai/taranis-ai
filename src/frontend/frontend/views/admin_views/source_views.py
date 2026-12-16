@@ -76,6 +76,8 @@ class SourceView(AdminBaseView):
     def get_extra_context(cls, base_context: dict[str, Any]) -> dict[str, Any]:
         if cls.model_name() in base_context:
             source = base_context[cls.model_name()]
+            if source and source.connector_managed:
+                return base_context
             collector_type = source.type if source else None
             if source and source.id not in (None, "0", "manual"):
                 base_context["collector_status"] = CoreApi().get_collector_status()

@@ -1,0 +1,20 @@
+{% from "dashboard/library_controls.html" import pin with context %}
+{% set error_swap = "target:#pin-error select:#notification-message swap:innerHTML" if kind == "search" else "target:#notification-bar" %}
+<section id="assess-pins"
+         class="space-y-2 my-3"
+         @htmx:response:error.stop
+         hx-status:400:inherited="{{ error_swap }}"
+         hx-status:4xx:inherited="{{ error_swap }}"
+         hx-status:5xx:inherited="{{ error_swap }}">
+  <div class="flex flex-wrap gap-3 items-center">
+    <h3 class="font-semibold">{{ 'Pinned searches' if kind == 'search' else 'Pinned collections' }}</h3>
+    <a class="link text-sm" href="{{ url_for('base.library.browse', kind=kind) }}">Browse shared</a>
+  </div>
+  {% if kind == "search" %}<div id="pin-error" role="alert" class="sticky top-0 alert alert-error empty:hidden"></div>{% endif %}
+  {% for item in pins or [] %}
+    <div class="flex gap-2 items-center">
+      <a class="link" href="{{ url_for('base.library.item', item_id=item.id) }}">{{ item.name }} · {{ item.owner }}</a>
+      {{ pin(item, kind) }}
+    </div>
+  {% endfor %}
+</section>

@@ -1,11 +1,10 @@
-# pyright: reportMissingParameterType=false, reportMissingTypeArgument=false
 import time
 from typing import Any
 from urllib.parse import urlencode
 
 import niquests as requests
 from models.product import WorkerProduct as Product
-from models.task import TaskChangeNotice, TaskResult, TaskSubmission
+from models.task import BotPipelineStoriesRequest, TaskChangeNotice, TaskResult, TaskSubmission
 from niquests.typing import MultiPartFilesAltType
 from opentelemetry.propagate import inject
 from pydantic import ValidationError
@@ -148,12 +147,14 @@ class CoreApi:
         )
         return self.check_response(response, url)
 
-    def api_post(self, url, json_data=None):
+    def api_post_response(self, url, json_data=None):
         url = f"{self.api_url}{url}"
         if not json_data:
             json_data = {}
-        response = http_request("POST", url=url, headers=self.get_request_headers(), verify=self.verify, json=json_data, timeout=self.timeout)
-        return self.check_response(response, url)
+        return http_request("POST", url=url, headers=self.get_request_headers(), verify=self.verify, json=json_data, timeout=self.timeout)
+
+    def api_post(self, url, json_data=None):
+        return self.check_response(self.api_post_response(url, json_data), f"{self.api_url}{url}")
 
     def api_get(self, url: str, params=None):
         url = f"{self.api_url}{url}"
@@ -351,6 +352,20 @@ class CoreApi:
     def get_connector_config(self, connector_id: str) -> dict | None:
         return self.api_get(f"/worker/connectors/{connector_id}")
 
+    def get_image(self, image_id: str, max_tlp: str) -> bytes:
+        response = http_request(
+            "GET",
+            url=f"{self.api_url}/worker/images/{image_id}",
+            params={"image_max_tlp": max_tlp},
+            headers=self.get_request_headers(),
+            verify=self.verify,
+            timeout=self.timeout,
+        )
+        response.raise_for_status()
+        if not response.content:
+            raise ValueError("Stored image is empty")
+        return response.content
+
     def get_product(self, product_id: str) -> dict | None:
         return self.api_get(f"/worker/products/{product_id}")
 
@@ -424,7 +439,8 @@ class CoreApi:
         return self.api_get("/worker/stories", params=filter_dict) or []
 
     def get_pipeline_stories(self, filters: dict[str, dict]) -> dict | None:
-        return self.api_post("/worker/bot-pipeline/stories", {"filters": filters})
+        payload = BotPipelineStoriesRequest(filters=filters)
+        return self.api_post("/worker/bot-pipeline/stories", payload.model_dump(mode="json"))
 
     def get_tags(self) -> dict | None:
         return self.api_get("/worker/tags")
@@ -484,7 +500,8 @@ class CoreApi:
                     "story_ids": story_ids,
                 },
             )
-        except requests.exceptions.RequestException:
+        except Exception:
+            # Publication has committed. Dispatch errors, including RQ timeouts, must preserve its result.
             logger.exception("Can't run Post Collection Bots")
             return None
 
@@ -534,24 +551,29 @@ class CoreApi:
         except requests.exceptions.RequestException:
             return None
 
-    def add_news_items(self, news_items) -> dict | None:
-        response = http_request(
-            "POST",
-            url=f"{self.api_url}/worker/news-items",
-            headers=self.get_request_headers(),
-            verify=self.verify,
-            json=news_items,
-            timeout=self.timeout,
-        )
+    def _post_collection_batch(self, path: str, items: list[dict], error: str) -> dict:
+        # Even a failed batch can report stories already committed by Core.
         try:
+            response = http_request(
+                "POST",
+                url=f"{self.api_url}{path}",
+                headers=self.get_request_headers(),
+                verify=self.verify,
+                json=items,
+                timeout=self.timeout,
+            )
             result = response.json()
-        except requests.exceptions.JSONDecodeError:
-            raise RuntimeError("Cannot add news items") from None
+        except requests.exceptions.RequestException:
+            raise RuntimeError(error) from None
         if not isinstance(result, dict):
-            raise TypeError("Cannot add news items")
+            raise TypeError(error)
         if not response.ok:
-            result["error"] = "Cannot add news items"
+            result["error"] = error
         return result
+
+    def add_news_items(self, news_items: list[dict], defer_images: bool = False) -> dict:
+        path = "/worker/news-items/prepare" if defer_images else "/worker/news-items"
+        return self._post_collection_batch(path, news_items, "Cannot add news items")
 
     def add_or_update_story(self, story: dict):
         """
@@ -567,15 +589,5 @@ class CoreApi:
             logger.exception("Cannot add or update story.")
             return None
 
-    def add_or_update_for_misp(self, stories: list[dict]):
-        """
-        Add or update a story for MISP.
-        """
-        try:
-            return self.api_post(
-                url="/worker/misp/stories",
-                json_data=stories,
-            )
-        except requests.exceptions.RequestException:
-            logger.exception("Cannot add or update story.")
-            return None
+    def add_or_update_for_misp(self, stories: list[dict]) -> dict:
+        return self._post_collection_batch("/worker/misp/stories", stories, "Cannot import MISP stories")

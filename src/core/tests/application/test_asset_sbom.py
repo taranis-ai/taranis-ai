@@ -509,9 +509,7 @@ def test_historical_matching_batches_and_current_visibility(client, auth_header,
     story.upsert_attribute(NewsItemAttribute(key="TLP", value="clear"))
     story.news_items[0].upsert_attribute(NewsItemAttribute(key="TLP", value="red"))
     db.session.commit()
-    visible_story = matched_stories(client, auth_header_user_permissions, base)[0]
-    assert len(visible_story["articles"]) == 200
-    assert story.news_items[0].id not in {a["id"] for a in visible_story["articles"]}
+    assert matched_stories(client, auth_header_user_permissions, base) == []
     # A scan must recheck permissions when the worker runs, not only when it was queued.
     scan = client.post(base + "/match-runs", headers=auth_header_user_permissions, json={"days": 0})
     role.permissions = [p for p in role.permissions if p.code != "ASSESS_ACCESS"]
@@ -655,9 +653,9 @@ def test_imported_findings_cti_and_live_tag_associations(
     story.news_items[0].upsert_attribute(NewsItemAttribute(key="TLP", value="red"))
     db.session.commit()
     visible = client.get(base + "/cti?search=12345", headers=auth_header_user_permissions).json["iocs"][0]
-    assert visible["news_item_ids"] == [story.news_items[1].id]
-    articles = matched_stories(client, auth_header_user_permissions, base, asset_cve_match="yes")[0]["articles"]
-    assert [article["id"] for article in articles] == [story.news_items[1].id]
+    assert not visible["news_item_ids"]
+    assert matched_stories(client, auth_header_user_permissions, base, asset_cve_match="yes") == []
+    story.news_items[0].upsert_attribute(NewsItemAttribute(key="TLP", value="clear"))
     acl.item_id = "unavailable"
     db.session.commit()
     assert matched_stories(client, auth_header_user_permissions, base) == []
@@ -1123,7 +1121,8 @@ def test_assess_asset_filters_and_evidence_preserve_host_scope_and_scores(
     tagged.upsert_attribute(NewsItemAttribute(key="TLP", value="red"))
     db.session.commit()
     assert client.get(endpoint, headers=auth_header_user_permissions, query_string={"asset_cve_match": "yes"}).json["items"] == []
-    assert client.get(evidence_url, headers=auth_header_user_permissions, query_string={"asset_cve_match": "yes"}).json["articles"] == []
+    assert client.get(evidence_url, headers=auth_header_user_permissions, query_string={"asset_cve_match": "yes"}).status_code == 404
+    tagged.upsert_attribute(NewsItemAttribute(key="TLP", value="clear"))
     acl.item_id = "unavailable"
     db.session.commit()
     assert client.get(endpoint, headers=auth_header_user_permissions, query_string={"asset_match": "true"}).json["counts"]["total_count"] == 0
