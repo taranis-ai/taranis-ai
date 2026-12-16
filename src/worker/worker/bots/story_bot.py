@@ -9,6 +9,22 @@ from worker.log import logger
 from .base_bot import BaseBot
 
 
+# llm-bot builds the clustering text from these fields of the earliest news item; nothing else is handed over.
+CLUSTER_ITEM_FIELDS = ("title", "content", "published", "link", "source")
+
+
+def _cluster_story(story: dict) -> dict:
+    """Story as sent to llm-bot; its title is the fallback when the earliest item has none."""
+    return {
+        "id": story["id"],
+        "title": story.get("title"),
+        "tags": story.get("tags", {}),
+        "news_items": [
+            {field: item.get(field) for field in CLUSTER_ITEM_FIELDS} for item in story.get("news_items") or [] if isinstance(item, dict)
+        ],
+    }
+
+
 class StoryBot(BaseBot):
     def __init__(self, language="en"):
         super().__init__()
@@ -26,15 +42,7 @@ class StoryBot(BaseBot):
         logger.info(f"Clustering {len(data)} stories")
         client = get_llm_client(parameters)
         try:
-            request = ClusterRequest.model_validate(
-                {
-                    "stories": [
-                        # llm-bot builds the clustering text from the earliest news item.
-                        {"id": story["id"], "tags": story.get("tags", {}), "news_items": story.get("news_items") or []}
-                        for story in data
-                    ]
-                }
-            )
+            request = ClusterRequest.model_validate({"stories": [_cluster_story(story) for story in data]})
         except JobTimeoutException:
             raise
         except Exception:

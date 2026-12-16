@@ -52,6 +52,29 @@ def test_ioc_bot(stories, story_get_mock, requests_mock):
     assert {item["id"]: result[item["id"]]} in [request.json() for request in uploads.request_history]
 
 
+def test_story_bot_sends_only_cluster_fields_and_story_title():
+    from llm_bot.schemas import StoryClusterItem
+    from llm_bot.tasks.cluster import build_llm_story
+
+    from worker.bots.story_bot import CLUSTER_ITEM_FIELDS, _cluster_story
+
+    item = {
+        "id": "item-1",
+        "title": "",
+        "content": "Lead text",
+        "published": "2023-08-01T21:30:00+00:00",
+        "link": "https://example.org/a",
+        "attributes": [{"key": "secret", "value": "x"}],
+        "images": [{"id": "img"}],
+    }
+    story = _cluster_story({"id": "s1", "title": "Fallback", "tags": {}, "news_items": [item], "summary": "ignored"})
+
+    assert set(story) == {"id", "title", "tags", "news_items"}
+    assert [set(news_item) for news_item in story["news_items"]] == [set(CLUSTER_ITEM_FIELDS)]
+    summary = build_llm_story(StoryClusterItem.model_validate(story), 1)["summary"]
+    assert summary == "Title: Fallback\nPublished: 2023-08-01 21:30\nSource: example.org\nLead: Lead text"
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 def test_story_bot_clusters_via_library(stories, requests_mock, monkeypatch, enabled):
     from worker import bots
