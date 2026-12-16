@@ -7976,7 +7976,7 @@ paths:
       parameters:
       - {name: asset_id, in: path, required: true, schema: {type: string}}
       responses:
-        '200': {description: Asset details, networks, platforms and inventory summary.}
+        '200': {description: "Asset details, networks, platforms and inventory summary."}
         '404': {description: Asset unavailable.}
   /assets/{asset_id}/components/{component_id}/news:
     get:
@@ -7990,7 +7990,7 @@ paths:
       - {name: page, in: query, schema: {type: integer, minimum: 1}}
       - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
       responses:
-        '200': {description: Component name, matching articles with their match reasons, page and more flag.}
+        '200': {description: "Component name, matching articles with their match reasons, page and more flag."}
         '400': {description: Invalid pagination.}
         '404': {description: Component unavailable.}
   /assets/tactical:
