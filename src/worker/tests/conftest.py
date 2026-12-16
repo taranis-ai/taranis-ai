@@ -1,7 +1,7 @@
-# pyrefly: ignore-errors
 import json
 import os
 import sys
+from pathlib import Path
 from unittest.mock import Mock
 
 import niquests
@@ -36,9 +36,7 @@ requests_mock_response.get_encoding_from_headers = niquests.utils.get_encoding_f
 requests_mock_response._http_adapter = niquests.adapters.HTTPAdapter()
 
 
-current_path = os.getcwd()
-
-if not current_path.endswith("src/worker"):
+if Path.cwd().resolve() != Path(__file__).resolve().parents[1]:
     sys.exit("Tests must be run from within src/worker")
 
 
@@ -65,6 +63,8 @@ class FakeQueue:
 def requests_mock(requests_mock, monkeypatch):
     async def async_request(self, method, url, **kwargs):
         with niquests.Session() as session:
+            session.base_url = self.base_url
+            session.headers.update(self.headers)
             session.max_redirects = self.max_redirects
             return session.request(method, url, **kwargs)
 

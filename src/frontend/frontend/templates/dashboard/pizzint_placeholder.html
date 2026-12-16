@@ -1,0 +1,7 @@
+<div hx-get="{{ url_for('base.pizzint_card') }}"
+     hx-trigger="load"
+     hx-swap="outerHTML"
+     class="bg-base-100 border p-4 min-h-40"
+     data-testid="pizzint-card-placeholder">
+  <span class="loading loading-spinner loading-sm" aria-label="Loading PizzINT status"></span>
+</div>

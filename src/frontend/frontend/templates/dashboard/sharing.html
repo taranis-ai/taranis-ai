@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% from "dashboard/library_controls.html" import csrf with context %}
+{% block content %}
+  <section class="p-6 space-y-4">
+    <h1 class="text-3xl font-bold">{{ source.name }}</h1>
+    <form method="post" class="space-y-4">
+      {{ csrf() }}
+      <label class="label">
+        <input class="checkbox" type="checkbox" name="shared" {% if source.shared %}checked{% endif %}>
+        Share this {{ 'saved search' if kind == 'search' else 'bookmark collection' }}
+      </label>
+      <p>Signed-in colleagues with Assess access can find and pin this item. Their own access rules apply to the stories they see.</p>
+      <button class="btn btn-primary">Save sharing</button>
+      <a class="btn btn-ghost" href="{{ url_for('assess.assess' if kind == 'search' else 'assess.bookmarks') }}">Back to Assess</a>
+    </form>
+  </section>
+{% endblock content %}

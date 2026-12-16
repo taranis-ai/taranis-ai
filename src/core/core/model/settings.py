@@ -3,7 +3,8 @@ from copy import deepcopy
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from models.llm import DECISIONS_FEATURES, LLM_BOT_FEATURES, LLM_FEATURES, LLMEndpoint, LLMProvider
+from models.llm import DECISIONS_FEATURES, LLM_FEATURES, LLMEndpoint, LLMProvider
+from models.news_image import MAX_RETAINED_IMAGES
 from models.queue_suspension import QueueState
 from sqlalchemy import event
 from sqlalchemy.orm import Mapped, Session
@@ -46,6 +47,7 @@ class Settings(BaseModel):
         merged.setdefault("default_collector_proxy", "")
         merged.setdefault("default_collector_interval", "0 */8 * * *")
         merged.setdefault("rss_collector_max_entries", 42)
+        merged.setdefault("news_item_image_limit", MAX_RETAINED_IMAGES)
         merged.setdefault("collection_group_threshold", 85)
         merged.setdefault("collection_lookback_days", 30)
         merged.setdefault("default_bot_lookback_days", 7)
@@ -120,6 +122,11 @@ class Settings(BaseModel):
                 update_data["default_bot_lookback_days"] = cls._validate_non_negative_int(update_data["default_bot_lookback_days"])
             except (TypeError, ValueError):
                 return {"error": "Invalid bot lookback setting"}, 400
+        if "news_item_image_limit" in update_data:
+            try:
+                update_data["news_item_image_limit"] = cls._validate_image_limit(update_data["news_item_image_limit"])
+            except (TypeError, ValueError):
+                return {"error": f"Images per news item must be between 1 and {MAX_RETAINED_IMAGES}"}, 400
         if "rss_collector_max_entries" in update_data:
             try:
                 update_data["rss_collector_max_entries"] = cls._validate_non_negative_int(update_data["rss_collector_max_entries"])
@@ -141,18 +148,30 @@ class Settings(BaseModel):
                 not isinstance(update_data[key], str) or (update_data[key] and update_data[key] not in current_settings["llm_endpoints"])
             ):
                 return {"error": "Select an existing LLM endpoint"}, 400
-        if cls._chat_uses_batch({**current_settings, **update_data}):
+        assignments = {**current_settings, **update_data}
+        if cls._chat_uses_batch(assignments):
             return {"error": "Chat requires a realtime LLM endpoint. Assign Chat explicitly before using a batch default."}, 400
-        if cls._nonclassification_uses_decisions({**current_settings, **update_data}):
+        if cls._generative_feature_uses_decisions(assignments):
             return {
-                "error": "Decisions endpoints support only topic classification and sentiment analysis. "
-                "Use a Responses or Chat Completions default."
+                "error": "Decisions endpoints support only topic classification and sentiment. Use a Responses or Chat Completions default."
             }, 400
-        for feature in sorted(DECISIONS_FEATURES):
-            if (endpoint_id := update_data.get(f"llm_{feature}_endpoint")) and not LLMProvider.model_validate(
-                current_settings["llm_endpoints"][endpoint_id]
-            ).supports(feature):
-                return {"error": f"{LLM_FEATURES[feature]} requires a realtime Decisions endpoint."}, 400
+        for feature in DECISIONS_FEATURES:
+            key = f"llm_{feature}_endpoint"
+            if key not in update_data and "llm_default_endpoint" not in update_data:
+                continue
+            if endpoint_id := assignments.get(key):
+                if key in update_data and not LLMProvider.model_validate(assignments["llm_endpoints"][endpoint_id]).supports(feature):
+                    return {"error": f"{LLM_FEATURES[feature]} requires a realtime Decisions endpoint."}, 400
+                continue
+            if not assignments.get("llm_default_endpoint") or cls.get_llm_endpoint(feature, assignments):
+                continue
+            if cls.get_llm_endpoint(feature, current_settings):
+                from core.model.bot import Bot
+
+                if any(bot.llm_feature == feature and not bot.parameters.get("LLM_ENDPOINT") for bot in db.session.scalars(db.select(Bot))):
+                    return {
+                        "error": f"Assign {LLM_FEATURES[feature].lower()} to an enabled Decisions endpoint before changing its default."
+                    }, 400
         if "chat_max_stories" in update_data:
             try:
                 value = cls._validate_non_negative_int(update_data["chat_max_stories"])
@@ -193,8 +212,8 @@ class Settings(BaseModel):
         values["llm_endpoints"] = endpoints
         if cls._chat_uses_batch(values):
             raise ValueError("Chat requires a realtime LLM endpoint")
-        if cls._nonclassification_uses_decisions(values):
-            raise ValueError("Decisions endpoints support only topic classification and sentiment analysis")
+        if cls._generative_feature_uses_decisions(values):
+            raise ValueError("Decisions endpoints support only topic classification and sentiment")
         values["chat_max_stories"] = cls._validate_non_negative_int(values["chat_max_stories"])
         if not 1 <= values["chat_max_stories"] <= 20:
             raise ValueError("Maximum stories must be between 1 and 20")
@@ -206,20 +225,27 @@ class Settings(BaseModel):
         return bool(endpoint and endpoint.get("processing_mode") == "openrouter_batch")
 
     @classmethod
-    def _nonclassification_uses_decisions(cls, values: dict) -> bool:
+    def _generative_feature_uses_decisions(cls, values: dict) -> bool:
         for feature in LLM_FEATURES.keys() - DECISIONS_FEATURES:
-            endpoint_id = values.get(f"llm_{feature}_endpoint") or values.get("llm_default_endpoint")
+            endpoint_id = values.get(f"llm_{feature}_endpoint")
+            # A saved Decisions-only default can predate the optional Image2Text feature.
+            if not endpoint_id and feature != "image2text":
+                endpoint_id = values.get("llm_default_endpoint")
             endpoint = values.get("llm_endpoints", {}).get(endpoint_id, {})
             if endpoint and not LLMProvider.model_validate(endpoint).supports(feature):
                 return True
         return False
 
     @classmethod
+    def get_llm_endpoint_id(cls, feature: str, settings: dict) -> str | None:
+        return settings.get(f"llm_{feature}_endpoint") or settings.get("llm_default_endpoint") or None
+
+    @classmethod
     def get_llm_endpoint(cls, feature: str, settings: dict | None = None) -> dict | None:
         if feature not in LLM_FEATURES:
             return None
         values = settings if settings is not None else cls.get_settings()
-        endpoint_id = values.get(f"llm_{feature}_endpoint") or values.get("llm_default_endpoint")
+        endpoint_id = cls.get_llm_endpoint_id(feature, values)
         endpoint = values.get("llm_endpoints", {}).get(endpoint_id)
         return LLMProvider.model_validate(endpoint).for_feature(feature) if endpoint and endpoint.get("enabled", True) else None
 
@@ -235,7 +261,7 @@ class Settings(BaseModel):
         if delete:
             from core.model.bot import Bot
 
-            if endpoint_id not in endpoints:
+            if endpoint_id is None or endpoint_id not in endpoints:
                 return {"error": "LLM endpoint not found"}, 404
             if endpoint_id in [values.get("llm_default_endpoint"), *(values.get(f"llm_{feature}_endpoint") for feature in LLM_FEATURES)]:
                 return {"error": "Reassign this endpoint before deleting it"}, 409
@@ -283,21 +309,19 @@ class Settings(BaseModel):
         values["llm_endpoints"] = endpoints
         if cls._chat_uses_batch(values):
             return {"error": "Chat requires a realtime LLM endpoint. Reassign Chat before changing this endpoint to batch."}, 400
-        if cls._nonclassification_uses_decisions(values):
-            return {
-                "error": "Decisions endpoints support only topic classification and sentiment analysis. Reassign other features first."
-            }, 400
+        if cls._generative_feature_uses_decisions(values):
+            return {"error": "Decisions endpoints support only topic classification and sentiment. Reassign other features first."}, 400
         from core.model.bot import Bot
 
         provider = LLMProvider.model_validate(endpoints[endpoint_id]) if endpoint_id in endpoints else None
         lost_features = {
             feature for feature in LLM_FEATURES if provider and previous and previous.supports(feature) and not provider.supports(feature)
         }
-        for feature in sorted(DECISIONS_FEATURES & lost_features):
-            if endpoint_id == (values.get(f"llm_{feature}_endpoint") or values.get("llm_default_endpoint")):
+        for feature in DECISIONS_FEATURES:
+            if feature in lost_features and endpoint_id == (values.get(f"llm_{feature}_endpoint") or values.get("llm_default_endpoint")):
                 return {"error": f"Reassign {LLM_FEATURES[feature].lower()} before changing this endpoint's API format."}, 400
         for bot in db.session.execute(db.select(Bot)).scalars():
-            if bot.parameters.get("LLM_ENDPOINT") == endpoint_id and LLM_BOT_FEATURES.get(bot.type.value) in lost_features:
+            if bot.llm_feature in lost_features and bot.get_llm_endpoint_id(values) == endpoint_id:
                 return {"error": "Reassign incompatible bots before changing this endpoint's API format."}, 400
         entry.settings = values
         db.session.commit()
@@ -322,6 +346,8 @@ class Settings(BaseModel):
             for key in ("default_bot_lookback_days", "rss_collector_max_entries"):
                 if key in seed:
                     seed[key] = cls._validate_non_negative_int(seed[key])
+            if "news_item_image_limit" in seed:
+                seed["news_item_image_limit"] = cls._validate_image_limit(seed["news_item_image_limit"])
             if seed.get("rss_collector_max_entries") == 0:
                 raise ValueError("Invalid RSS collector entry limit")
             if "onboarding_enabled" in seed:
@@ -401,6 +427,13 @@ class Settings(BaseModel):
         if normalized < 0:
             raise ValueError("Invalid non-negative integer")
         return normalized
+
+    @classmethod
+    def _validate_image_limit(cls, value: Any) -> int:
+        limit = cls._validate_non_negative_int(value)
+        if not 1 <= limit <= MAX_RETAINED_IMAGES:
+            raise ValueError("Invalid image limit")
+        return limit
 
     @classmethod
     def _normalize_collection_settings(cls, data: dict) -> None:

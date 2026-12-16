@@ -76,34 +76,23 @@ ON story
 FOR EACH ROW
 EXECUTE FUNCTION fts_update_story_search_vector();
 
--- Trigger: news_item changed → refresh parent story
+-- INSERT and DELETE expose the affected rows under the same transition-table name.
 CREATE OR REPLACE FUNCTION fts_refresh_parent_story_vector()
 RETURNS trigger
 LANGUAGE plpgsql
 AS $$
-DECLARE
-    old_story_id varchar(64);
-    new_story_id varchar(64);
 BEGIN
-    IF TG_OP = 'INSERT' THEN
-        new_story_id := NEW.story_id;
-    ELSIF TG_OP = 'DELETE' THEN
-        old_story_id := OLD.story_id;
+    IF TG_OP = 'UPDATE' THEN
+        UPDATE story s SET search_vector = fts_build_story_search_vector(s.id)
+        WHERE s.id IN (
+            SELECT parent.id
+            FROM old_items o FULL JOIN new_items n USING (id)
+            CROSS JOIN LATERAL (VALUES (o.story_id), (n.story_id)) AS parent(id)
+            WHERE (o.story_id, o.title, o.content) IS DISTINCT FROM (n.story_id, n.title, n.content)
+        );
     ELSE
-        old_story_id := OLD.story_id;
-        new_story_id := NEW.story_id;
-    END IF;
-
-    IF new_story_id IS NOT NULL THEN
-        UPDATE story s
-        SET search_vector = fts_build_story_search_vector(s.id)
-        WHERE s.id = new_story_id;
-    END IF;
-
-    IF old_story_id IS NOT NULL AND old_story_id IS DISTINCT FROM new_story_id THEN
-        UPDATE story s
-        SET search_vector = fts_build_story_search_vector(s.id)
-        WHERE s.id = old_story_id;
+        UPDATE story s SET search_vector = fts_build_story_search_vector(s.id)
+        WHERE s.id IN (SELECT story_id FROM changed_items);
     END IF;
 
     RETURN NULL;
@@ -112,9 +101,20 @@ $$;
 
 DROP TRIGGER IF EXISTS trg_newsitem_refresh_parent_story_vector ON news_item;
 CREATE TRIGGER trg_newsitem_refresh_parent_story_vector
-AFTER INSERT OR UPDATE OF story_id, title, content OR DELETE
-ON news_item
-FOR EACH ROW
+AFTER UPDATE ON news_item REFERENCING OLD TABLE AS old_items NEW TABLE AS new_items
+FOR EACH STATEMENT
+EXECUTE FUNCTION fts_refresh_parent_story_vector();
+
+DROP TRIGGER IF EXISTS trg_newsitem_insert_parent_vector ON news_item;
+CREATE TRIGGER trg_newsitem_insert_parent_vector
+AFTER INSERT ON news_item REFERENCING NEW TABLE AS changed_items
+FOR EACH STATEMENT
+EXECUTE FUNCTION fts_refresh_parent_story_vector();
+
+DROP TRIGGER IF EXISTS trg_newsitem_delete_parent_vector ON news_item;
+CREATE TRIGGER trg_newsitem_delete_parent_vector
+AFTER DELETE ON news_item REFERENCING OLD TABLE AS changed_items
+FOR EACH STATEMENT
 EXECUTE FUNCTION fts_refresh_parent_story_vector();
 
 CREATE INDEX IF NOT EXISTS ix_story_search_vector_gin

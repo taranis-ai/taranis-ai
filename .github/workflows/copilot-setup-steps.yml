@@ -51,7 +51,7 @@ jobs:
 
       - name: Sync models dependencies
         working-directory: src/models
-        run: uv sync --dev --frozen
+        run: uv sync --all-extras --frozen
 
       - name: Sync worker dependencies
         working-directory: src/worker

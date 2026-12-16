@@ -4,6 +4,7 @@ from unittest.mock import Mock
 import pytest
 
 from tests.application.support.api_test_base import BaseTest
+from tests.application.support.builders import reviewed_stories
 
 
 class TestAssessApi(BaseTest):
@@ -13,12 +14,24 @@ class TestAssessApi(BaseTest):
     @pytest.mark.parametrize("use_type", [True, False])
     def test_story_bot_actions_queue_configured_bot(self, app, client, auth_header, session, redis_client, bot_type, use_type):
         from core.model.bot import Bot
+        from core.model.settings import Settings
         from core.model.user import User
         from tests.application.support.builders import build_news_item_payload, create_story
 
         story = create_story(news_items=[build_news_item_payload()])
         bot = Bot.filter_by_type(bot_type)
         assert bot is not None
+        endpoint, status = Settings.save_llm_endpoint(
+            {
+                "name": "Assess actions",
+                "base_url": "https://llm.example/v1",
+                "api_formats": {"responses": {}, "systemone": {}},
+                "enabled": True,
+            }
+        )
+        assert status == 200
+        bot.parameters = {**bot.parameters, "LLM_ENDPOINT": endpoint["id"]}
+        session.commit()
         response = client.post(
             "/api/assess/stories/botactions",
             headers=auth_header,
@@ -31,6 +44,30 @@ class TestAssessApi(BaseTest):
         assert job.kwargs["bot_id"] == bot.id
         assert job.kwargs["filter"] == {"story_id": story.id}
         assert job.meta["user_id"] == User.find_by_name("admin").id
+
+    def test_regenerate_image_descriptions_queues_only_the_selected_story(self, app, client, auth_header, session, redis_client):
+        from core.model.bot import Bot
+        from tests.application.support.builders import build_news_item_payload, create_story
+
+        story = create_story(news_items=[build_news_item_payload()])
+        action = {"story_id": story.id, "bot_id": "regenerate_image_descriptions"}
+        url = f"{self.base_uri}/stories/botactions"
+        assert client.post(url, headers=auth_header, json=action).status_code == 404
+        bot = Bot(name="Image captions", type="image2text_bot")
+        session.add(bot)
+        session.commit()
+        assert client.post(url, headers=auth_header, json=action).status_code == 200
+        queue = app.extensions["rq"].get_queue("bots")
+        (job,) = queue.get_jobs()
+        assert job.kwargs == {
+            "bot_id": bot.id,
+            "filter": {"story_id": story.id, "missing_image_description": False},
+            "trigger_dependents": False,
+        }
+        bot.enabled = False
+        session.commit()
+        assert client.post(url, headers=auth_header, json=action).status_code == 400
+        assert queue.count == 1
 
     @pytest.mark.parametrize("unavailable", [None, "missing_bot", "disabled_bot", "disabled_endpoint", "queue_disabled"])
     def test_generate_tags_queues_one_scoped_pipeline(self, app, client, auth_header, session, redis_client, monkeypatch, unavailable):
@@ -79,29 +116,47 @@ class TestAssessApi(BaseTest):
         assert job.meta["user_id"] == User.find_by_name("admin").id
 
     @pytest.mark.filterwarnings("error:Object of type <NewsItem> not in session:sqlalchemy.exc.SAWarning")
-    def test_order_saves_without_changing_content_and_rejects_stale_or_invalid_requests(self, client, auth_header, session):
+    def test_order_saves_without_changing_content_and_rejects_stale_or_invalid_requests(self, client, auth_header, isolated_commits):
+        from models.revision_diff import build_story_revision_diff_payload
+
         from core.managers.db_manager import db
         from tests.application.support.builders import build_news_item_payload, create_story
 
         story = create_story(news_items=[build_news_item_payload() for _ in range(3)])
         original_ids = [item.id for item in story.ordered_news_items]
         desired_ids = list(reversed(original_ids))
-        before = (story.title, story.updated, story.revision, story.last_change)
+        revision = story.revision
+        before = (story.title, story.updated, story.last_change)
+        original = {"id": story.id, "revision": revision, "data": story.to_detail_dict()}
         endpoint = f"/api/assess/stories/{story.id}/news-item-order"
-        payload = {"news_item_ids": desired_ids, "expected_news_item_ids": original_ids}
+        payload = {"news_item_ids": desired_ids, "expected_news_item_ids": original_ids, "revision": revision}
 
         response = client.put(endpoint, headers=auth_header, json=payload)
         assert response.status_code == 200
         db.session.expire_all()
         assert [item.id for item in story.ordered_news_items] == desired_ids
-        assert (story.title, story.updated, story.revision, story.last_change) == before
+        assert (story.title, story.updated, story.last_change) == before
+        assert response.json["revision"] == story.revision == revision + 1
+        snapshot = client.get(f"/api/assess/stories/{story.id}/revisions/{story.revision}", headers=auth_header).json
+        assert [item["id"] for item in snapshot["data"]["news_items"]] == desired_ids
+        diff = build_story_revision_diff_payload(story.id, story.title, original, snapshot)
+        assert [change.field for change in diff.changes] == ["News Item Order"]
+        unchanged = {**payload, "expected_news_item_ids": desired_ids, "revision": story.revision}
+        assert client.put(endpoint, headers=auth_header, json=unchanged).json["revision"] == revision + 1
         detail = client.get(f"/api/assess/stories/{story.id}", headers=auth_header).get_json()
         assert [item["id"] for item in detail["news_items"]] == desired_ids
+        assert detail["links"] == [item["link"] for item in detail["news_items"]]
         assert "news_item_order" not in story.to_worker_dict()
 
         assert client.put(endpoint, headers=auth_header, json=payload).status_code == 409
+        stale = {"news_item_ids": original_ids, "expected_news_item_ids": desired_ids, "revision": revision}
+        assert client.put(endpoint, headers=auth_header, json=stale).status_code == 409
         for invalid in (desired_ids[:-1], [desired_ids[0]] * 3, [*desired_ids[:-1], "foreign-item"]):
-            response = client.put(endpoint, headers=auth_header, json={"news_item_ids": invalid, "expected_news_item_ids": desired_ids})
+            response = client.put(
+                endpoint,
+                headers=auth_header,
+                json={"news_item_ids": invalid, "expected_news_item_ids": desired_ids, "revision": story.revision},
+            )
             assert response.status_code == 400
         assert [item.id for item in story.ordered_news_items] == desired_ids
 
@@ -136,6 +191,7 @@ class TestAssessApi(BaseTest):
         assert len(story["news_items"]) == len(input_data["news_items"])
 
         from core.model.story import Story
+        from core.service.misp_import import import_event
 
         story = Story.get(story_id)
         original_ids = [item.id for item in story.ordered_news_items]
@@ -143,14 +199,14 @@ class TestAssessApi(BaseTest):
         self.assert_put_ok(
             client,
             f"/stories/{story_id}/news-item-order",
-            {"news_item_ids": desired_ids, "expected_news_item_ids": original_ids},
+            {"news_item_ids": desired_ids, "expected_news_item_ids": original_ids, "revision": story.revision},
             auth_header,
         )
         payload = story.to_worker_dict()
         payload["news_items"].reverse()
         payload["news_item_order"] = original_ids
         payload["summary"] = "Updated upstream"
-        result, status = Story.add_or_update(payload)
+        result, status = import_event(payload)
         assert status == 200, result
         updated = self.assert_get_ok(client, f"/story/{story_id}", auth_header).get_json()
         assert [item["id"] for item in updated["news_items"]] == desired_ids
@@ -286,28 +342,21 @@ class TestAssessNewsItems(BaseTest):
         story_response = self.assert_get_ok(client, f"story/{story_id}", auth_header)
         assert story_response.get_json()["relevance"] == 0
 
-    def test_post_news_item_fetch_uses_simple_web_collector_payload(self, client, auth_header, admin_user, monkeypatch):
-        captured = {}
+    def test_post_news_item_fetch_uses_simple_web_collector_payload(self, client, redis_client, auth_header, auth_header_user_permissions):
+        from rq.job import Job
 
-        def fake_fetch_and_create_story(parameters, user_id=None):
-            captured["parameters"] = parameters
-            captured["user_id"] = user_id
-            return {"story_ids": ["story-1"], "news_item_ids": ["news-1"], "message": "1 News items added successfully"}, 200
-
-        monkeypatch.setattr("core.api.assess.StoryService.fetch_and_create_story", fake_fetch_and_create_story)
-
-        payload = {
-            "id": "manual",
-            "type": "simple_web_collector",
-            "parameters": {"WEB_URL": "https://example.com/story", "XPATH": "//article"},
-        }
-
-        response = client.post(self.concat_url("news-items/fetch"), json=payload, headers=auth_header)
-
-        assert response.status_code == 200
-        assert response.get_json()["story_ids"] == ["story-1"]
-        assert captured["parameters"] == payload
-        assert captured["user_id"] == admin_user.id
+        endpoint = self.concat_url("news-items/fetch")
+        payload = {"parameters": {"WEB_URL": "https://example.com/story", "XPATH": "//article"}}
+        response = client.post(endpoint, json=payload, headers=auth_header)
+        assert response.status_code == 202
+        fetch_id = response.json["id"]
+        status_url = f"{endpoint}/{fetch_id}"
+        job = Job.fetch(f"url_import_{fetch_id}", connection=redis_client)
+        assert job.args[0]["parameters"] == payload["parameters"]
+        assert client.get(status_url, headers=auth_header).status_code == 202
+        assert client.get(status_url, headers=auth_header_user_permissions).status_code == 404
+        job.cancel()
+        assert client.get(status_url, headers=auth_header).status_code == 409
 
     def test_post_news_item_fetch_rejects_non_object_parameters(self, client, auth_header):
         response = client.post(
@@ -338,13 +387,17 @@ class TestAssessNewsItems(BaseTest):
             story_id = item_response.get_json()["story_id"]
 
         tag_name = f"endpoint-tag-{uuid.uuid4().hex}"
+        revision = self.assert_get_ok(client, f"story/{story_id}", auth_header).get_json()["revision"]
+        endpoint = f"news-items/{item_id}/tags?story_id={story_id}&revision={revision}"
         response = self.assert_put_ok(
             client,
-            f"news-items/{item_id}/tags",
+            endpoint,
             [{"name": tag_name, "tag_type": "endpoint"}],
             auth_header,
         )
         assert response.get_json()["message"] == "News item tags updated"
+        assert response.get_json()["revision"] == revision + 1
+        assert client.put(f"{self.base_uri}/{endpoint}", json=[], headers=auth_header).status_code == 409
 
         item_response = self.assert_get_ok(client, f"news-items/{item_id}", auth_header)
         assert item_response.get_json()["tags"] == [{"name": tag_name, "tag_type": "endpoint"}]
@@ -827,6 +880,23 @@ class TestAssessStories(BaseTest):
 class TestAssessStoriesGrouping(BaseTest):
     base_uri = "/api/assess"
 
+    def test_group_rejects_recreated_story(self, client, auth_header, isolated_commits):
+        from core.model.story import Story
+        from core.model.user import User
+        from tests.application.support.builders import build_news_item_payload, create_story
+
+        target = create_story(news_items=[build_news_item_payload()])
+        source = create_story(news_items=[build_news_item_payload()])
+        source_id = source.id
+        selection = reviewed_stories(client, auth_header, target.id, source_id)
+        assert Story.delete_by_id(source_id, User.find_by_name("admin"))[1] == 200
+        replacement = create_story(id=source_id, news_items=[build_news_item_payload()])
+        assert replacement.revision == selection["stories"][1]["revision"]
+
+        response = client.put("/api/assess/stories/group", json=selection, headers=auth_header)
+        assert response.status_code == 409
+        assert len(target.news_items) == len(replacement.news_items) == 1
+
     def test_group_stories(self, client, stories, auth_header, admin_user, fake_source):
         """
         This test groups the stories authenticated.
@@ -842,7 +912,13 @@ class TestAssessStoriesGrouping(BaseTest):
         assert response_json["last_change"] == f"collector_rss_collector_{fake_source}"
 
         # Check main action
-        response = self.assert_put_ok(client, "/stories/group", [stories[0], stories[1]], auth_header)
+        reviewed = reviewed_stories(client, auth_header, *stories[:2])["stories"]
+        assert client.put("/api/assess/stories/group", json=stories[:2], headers=auth_header).status_code == 400
+        reviewed[1]["revision"] += 1
+        assert client.put("/api/assess/stories/group", json={"stories": reviewed}, headers=auth_header).status_code == 409
+        assert len(Story.get(stories[0]).news_items) == len(Story.get(stories[1]).news_items) == 1
+        reviewed[1]["revision"] -= 1
+        response = self.assert_put_ok(client, "/stories/group", {"stories": reviewed}, auth_header)
         assert response.get_json()["message"] == "Clustering Stories successful"
         assert response.get_json()["id"] == stories[0]
 
@@ -864,6 +940,18 @@ class TestAssessStoriesGrouping(BaseTest):
         response = self.assert_get_ok(client, "stories", auth_header)
         assert response.get_json()["counts"]["total_count"] == 2
 
+    def test_ungroup_rejects_rt_managed_parent(self, client, auth_header, isolated_commits):
+        from tests.application.support.builders import build_news_item_payload, create_story
+
+        story = create_story(news_items=[build_news_item_payload() for _ in range(2)], attributes=[{"key": "rt_id", "value": "123"}])
+        selection = reviewed_stories(client, auth_header, story.id)
+        item_id = story.news_items[0].id
+        assert client.put("/api/assess/stories/ungroup", json=selection, headers=auth_header).status_code == 403
+        selection["expected_owners"] = {item_id: story.id}
+        assert client.put("/api/assess/news-items/ungroup", json=selection, headers=auth_header).status_code == 403
+        assert story.revision == selection["stories"][0]["revision"]
+        assert len(story.news_items) == 2
+
     def test_ungroup_stories(self, client, stories, auth_header, admin_user, fake_source):
         """
         This test ungroups the stories authenticated.
@@ -872,7 +960,7 @@ class TestAssessStoriesGrouping(BaseTest):
 
         admin_actor = Story.last_change_for_user(admin_user)
 
-        self.assert_put_ok(client, "/stories/ungroup", [stories[0]], auth_header)
+        self.assert_put_ok(client, "/stories/ungroup", reviewed_stories(client, auth_header, stories[0]), auth_header)
         response = self.assert_get_ok(client, "stories", auth_header)
         assert response.get_json()["counts"]["total_count"] == 3
 
@@ -917,7 +1005,9 @@ class TestAssessStoriesGrouping(BaseTest):
                 story.remove_attributes([f"report_{report.id}"])
                 db.session.commit()
 
-            response = client.put(f"{self.base_uri}/stories/ungroup", json=[story_id], headers=auth_header)
+            response = client.put(
+                f"{self.base_uri}/stories/ungroup", json=reviewed_stories(client, auth_header, story_id), headers=auth_header
+            )
             assert response.status_code == 400
             assert response.get_json()["error"] == "Story is assigned to a report"
         finally:
@@ -940,7 +1030,12 @@ class TestAssessUngroupNewsItem(BaseTest):
         The existing story ID should be removed and the news item should get a new story ID.
         """
 
-        response = self.assert_put_ok(client, "/news-items/ungroup", ["0a129597-592d-45cb-9a80-3218108b29a0"], auth_header)
+        response = self.assert_put_ok(
+            client,
+            "/news-items/ungroup",
+            reviewed_stories(client, auth_header, stories[1], item_ids=["0a129597-592d-45cb-9a80-3218108b29a0"]),
+            auth_header,
+        )
         assert response.get_json()["message"] == "Successfully ungrouped 1 items from their story"
         assert response.get_json()["new_stories_ids"] not in stories
 
@@ -1006,7 +1101,12 @@ class TestAssessUngroupBigStory(BaseTest):
         full_story_id, _ = full_story_with_multiple_items_id
         admin_actor = Story.last_change_for_user(admin_user)
 
-        response = self.assert_put_ok(client, "/news-items/ungroup", ["c2a1c55c-6e7e-41de-8ad1-bda321f2f56b"], auth_header)
+        response = self.assert_put_ok(
+            client,
+            "/news-items/ungroup",
+            reviewed_stories(client, auth_header, full_story_id, item_ids=["c2a1c55c-6e7e-41de-8ad1-bda321f2f56b"]),
+            auth_header,
+        )
         new_story_id = response.get_json()["new_stories_ids"][0]
         assert response.get_json()["message"] == "Successfully ungrouped 1 items from their story"
         assert new_story_id != full_story_id

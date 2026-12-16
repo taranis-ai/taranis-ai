@@ -53,7 +53,7 @@
             <span class="badge badge-outline badge-sm">{{ story.news_items | default([]) | length }} news items</span>
           </div>
           <h2 class="mt-2 text-2xl font-semibold" data-testid="analyst-review-story-title">{{ story.title or "Untitled Story" }}</h2>
-          {% if story.links %}
+          {% if story.links and story.links[0] | article_link %}
             <a href="{{ story.links[0] }}" target="_blank" rel="noopener" class="link link-primary mt-2 inline-flex text-sm">Open source</a>
           {% endif %}
         </div>
@@ -73,10 +73,15 @@
               {% for item in story.news_items %}
                 <section class="border-t border-base-200 pt-3 first:border-0 first:pt-0">
                   <h3 class="font-semibold">{{ item.title or "Untitled news item" }}</h3>
-                  {% if item.link %}<a href="{{ item.link }}"
-                                       target="_blank"
-                                       rel="noopener"
-                                       class="link link-primary text-sm">Open article</a>{% endif %}
+                  {% if item.published %}
+                    <div class="mt-1 flex flex-wrap gap-2 text-xs text-base-content/60">
+                      <span class="badge badge-outline badge-sm"
+                            data-test-id="news-item-published">Published · {{ item.published | format_datetime }}</span>
+                    </div>
+                  {% endif %}
+                  {% if item.link | article_link %}
+                    <a href="{{ item.link }}" target="_blank" rel="noopener" class="link link-primary text-sm">Open article</a>
+                  {% endif %}
                   {% if item.content %}<p class="mt-2 whitespace-pre-line text-sm text-base-content/75">{{ item.content }}</p>{% endif %}
                 </section>
               {% endfor %}

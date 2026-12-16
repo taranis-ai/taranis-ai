@@ -47,17 +47,25 @@ class TestRBAC:
         assert response.status_code == 200
         assert response.json == [{"name": "10-public", "story_count": 1}, {"name": "11-shared", "story_count": 1}]
 
-    def test_selected_export_requires_read_access_to_every_item(self, client, session, auth_header_user_permissions):
+    def test_export_and_conflicts_require_read_access_to_every_item(self, client, session, auth_header_user_permissions, api_header):
         from core.model.news_item_attribute import NewsItemAttribute
         from core.model.role import Role
         from core.model.role_based_access import ItemType
         from core.model.story import Story
+        from core.model.story_conflict import StoryConflict
 
         source, story, _ = create_rbac_source_story("export-allowed")
         other_source, other_story, other_item = create_rbac_source_story("export-other")
         role = Role.filter_by_name("User")
         role.tlp_level = TLPLevel.CLEAR
         grant_acl(role, ItemType.OSINT_SOURCE, source.id, read_only=True)
+        incoming = {"id": story.id, "conflict": True, "news_items": [other_item.to_dict()]}
+        assert client.post("/api/worker/stories", headers=api_header, json=incoming).status_code == 409
+        conflicts = "/api/connectors/conflicts/stories"
+        detail = f"{conflicts}/{story.id}"
+        assert client.get(detail, headers=auth_header_user_permissions).status_code == 404
+        assert not client.get(conflicts, headers=auth_header_user_permissions).json["conflicts"]
+        assert client.get("/api/dashboard", headers=auth_header_user_permissions).json["items"][0]["story_conflict_count"] == 0
         endpoint = "/api/assess/stories/export"
 
         for ids in ([story.id, "missing"], [story.id, other_story.id]):
@@ -67,6 +75,12 @@ class TestRBAC:
             assert "Content-Disposition" not in response.headers
 
         other_acl = grant_acl(role, ItemType.OSINT_SOURCE, other_source.id, read_only=True)
+        form = client.get(detail, headers=auth_header_user_permissions)
+        assert form.status_code == 200
+        assert client.get("/api/dashboard", headers=auth_header_user_permissions).json["items"][0]["story_conflict_count"] == 1
+        decision = {"version": form.json["version"], "resolution": {"title": "Denied"}}
+        assert client.put(detail, headers=auth_header_user_permissions, json=decision).status_code == 403
+        StoryConflict.delete(story.id)
         response = client.get(
             endpoint, headers=auth_header_user_permissions, query_string={"story_ids": [other_story.id, story.id, other_story.id]}
         )
@@ -278,7 +292,7 @@ class TestRBAC:
         assert item.tlp_level == TLPLevel.RED
         source.refresh_tlp()
         assert source.tlp_level == TLPLevel.RED
-        StoryOperationsService.transfer_news_item_to_story(target, item, {})
+        StoryOperationsService.transfer_news_items_to_story(target, [item], {source.id: source, target.id: target})
         target.refresh_tlp()
         assert target.tlp_level == TLPLevel.RED
         db.session.commit()
@@ -664,25 +678,53 @@ class TestRBACAclBehavior:
         assert source_status == 200
         assert {source_a.id, source_b.id}.issubset({item["id"] for item in source_payload["items"]})
 
-    def test_inherited_group_acl_preserves_read_only_for_write_checks(self, session):
+    def test_grouping_requires_source_write_access_and_current_tlp(self, client, isolated_commits, auth_header_user_permissions):
         from core.model.role import Role
         from core.model.role_based_access import ItemType
+        from core.model.story import Story
         from core.model.user import User
+        from tests.application.support.builders import reviewed_stories
 
-        source, _, item = create_rbac_source_story("group-write")
+        source, original, item = create_rbac_source_story("group-write")
+        target_source, target, _ = create_rbac_source_story("group-target")
         group = create_rbac_source_group("RBAC Group Write", [source])
         user = User.find_by_name("user")
         user_role = Role.filter_by_name("User")
         assert user is not None
         assert user_role is not None
         acl = grant_acl(user_role, ItemType.OSINT_SOURCE_GROUP, group.id, read_only=True)
+        grant_acl(user_role, ItemType.OSINT_SOURCE, target_source.id, read_only=False)
 
         assert item.allowed_with_acl(user, require_write_access=False)
         assert not item.allowed_with_acl(user, require_write_access=True)
+        assert (
+            Story.move_items_to_story(
+                target.id, {item.id: original.id}, {target.id: target.revision, original.id: original.revision}, user=user
+            )[1]
+            == 403
+        )
+        assert item.story_id == original.id
 
         acl.read_only = False
+        source.parameters = source.parameters | {"TLP_LEVEL": "red"}
+        user_role.tlp_level = TLPLevel.RED
         db.session.commit()
         assert item.allowed_with_acl(user, require_write_access=True)
+        selection = reviewed_stories(client, auth_header_user_permissions, target.id, original.id)
+        user_role.tlp_level = TLPLevel.GREEN
+        db.session.commit()
+        assert client.put("/api/assess/stories/group", json=selection, headers=auth_header_user_permissions).status_code == 403
+        assert item.story_id == original.id
+
+        user_role.tlp_level = TLPLevel.RED
+        db.session.commit()
+        assert (
+            Story.move_items_to_story(
+                target.id, {item.id: original.id}, {target.id: target.revision, original.id: original.revision}, user=user
+            )[1]
+            == 200
+        )
+        assert item.story_id == target.id
 
     @pytest.mark.parametrize("operation", ["put", "patch", "reorder"])
     def test_story_updates_require_write_access_and_tlp(self, client, session, auth_header_user_permissions, operation):
@@ -701,7 +743,7 @@ class TestRBACAclBehavior:
         endpoint = f"/api/assess/stories/{story.id}{suffix}"
         send = client.patch if operation == "patch" else client.put
         ids = [item.id for item in story.ordered_news_items]
-        payload = {"news_item_ids": list(reversed(ids)), "expected_news_item_ids": ids}
+        payload = {"news_item_ids": list(reversed(ids)), "expected_news_item_ids": ids, "revision": story.revision}
 
         if operation != "reorder":
             payload = {"title": "Updated story"}
@@ -747,7 +789,9 @@ class TestRBACAclBehavior:
         db.session.commit()
         restricted_ids = [item.id for item in restricted.news_items]
         restricted_payload = (
-            {"news_item_ids": restricted_ids, "expected_news_item_ids": restricted_ids} if operation == "reorder" else {"title": "Blocked"}
+            {"news_item_ids": restricted_ids, "expected_news_item_ids": restricted_ids, "revision": restricted.revision}
+            if operation == "reorder"
+            else {"title": "Blocked"}
         )
         response = send(
             f"/api/assess/stories/{restricted.id}{suffix}",

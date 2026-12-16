@@ -223,6 +223,9 @@ source .venv/bin/activate
 uv sync --all-extras --frozen --python 3.14 --no-install-package taranis-models
 uv pip install -e ../models
 
+# Write the plotly.js asset for the charts (same step as in build_tailwindcss.sh; rerun after a plotly upgrade)
+uv run --frozen python -c 'from pathlib import Path; from plotly.offline import get_plotlyjs, get_plotlyjs_version; Path(f"frontend/static/vendor/plotly-{get_plotlyjs_version()}.min.js").write_text(get_plotlyjs(), encoding="utf-8")'
+
 # Run the frontend dev server
 flask run
 ```
@@ -248,7 +251,7 @@ See the [Playwright recording guide](../src/frontend/tests/playwright/README.md#
 
 ## Optional local signoff
 
-Run `./dev/testpipeline.sh` for audits, lint, unit tests, and fast frontend E2E. Choose `--full-e2e` or `FULL_E2E=1` for all headless tests, or `--skip-e2e` or `SKIP_E2E=1` to omit E2E. Both signoff scripts always run at least fast E2E and accept `--full-e2e`. See the [Playwright guide](../src/frontend/tests/playwright/README.md#run-headless-tests) for standalone runs.
+Run `./dev/testpipeline.sh` for audits, lint, unit tests, and fast frontend E2E on SQLite. Choose `--full-e2e` or `FULL_E2E=1` for all headless tests on disposable PostgreSQL, or `--skip-e2e` or `SKIP_E2E=1` to omit E2E. Both signoff scripts always run at least fast E2E and accept `--full-e2e`. See the [Playwright guide](../src/frontend/tests/playwright/README.md#run-headless-tests) for standalone runs.
 
 PR CI uses fast E2E. After approval, the Compose smoke workflow checks the deployment and runs full E2E on a separate isolated stack. A manual source-build smoke run checks both as well. The published-images-only option starts one Core and the workers together using Compose from the revision recorded on the published Core image. Source builds also exercise replica startup.
 
@@ -278,20 +281,28 @@ If Pango is not installed, run `brew install pango` first (the automated setup i
 
 ## Development Tools
 
+### Python type checking
+
+Run `uv run --frozen --all-extras ty check` inside a component directory. Each component uses its own Python environment and checks its application package and entry points. Tests, migrations and generated stubs are outside this scope.
+
+ty infers return types for ordinary unannotated helpers and treats potentially unbound names as errors. Annotate async functions and generators explicitly.
+
+Pre-commit checks the affected component. Changes to shared Models also check Core, Frontend and Worker. The local pipeline and CI check all four components.
+
 ### Migration Test Harness
 
-Use the migration harness to reproduce production-like upgrades from the current master schema to the current branch:
+Run the harness with Podman or set `CONTAINER_CLI=docker`.
 
 ```bash
 ./dev/test_master_to_branch_migration.sh
-./dev/test_master_to_branch_migration.sh 1.4.0
+./dev/test_master_to_branch_migration.sh 1.5.3
 ```
 
-This harness requires Podman, or Docker with `CONTAINER_CLI=docker`.
+The [harness](test_master_to_branch_migration.sh) seeds a disposable PostgreSQL 18 database from the base ref (default `origin/master`). It restores the data into a renamed schema, sets `search_path`, and applies the current branch’s migrations there.
 
-The script creates a temporary git worktree from `origin/master`, or from the release ref passed as its first argument, starts a disposable PostgreSQL container, initializes and seeds a fresh base database, and copies it. It renames the copy's `public` schema to a unique test schema and sets the database's `search_path` before starting the current branch so pending yoyo migrations are applied. Hard-coded application schema references therefore fail during the upgrade. It finally runs a configurable pytest target, defaulting to `tests/unit`. The PostgreSQL single-source paging test uses the migrated database. Tests using the standard Core app fixture use isolated SQLite.
+The [sample checks](migration_samples.py) compare IDs, titles, product/report type eligibility, and shared links to stories and news items against the pre-upgrade snapshot. Only nonblank legacy comments should reach the original story’s discussion.
 
-The development Compose database and this migration harness default to PostgreSQL 18.
+Pytest then runs `tests/unit` by default. The single-source paging test uses the migrated database. Standard Core fixtures use isolated SQLite.
 
 Useful options:
 
@@ -299,12 +310,12 @@ Useful options:
 BASE_REF=master ./dev/test_master_to_branch_migration.sh
 KEEP_MIGRATION_TEST_DB=1 ./dev/test_master_to_branch_migration.sh
 PYTEST_TARGET=tests ./dev/test_master_to_branch_migration.sh
-CONTAINER_CLI=docker BASE_REF=1.4.1 ./dev/test_master_to_branch_migration.sh
+CONTAINER_CLI=docker BASE_REF=1.5.3 ./dev/test_master_to_branch_migration.sh
 ```
 
 `KEEP_MIGRATION_TEST_DB=1` leaves the temporary worktree and PostgreSQL container running for inspection. Do not point this harness at shared or production databases.
 
-After a schema-related PR is approved, CI uses this harness with the latest stable Git release tag as `BASE_REF` and the approved PR checkout as the migration target.
+CI tests approved schema changes against the latest stable release. For production, follow the [upgrade sequence](../docs/user/getting-started/10_maintainance.md#standard-image-upgrade).
 
 ### RQ Cron Scheduler
 
