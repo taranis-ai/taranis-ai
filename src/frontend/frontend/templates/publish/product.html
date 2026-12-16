@@ -78,15 +78,17 @@
 
     {% if report_access_warning %}
       <div class="alert alert-warning flex gap-2" role="note" id="product-report-access-warning" data-test-id="product-report-access-warning">
-        <p>{{ report_access_warning }}</p>
+        <p>{{ report_access_warning | translate_product_access_message }}</p>
         <div class="tooltip tooltip-left">
           <div class="tooltip-content w-80 whitespace-normal text-left" role="tooltip" id="product-report-access-help">
+            {% trans trimmed %}
             Report Type permissions, TLP clearance, or access to linked stories block report links, type changes, publishing settings, copying, rendering,
             and publishing; saves preserve report links and existing output, and an administrator can review your access.
+            {% endtrans %}
           </div>
           <button type="button"
                   class="btn btn-ghost btn-xs btn-circle"
-                  aria-label="Why editing is limited"
+                  aria-label="{{ _('Why editing is limited') }}"
                   aria-describedby="product-report-access-help">{{ heroicon_outline("information-circle", class="size-4") }}</button>
         </div>
       </div>
@@ -125,7 +127,7 @@
 
           {% if report_access_warning %}
             <section class="mt-2" aria-describedby="product-report-access-warning" data-testid="locked-report-items">
-              <h4 class="font-semibold">Report Items (locked)</h4>
+              <h4 class="font-semibold">{{ _("Report Items (locked)") }}</h4>
               <p>{{ _("Restricted reports show only their ID. All existing report links will be kept when you save.") }}</p>
               <table class="table table-sm">
                 <thead>
@@ -267,7 +269,9 @@
         <div class="col-span-12 lg:col-span-6 p-3">
           <div class="border rounded-md p-3 bg-base-50 min-h-40" id="preview" data-testid="product-render">
             {% if render_access_warning %}
-              <div class="alert alert-warning" role="note" data-testid="product-render-access-warning">{{ render_access_warning }}</div>
+              <div class="alert alert-warning"
+                   role="note"
+                   data-testid="product-render-access-warning">{{ render_access_warning | translate_product_access_message }}</div>
             {% elif rendered_product %}
               {% if rendered_mime_type in ["text/html", "application/json", "text/plain"] %}
                 <div x-data="{ previewOpen: false }">

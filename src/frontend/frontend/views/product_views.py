@@ -2,6 +2,7 @@ from typing import Any
 
 from flask import abort, render_template, request, url_for
 from flask.typing import ResponseReturnValue
+from flask_babel import gettext
 from models.product import Product, ProductMetadata, ProductTypeChoice, PublisherPreset
 from models.report import ReportItem
 from werkzeug.exceptions import HTTPException
@@ -11,9 +12,23 @@ from frontend.cache_models import PagingData
 from frontend.core_api import CoreApi
 from frontend.data_persistence import DataPersistenceLayer
 from frontend.filters import render_count, render_datetime, render_item_type, render_story_count
+from frontend.i18n import N_
 from frontend.log import logger
 from frontend.views.base_view import BaseView
 from frontend.views.discussion_views import discussion_preview
+
+
+PRODUCT_ACCESS_MESSAGES = {
+    N_("Some linked reports are restricted; only title and description can be edited."),
+    N_("Some linked reports contain stories you are not allowed to read; only title and description can be edited."),
+    N_("Some linked reports or stories are restricted, so the render can't be shown or downloaded."),
+}
+
+
+def translate_product_access_message(message: Any) -> Any:
+    if isinstance(message, str) and message in PRODUCT_ACCESS_MESSAGES:
+        return gettext(message)
+    return message
 
 
 class ProductView(BaseView):
@@ -121,6 +136,8 @@ class ProductView(BaseView):
         selected_report_items = [str(report_item_id) for report_item_id in product.report_items if report_item_id]
         supported_reports = base_context.get("supported_reports", list(getattr(product, "supported_reports", None) or []))
 
+        if error := base_context.get("error"):
+            base_context["error"] = translate_product_access_message(error)
         report_access_warning = getattr(product, "report_access_warning", None)
         base_context["report_access_warning"] = report_access_warning
         resume_action = request.form.get("_continue_action")
@@ -160,6 +177,13 @@ class ProductView(BaseView):
 
         return base_context
 
+    @staticmethod
+    def get_notification_from_dict(response: dict[str, Any]) -> dict[str, Any]:
+        notification = BaseView.get_notification_from_dict(response)
+        if notification["error"]:
+            notification["message"] = translate_product_access_message(notification["message"])
+        return notification
+
     @classmethod
     def product_download(cls, product_id: str):
         error = "Failed to download product"
@@ -180,9 +204,10 @@ class ProductView(BaseView):
             raise
         except Exception as e:
             logger.error(f"Download product failed: {e!s}")
-            error = f"Failed to download product - {e!s}"
 
-        return render_template("notification/index.html", notification={"message": error, "error": True}), 400
+        return render_template(
+            "notification/index.html", notification={"message": translate_product_access_message(error), "error": True}
+        ), 400
 
     @classmethod
     @auth_required()

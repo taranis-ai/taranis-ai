@@ -1,6 +1,6 @@
 from flask import Blueprint, Flask
 
-from frontend.views.product_views import ProductView
+from frontend.views.product_views import ProductView, translate_product_access_message
 
 
 def init(app: Flask):
@@ -19,4 +19,5 @@ def init(app: Flask):
         "/product/<string:product_id>/publish", view_func=ProductView.product_publish, methods=["POST"], endpoint="product_publish"
     )
 
+    publish_bp.add_app_template_filter(translate_product_access_message)
     app.register_blueprint(publish_bp)

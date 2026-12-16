@@ -75,7 +75,13 @@ def test_report_view_renders_access_denied_page_when_core_returns_403(app, authe
     assert "403 - Access denied" in html
 
 
-def test_report_editor_renders_summary_and_product_choices(app, authenticated_client_basic, auth_user, auth_user_basic, responses_mock):
+@pytest.mark.parametrize("language", ["en", "de"])
+def test_report_editor_renders_summary_and_product_choices(
+    app, authenticated_client_basic, auth_user, auth_user_basic, responses_mock, language
+):
+    user = auth_user_basic.model_copy(deep=True)
+    user.profile.language = language
+    add_user_to_cache(user.model_dump(mode="json"))
     report_id = "8124ae6f-3c85-49b4-93a1-9f3dc6516310"
     tlp_options_xpath = '//select[@name="attributes[tlp-1]"]/option/@value'
     responses_mock.get(
@@ -132,7 +138,14 @@ def test_report_editor_renders_summary_and_product_choices(app, authenticated_cl
     tree = html.fromstring(markup)
     assert tree.xpath('//input[@name="revision"]/@value') == ["4"]
     restricted_notice = tree.xpath('//*[@data-testid="report-restricted-stories"]')[0]
-    assert "not allowed to read 2 stories" in restricted_notice.text_content()
+    plural_warning = (
+        "Du darfst 2 Storys in diesem Bericht nicht lesen. Story-IDs:"
+        if language == "de"
+        else "You are not allowed to read 2 stories in this report due to permissions. Story IDs:"
+    )
+    assert restricted_notice.findtext("p").strip() == plural_warning
+    remove_label = "Aus Bericht entfernen" if language == "de" else "Remove from report"
+    assert all(button.text_content().strip() == remove_label for button in restricted_notice.xpath(".//button[@name='remove_story_id']"))
     assert restricted_notice.xpath(".//li/code/text()") == ["hidden-1", "hidden-2"]
     assert restricted_notice.xpath(".//button[@name='remove_story_id']/@value") == ["hidden-1", "hidden-2"]
     # Every linked story is submitted, but only readable ones get a story card.
@@ -160,7 +173,14 @@ def test_report_editor_renders_summary_and_product_choices(app, authenticated_cl
     assert retry_tree.xpath('//a[@target="_blank"]/@href').count(f"/report/{report_id}") == 1
     assert retry_tree.xpath('//input[@name="stories[]"]/@value') == ["story-1", "hidden-1"]
     assert retry_tree.xpath('//*[@data-testid="report-stories"]//a[contains(@href, "/story/")]/text()') == ["Linked story"]
-    assert retry_tree.xpath('//*[@data-testid="report-restricted-stories"]//li/code/text()') == ["hidden-1"]
+    retry_notice = retry_tree.xpath('//*[@data-testid="report-restricted-stories"]')[0]
+    singular_warning = (
+        "Du darfst eine Story in diesem Bericht nicht lesen. Story-ID:"
+        if language == "de"
+        else "You are not allowed to read 1 story in this report due to permissions. Story ID:"
+    )
+    assert retry_notice.findtext("p").strip() == singular_warning
+    assert retry_notice.xpath(".//li/code/text()") == ["hidden-1"]
 
     reader = auth_user_basic.model_copy(deep=True)
     reader.permissions = ["ANALYZE_ACCESS"]

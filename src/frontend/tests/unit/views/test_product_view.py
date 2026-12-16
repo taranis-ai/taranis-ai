@@ -12,6 +12,7 @@ from models.report import ReportItem
 from pydantic import ValidationError
 from responses import matchers
 
+from frontend.cache import add_user_to_cache
 from frontend.cache_models import PagingData
 from frontend.config import Config
 from frontend.views.product_views import ProductView
@@ -84,7 +85,8 @@ def test_product_view_always_shows_last_publication_section(app, last_published_
 
 @pytest.mark.parametrize("render_result", [None, "cHJpdmF0ZSBjb250ZW50"])
 @pytest.mark.parametrize("warning", ["Some linked reports or stories are restricted, so the render can't be shown or downloaded.", None])
-def test_product_view_replaces_render_with_hidden_story_warning(app, render_result, warning):
+@pytest.mark.parametrize("language", ["en", "de"])
+def test_product_view_replaces_render_with_hidden_story_warning(app, render_result, warning, language):
     product = Product.model_construct(
         id="product-1",
         title="Existing product",
@@ -97,7 +99,7 @@ def test_product_view_replaces_render_with_hidden_story_warning(app, render_resu
         mime_type="text/plain",
     )
 
-    with app.test_request_context("/publish/product-1"):
+    with app.test_request_context("/publish/product-1", headers={"Accept-Language": language}):
         markup = render_template(
             "publish/product.html",
             product=product,
@@ -115,7 +117,19 @@ def test_product_view_replaces_render_with_hidden_story_warning(app, render_resu
         assert not tree.xpath('//*[@data-testid="product-render-access-warning"]')
         assert bool(tree.xpath(f'//iframe[contains(@src, "{render_result}")]')) == bool(render_result)
         return
-    assert warning in tree.xpath('//*[@data-testid="product-render-access-warning"]')[0].text_content()
+    expected_warning = (
+        "Der Zugriff auf einige verknüpfte Berichte oder Storys ist eingeschränkt. "
+        "Deshalb kannst du die gerenderte Ausgabe weder anzeigen noch herunterladen."
+        if language == "de"
+        else warning
+    )
+    assert tree.xpath('//*[@data-testid="product-render-access-warning"]')[0].text_content().strip() == expected_warning
+    expected_report_warning = (
+        "Einige verknüpfte Berichte enthalten Storys, die du nicht lesen darfst. Du kannst nur Titel und Beschreibung bearbeiten."
+        if language == "de"
+        else product.report_access_warning
+    )
+    assert tree.xpath('//*[@id="product-report-access-warning"]/p')[0].text_content().strip() == expected_report_warning
     assert not tree.xpath('//*[@data-testid="download-product"]')
     assert not tree.xpath("//iframe")
     if render_result:
@@ -244,7 +258,11 @@ def test_product_view_uses_core_choices_cached_by_report_selection(app, response
     assert len(responses_mock.calls) == request_count
 
 
-def test_product_with_restricted_reports_opens_saves_and_explains_locked_actions(authenticated_client, responses_mock):
+@pytest.mark.parametrize("language", ["en", "de"])
+def test_product_with_restricted_reports_opens_saves_and_explains_locked_actions(authenticated_client, auth_user, responses_mock, language):
+    user = auth_user.model_copy(deep=True)
+    user.profile.language = language
+    add_user_to_cache(user.model_dump(mode="json"))
     warning = "Some linked reports are restricted; only title and description can be edited."
     product = {
         "id": "product-1",
@@ -268,9 +286,28 @@ def test_product_with_restricted_reports_opens_saves_and_explains_locked_actions
     opened = authenticated_client.get("/publish/product-1?report_id=ignored-report")
     assert opened.status_code == 200
     tree = html.fromstring(opened.data)
-    assert warning in tree.get_element_by_id("product-report-access-warning").text_content()
-    assert "TLP clearance, or access to linked stories" in tree.get_element_by_id("product-report-access-help").text_content()
-    assert tree.xpath('//button[@aria-label="Why editing is limited"][@aria-describedby="product-report-access-help"]')
+    expected_warning = (
+        "Der Zugriff auf einige verknüpfte Berichte ist eingeschränkt. Du kannst nur Titel und Beschreibung bearbeiten."
+        if language == "de"
+        else warning
+    )
+    expected_tooltip = (
+        "Berechtigungen für Berichtstypen, die TLP-Freigabe oder der Zugriff auf verknüpfte Storys"
+        if language == "de"
+        else "Report Type permissions, TLP clearance, or access to linked stories"
+    )
+    expected_label = "Warum die Bearbeitung eingeschränkt ist" if language == "de" else "Why editing is limited"
+    assert expected_warning in tree.get_element_by_id("product-report-access-warning").text_content()
+    assert expected_tooltip in tree.get_element_by_id("product-report-access-help").text_content()
+    assert tree.xpath('//button[@aria-describedby="product-report-access-help"]/@aria-label') == [expected_label]
+    locked_section = tree.xpath('//*[@data-testid="locked-report-items"]')[0]
+    assert locked_section.findtext("h4") == ("Berichte (gesperrt)" if language == "de" else "Report Items (locked)")
+    expected_note = (
+        "Bei eingeschränkten Berichten wird nur die ID angezeigt. Beim Speichern bleiben alle bestehenden Berichtsverknüpfungen erhalten."
+        if language == "de"
+        else "Restricted reports show only their ID. All existing report links will be kept when you save."
+    )
+    assert locked_section.findtext("p") == expected_note
     assert tree.xpath('//fieldset[@disabled]//select[@name="product_type_id"]')
     assert tree.xpath('//fieldset[@disabled]//button[contains(., "Publish")]')
     assert tree.xpath('//button[@id="render_button"][@disabled]')
@@ -280,7 +317,8 @@ def test_product_with_restricted_reports_opens_saves_and_explains_locked_actions
     assert [row.xpath("string(td[1])").strip() for row in rows] == product["report_items"]
     assert rows[0].xpath("string(td[2])").strip() == "Visible report"
     assert [cell.strip() for cell in rows[1].xpath("td[position()>1]//text()") if cell.strip()] == ["🚫"]
-    assert rows[1].xpath('.//*[@aria-label="Permission denied story count"]')
+    expected_count_label = "Keine Berechtigung zum Anzeigen der Story-Anzahl." if language == "de" else "Permission denied story count"
+    assert rows[1].xpath('.//*[@data-testid="restricted-story-count"]/@aria-label') == [expected_count_label]
     assert tree.xpath('//input[@name="report_items[]"]/@value') == product["report_items"]
 
     saved_product = {**product, "title": "Updated title", "description": "Updated description"}
@@ -294,11 +332,16 @@ def test_product_with_restricted_reports_opens_saves_and_explains_locked_actions
     submitted.update({"title": "Updated title", "description": "Updated description", "report_items[]": product["report_items"]})
     response = authenticated_client.put("/publish/product-1", data=submitted, headers={"HX-Request": "true"})
     assert response.status_code == 200
-    assert warning in html.fromstring(response.data).get_element_by_id("product-report-access-warning").text_content()
+    assert expected_warning in html.fromstring(response.text).get_element_by_id("product-report-access-warning").text_content()
     saved_payload = json.loads(saved.calls[0].request.body)
     assert saved_payload["report_items"] == product["report_items"]
     assert saved_payload["auto_publish"] is True
     assert authenticated_client.get("/publish/0?copy_from=product-1").status_code == 403
+
+    responses_mock.post(f"{Config.TARANIS_CORE_URL}/publish/products/product-1/render", json={"error": warning}, status=403)
+    render = authenticated_client.post("/product/product-1/render")
+    assert render.status_code == 403
+    assert expected_warning in html.fromstring(render.text).text_content()
 
 
 @pytest.mark.parametrize("report_items", [[], ["report-1", "report-2"]])

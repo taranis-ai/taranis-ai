@@ -73,7 +73,7 @@ msgstr "Du darfst eine Story in diesem Bericht nicht lesen. Story-ID:"
 msgid ""
 "You are not allowed to read %(count)s stories in this report due to "
 "permissions. Story IDs:"
-msgstr "Du darfst %(count)s Stories in diesem Bericht nicht lesen. Story-IDs:"
+msgstr "Du darfst %(count)s Storys in diesem Bericht nicht lesen. Story-IDs:"
 
 #: frontend/templates/analyze/report.html:182
 #: frontend/templates/assess/simple_story_card.html:45
@@ -706,6 +706,53 @@ msgstr "Keine Berechtigung zum Anzeigen der Story-Anzahl."
 #: frontend/templates/publish/product.html:129
 msgid "Restricted reports show only their ID. All existing report links will be kept when you save."
 msgstr "Bei eingeschränkten Berichten wird nur die ID angezeigt. Beim Speichern bleiben alle bestehenden Berichtsverknüpfungen erhalten."
+
+#: frontend/templates/publish/product.html:84
+msgid ""
+"Report Type permissions, TLP clearance, or access to linked stories block"
+" report links, type changes, publishing settings, copying, rendering, and"
+" publishing; saves preserve report links and existing output, and an "
+"administrator can review your access."
+msgstr ""
+"Berechtigungen für Berichtstypen, die TLP-Freigabe oder der Zugriff auf "
+"verknüpfte Storys schränken das Ändern von Berichtsverknüpfungen, "
+"Produkttyp und Veröffentlichungseinstellungen sowie das Kopieren, Rendern"
+" und Veröffentlichen ein. Beim Speichern bleiben Berichtsverknüpfungen "
+"und vorhandene Ausgaben erhalten. Die Administration kann deine "
+"Berechtigungen prüfen."
+
+#: frontend/templates/publish/product.html:91
+msgid "Why editing is limited"
+msgstr "Warum die Bearbeitung eingeschränkt ist"
+
+#: frontend/templates/publish/product.html:130
+msgid "Report Items (locked)"
+msgstr "Berichte (gesperrt)"
+
+#: frontend/views/product_views.py:22
+msgid ""
+"Some linked reports are restricted; only title and description can be "
+"edited."
+msgstr ""
+"Der Zugriff auf einige verknüpfte Berichte ist eingeschränkt. Du kannst "
+"nur Titel und Beschreibung bearbeiten."
+
+#: frontend/views/product_views.py:23
+msgid ""
+"Some linked reports contain stories you are not allowed to read; only "
+"title and description can be edited."
+msgstr ""
+"Einige verknüpfte Berichte enthalten Storys, die du nicht lesen darfst. "
+"Du kannst nur Titel und Beschreibung bearbeiten."
+
+#: frontend/views/product_views.py:24
+msgid ""
+"Some linked reports or stories are restricted, so the render can't be "
+"shown or downloaded."
+msgstr ""
+"Der Zugriff auf einige verknüpfte Berichte oder Storys ist eingeschränkt."
+" Deshalb kannst du die gerenderte Ausgabe weder anzeigen noch "
+"herunterladen."
 
 #~ msgid "Ask a question or search the stories available to you in Taranis."
 #~ msgstr ""

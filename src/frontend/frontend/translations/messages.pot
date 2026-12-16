@@ -686,3 +686,37 @@ msgstr ""
 #: frontend/views/report_views.py:369
 msgid "You no longer have permission to read this Report. Your submitted changes are shown below."
 msgstr ""
+
+#: frontend/templates/publish/product.html:84
+msgid ""
+"Report Type permissions, TLP clearance, or access to linked stories block"
+" report links, type changes, publishing settings, copying, rendering, and"
+" publishing; saves preserve report links and existing output, and an "
+"administrator can review your access."
+msgstr ""
+
+#: frontend/templates/publish/product.html:91
+msgid "Why editing is limited"
+msgstr ""
+
+#: frontend/templates/publish/product.html:130
+msgid "Report Items (locked)"
+msgstr ""
+
+#: frontend/views/product_views.py:22
+msgid ""
+"Some linked reports are restricted; only title and description can be "
+"edited."
+msgstr ""
+
+#: frontend/views/product_views.py:23
+msgid ""
+"Some linked reports contain stories you are not allowed to read; only "
+"title and description can be edited."
+msgstr ""
+
+#: frontend/views/product_views.py:24
+msgid ""
+"Some linked reports or stories are restricted, so the render can't be "
+"shown or downloaded."
+msgstr ""

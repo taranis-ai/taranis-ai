@@ -12,6 +12,11 @@ from frontend.log import logger
 babel = Babel()
 
 
+def N_(message: str) -> str:
+    """Mark a message for Babel extraction without translating it at import time."""
+    return message
+
+
 def _supported_locales() -> list[str]:
     return list(current_app.config.get("BABEL_SUPPORTED_LOCALES", ["en"]))
 
