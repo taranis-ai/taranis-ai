@@ -360,6 +360,8 @@ class RSSCollector(BaseWebCollector):
     ) -> Iterable[NewsItem]:
         self.split_digest_urls = self.get_digest_url_list(feed_entries)
         logger.info(f"RSS feed returned {len(self.split_digest_urls)} digest URLs")
+        if not self.split_digest_urls and not self.failed_articles:
+            return []
 
         validator_date = self.http_validators.get("last_modified") if self.http_validators else None
         published_fallback = feed_updated or (parse_datetime(validator_date) if validator_date else None)

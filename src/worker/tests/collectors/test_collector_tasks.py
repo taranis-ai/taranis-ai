@@ -579,6 +579,39 @@ def test_rss_digest_counts_missing_summary_once(current_job, requests_mock):
     assert task["result"]["message"] == str(error.value) == "No usable articles remained in the digest (1 failed)."
 
 
+@pytest.mark.parametrize("preview", [False, True])
+def test_rss_digest_with_only_text_returns_empty_result(current_job, requests_mock, preview):
+    feed_url = "https://example.com/digest"
+    source = {
+        "id": "source-1",
+        "type": "rss_collector",
+        "http_validators": {"url": feed_url},
+        "parameters": {"FEED_URL": feed_url, "DIGEST_SPLITTING": True},
+    }
+    requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/osint-sources/source-1", json=source)
+    feed = requests_mock.get(
+        feed_url,
+        text=(
+            "<rss version='2.0'><channel>"
+            "<item><description><![CDATA[<p>Text only.</p>]]></description></item>"
+            "</channel></rss>"
+        ),
+    )
+    publish = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={})
+    tasks = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={})
+
+    if preview:
+        assert collector_tasks.collector_preview(source["id"]) == []
+    else:
+        assert "Collection completed" in collector_tasks.collector_task(source["id"])
+
+    assert feed.call_count == 1
+    assert not publish.called
+    task = tasks.last_request.json()
+    assert task["status"] == ("PREVIEW" if preview else "SUCCESS")
+    assert task["result"]["reason"] is None
+
+
 def test_rss_digest_skips_incomplete_entries_and_articles(current_job, requests_mock):
     feed_url = "https://example.com/digest"
     good_url = "https://example.com/good"
