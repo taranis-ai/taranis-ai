@@ -54,6 +54,9 @@
                 class="p-2">{{ report.title }}{% if report.report_item_type %} — {{ report.report_item_type }}{% endif %}</option>
       {% endfor %}
     </select>
+  {% elif 0 < reports.total_pages < reports.page %}
+    <p role="status" class="py-2 text-sm">This page is no longer available.</p>
+    <button form="story-report-search" type="submit" name="page" value="{{ reports.total_pages }}" class="btn btn-sm">Previous</button>
   {% else %}
     <p role="status" class="py-2 text-sm">No reports found.</p>
   {% endif %}

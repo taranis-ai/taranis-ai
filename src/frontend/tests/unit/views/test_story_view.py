@@ -1780,10 +1780,11 @@ def test_story_report_page_searches_older_reports_without_htmx(authenticated_cli
     assert report_form.xpath('.//option[@value="report-1"]/text()') == ["Weekly & monthly report"]
 
 
-def test_story_report_dialog_closes_only_after_success(authenticated_client_basic, responses_mock, htmx_header):
+def test_story_report_dialog_paging_and_submission(authenticated_client_basic, responses_mock, htmx_header):
+    reports_url = f"{Config.TARANIS_CORE_URL}/analyze/report-items"
     responses_mock.get(
-        f"{Config.TARANIS_CORE_URL}/analyze/report-items",
-        json={"total_count": 1, "items": [{"id": "report-1", "title": "Weekly report", "report_item_type_id": "report-type-1"}]},
+        reports_url,
+        json={"total_count": 21, "items": [{"id": "report-1", "title": "Weekly report", "report_item_type_id": "report-type-1"}]},
     )
 
     response = authenticated_client_basic.get(
@@ -1800,6 +1801,17 @@ def test_story_report_dialog_closes_only_after_success(authenticated_client_basi
         "target:#notification-bar",
         "target:#notification-bar",
     ]
+    assert form.xpath('.//button[@name="page" and not(@disabled)]/@value') == ["2"]
+
+    responses_mock.replace("GET", reports_url, json={"total_count": 20, "items": []})
+    response = authenticated_client_basic.get(
+        url_for("assess.report_story", story_ids="story-1", page=2),
+        headers={**htmx_header, "HX-Target": "story-report-results"},
+    )
+    results = html.fromstring(response.text).get_element_by_id("story-report-results")
+    assert results.xpath('.//button[@form="story-report-search" and @name="page" and not(@disabled)]/@value') == ["1"]
+    assert "No reports found." not in results.text_content()
+    assert results.xpath('.//button[@data-testid="share-to-report-dialog-button" and @disabled]')
 
 
 def test_story_dialog_actions_return_core_failure_status(authenticated_client_basic, responses_mock, htmx_header):
