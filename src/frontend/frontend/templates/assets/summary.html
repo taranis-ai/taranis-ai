@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% from "assets/navigation.html" import asset_navigation with context %}
+{% from "assets/component_evidence.html" import component_evidence with context %}
+{% block content %}
+  <section class="space-y-4 p-4">
+    {% if data %}
+      <h1 class="text-3xl font-bold">{{ data.asset.name }}</h1>
+      {{ asset_navigation(asset_id, 'details') }}
+      {% if data.asset.description %}<p>{{ data.asset.description }}</p>{% endif %}
+      {% if data.asset.tags %}<p aria-label="Tags">{{ data.asset.tags | join(", ") }}</p>{% endif %}
+      <h2 class="text-xl font-semibold">Operating system</h2>
+      <p>{{ data.platforms | join(", ") or 'Not reported' }}</p>
+      <h2 class="text-xl font-semibold">Networks</h2>
+      <ul>
+        {% for key, label in data.networks.items() %}
+          <li><a class="link" href="{{ url_for('assets.topology', subnet=key, bridges='true', selected=asset_id) }}">{{ label }}</a></li>
+        {% else %}
+          <li>No network membership reported</li>
+        {% endfor %}
+      </ul>
+      <h2 class="text-xl font-semibold">Installed software</h2>
+      {% if data.inventory %}
+        <p>{{ data.inventory.component_count }} installed components · <a class="link"
+                                                                          href="{{ url_for('assets.asset_sbom', asset_id=asset_id) }}">View full inventory</a></p>
+        <ul class="space-y-3">
+          {% for component in data.components %}
+            <li><strong>{{ component.name }} {{ component.version or '' }}</strong>{{ component_evidence(asset_id, component, data.inventory, component.open_cves) }}</li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p>No software inventory imported</p>
+      {% endif %}
+      {% if "ASSETS_CREATE" in current_user.permissions %}
+        <details>
+          <summary>Manage asset</summary>
+          <a class="link" href="{{ url_for('assets.asset', asset_id=asset_id, edit=1) }}">Edit asset</a>
+        </details>
+      {% endif %}
+    {% else %}
+      <p role="alert">Unable to load asset details.</p>
+    {% endif %}
+  </section>
+{% endblock content %}

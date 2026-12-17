@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+{% from "assets/navigation.html" import asset_navigation with context %}
+{% from "macros/links.html" import external_link %}
+{% macro inventory_component(id, component) %}
+  <a class="link"
+     href="{{ url_for('assets.asset_sbom', asset_id=asset_id, page=component.page, _anchor='component-' ~ id) }}">{{ component.name }} {{ component.version }}</a>
+{% endmacro %}
+{% block content %}
+  <section class="p-4 space-y-4">
+    {{ asset_navigation(asset_id, 'services', asset_name) }}
+    <h1 class="text-2xl font-bold">Services &amp; running software</h1>
+    {% if data.error %}<p role="alert">{{ data.error }}</p>{% endif %}
+    {% for relation in data.relationships %}
+      <p>Runs on {% if relation.target_asset_id %}<a class="link" href="{{ url_for('assets.asset_services', asset_id=relation.target_asset_id) }}">{{ relation.target_key }}</a>{% else %}{{ relation.target_key }}{% endif %} · {{ relation.source }}</p>
+    {% endfor %}
+    {% if data.source_references %}
+      <details>
+        <summary>Source references</summary>
+        <ul>
+          {% for ref in data.source_references %}
+            <li>
+              {{ ref.source }} ·
+              {% if ref.type == "defectdojo" %}
+                {{ external_link(ref.url, 'DefectDojo product ' ~ ref.key) }}
+              {% elif ref.type == "scanmate" %}
+                ScanMate ID <code>{{ ref.key }}</code>
+              {% else %}
+                Inventory scope {{ ref.key }}
+              {% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+      </details>
+    {% endif %}
+    {% if data.snapshot %}
+      <p><a class="link" href="{{ url_for('assets.asset_sbom', asset_id=asset_id) }}">Software inventory</a> · {{ data.snapshot.components }} components · {{ data.snapshot.generated_at }} · SHA-256 <code>{{ data.snapshot.sha256 }}</code></p>
+      <p>
+        {{ 'Finding assessment supplied' if data.snapshot.assessed else 'Supplemental findings supplied' if data.snapshot.has_supplemental_findings else 'Finding assessment not supplied' }}
+        · <a class="link" href="{{ url_for('assets.asset_cti', asset_id=asset_id) }}">All asset findings &amp; indicators</a>
+      </p>
+    {% endif %}
+    {% for s in data.services %}
+      <article class="card border p-3">
+        <h2 class="font-bold">{{ s.name }} {{ s.version }}</h2>
+        <p>{{ s.source }} · {{ s.scope }} · {{ s.observed_at }} · {{ s.basis or 'No linked inventory' }}</p>
+        {% if s.description %}<details><summary>Collector identification</summary><p>{{ s.description }}</p></details>{% endif %}
+        <ul>{% for e in s.endpoints %}<li>{{ e.kind }} · {{ e.protocol }} {{ e.address or '' }} {{ e.port }} {% if e.kind == "published" %}→ {{ e.container_port }}{% endif %}{% if e.process_ids %} · {{ e.process_ids | join(", ") }}{% endif %}</li>{% endfor %}</ul>
+        {% for p in s.processes %}
+          <p>Process · {{ p.name }} {{ p.executable or '' }}{% if p.id %} · <code>{{ p.id }}</code>{% endif %}{% if p.runtime_id %} · Runtime ID <code>{{ p.runtime_id }}</code>{% endif %}
+          {% if p.executable_evidence and p.executable_evidence.sha256 %} · SHA-256 <code>{{ p.executable_evidence.sha256 }}</code>{% endif %}</p>
+        {% endfor %}
+        {% for id, component in s.candidates.items() %}<p>Candidate package · {{ inventory_component(id, component) }}</p>{% endfor %}
+        {% for id, component in s.providers.items() %}<p>Verified provider · {{ inventory_component(id, component) }}</p>{% else %}<p>Package ownership unverified</p>{% endfor %}
+        <h3 class="mt-3 font-semibold">Provider findings</h3>
+        {% if s.provider_cve_count is number %}
+          <p>{{ s.provider_cve_count }} active {{ 'CVE' if s.provider_cve_count == 1 else 'CVEs' }} linked to verified software</p>
+        {% elif not data.snapshot or not (data.snapshot.assessed or data.snapshot.has_supplemental_findings) %}
+          <p>Assessment unavailable. No vulnerability assessment was supplied for this inventory.</p>
+        {% elif not s.basis %}
+          <p>Attribution unavailable. This observation has no matching inventory.</p>
+        {% elif not s.providers %}
+          <p>Attribution unavailable until the service’s software provider is verified.</p>
+        {% elif data.snapshot.has_supplemental_findings and not data.snapshot.assessed %}
+          <p>No active CVE was reported for this provider in the supplements. Full assessment coverage is unknown.</p>
+        {% else %}
+          <p>Attribution unavailable. The verified software has no component reference in this SBOM.</p>
+        {% endif %}
+        {% for finding in s.findings %}
+          <details>
+            <summary>{{ finding.cve }}</summary>
+            {% for record in finding.records %}
+              {% set source = record.get('source') or {} %}
+              {% set analysis = record.get('analysis') or {} %}
+              <div class="space-y-1 border-t border-base-300 py-2">
+                <p><strong>{{ source.get("name") or 'Source not supplied' }}</strong> {{ external_link(source.get('url', ''), 'Open source finding') }}</p>
+                {% for affected in record.get('affects', []) %}
+                  {% set id = finding.component_references.get(affected.ref) %}
+                  {% if id %}
+                    <p>Referenced provider · {{ inventory_component(id, s.providers[id]) }} · <code class="break-all">{{ affected.ref }}</code></p>
+                  {% endif %}
+                {% endfor %}
+                <p class="whitespace-pre-line">Source triage · {{ (analysis.state | replace('_', ' ')) if analysis.get('state') else analysis.get('detail') or 'Not supplied' }}</p>
+                {% if analysis.get("state") and analysis.get("detail") %}<p class="whitespace-pre-line">{{ analysis.detail }}</p>{% endif %}
+                {% if analysis.get("lastUpdated") %}<p>Triage updated · {{ analysis.lastUpdated }}</p>{% endif %}
+                {% if record.get("updated") %}<p>Finding updated · {{ record.updated }}</p>{% endif %}
+                {% for rating in record.get("ratings", []) %}
+                  <p>
+                    Source rating · {{ rating.get('severity', '') }} {{ rating.get('method', '') }} {{ rating.get('score', '') }} {{ rating.get('vector', '') }}
+                    {% if rating.get("source") %}{{ rating.source.get('name', '') }} {{ external_link(rating.source.get('url', ''), 'Rating source') }}{% endif %}
+                  </p>
+                {% endfor %}
+                {% if analysis %}<details><summary>Source analysis</summary><pre class="whitespace-pre-wrap">{{ analysis | tojson(indent=2) }}</pre></details>{% endif %}
+              </div>
+            {% endfor %}
+            {% include "assets/finding_history.html" %}
+          </details>
+        {% endfor %}
+      </article>
+{% else %}<p>No current service observations for this asset.</p>{% endfor %}
+{% if data.processes %}<details><summary>Observed processes</summary><ul>{% for p in data.processes %}<li>{{ p.name }} · {{ p.executable or '' }} · {{ p.observed_at }}</li>{% endfor %}</ul></details>{% endif %}
+{% if data.captures %}
+  <details>
+    <summary>Collection history</summary>
+    <ul>
+      {% for capture in data.captures %}
+        <li>
+          {{ capture.source }} · {{ capture.scope }} · Host {% if capture.parent_asset_id %}<a class="link" href="{{ url_for('assets.asset_services', asset_id=capture.parent_asset_id) }}">{{ capture.host }}</a>{% else %}{{ capture.host }}{% endif %}
+          · {{ capture.observed_at }} · {{ 'Failed' if capture.report_status == 'failed' else 'Complete' if capture.complete else 'Partial' }}
+          {% for stage, status in capture.collection.items() %}· {{ stage }} {{ status }}{% endfor %}
+          · {{ capture.basis or 'No linked inventory' }} · Observation file SHA-256 <code>{{ capture.digest }}</code>
+          {% if capture.source_sha256 %}· Referenced file SHA-256 <code>{{ capture.source_sha256 }}</code>{% endif %}
+          {% if capture.container_id %}· Container <code>{{ capture.container_id }}</code>{% endif %}
+          {% if capture.image_id %}· Image <code>{{ capture.image_id }}</code>{% endif %}
+        </li>
+      {% endfor %}
+    </ul>
+  </details>
+{% endif %}
+  </section>
+{% endblock content %}

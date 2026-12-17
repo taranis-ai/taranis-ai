@@ -37,6 +37,7 @@ dependencies = [
     "opentelemetry-instrumentation-flask",
     "sentry-sdk[flask]",
     "fuzzbite",
+    "packageurl-python>=0.17.6",
 ]
 dynamic = ["version"]
 

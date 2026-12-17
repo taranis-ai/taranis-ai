@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% from "assets/navigation.html" import asset_navigation with context %}
+{% block content %}
+  <section class="space-y-4 p-4">
+    {{ asset_navigation(asset_id, 'inventory') }}
+    {% if data %}
+      <h1 class="text-2xl font-bold">News items matching {{ data.component }}</h1>
+      <ul class="space-y-2">
+        {% for item in data.articles %}
+          <li>
+            <a class="link"
+               href="{{ url_for('assess.story', story_id=item.story_id, _anchor='news-item-card-' ~ item.id) }}">{{ item.title }}</a>
+            {% if item.software %}<span class="badge">Software phrase</span>{% endif %}
+            {% for cve in item.cves | unique %}<span class="badge">{{ cve }}</span>{% endfor %}
+          </li>
+        {% else %}
+          <li>No matching news items on this page.</li>
+        {% endfor %}
+      </ul>
+      {% if data.page > 1 %}<a class="link" href="?page={{ data.page - 1 }}">Previous</a>{% endif %}
+      {% if data.more %}<a class="link" href="?page={{ data.page + 1 }}">Next</a>{% endif %}
+    {% else %}
+      <p role="alert">Unable to load component news items.</p>
+    {% endif %}
+  </section>
+{% endblock content %}
