@@ -35,6 +35,8 @@ def _cost(value: Any) -> Decimal | None:
 def normalize_usage(usage: Any, api_format: str) -> dict[str, Any]:
     """Map a provider usage object to token columns; values the provider did not report stay None, never 0."""
     usage = usage if isinstance(usage, dict) else {}
+    if api_format == "embeddings" and "prompt_tokens" in usage:
+        api_format = "chat_completions"
     input_key, input_details, output_key, output_details = _USAGE_FIELDS.get(api_format, _USAGE_FIELDS["responses"])
     input_details_value = usage.get(input_details)
     output_details_value = usage.get(output_details)

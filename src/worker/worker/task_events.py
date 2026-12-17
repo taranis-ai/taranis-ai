@@ -69,6 +69,17 @@ class TaskEventScheduler(RQScheduler):
 
 
 class TaskEventWorker(BaseWorker):
+    def run_maintenance_tasks(self):
+        super().run_maintenance_tasks()
+        # Misc workers run manual indexing even when cron is off. Only resume work already recorded in SQL.
+        if "misc" in self.queue_names():
+            try:
+                core = CoreApi()
+                core.timeout = 2
+                core.api_post("/worker/hrag/reconcile", {"action": "resume"})
+            except Exception:
+                self.log.warning("Could not resume HRAG work. The next maintenance pass will retry.")
+
     def execute_job(self, job: Job, queue: Queue) -> None:
         super().execute_job(job, queue)
         # The parent waits for success, retry, failure, or a killed workhorse.

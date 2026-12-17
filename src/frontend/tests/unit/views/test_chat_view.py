@@ -1,3 +1,4 @@
+import json
 from typing import Any
 
 import pytest
@@ -80,37 +81,67 @@ def test_chat_history_escapes_answers_and_builds_doseq_assess_link(
     assert '<button id="chat-send" type="submit" class="btn btn-primary" data-testid="chat-send">Send</button>' in body
 
 
-def test_new_chat_pushes_conversation_url(authenticated_client_basic, responses):
-    conversation = _conversation()
+def test_new_chat_pushes_conversation_url(authenticated_client_basic, responses, app, monkeypatch):
+    conversation = _conversation("Evidence [V1], also [G1]. Another source [V2].")
+    monkeypatch.setitem(app.config, "HRAG_ENABLED", True)
+    conversation["messages"][0]["mode"] = "hrag"
+    source = {"story_id": "story", "news_item_id": "item", "title": "Evidence title", "fingerprint": "fingerprint"}
+    passage = {**source, "branch": "vector", "chunk_index": 0, "quote": "Supporting passage"}
+    conversation["messages"][0]["hrag_result"] = {
+        "evidence": [
+            {**passage, "citation": "V2", "index_id": "other-index", "news_item_id": "other-item", "title": "Other source"},
+            {**source, "citation": "G1", "index_id": "index", "branch": "graph", "quote": "<script>private()</script>"},
+            {**passage, "citation": "V1", "index_id": "embedding-index"},
+        ],
+        "notices": ["Partial evidence"],
+    }
     responses.post(
         f"{Config.TARANIS_CORE_URL}/chat/conversations",
         json={"conversation": conversation},
         status=201,
     )
-    responses.get(f"{Config.TARANIS_CORE_URL}/chat/conversations", json={"items": [conversation]}, status=200)
+    responses.get(f"{Config.TARANIS_CORE_URL}/chat/conversations", json={"items": [conversation], "hrag_available": True}, status=200)
 
-    response = authenticated_client_basic.post(url_for("chat.send_message"), data={"content": "Vienna"})
+    response = authenticated_client_basic.post(url_for("chat.send_message"), data={"content": "Vienna", "mode": "hrag"})
 
     assert response.status_code == 200
     assert response.headers["HX-Push-Url"] == url_for("chat.conversation", conversation_id=CONVERSATION_ID)
-    assert 'data-testid="chat-message-assistant"' in response.get_data(as_text=True)
-    assert ">11. June 2026 23:30</time>" in response.get_data(as_text=True)
+    assert "story_ids=story" in response.text
+    assert 'name="mode"' in response.text and '<option value="hrag" selected' in response.text
+    assert "&lt;script&gt;private()&lt;/script&gt;" in response.text
+    assert "Partial evidence" in response.text
+    assert response.text.count('title="Evidence title">[1]</a>') == 2
+    assert response.text.count(">[1] Evidence title</a>") == 2
+    assert 'title="Other source">[2]</a>' in response.text
+    assert ">[2] Other source</a>" in response.text
+    assert json.loads(responses.calls[0].request.body)["mode"] == "hrag"
 
 
-def test_chat_provider_error_keeps_draft_retryable(authenticated_client_basic, responses):
-    responses.post(
-        f"{Config.TARANIS_CORE_URL}/chat/conversations",
-        json={"error": "Chat provider request failed"},
-        status=502,
-    )
-    responses.get(f"{Config.TARANIS_CORE_URL}/chat/conversations", json={"items": []}, status=200)
+def test_unavailable_hrag_keeps_existing_draft_retryable(authenticated_client_basic, responses, app, monkeypatch):
+    monkeypatch.setitem(app.config, "HRAG_ENABLED", True)
+    conversations = f"{Config.TARANIS_CORE_URL}/chat/conversations"
+    responses.get(conversations, json={"items": [], "hrag_available": False})
+    response = authenticated_client_basic.get(url_for("chat.index"))
 
-    response = authenticated_client_basic.post(url_for("chat.send_message"), data={"content": "Retry me"})
+    assert response.status_code == 200
+    assert 'disabled aria-describedby="chat-hrag-unavailable"' in response.text
+    assert '<option value="chat" selected' in response.text
 
-    body = response.get_data(as_text=True)
+    responses.post(conversations, json={"error": "Chat provider request failed"}, status=502)
+    responses.post(conversations, json={"error": "Turn already saved", "code": "turn_id_reused"}, status=409)
+    draft = {"content": "Retry me", "turn_id": MESSAGE_ID, "mode": "hrag"}
+    response = authenticated_client_basic.post(url_for("chat.send_message"), data=draft)
+
+    body = response.text
     assert response.status_code == 200
     assert "Chat provider request failed" in body
     assert ">Retry me</textarea>" in body
+    assert MESSAGE_ID in body and '<option value="hrag" selected' in body
+    assert 'disabled aria-describedby="chat-hrag-unavailable"' not in body
+
+    draft.update(content="Edited draft", mode="chat")
+    response = authenticated_client_basic.post(url_for("chat.send_message"), data=draft)
+    assert ">Edited draft</textarea>" in response.text and MESSAGE_ID not in response.text
 
 
 def test_delete_chat_refreshes_history(authenticated_client_basic, responses):

@@ -151,8 +151,12 @@ def docker_compose_command(e2e_stack: str, pytestconfig):
         command += " --profile rq"
     with pytest.MonkeyPatch.context() as env:
         env.delenv("TARANIS_E2E_DATABASE_URI", raising=False)
+        env.delenv("TARANIS_E2E_HRAG_ENABLED", raising=False)
+        if e2e_stack == "full":
+            env.setenv("TARANIS_E2E_HRAG_ENABLED", "true")
         if pytestconfig.getoption("--e2e-ci") == "full":
             command += " --profile postgres"
+        if e2e_stack == "full" or pytestconfig.getoption("--e2e-ci") == "full":
             env.setenv("TARANIS_E2E_DATABASE_URI", "postgresql+psycopg://core_test:core_test@postgres/core_test")
         yield command
 

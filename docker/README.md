@@ -28,6 +28,34 @@ cp env.sample .env
 
 Open file `.env` and defaults if needed
 
+### Hybrid retrieval (HRAG)
+
+The overlay adds dedicated indexing workers, FalkorDB and PostgreSQL 18 with pgvector. Core needs permission to install `vector`.
+
+The overlay's PostgreSQL image is Debian-based, while the default `postgres:18-alpine` image is not. Alpine and Debian sort text differently, so never start the overlay on an existing Alpine `database_data` volume: PostgreSQL starts without error, but text indexes stop matching their rows. Move the data with a logical dump instead:
+
+1. Run `database/backup.sh` and keep the printed backup directory.
+2. Run `docker compose down` and `docker volume rm <project>_database_data`.
+3. Complete the `.env` settings below and add `COMPOSE_FILE=compose.yml:compose.hrag.yml`. Run `database/restore.sh --database <backup_dir>`; it initializes the fresh volume with the overlay's image. Keep the backup until the restored data is verified.
+
+The same steps move data from an older PostgreSQL major version.
+
+Set `CHAT_ENABLED=true` and `HRAG_FALKORDB_PASSWORD` (`openssl rand -hex 32`) in the private Compose `.env`, then run
+
+```bash
+docker compose -f compose.yml -f compose.hrag.yml up -d
+```
+
+1. In **Admin Settings → LLM Endpoints**, assign Chat, embeddings, graph planning and extraction. Optional relationship verification needs realtime Decisions.
+2. In **Admin Settings → Chat**, set chunking, retrieval limits and the indexing interval (60 minutes by default, 0 for manual). Run topic classification first for topic-specific extraction. Select **Start indexing**. If scheduling fails, save the interval again.
+3. Check failures before activating a replacement. An all-failed generation cannot activate. A generation with no stored passages cannot replace a searchable embedding index. Verify graph and passage citations in Chat.
+
+**Start indexing** also rebuilds an empty FalkorDB from saved extractions. **My Tasks** shows when Core processes the manual request. Check progress in **Admin Settings → Chat**. Keep a worker on the `misc` queue. Its maintenance pass resumes unfinished work even in manual mode.
+
+Graph extraction, repair and all verification batches share 600 seconds per item. If they exceed that budget, the worker discards partial results and marks the item failed. Reprocess the generation after addressing the delay. Run matching Core and Worker versions.
+
+Core skips inference and marks an item failed if its vectors could exceed `MAX_CONTENT_LENGTH` (50 MiB by default) or its embedding requests could exceed 600 seconds. Each batch of up to 32 chunks counts as one full endpoint timeout, leaving 120 seconds for the worker to claim the item and submit results. Increase chunk size or lower the indexed content limit, then start indexing again. If you only change the endpoint timeout, reprocess the generation.
+
 ### Settings preseeding
 
 Before the first startup, pass `PRE_SEED_SETTINGS` to the core container as a flat JSON object using the keys stored in Admin Settings. Any subset (or all settings) can be supplied; omitted keys retain their built-in defaults. The shipped Compose files (including load, minimal, PPN, and Tor variations) forward this variable from your shell or `.env`, defaulting to `{}`. For example, add this line to `.env`:
@@ -360,6 +388,7 @@ Taranis Python clients use redis-py's default RESP3 protocol with maintenance no
 | `TARANIS_BASE_PATH`           | Path under which Taranis AI is reachable   | `/`           |
 | `GRANIAN_WORKERS_MAX_RSS`     | Per-worker Granian RSS recycle limit in MiB| `4096`        |
 | `CHAT_ENABLED`                | Enable the optional analyst Chat API; configure the provider in Admin Settings > LLM Endpoints | `false` |
+| `HRAG_ENABLED`                | Enable hybrid retrieval in Chat (`compose.hrag.yml` sets it); ignored with a warning unless `CHAT_ENABLED` is true | `false` |
 
 The supplied Centrifugo configuration enables presence only for `global:events`, which every authenticated browser already receives. Core uses the server API to provide the `ADMIN_OPERATIONS`-protected connected-client snapshot on the Admin Notifications page; browsers are not granted presence access, and organization/user channel presence remains disabled.
 

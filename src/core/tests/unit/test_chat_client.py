@@ -3,6 +3,7 @@ import json
 import socket
 import time
 from threading import Event, Thread
+from unittest.mock import AsyncMock, Mock
 
 import fakeredis
 import pytest
@@ -11,9 +12,10 @@ from urllib3.connection import HTTPConnection
 from urllib3.response import HTTPResponse
 
 from core.managers.db_manager import db
+from core.model.chat import ChatConversation
 from core.model.settings import Settings
 from core.model.token_usage import TokenUsage
-from core.service.chat import ChatClient, ChatProviderError, ChatProviderTimeoutError, ChatService
+from core.service.chat import ChatClient, ChatProviderError, ChatProviderTimeoutError, ChatService, ChatTurnMismatchError
 from tests.application.support.builders import build_news_item_payload, create_story
 
 
@@ -36,6 +38,32 @@ def _stream_response(*events: dict) -> requests.Response:
 
 def _chat_response(text: str) -> requests.Response:
     return _response({"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": text}}]})
+
+
+def test_query_embedding_automatic_and_explicit_dimensions(monkeypatch):
+    from models.llm import EmbeddingDimensionMismatch
+
+    from core.service.hrag.retrieval import query_embedding
+
+    endpoint = {"base_url": "https://llm.example/v1", "api_key": "", "model": "embedding", "timeout": 30}
+
+    def post(url, **kwargs):
+        assert url == endpoint["base_url"] + "/embeddings"
+        assert kwargs["json"].get("dimensions") == endpoint.get("dimensions")
+        if endpoint.get("dimensions") is None:
+            assert "dimensions" not in kwargs["json"]
+        assert kwargs["json"]["input"] == "Which incidents?"
+        assert kwargs["json"]["encoding_format"] == "float"
+        return _response({"data": [{"embedding": [1, 0, 0]}], "usage": {"prompt_tokens": 3}})
+
+    monkeypatch.setattr(requests, "post", post)
+    result, usage = query_embedding("Which incidents?", endpoint, 3, time.monotonic() + 30)
+    assert result.embedding == [1, 0, 0] and usage == {"prompt_tokens": 3}
+    with pytest.raises(EmbeddingDimensionMismatch):
+        query_embedding("Which incidents?", endpoint, 4, time.monotonic() + 30)
+    endpoint["dimensions"] = 3
+    result, _ = query_embedding("Which incidents?", endpoint, 3, time.monotonic() + 30)
+    assert result.embedding == [1, 0, 0]
 
 
 CHAT_USAGE = {"prompt_tokens": 120, "completion_tokens": 30, "completion_tokens_details": {"reasoning_tokens": 12}, "cost": 0.0000058}
@@ -65,7 +93,7 @@ def configured_chat(monkeypatch, request):
     return request.param
 
 
-def test_general_answer_streams_and_is_saved(configured_chat, admin_user, monkeypatch):
+def test_general_answer_streams_and_is_saved(configured_chat, isolated_commits, admin_user, monkeypatch):
     # Without a configured model, the model the provider reports is recorded.
     Settings.get_settings()["llm_endpoints"]["existing-chat"]["api_formats"][configured_chat]["model"] = ""
     sent = []
@@ -88,46 +116,39 @@ def test_general_answer_streams_and_is_saved(configured_chat, admin_user, monkey
         )
 
     monkeypatch.setattr(requests, "post", post)
-    db.session.execute(db.delete(TokenUsage))
-    db.session.commit()
-
     conversation = ChatService.create_turn(admin_user, "Hello", "turn-id")
-    try:
-        saved = ChatService.get_conversation(conversation["id"], admin_user)
-        assert [message["content"] for message in saved["messages"]] == ["Hello", "Hello there!"]
-        assert saved["messages"][-1]["search_result"] is None
-        assert ("stream_options" in sent[0]) == (configured_chat == "chat_completions")
-        usage = db.session.scalars(db.select(TokenUsage)).one()
-        assert (usage.feature, usage.llm_endpoint_id, usage.model) == ("chat", "existing-chat", "provider-model")
-        assert (usage.input_tokens, usage.cached_input_tokens, usage.output_tokens, usage.reasoning_tokens) == (120, None, 30, 12)
-        assert float(usage.provider_cost) == 0.0000058
-        # A disconnected follow-up must not save the partial answer or retry it.
-        attempted = []
+    saved = ChatService.get_conversation(conversation["id"], admin_user)
+    assert [message["content"] for message in saved["messages"]] == ["Hello", "Hello there!"]
+    assert saved["messages"][-1]["search_result"] is None
+    assert ("stream_options" in sent[0]) == (configured_chat == "chat_completions")
+    usage_for_chat = db.select(TokenUsage).filter_by(llm_endpoint_id="existing-chat")
+    usage = db.session.scalars(usage_for_chat).one()
+    assert (usage.feature, usage.llm_endpoint_id, usage.model) == ("chat", "existing-chat", "provider-model")
+    assert (usage.input_tokens, usage.cached_input_tokens, usage.output_tokens, usage.reasoning_tokens) == (120, None, 30, 12)
+    assert float(usage.provider_cost) == 0.0000058
+    # A disconnected follow-up must not save the partial answer or retry it.
+    attempted = []
 
-        def interrupted_post(*args, **kwargs):
-            attempted.append(kwargs)
-            event = (
-                {"choices": [{"index": 0, "delta": {"content": "Partial answer"}, "finish_reason": None}]}
-                if configured_chat == "chat_completions"
-                else {"type": "response.output_text.delta", "delta": "Partial answer"}
-            )
-            return _stream_response(event)
+    def interrupted_post(*args, **kwargs):
+        attempted.append(kwargs)
+        event = (
+            {"choices": [{"index": 0, "delta": {"content": "Partial answer"}, "finish_reason": None}]}
+            if configured_chat == "chat_completions"
+            else {"type": "response.output_text.delta", "delta": "Partial answer"}
+        )
+        return _stream_response(event)
 
-        monkeypatch.setattr(requests, "post", interrupted_post)
-        with pytest.raises(ChatProviderError):
-            ChatService.create_turn(admin_user, "Continue", "interrupted-turn", conversation["id"])
-        assert len(attempted) == 1
-        assert ChatService.get_conversation(conversation["id"], admin_user)["messages"] == saved["messages"]
+    monkeypatch.setattr(requests, "post", interrupted_post)
+    with pytest.raises(ChatProviderError):
+        ChatService.create_turn(admin_user, "Continue", "interrupted-turn", conversation["id"])
+    assert len(attempted) == 1
+    assert ChatService.get_conversation(conversation["id"], admin_user)["messages"] == saved["messages"]
 
-        # Failed turns are not counted yet; only the successful turn's call is recorded.
-        assert db.session.scalar(db.select(db.func.count()).select_from(TokenUsage)) == 1
-    finally:
-        ChatService.delete_conversation(conversation["id"], admin_user)
-        db.session.execute(db.delete(TokenUsage))
-        db.session.commit()
+    # Failed turns are not counted yet; only the successful turn's call is recorded.
+    assert db.session.scalars(usage_for_chat).one() == usage
 
 
-def test_story_search_supplies_context_and_saves_answer(configured_chat, db_persistent_session, admin_user, monkeypatch):
+def test_story_search_supplies_context_and_saves_answer(configured_chat, isolated_commits, admin_user, monkeypatch):
     story = create_story(title="Chat lookup test", news_items=[build_news_item_payload()])
     story_id = story.id
     call = {"type": "function_call", "name": "search_stories", "call_id": "search-1", "arguments": "{}"}
@@ -137,6 +158,8 @@ def test_story_search_supplies_context_and_saves_answer(configured_chat, db_pers
         assert kwargs["headers"]["Authorization"] == "Bearer test-secret"
         assert args[0].endswith("/chat/completions" if configured_chat == "chat_completions" else "/responses")
         requests_sent.append(kwargs["json"])
+        system_prompt = kwargs["json"]["messages"][0]["content"] if configured_chat == "chat_completions" else kwargs["json"]["instructions"]
+        assert "Always write your answer in English" in system_prompt
         if len(requests_sent) == 1:
             if configured_chat == "chat_completions":
                 assert "input" not in kwargs["json"] and "store" not in kwargs["json"]
@@ -172,23 +195,16 @@ def test_story_search_supplies_context_and_saves_answer(configured_chat, db_pers
         return _response({"output": [{"type": "message", "content": [{"type": "output_text", "text": "Found your stories."}]}]})
 
     monkeypatch.setattr(requests, "post", post)
-    db.session.execute(db.delete(TokenUsage))
-    db.session.commit()
     conversation = ChatService.create_turn(admin_user, "Show recent stories", "turn-id")
-    try:
-        answer = ChatService.get_conversation(conversation["id"], admin_user)["messages"][-1]
-        assert answer["content"] == "Found your stories."
-        assert story_id in answer["search_result"]["story_ids"]
-        assert len(requests_sent) == 2
-        # One row per provider call; the answer reported no usage, so its values stay NULL.
-        recorded = db.session.scalars(db.select(TokenUsage).order_by(TokenUsage.created, TokenUsage.id)).all()
-        assert [(row.input_tokens, row.output_tokens) for row in recorded] == [(120, 30), (None, None)]
-    finally:
-        ChatService.delete_conversation(conversation["id"], admin_user)
-        db_persistent_session.delete(story)
-        db_persistent_session.commit()
-        db.session.execute(db.delete(TokenUsage))
-        db.session.commit()
+    answer = ChatService.get_conversation(conversation["id"], admin_user)["messages"][-1]
+    assert answer["content"] == "Found your stories."
+    assert story_id in answer["search_result"]["story_ids"]
+    assert len(requests_sent) == 2
+    # One row per provider call; the answer reported no usage, so its values stay NULL.
+    recorded = db.session.scalars(
+        db.select(TokenUsage).filter_by(llm_endpoint_id="existing-chat").order_by(TokenUsage.created, TokenUsage.id)
+    ).all()
+    assert [(row.input_tokens, row.output_tokens) for row in recorded] == [(120, 30), (None, None)]
 
 
 def test_answer_works_when_provider_does_not_support_streaming(configured_chat, monkeypatch):
@@ -256,3 +272,198 @@ def test_turn_deadline_closes_continuously_streaming_response(configured_chat, m
         writer.close()
         sender.join(timeout=5)
     assert not sender.is_alive()
+
+
+def test_hrag_turn_switching_partial_retrieval_and_live_history(configured_chat, isolated_commits, admin_user, monkeypatch, caplog):
+    from core.model.hrag import HragGeneration, HragIndex, HragMessage
+    from core.service.hrag import falkor, retrieval
+    from core.service.hrag.indexing import fingerprint
+
+    monkeypatch.setattr(retrieval.Config, "HRAG_ENABLED", True)
+    monkeypatch.setattr(falkor, "available", lambda: True)
+    story = create_story(news_items=[build_news_item_payload(content="Acme reported an incident.")])
+    story.read = False
+    item = story.news_items[0]
+    settings = Settings.get_settings()
+    settings["llm_endpoints"]["planner"] = {**settings["llm_endpoints"]["existing-chat"], "name": "Planner"}
+    settings["llm_graph_planning_endpoint"] = "planner"
+    generation = HragGeneration.from_dict({"id": "chat-extraction", "pipeline": "extraction", "active": True, "config": {"limit": 20000}})
+    db.session.add(generation)
+    index_record = HragIndex.from_dict(
+        {
+            "news_item_id": item.id,
+            "generation_id": generation.id,
+            "fingerprint": fingerprint(item, generation),
+            "status": "ready",
+            "revision": "accepted-result",
+            "result": {
+                "entities": [{"id": "a", "type": "ORG", "name": "Acme", "evidence": {"start": 0, "end": 4, "quote": "Acme"}}],
+                "relations": [],
+            },
+        }
+    )
+    db.session.add(index_record)
+    db.session.commit()
+    # One authorized match, then a timeout fetching the next page.
+    match = [0, index_record.graph_key]
+    page = [[], [match, *[[0, f"hidden-{i}:r"] for i in range(127)]], []]
+    graph = AsyncMock(side_effect=[page, TimeoutError], return_value=[[], [match], []])
+    monkeypatch.setattr(falkor.AsyncRedis, "execute_command", graph)
+    snapshots = []
+    invalid_citations = False
+    invalid_filters = False
+    invalid_replies = []
+    expected_answer = 'Acme is mentioned: "Acme" [G1].\nWeitere Angaben fehlen.'
+    monkeypatch.setattr("core.service.chat.ChatTurnStream._publish", lambda self, _stage: snapshots.append(self.content))
+
+    def post(*args, **kwargs):
+        payload = kwargs["json"]
+        system_prompt = payload["messages"][0]["content"] if configured_chat == "chat_completions" else payload["instructions"]
+        messages = payload.get("messages") or payload["input"]
+        context = json.loads(messages[-1]["content"])
+        response_format = payload.get("text", {}).get("format") or payload.get("response_format", {}).get("json_schema", {})
+        if response_format.get("name") == "graph_query_generation_response":
+            assert "Always write your answer in" not in system_prompt
+            assert "Preserve entity names as written" in system_prompt
+        else:
+            assert "Always write your answer in German" in system_prompt
+        if isinstance(payload.get("tool_choice"), dict):
+            assert "available_filters" in context
+            arguments = json.dumps({"source": ["unknown-source"]} if invalid_filters else {"read": False})
+            if configured_chat == "chat_completions":
+                call = {"id": "filters", "type": "function", "function": {"name": "search_stories", "arguments": arguments}}
+                message = {"role": "assistant", "content": None, "tool_calls": [call]}
+                return _response({"choices": [{"finish_reason": "tool_calls", "message": message}]})
+            return _response({"output": [{"type": "function_call", "name": "search_stories", "call_id": "filters", "arguments": arguments}]})
+        if response_format.get("name") == "graph_query_generation_response":
+            assert set(context["context"]) == {"latest_message", "conversation"}
+            assert all(set(message) == {"role", "content"} for message in context["context"]["conversation"])
+            assert context["question"] == "What is known about Acme?"
+            answer = json.dumps({"names": ["Acme"], "hops": 0})
+            if configured_chat == "chat_completions":
+                return _chat_stream({"content": answer}, usage_event={"choices": [], "usage": CHAT_USAGE})
+            return _response({"output_text": answer, "usage": RESPONSES_USAGE})
+        elif response_format.get("name") == "hrag_response":
+            assert "in the question's language" not in system_prompt
+            assert "one ID per bracket" in system_prompt
+            if invalid_citations:
+                if invalid_replies:
+                    assert snapshots[-1] == ""
+                    invalid = {"answer": "private-provider-detail [G999]", "citations": ["G1"], "insufficient_evidence": False}
+                else:
+                    invalid = {"answer": "private-provider-detail [G1, V999]", "citations": [], "insufficient_evidence": True}
+                invalid_replies.append(context)
+                text = json.dumps(invalid)
+                return _chat_response(text) if configured_chat == "chat_completions" else _response({"output_text": text})
+            assert "Acme" in context["graph_facts"][0]["fact"]
+            answer = json.dumps({"answer": expected_answer, "citations": ["G1"], "insufficient_evidence": False})
+            chunks = [answer[index : index + 3] for index in range(0, len(answer), 3)]
+            if configured_chat == "chat_completions":
+                return _chat_stream(*({"content": chunk} for chunk in chunks))
+            return _stream_response(
+                *({"type": "response.output_text.delta", "delta": chunk} for chunk in chunks),
+                {"type": "response.completed", "response": {"status": "completed"}},
+            )
+        else:
+            assert context["conversation"][-1]["content"] == expected_answer
+            answer = "Continuing in Chat."
+        return _chat_response(answer) if configured_chat == "chat_completions" else _response({"output_text": answer})
+
+    monkeypatch.setattr(requests, "post", post)
+    admin_user.profile = {**(admin_user.profile or {}), "language": "de"}
+    db.session.commit()
+    conversation = ChatService.create_turn(admin_user, "What is known about Acme?", "hrag-turn", mode="hrag")
+    answer = conversation["messages"][-1]
+    assert answer["mode"] == "hrag" and answer["hrag_result"]["evidence"][0]["citation"] == "G1"
+    assert any("Vector retrieval is unavailable" in notice for notice in answer["hrag_result"]["notices"])
+    assert any("partial graph results" in notice for notice in answer["hrag_result"]["notices"])
+    graph.side_effect = None
+    assert answer["hrag_result"]["filters"]["read"] == "false"
+    assert answer["content"] == expected_answer
+    assert any(0 < len(snapshot) < len(expected_answer) for snapshot in snapshots)
+    assert all(expected_answer.startswith(snapshot) for snapshot in snapshots)
+    metadata = db.session.get(HragMessage, answer["id"]).metadata_json
+    assert "quote" not in json.dumps(metadata) and "Acme" not in json.dumps(metadata)
+    saved = ChatConversation.get_for_user(conversation["id"], admin_user.id)
+    assert saved
+    withheld = ChatService._conversation_detail(saved, admin_user.id, deadline=0)["messages"][-1]
+    assert "Reload the conversation" in withheld["content"] and withheld["hrag_result"] is None
+    index_record.status = "pending"
+    db.session.commit()
+    repaired_history = ChatService.get_conversation(conversation["id"], admin_user)
+    assert repaired_history["messages"][-1]["content"] == expected_answer
+    index_record.status = "ready"
+    db.session.commit()
+    followup = ChatService.create_turn(admin_user, "Continue", "chat-turn", conversation["id"])
+    assert followup["messages"][-1]["content"] == "Continuing in Chat."
+    from core.managers.queue_manager import queue_manager
+
+    # The in-process Redis fake lacks Lua lock release between turns.
+    queue_manager.redis.flushall()
+    retried = ChatService.create_turn(admin_user, "What is known about Acme?", "hrag-turn", mode="hrag")
+    assert retried["id"] == conversation["id"] and len(retried["messages"]) == 4
+    queue_manager.redis.flushall()
+    with pytest.raises(ChatTurnMismatchError):
+        ChatService.create_turn(admin_user, "What is known about Acme?", "hrag-turn", mode="chat")
+    queue_manager.redis.flushall()
+    invalid_filters = True
+    with pytest.raises(ChatProviderError):
+        ChatService.create_turn(admin_user, "What is known about Acme?", "invalid-filters", conversation["id"], mode="hrag")
+    assert graph.await_count == 2
+    invalid_filters = False
+    queue_manager.redis.flushall()
+    invalid_citations = True
+    with pytest.raises(ChatProviderError, match="invalid grounded answer"):
+        ChatService.create_turn(admin_user, "What is known about Acme?", "invalid-citations", conversation["id"], mode="hrag")
+    assert len(invalid_replies) == 2
+    assert "private-provider-detail" not in caplog.text
+    invalid_citations = False
+    queue_manager.redis.flushall()
+    with monkeypatch.context() as patch:
+        patch.setattr(db.session, "commit", Mock(side_effect=RuntimeError("persistence failure")))
+        with pytest.raises(RuntimeError, match="persistence failure"):
+            ChatService.create_turn(admin_user, "What is known about Acme?", "commit-failure", conversation["id"], mode="hrag")
+    assert snapshots[-1] == ""
+    assert len(ChatService.get_conversation(conversation["id"], admin_user)["messages"]) == 4
+    item.content = "Changed evidence."
+    db.session.commit()
+    saved = ChatService.get_conversation(conversation["id"], admin_user)
+    assert saved["messages"][1]["hrag_result"]["evidence"] == []
+    assert "no longer accessible" in saved["messages"][1]["content"]
+    queue_manager.redis.flushall()
+
+    # Both unavailable branches fail without appending a half-turn.
+    graph.side_effect = TimeoutError
+    with pytest.raises(ChatProviderError):
+        ChatService.create_turn(admin_user, "What is known about Acme?", "failed-hrag", conversation["id"], mode="hrag")
+    assert len(ChatService.get_conversation(conversation["id"], admin_user)["messages"]) == 4
+    planning = db.session.scalars(db.select(TokenUsage).where(TokenUsage.llm_endpoint_id == "planner")).one()
+    assert planning.feature == "graph_planning"
+    assert (planning.input_tokens, planning.output_tokens, float(planning.provider_cost)) == (120, 30, 0.0000058)
+
+
+@pytest.mark.parametrize("configured_chat", ["responses"], indirect=True)
+def test_hrag_without_searchable_index_reports_and_refuses_before_provider_calls(configured_chat, isolated_commits, admin_user, monkeypatch):
+    from core.model.hrag import HragGeneration
+    from core.service.chat import HragUnavailableError
+    from core.service.hrag import falkor, retrieval
+
+    # SQLite has no pgvector. A reachable FalkorDB still needs an active graph index.
+    monkeypatch.setattr(retrieval.Config, "HRAG_ENABLED", True)
+    monkeypatch.setattr(falkor, "available", lambda: True)
+    monkeypatch.setattr(requests, "post", Mock(side_effect=AssertionError("No provider call without a searchable HRAG index")))
+
+    assert ChatService.list_conversations(admin_user)["hrag_available"] is False
+    with pytest.raises(HragUnavailableError):
+        ChatService.create_turn(admin_user, "What is known about Acme?", "hrag-unavailable", mode="hrag")
+
+    db.session.add(HragGeneration.from_dict({"id": "available-extraction", "pipeline": "extraction", "active": True, "config": {}}))
+    db.session.commit()
+    settings = Settings.get_settings()
+    settings["llm_endpoints"]["planner"] = {**settings["llm_endpoints"]["existing-chat"], "enabled": False}
+    settings["llm_graph_planning_endpoint"] = "planner"
+    assert ChatService.list_conversations(admin_user)["hrag_available"] is False
+    settings["llm_endpoints"]["planner"]["enabled"] = True
+    assert ChatService.list_conversations(admin_user)["hrag_available"] is True
+    monkeypatch.setattr(falkor, "available", lambda: False)
+    assert ChatService.list_conversations(admin_user)["hrag_available"] is False

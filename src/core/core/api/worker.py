@@ -171,31 +171,34 @@ class TaskChanges(MethodView):
 class EndpointHealth(MethodView):
     @api_key_required
     def get(self, kind: str, endpoint_id: str):
-        from core.service.endpoint_health import endpoint_config, fingerprint, read_state
+        from core.service.endpoint_health import current_probe, read_state
 
-        config = endpoint_config(kind, endpoint_id)
         state = read_state(kind, endpoint_id)
-        if (
-            not config
-            or not config.get("enabled", True)
-            or not state.get("check_id")
-            or state.get("check_id") != request.args.get("check_id")
-            or state.get("fingerprint") != fingerprint(config)
-        ):
-            response = jsonify({"skip": True})
-        else:
-            response = jsonify({"config": config})
+        check_id = request.args.get("check_id")
+        probe = current_probe(kind, endpoint_id, state) if check_id and state.get("check_id") == check_id else None
+        response = jsonify(probe or {"skip": True})
         response.headers["Cache-Control"] = "no-store"
         return response
 
     @api_key_required
     def post(self, kind: str, endpoint_id: str):
+        from models.llm import EndpointCheckResult
+
         from core.service.endpoint_health import record_result
 
-        data = request.get_json(silent=True)
-        if not isinstance(data, dict) or not isinstance(data.get("check_id"), str) or not isinstance(data.get("healthy"), bool):
+        try:
+            data = EndpointCheckResult.model_validate(request.get_json(silent=True))
+        except ValidationError:
             return {"error": "Invalid endpoint check result"}, 400
-        accepted = record_result(kind, endpoint_id, data["check_id"], data["healthy"])
+        accepted = record_result(
+            kind,
+            endpoint_id,
+            data.check_id,
+            data.healthy,
+            embedding_dimensions=data.embedding_dimensions,
+            failure_reason=data.failure_reason,
+            extraction_rejected=data.extraction_rejected,
+        )
         return {"accepted": accepted}, 200
 
 
@@ -487,9 +490,78 @@ class Reports(MethodView):
         return ReportItem.get_for_api(report_id)
 
 
+class HragReconcile(MethodView):
+    @api_key_required
+    def post(self):
+        from models.hrag import IndexAction
+
+        from core.service.hrag.indexing import DispatchError, reconcile, resume_pending
+
+        data = request.get_json(silent=True) if request.get_data() else {"action": "reconcile"}
+        try:
+            if data == {"action": "resume"}:
+                return resume_pending(), 200
+            if data == {"action": "scheduled"}:
+                return reconcile(scheduled=True), 200
+            payload = IndexAction.model_validate(data)
+            if payload.action != "reconcile":
+                return {"error": "Invalid HRAG reconciliation request"}, 400
+            return reconcile(
+                payload.generation_id or None, reset=payload.reset, cursor=payload.cursor, user_id=request.headers.get("X-Task-User-Id")
+            ), 200
+        except ValidationError:
+            return {"error": "Invalid HRAG reconciliation request"}, 400
+        except DispatchError:
+            db.session.rollback()
+            logger.exception("HRAG indexing dispatch failed")
+            return {"error": "HRAG work saved but dispatch failed. Worker maintenance will retry."}, 503
+        except Exception:
+            db.session.rollback()
+            logger.exception("HRAG reconciliation failed")
+            return {"error": "HRAG reconciliation failed"}, 503
+
+
+class HragIndex(MethodView):
+    @api_key_required
+    def post(self, index_id: str):
+        from core.service.hrag.indexing import claim
+
+        try:
+            payload = claim(index_id)
+            response = make_response(payload or {"skip": True}, 200)
+            response.headers["Cache-Control"] = "no-store"
+            return response
+        except Exception:
+            db.session.rollback()
+            logger.exception("HRAG claim failed")
+            return {"error": "HRAG index unavailable"}, 503
+
+    @api_key_required
+    def put(self, index_id: str):
+        from models.hrag import IndexSubmission
+
+        from core.service.hrag.indexing import submit
+
+        data = request.get_json(silent=True)
+        try:
+            result, status = submit(index_id, IndexSubmission.model_validate(data))
+            if status >= 400:
+                db.session.rollback()
+            return result, status
+        except ValidationError:
+            db.session.rollback()
+            return {"error": "Invalid HRAG submission"}, 400
+        except Exception:
+            db.session.rollback()
+            logger.exception("HRAG submission failed")
+            return {"error": "HRAG submission failed"}, 503
+
+
 def initialize(app: Flask):
     worker_bp = Blueprint("worker", __name__, url_prefix=f"{Config.APPLICATION_ROOT}api/worker")
 
+    worker_bp.add_url_rule("/hrag/reconcile", view_func=HragReconcile.as_view("hrag_reconcile"))
+    worker_bp.add_url_rule("/hrag/index/<string:index_id>", view_func=HragIndex.as_view("hrag_index"))
     worker_bp.add_url_rule("/osint-sources", view_func=Sources.as_view("osint_sources_all_worker"))
     worker_bp.add_url_rule("/osint-sources/<string:source_id>", view_func=Sources.as_view("osint_sources_worker"))
     worker_bp.add_url_rule("/osint-sources/<string:source_id>/icon", view_func=SourceIcon.as_view("osint_sources_worker_icon"))

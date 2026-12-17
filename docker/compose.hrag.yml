@@ -1,0 +1,49 @@
+# Opt-in overlay: docker compose -f docker/compose.yml -f docker/compose.hrag.yml up -d
+services:
+  database:
+    image: pgvector/pgvector:0.8.7-pg18-trixie
+  falkordb:
+    image: docker.io/falkordb/falkordb:6.2.1
+    environment:
+      BROWSER: "0"
+      VALKEY_ARGS: "--requirepass ${HRAG_FALKORDB_PASSWORD:?Set HRAG_FALKORDB_PASSWORD} --appendonly yes --appendfsync everysec"
+      VALKEYCLI_AUTH: "${HRAG_FALKORDB_PASSWORD}"
+    volumes:
+      - falkordb_data:/var/lib/falkordb/data
+    healthcheck:
+      test: ["CMD-SHELL", 'test "$$(valkey-cli --raw PING)" = PONG']
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+  core:
+    environment:
+      HRAG_ENABLED: "true"
+      HRAG_FALKORDB_URL: redis://falkordb:6379
+      HRAG_FALKORDB_PASSWORD: "${HRAG_FALKORDB_PASSWORD}"
+      HRAG_EXTRACTION_LIMIT: "${HRAG_EXTRACTION_LIMIT:-20000}"
+      HRAG_EMBEDDING_LIMIT: "${HRAG_EMBEDDING_LIMIT:-10000}"
+    depends_on:
+      falkordb:
+        condition: service_healthy
+  frontend:
+    environment:
+      HRAG_ENABLED: "true"
+  hrag-extraction-workers:
+    extends:
+      file: compose.yml
+      service: workers
+    environment:
+      WORKER_TYPES: '["HRAG"]'
+    deploy:
+      replicas: ${HRAG_EXTRACTION_WORKERS:-2}
+  hrag-embedding-worker:
+    extends:
+      file: compose.yml
+      service: workers
+    environment:
+      WORKER_TYPES: '["Embeddings"]'
+    deploy:
+      replicas: 1
+volumes:
+  falkordb_data:
