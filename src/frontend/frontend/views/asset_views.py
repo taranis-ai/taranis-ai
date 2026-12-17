@@ -36,14 +36,14 @@ class AssetView(BaseView):
     base_route = "assets.assets"
     edit_route = "assets.asset"
     _read_only = True
+    preserve_form_error_status = True
     _show_sidebar = False
     observable_types = ("cve", "email", "ip", "domain", "url", "hash")
 
     @classmethod
     def _normalize_form_data(cls, form_data: dict[str, Any]) -> dict[str, Any]:
-        for key in ("tags", "expected_tags"):
-            if f"{key}_text" in form_data:
-                form_data[key] = str(form_data.pop(f"{key}_text")).splitlines()
+        if "tags_text" in form_data:
+            form_data["tags"] = str(form_data.pop("tags_text")).splitlines()
         observables = form_data.get("asset_observables", [])
         if isinstance(observables, dict):
             observables = list(observables.values())
@@ -55,6 +55,11 @@ class AssetView(BaseView):
             if isinstance(item, dict) and (str(item.get("ioc_type") or "").strip() or str(item.get("value") or "").strip())
         ]
         return form_data
+
+    @classmethod
+    def handle_submit_error(cls, object_id: str, error: str | None = None, resp_obj: dict[str, Any] | None = None) -> tuple[str, int]:
+        context = cls.get_update_context(object_id, error=error, model_instance=cls._submitted_form_model(object_id))
+        return render_template(cls.get_update_template(), **context), (resp_obj or {}).get("status", 400)
 
     @classmethod
     def get_extra_context(cls, base_context: dict[str, Any]) -> dict[str, Any]:

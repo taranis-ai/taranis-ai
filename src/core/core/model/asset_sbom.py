@@ -26,6 +26,7 @@ class AssetSbomImport(BaseModel):
     summary: Mapped[dict[str, Any]] = db.Column(db.JSON, nullable=False)
     # A value alone cannot distinguish a pre-existing manual CPE from one we added.
     projected_cpe_ids: Mapped[list[str]] = deferred(db.Column(db.JSON, nullable=False, default=list))
+    projected_report_ids: Mapped[list[str]] = db.Column(db.JSON, nullable=False, default=list)
 
     def __init__(self, filename: str, sha256: str, user_id: str, organization_id: str, summary: dict[str, Any]):
         self.filename = filename

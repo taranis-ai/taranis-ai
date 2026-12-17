@@ -1,9 +1,12 @@
+import hashlib
+import json
 from collections import defaultdict
 from itertools import batched
 from typing import Any
 
 from models.asset import normalize_asset_tags
 from models.cti import normalize_ioc_type, normalize_ioc_value
+from models.sbom_parser import cpe_lookup_values
 from sqlalchemy import false, or_
 from sqlalchemy.orm import Mapped, relationship, selectinload
 from sqlalchemy.sql import Select
@@ -72,46 +75,22 @@ class Asset(BaseModel):
         return list(loaded.values())
 
     @classmethod
-    def get_by_cpe(cls, cpes):
-        if len(cpes) <= 0:
-            return []
+    def ids_by_cpe(cls, cpes) -> set[str]:
+        values = cpe_lookup_values(cpes)
+        if not values:
+            return set()
+        return set(db.session.scalars(db.select(AssetCpe.asset_id).where(AssetCpe.value.in_(values))))
 
-        return cls.get_filtered(
-            db.select(cls).join(AssetCpe, cls.id == AssetCpe.asset_id).filter(db.or_(*[AssetCpe.value.like(cpe) for cpe in cpes])).distinct()
-        )
-
-    @classmethod
-    def remove_vulnerability(cls, report_item_id):
-        vulnerabilities = AssetVulnerability.get_by_report(report_item_id)
-        if not vulnerabilities:
-            return
-        for vulnerability in vulnerabilities:
-            if not vulnerability.solved and vulnerability.asset.vulnerabilities_count:
-                vulnerability.asset.vulnerabilities_count -= 1
-            db.session.delete(vulnerability)
-
-    def add_vulnerability(self, report_item):
-        for vulnerability in self.vulnerabilities:
-            if vulnerability.report_item.id == report_item.id:
-                return
-
-        vulnerability = AssetVulnerability(self.id, report_item.id)
-        db.session.add(vulnerability)
-        self.vulnerabilities_count += 1
-
-    def update_vulnerabilities(self):
-        cpes = db.select(AssetCpe.value).where(AssetCpe.asset_id == self.id)
-        reports = ReportItem.get_by_cpe(cpes) or []
-        solved = {vulnerability.report_item_id for vulnerability in self.vulnerabilities if vulnerability.solved}
-        self.vulnerabilities = []
-        self.vulnerabilities_count = 0
-        for report in reports:
-            vulnerability = AssetVulnerability(self.id, report.id)
-            if report.id in solved:
-                vulnerability.solved = True
-            else:
-                self.vulnerabilities_count += 1
-            self.vulnerabilities.append(vulnerability)
+    def update_vulnerabilities(self, projected_report_ids=()) -> list[str]:
+        """Retire only links created by the previous inventory. Keep surviving decisions intact."""
+        matches = {report.id for report in ReportItem.get_by_cpe(cpe.value for cpe in self.asset_cpes)}
+        managed = set(projected_report_ids)
+        removed = managed - matches
+        self.vulnerabilities = [link for link in self.vulnerabilities if link.report_item_id not in removed]
+        missing = matches.difference(link.report_item_id for link in self.vulnerabilities)
+        self.vulnerabilities.extend(AssetVulnerability(self.id, report_id) for report_id in missing)
+        self.vulnerabilities_count = sum(not link.solved for link in self.vulnerabilities)
+        return sorted((managed & matches) | missing)
 
     @classmethod
     def solve_vulnerability(cls, user, asset_id, report_item_id, solved) -> tuple[dict, int]:
@@ -215,11 +194,19 @@ class Asset(BaseModel):
                 links[link.asset_id].append(link)
         return [asset.to_dict(links[asset.id]) for asset in assets]
 
+    def edit_token(self) -> str:
+        # Inventory and report changes do not conflict with manual detail edits.
+        tags = sorted(tag.name for tag in self.asset_tags)
+        observables = sorted((item.ioc_type, item.value) for item in self.asset_observables)
+        fields = [self.name, self.serial, self.description, self.asset_group_id, tags, observables]
+        return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
     def to_dict(self, vulnerabilities=None):
         if vulnerabilities is None:
             vulnerabilities = self.vulnerabilities
         data = super().to_dict()
         data["tags"] = sorted(tag.name for tag in self.asset_tags)
+        data["edit_token"] = self.edit_token()
         data["asset_cpes"] = [asset_cpe.id for asset_cpe in self.asset_cpes if asset_cpe]
         data["asset_observables"] = [observable.to_dict() for observable in self.asset_observables]
         data["vulnerabilities"] = [vulnerability.id for vulnerability in vulnerabilities]
@@ -260,14 +247,11 @@ class Asset(BaseModel):
             return {"error": "Asset Not Found"}, 404
         if "asset_group_id" in data and not AssetGroup.access_allowed(organization, data["asset_group_id"]):
             return {"error": "Access Denied"}, 403
+        if "edit_token" in data and data["edit_token"] != asset.edit_token():
+            return {"error": "Asset details changed. Reload the asset before applying your changes."}, 409
         try:
             if "tags" in data:
-                names = normalize_asset_tags(data["tags"])
-                expected = normalize_asset_tags(data["expected_tags"]) if "expected_tags" in data else None
-                if names != expected:
-                    if expected is not None and expected != sorted(tag.name for tag in asset.asset_tags):
-                        return {"error": "Asset tags changed. Reload the asset before editing its tags."}, 409
-                    asset.set_tags(names)
+                asset.set_tags(normalize_asset_tags(data["tags"]))
             if "asset_observables" in data:
                 asset.asset_observables = cls._load_observables(data["asset_observables"])
             for key in ("name", "serial", "description", "asset_group_id"):

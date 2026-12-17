@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Iterable
 from functools import lru_cache
 from typing import Any, Literal
 
@@ -72,17 +73,23 @@ class CycloneDxSource(BaseModel):
 
 
 @lru_cache(maxsize=32768)
-def valid_cpe(value: str) -> bool:
+def cpe_bindings(value: str) -> frozenset[str]:
+    """Keep the supplied identifier and its equivalent formatted-string and URI bindings."""
     try:
         if value.startswith("cpe:2.3:"):
-            CPE2_3_FS(value)
+            parsed = CPE2_3_FS(value)
         elif value.startswith("cpe:/"):
-            CPE2_3_URI(value)
+            parsed = CPE2_3_URI(value)
         else:
-            return False
+            return frozenset()
+        return frozenset((value, parsed.as_fs(), parsed.as_uri_2_3()))
     except (ValueError, NotImplementedError):
-        return False
-    return True
+        return frozenset()
+
+
+def cpe_lookup_values(values: Iterable[str]) -> set[str]:
+    """Legacy report and asset values can also be exact, non-standard identifiers."""
+    return {binding for value in values if value for binding in cpe_bindings(value) or (value,)}
 
 
 def _component_inventory(component: CycloneDxComponent, reference: str) -> tuple[tuple, SbomComponent]:
@@ -104,8 +111,8 @@ def _component_inventory(component: CycloneDxComponent, reference: str) -> tuple
         group=component.group,
         purl=purl,
         suppliers=suppliers,
-        cpes=sorted(cpe for cpe in cpes if valid_cpe(cpe)),
-        invalid_cpes=sorted(cpe for cpe in cpes if not valid_cpe(cpe)),
+        cpes=sorted(cpe for cpe in cpes if cpe_bindings(cpe)),
+        invalid_cpes=sorted(cpe for cpe in cpes if not cpe_bindings(cpe)),
         occurrences=[SbomOccurrence(reference=reference, locations=locations)],
     )
     return component_identity(item.model_dump()), item

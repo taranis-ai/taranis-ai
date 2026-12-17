@@ -8251,9 +8251,8 @@ paths:
               properties:
                 tags:
                   $ref: '#/components/schemas/asset/properties/tags'
-                expected_tags:
-                  description: Original tags when editing. Unchanged submissions preserve later edits.
-                  $ref: '#/components/schemas/asset/properties/tags'
+                edit_token:
+                  $ref: '#/components/schemas/asset/properties/edit_token'
       responses:
         '201':
           description: success
@@ -8270,7 +8269,7 @@ paths:
         '404':
           $ref: '#/components/responses/404NotFound'
         '409':
-          description: The asset tags changed since the edit began.
+          description: Asset details changed since the edit began.
     delete:
       security:
       - UserAuth: []
@@ -13814,6 +13813,7 @@ components:
           minLength: 1
           type: string
         asset_group_id:
+          description: Choose an organization group. Use default to create the first group when none exists.
           minLength: 1
           type: string
         description:
@@ -13994,6 +13994,9 @@ components:
           type: string
         asset_group_id:
           type: string
+        edit_token:
+          type: string
+          description: Include this value from the asset read to reject stale edits.
         tags:
           type: array
           description: Trimmed, lowercase classification tags. Omission preserves tags on update. An empty list clears them.

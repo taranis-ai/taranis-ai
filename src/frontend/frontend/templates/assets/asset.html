@@ -32,7 +32,7 @@
           {{ form_textarea('Description', 'description', asset.description, form_error.description, width="w-full", required=false) }}
           <label class="block" for="asset-tags">Tags</label>
           {% if asset.id and asset.id != '0' %}
-            <input type="hidden" name="expected_tags_text" value="{{ asset.tags | default([]) | join('\n') }}">
+            <input type="hidden" name="edit_token" value="{{ asset.edit_token }}">
           {% endif %}
           <textarea id="asset-tags" name="tags_text" class="textarea textarea-bordered w-full" data-test-id="asset-tags">{{ asset.tags | default([]) | join('\n') }}</textarea>
           <p class="text-sm">One classification tag per line. Tags do not change access permissions.</p>

@@ -5,6 +5,7 @@ from models.sbom import SbomComparison, SbomCreateAsset, component_identity
 from core.managers.db_manager import db
 from core.model.asset import Asset, AssetCpe, AssetGroup
 from core.model.asset_sbom import AssetSbomImport, AssetSbomUpload
+from core.model.organization import Organization
 from core.model.user import User
 
 
@@ -77,8 +78,19 @@ def apply_import(
     if asset is None:
         if not create:
             raise SbomImportError("Provide an asset name.", 400)
-        group = AssetGroup.get(create.asset_group_id)
-        if not group or not AssetGroup.access_allowed(user.organization, group.id):
+        if create.asset_group_id == "default":
+            # Organizations created after seeding can have no groups. Create their first
+            # destination only when the analyst confirms, under the organization lock.
+            db.session.execute(db.update(Organization).where(Organization.id == user.organization_id).values(name=Organization.name))
+            groups = db.select(AssetGroup).filter_by(organization_id=user.organization_id)
+            group = db.session.scalar(groups.where(AssetGroup.name == "Default"))
+            if not group and not db.session.scalar(groups):
+                group = AssetGroup("Default", "Default group for uncategorized assets", user.organization)
+                db.session.add(group)
+                db.session.flush()
+        else:
+            group = AssetGroup.get(create.asset_group_id)
+        if not group or group.organization_id != user.organization_id:
             raise SbomImportError("Asset group unavailable.", 403)
         asset = Asset(name=create.name, serial="", description=create.description, group=group, tags=create.tags)
         db.session.add(asset)
@@ -98,11 +110,12 @@ def apply_import(
     added = [AssetCpe(value) for value in sorted(installed - retained)]
     record.projected_cpe_ids = [c.id for c in asset.asset_cpes if c.id in managed_ids] + [c.id for c in added]
     asset.asset_cpes.extend(added)
+    managed_reports = previous.projected_report_ids if previous else []
     if previous:
         db.session.delete(previous)
         db.session.flush()
     record.asset_id = asset.id
     db.session.flush()
-    asset.update_vulnerabilities()
+    record.projected_report_ids = asset.update_vulnerabilities(managed_reports)
     db.session.commit()
     return asset, True

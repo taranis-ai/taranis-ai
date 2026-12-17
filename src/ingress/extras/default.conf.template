@@ -17,7 +17,7 @@ server {
 
     client_max_body_size 50m;
 
-    location = ${TARANIS_BASE_PATH}assets/import-sbom {
+    location = ${TARANIS_BASE_PATH}frontend/assets/import-sbom {
         client_max_body_size 250m;
         proxy_pass http://frontendupstream;
     }

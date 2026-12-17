@@ -138,7 +138,11 @@
           <p class="text-sm">Enter one classification tag per line, up to 200 characters each.</p>
           <label class="block" for="asset-group">Destination group</label>
           <select id="asset-group" name="asset_group_id" required class="select select-bordered w-full">
-            <option value="">Select a group</option>
+            {% if groups %}
+              <option value="">Select a group</option>
+            {% else %}
+              <option value="default">Default (create for this organization)</option>
+            {% endif %}
             {% for group in groups %}<option value="{{ group.id }}"
                                              {% if group.id == group_id %}selected{% endif %}>{{ group.name }}</option>{% endfor %}
           </select>

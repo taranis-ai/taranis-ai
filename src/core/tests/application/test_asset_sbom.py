@@ -8,7 +8,7 @@ from models.sbom_parser import SbomValidationError, parse_sbom
 
 from core.managers import queue_manager
 from core.managers.db_manager import db
-from core.model.asset import Asset, AssetCpe, AssetGroup, AssetObservable, AssetTag
+from core.model.asset import Asset, AssetCpe, AssetGroup, AssetObservable, AssetTag, AssetVulnerability
 from core.model.asset_sbom import AssetSbomComponent, AssetSbomImport, AssetSbomUpload
 from core.model.attribute import AttributeType
 from core.model.organization import Organization
@@ -180,15 +180,17 @@ def test_import_boundaries_persistent_preview_and_pagination(client, auth_header
 
 
 def test_asset_inventory_uses_current_organization_access(client, auth_header, api_header, isolated_commits):
-    preview = upload(client, auth_header, api_header).json
     user = User.find_by_name("admin")
-    group = AssetGroup(name="Private SBOM", description="", organization=user.organization)
-    db.session.add(group)
+    user.organization = Organization("Organization without groups")
     db.session.commit()
+    assert client.get("/api/asset-groups", headers=auth_header).json["items"] == []
+    preview = upload(client, auth_header, api_header).json
     created = client.post(
-        f"/api/assets/sbom-imports/{preview['id']}", headers=auth_header, json={"name": "Private", "asset_group_id": group.id}
+        f"/api/assets/sbom-imports/{preview['id']}", headers=auth_header, json={"name": "Private", "asset_group_id": "default"}
     )
     assert created.status_code == 201
+    group = Asset.get(created.json["id"]).asset_group
+    assert group.organization == user.organization
     organization = Organization(name="New SBOM owner")
     db.session.add(organization)
     db.session.flush()
@@ -237,10 +239,10 @@ def test_asset_tag_updates_filters_and_access(client, auth_header, isolated_comm
     for invalid in ("fleet", [1], None):
         assert client.put(first, headers=auth_header, json={"tags": invalid}).status_code == 400
     assert client.put(f"/api/assets/{private_asset.id}", headers=auth_header, json={"tags": ["network"]}).status_code == 403
-    assert client.put(first, headers=auth_header, json={"tags": []}).status_code == 201
-    stale = {"tags": ["fleet", "network"], "expected_tags": ["fleet", "network"], "serial": "0001"}
-    assert client.put(first, headers=auth_header, json=stale).status_code == 201
-    assert client.put(first, headers=auth_header, json={**stale, "tags": ["reassigned"]}).status_code == 409
+    edit_token = client.get(first, headers=auth_header).json["edit_token"]
+    assert client.put(first, headers=auth_header, json={"tags": [], "edit_token": edit_token}).status_code == 201
+    stale = {"tags": ["reassigned"], "edit_token": edit_token, "serial": "0001"}
+    assert client.put(first, headers=auth_header, json=stale).status_code == 409
     assert client.get(first, headers=auth_header).json["tags"] == []
     assert client.delete(first, headers=auth_header).status_code == 200
     assert not db.session.scalar(db.select(AssetTag).filter_by(asset_id=ids[0]))
@@ -376,7 +378,10 @@ def test_replacement_updates_report_links_and_preserves_manual_details(
     document = json.loads(FIXTURE.read_bytes())
     old_cpe = document["components"][0]["cpe"]
     report = ReportItem(
-        "OpenSSL notice", ReportItemType.get_by_title("Vulnerability Report").id, completed=True, report_item_cpes=[ReportItemCpe(old_cpe)]
+        "OpenSSL notice",
+        ReportItemType.get_by_title("Vulnerability Report").id,
+        completed=True,
+        report_item_cpes=[ReportItemCpe("cpe:/a:openssl:openssl:3.0.2")],
     )
     asset = Asset("Customer portal", "asset-123", "Maintained description", tags=["production"])
     asset.asset_observables.append(AssetObservable("domain", "example.invalid"))
@@ -433,3 +438,25 @@ def test_replacement_updates_report_links_and_preserves_manual_details(
     assert filtered.json["items"] == []
     assert client.delete(f"/api/analyze/report-items/{manual_report.id}", headers=auth_header).status_code == 200
     assert not asset.vulnerabilities and asset.vulnerabilities_count == 0
+
+
+def test_inventory_retains_independent_links_and_follows_completed_reports(client, auth_header, api_header, isolated_commits):
+    asset = Asset("Web host", "", "")
+    report_type = ReportItemType.get_by_title("Vulnerability Report")
+    independent = ReportItem("Manually linked", report_type.id, completed=True)
+    link = AssetVulnerability(asset.id, independent.id)
+    link.solved = True
+    asset.vulnerabilities.append(link)
+    cpe = ReportItemAttribute(value="cpe:/a:openssl:openssl:3.0.2", attribute_type=AttributeType.CPE)
+    report = ReportItem("OpenSSL notice", report_type.id, attributes=[cpe])
+    db.session.add_all([asset, independent, report])
+    db.session.commit()
+    preview = upload(client, auth_header, api_header, target=asset.id).json
+    body = {"import_id": preview["id"], "expected_sha256": None}
+    assert client.put(f"/api/assets/{asset.id}/sbom", headers=auth_header, json=body).status_code == 200
+    assert asset.vulnerabilities == [link] and link.solved
+    endpoint = f"/api/analyze/report-items/{report.id}"
+    assert client.put(endpoint, headers=auth_header, json={"completed": True}).status_code == 200
+    assert asset.vulnerabilities_count == 1
+    assert client.put(endpoint, headers=auth_header, json={"attributes": {cpe.id: "cpe:/a:openssl:openssl:3.0.3"}}).status_code == 200
+    assert asset.vulnerabilities == [link] and link.solved and asset.vulnerabilities_count == 0
