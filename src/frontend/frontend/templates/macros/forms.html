@@ -81,7 +81,7 @@
   </label>
 {% endmacro %}
 
-{% macro form_switch(label, name, value, yes_val='Yes', no_val='No', required=True, preserve=True, width='w-full', input_class='', disabled=False, input_id=None) %}
+{% macro form_switch(label, name, value, yes_val='Yes', no_val='No', required=True, preserve=True, width='w-full', input_class='', disabled=False, input_id=None, aria_label=None) %}
   {% from "macros/forms.html" import form_switch_content %}
   <fieldset class="fieldset bg-base-100 border-base-300 rounded-box border px-4 py-2 mb-5 {{ width }}">
     <legend class="fieldset-legend">
@@ -90,21 +90,21 @@
         {% if required %}<span aria-hidden="true" class="text-error">*</span>{% endif %}
       </span>
     </legend>
-    <label class="label">{{ form_switch_content(name, value, yes_val, no_val, required, preserve, input_class, disabled, input_id) }}</label>
+    <label class="label">{{ form_switch_content(name, value, yes_val, no_val, required, preserve, input_class, disabled, input_id, aria_label) }}</label>
   </fieldset>
 {% endmacro %}
 
-{% macro form_switch_content(name, value, yes_val='Yes', no_val='No', required=True, preserve=True, input_class='', disabled=False, input_id=None) %}
+{% macro form_switch_content(name, value, yes_val='Yes', no_val='No', required=True, preserve=True, input_class='', disabled=False, input_id=None, aria_label=None) %}
   <input type="hidden" name="{{ name }}" value="{{ no_val }}" {% if disabled %}disabled{% endif %} />
   <input id="{{ input_id if input_id else name }}"
          name="{{ name }}"
          type="checkbox"
          value="{{ yes_val }}"
          class="toggle toggle-primary peer {{ input_class }}"
-         {% if name %}aria-label="{{ name }}"{% endif %}
+         {% if aria_label or name %}aria-label="{{ aria_label or name }}"{% endif %}
          {% if required %}required{% endif %}
          {% if value == yes_val or value is sameas true %}checked{% endif %}
          {% if disabled %}disabled{% endif %} />
-  <span class="text-base-content peer-checked:hidden">{{ no_val }}</span>
-  <span class="text-base-content hidden peer-checked:inline">{{ yes_val }}</span>
+  <span class="text-base-content peer-checked:hidden">{{ _("No") if no_val == "No" else no_val }}</span>
+  <span class="text-base-content hidden peer-checked:inline">{{ _("Yes") if yes_val == "Yes" else yes_val }}</span>
 {% endmacro %}

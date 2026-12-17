@@ -6,6 +6,7 @@ from typing import Any
 import filetype
 from flask import render_template, url_for
 from flask_babel import format_datetime as babel_format_datetime
+from flask_babel import gettext
 from heroicons.jinja import heroicon_outline
 from jinja2 import pass_context
 from markupsafe import Markup, escape
@@ -38,7 +39,25 @@ __all__ = [
     "render_truncated",
     "render_validation_status",
     "render_worker_status",
+    "translate_product_message",
 ]
+
+
+def N_(message: str) -> str:
+    """Mark a Core message for Babel extraction before the request locale is known."""
+    return message
+
+
+_PRODUCT_ACCESS_MESSAGES = {
+    N_("Some linked reports are restricted; only title and description can be edited."),
+    N_("Some linked reports contain stories you are not allowed to read; only title and description can be edited."),
+    N_("Some linked reports or stories are restricted, so the render can't be shown or downloaded."),
+    N_("Product details updated. Rendering was skipped because of restricted report content."),
+}
+
+
+def translate_product_message(message: str) -> str:
+    return gettext(message) if message in _PRODUCT_ACCESS_MESSAGES else message
 
 
 def badge_class(status: str) -> str:
