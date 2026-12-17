@@ -2,6 +2,7 @@ from typing import Any
 
 from flask import abort, render_template, request, url_for
 from flask.typing import ResponseReturnValue
+from flask_babel import gettext
 from models.product import Product, ProductMetadata, ProductTypeChoice, PublisherPreset
 from models.report import ReportItem
 from werkzeug.exceptions import HTTPException
@@ -10,7 +11,7 @@ from frontend.auth import auth_required
 from frontend.cache_models import PagingData
 from frontend.core_api import CoreApi
 from frontend.data_persistence import DataPersistenceLayer
-from frontend.filters import render_count, render_datetime, render_item_type, render_story_count
+from frontend.filters import render_count, render_datetime, render_item_type, render_story_count, translate_product_message
 from frontend.log import logger
 from frontend.views.base_view import BaseView
 from frontend.views.discussion_views import discussion_preview
@@ -35,6 +36,13 @@ class ProductView(BaseView):
     def _normalize_form_data(cls, form_data: dict[str, Any]) -> dict[str, Any]:
         form_data.pop("_continue_action", None)
         return form_data
+
+    @classmethod
+    def get_notification_from_dict(cls, response: dict[str, Any]) -> dict[str, Any]:
+        notification = super().get_notification_from_dict(response)
+        if isinstance(message := notification.get("message"), str):
+            notification["message"] = translate_product_message(message)
+        return notification
 
     @classmethod
     def get_default_actions(cls) -> list[dict[str, Any]]:
@@ -101,7 +109,7 @@ class ProductView(BaseView):
             if source is None:
                 abort(404)
             if warning := getattr(source, "report_access_warning", None):
-                abort(403, description=warning)
+                abort(403, description=translate_product_message(warning))
             product = Product(
                 id="0",
                 product_type_id=source.product_type_id,
@@ -114,8 +122,10 @@ class ProductView(BaseView):
         is_edit = product.id not in {None, "0"}
         if is_edit:
             base_context["comment_preview"] = discussion_preview("product", str(product.id))
-            base_context["submit_text"] = f"Update {cls.pretty_name()} - {product.title}"
+            base_context["submit_text"] = gettext("Update Product - %(title)s", title=product.title)
             base_context["publishers"] = [{"id": p.id, "name": p.name} for p in dpl.get_objects(PublisherPreset)]
+        if isinstance(error := base_context.get("error"), str):
+            base_context["error"] = translate_product_message(error)
         base_context["is_edit"] = is_edit
 
         selected_report_items = [str(report_item_id) for report_item_id in product.report_items if report_item_id]
@@ -161,26 +171,20 @@ class ProductView(BaseView):
         return base_context
 
     @classmethod
+    @auth_required()
     def product_download(cls, product_id: str):
-        error = "Failed to download product"
         try:
             core_resp = CoreApi().download_product(product_id)
             if core_resp.ok:
                 return CoreApi.stream_proxy(core_resp, "products_export")
 
-            try:
-                error_payload = core_resp.json()
-            except ValueError:
-                error = core_resp.text or "Unknown error"
-            else:
-                error = error_payload.get("error", "Unknown error")
-
-            logger.error(f"Download product failed with status {core_resp.status_code}: {error}")
+            logger.error(f"Download product failed with status {core_resp.status_code}")
+            return cls.get_notification_from_response(core_resp), 400
         except HTTPException:
             raise
-        except Exception as e:
-            logger.error(f"Download product failed: {e!s}")
-            error = f"Failed to download product - {e!s}"
+        except Exception:
+            logger.exception("Download product failed")
+            error = gettext("Failed to download product")
 
         return render_template("notification/index.html", notification={"message": error, "error": True}), 400
 
@@ -195,13 +199,14 @@ class ProductView(BaseView):
             return cls.render_worker_task_notification(core_resp), 200
         except HTTPException:
             raise
-        except Exception as e:
-            logger.error(f"Render product failed: {e!s}")
-            error = f"Failed to render product - {e!s}"
+        except Exception:
+            logger.exception("Render product failed")
+            error = gettext("Failed to render product")
 
         return render_template("notification/index.html", notification={"message": error, "error": True}), 400
 
     @classmethod
+    @auth_required()
     def product_publish(cls, product_id: str):
         try:
             publisher = request.form.get("publisher", "")
@@ -212,9 +217,9 @@ class ProductView(BaseView):
             return cls.render_worker_task_notification(core_resp), 200
         except HTTPException:
             raise
-        except Exception as e:
-            logger.error(f"Publish product failed: {e!s}")
-            error = f"Failed to publish product - {e!s}"
+        except Exception:
+            logger.exception("Publish product failed")
+            error = gettext("Failed to publish product")
 
         return render_template("notification/index.html", notification={"message": error, "error": True}), 400
 

@@ -12,6 +12,7 @@ from models.report import ReportItem
 from pydantic import ValidationError
 from responses import matchers
 
+from frontend.cache import add_user_to_cache
 from frontend.cache_models import PagingData
 from frontend.config import Config
 from frontend.views.product_views import ProductView
@@ -97,7 +98,7 @@ def test_product_view_replaces_render_with_hidden_story_warning(app, render_resu
         mime_type="text/plain",
     )
 
-    with app.test_request_context("/publish/product-1"):
+    with app.test_request_context("/publish/product-1", headers={"Accept-Language": "de"}):
         markup = render_template(
             "publish/product.html",
             product=product,
@@ -111,18 +112,22 @@ def test_product_view_replaces_render_with_hidden_story_warning(app, render_resu
         )
 
     tree = html.fromstring(markup)
+    assert "Stories, die du nicht lesen darfst" in tree.get_element_by_id("product-report-access-warning").text_content()
+    assert "TLP-Freigabe" in tree.get_element_by_id("product-report-access-help").text_content()
+    assert tree.xpath('//button[@aria-label="Warum die Bearbeitung eingeschränkt ist"]')
+    assert "Verknüpfte Berichte (gesperrt)" in markup
     if not warning:
         assert not tree.xpath('//*[@data-testid="product-render-access-warning"]')
         assert bool(tree.xpath(f'//iframe[contains(@src, "{render_result}")]')) == bool(render_result)
         return
-    assert warning in tree.xpath('//*[@data-testid="product-render-access-warning"]')[0].text_content()
+    assert "weder anzeigen noch herunterladen" in tree.xpath('//*[@data-testid="product-render-access-warning"]')[0].text_content()
     assert not tree.xpath('//*[@data-testid="download-product"]')
     assert not tree.xpath("//iframe")
     if render_result:
         assert render_result not in markup
-    assert "No rendered Product Found" not in markup
+    assert "Keine Produktausgabe gefunden" not in markup
     assert tree.xpath('//button[@id="render_button"][@disabled]')
-    assert tree.xpath('//fieldset[@disabled]//button[contains(., "Publish (manually)")]')
+    assert tree.xpath('//fieldset[@disabled]//button[contains(., "Manuell veröffentlichen")]')
 
 
 def test_product_download_streams_core_response(authenticated_client, responses_mock):
@@ -244,7 +249,7 @@ def test_product_view_uses_core_choices_cached_by_report_selection(app, response
     assert len(responses_mock.calls) == request_count
 
 
-def test_product_with_restricted_reports_opens_saves_and_explains_locked_actions(authenticated_client, responses_mock):
+def test_product_with_restricted_reports_opens_saves_and_explains_locked_actions(app, authenticated_client, auth_user, responses_mock):
     warning = "Some linked reports are restricted; only title and description can be edited."
     product = {
         "id": "product-1",
@@ -286,15 +291,26 @@ def test_product_with_restricted_reports_opens_saves_and_explains_locked_actions
     saved_product = {**product, "title": "Updated title", "description": "Updated description"}
     saved = responses_mock.put(
         f"{Config.TARANIS_CORE_URL}/publish/products/product-1",
-        json={"id": "product-1", "product": saved_product, "message": "Details updated"},
+        json={
+            "id": "product-1",
+            "product": saved_product,
+            "message": "Product details updated. Rendering was skipped because of restricted report content.",
+        },
     )
     submitted = {
         item.name: item.value for item in tree.xpath('//form[@id="product_form"]//input[@type="hidden"]') if item.name != "report_items[]"
     }
     submitted.update({"title": "Updated title", "description": "Updated description", "report_items[]": product["report_items"]})
-    response = authenticated_client.put("/publish/product-1", data=submitted, headers={"HX-Request": "true"})
+    user = auth_user.model_copy(deep=True)
+    user.profile.language = "de"
+    add_user_to_cache(user.model_dump(mode="json"))
+    with app.app_context():
+        response = authenticated_client.put("/publish/product-1", data=submitted, headers={"HX-Request": "true"})
     assert response.status_code == 200
-    assert warning in html.fromstring(response.data).get_element_by_id("product-report-access-warning").text_content()
+    updated = html.fromstring(response.text)
+    assert "Du kannst nur Titel und Beschreibung ändern." in updated.get_element_by_id("product-report-access-warning").text_content()
+    assert "keine neue Ausgabe erstellt" in updated.get_element_by_id("notification-message").text_content()
+    assert warning not in response.text
     saved_payload = json.loads(saved.calls[0].request.body)
     assert saved_payload["report_items"] == product["report_items"]
     assert saved_payload["auto_publish"] is True

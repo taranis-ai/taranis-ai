@@ -1,6 +1,12 @@
+import re
 from datetime import datetime
+from pathlib import Path
 
 import pytest
+from babel.messages.extract import extract_from_dir
+from babel.messages.frontend import parse_mapping_cfg
+from babel.messages.mofile import read_mo
+from babel.messages.pofile import read_po
 from flask_babel import get_locale
 from flask_jwt_extended import create_access_token
 from models.user import ProfileSettings, UserProfile
@@ -12,6 +18,34 @@ from frontend.filters import format_datetime
 
 
 LOCAL_TIME = datetime(2026, 6, 11, 10, 30)
+
+
+def test_german_catalog_matches_frontend_sources_and_compiled_messages(app):
+    frontend = Path(app.root_path)
+    translations = frontend / "translations"
+    german = translations / "de" / "LC_MESSAGES"
+    with (frontend.parent / "babel.cfg").open() as config:
+        methods, options = parse_mapping_cfg(config)
+    extracted = {(context, msgid) for _, _, msgid, _, context in extract_from_dir(frontend, methods, options)}
+
+    with (translations / "messages.pot").open("rb") as source:
+        template = read_po(source)
+    with (german / "messages.po").open("rb") as source:
+        catalog = read_po(source, locale="de")
+    with (german / "messages.mo").open("rb") as source:
+        compiled = read_mo(source)
+
+    # Compare active messages in both directions, ignoring headers and source line numbers.
+    assert {(m.context, m.id) for m in template if m.id} == extracted
+    translations_by_id = {(m.context, m.id): m.string for m in catalog if m.id}
+    assert translations_by_id.keys() == extracted
+    assert not list(catalog.check())
+    assert not [m.id for m in catalog if m.id and m.fuzzy]
+    placeholders = re.compile(r"%\(\w+\)\w|\{\w+\}")
+    for (_, msgid), translation in translations_by_id.items():
+        assert translation.strip(), msgid
+        assert sorted(placeholders.findall(translation)) == sorted(placeholders.findall(msgid)), msgid
+    assert {(m.context, m.id): m.string for m in compiled if m.id} == translations_by_id
 
 
 def _user_with_language(language: str, timezone: str | None = None) -> UserProfile:

@@ -3,7 +3,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import requests
-from flask import g, render_template_string, url_for
+from flask import render_template_string, url_for
 from lxml import html
 from models.product import ProductChoice
 from models.report import ReportEditor, ReportItem, ReportTypes
@@ -164,19 +164,21 @@ def test_report_editor_renders_summary_and_product_choices(app, authenticated_cl
 
     reader = auth_user_basic.model_copy(deep=True)
     reader.permissions = ["ANALYZE_ACCESS"]
+    reader.profile.language = "de"
     reader.allowed_tlp_levels = auth_user.allowed_tlp_levels
     cache.clear()
     add_user_to_cache(reader.model_dump(mode="json"))
     choices_url = f"{Config.TARANIS_CORE_URL}/publish/product-choices"
     responses_mock.replace("GET", choices_url, json={"error": "Forbidden"}, status=403)
-    with app.test_request_context():
-        g.pop("jwt_user_lookup_user", None)
-        response = authenticated_client_basic.get(url_for("analyze.report", report_id=report_id))
+    with app.app_context():
+        response = authenticated_client_basic.get(f"/report/{report_id}")
     assert response.status_code == 200
     assert "Summary report" in response.text
     assert "Linked story" in response.text
-    assert "Add a comment" in response.text
+    assert "Kommentar hinzufügen" in response.text
     tree = html.fromstring(response.text)
+    restricted_notice = tree.xpath('//*[@data-testid="report-restricted-stories"]')[0]
+    assert "Du darfst 2 Stories in diesem Bericht nicht lesen." in restricted_notice.text_content()
     assert not tree.xpath('//*[@data-testid="report-publish-button" or @data-testid="report-publish-dialog"]')
     assert tree.xpath(tlp_options_xpath) == ["clear", "green", "amber", "amber+strict", "red"]
     assert len([call for call in responses_mock.calls if call.request.url.split("?")[0] == choices_url]) == 1
