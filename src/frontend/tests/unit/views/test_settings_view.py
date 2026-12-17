@@ -31,13 +31,18 @@ def test_hrag_indexing_start_refresh_and_failures(authenticated_client, response
                     "active": True,
                     "model": "embedding-model",
                     "scanned": True,
-                    "counts": {"ready": 7, "running": 1, "queued": 2, "pending": 3},
+                    "counts": {"ready": 7, "running": 1, "queued": 2, "pending": 3, "failed": 4},
+                    "maintained": True,
                 }
             ],
         },
     )
     response = authenticated_client.get(route, headers=headers)
-    assert html.fromstring(response.text).xpath(".//tbody/tr/td/text()")[-5:] == ["3", "2", "1", "7", "0"]
+    assert html.fromstring(response.text).xpath(".//tbody/tr/td/text()")[-5:] == ["3", "2", "1", "7", "4"]
+    assert html.fromstring(response.text).xpath(".//tbody//form[input[@name='action'][@value='retry']]//button/text()") == ["Retry failed"]
+    responses_mock.post(upstream, json={"message": "Failed HRAG items queued for retry"})
+    response = authenticated_client.post(route, headers=headers, data={"action": "retry", "generation_id": "generation"})
+    assert response.status_code == 200 and "Failed HRAG items queued for retry" in response.text
 
     responses_mock.post(upstream, json={"message": "HRAG generation activated"})
     response = authenticated_client.post(route, headers=headers, data={"action": "activate", "generation_id": "replacement"})

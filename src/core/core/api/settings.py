@@ -233,7 +233,7 @@ class HragIndex(MethodView):
         from models.hrag import IndexAction
 
         from core.log import logger
-        from core.service.hrag.indexing import activate, queue_reconciliation, reprocess
+        from core.service.hrag.indexing import activate, queue_reconciliation, reprocess, retry_failed
 
         try:
             data = IndexAction.model_validate(request.get_json(silent=True))
@@ -247,6 +247,8 @@ class HragIndex(MethodView):
                 return ({"message": "HRAG reconciliation queued"}, 202) if job else ({"error": "Queue unavailable"}, 503)
             if data.action == "activate":
                 result, status = activate(data.generation_id)
+            elif data.action == "retry":
+                result, status = retry_failed(data.generation_id, current_user.id)
             else:
                 result, status = reprocess(data.generation_id, current_user.id)
             if status >= 400:

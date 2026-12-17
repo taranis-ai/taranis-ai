@@ -10338,7 +10338,7 @@ paths:
             type: string
       responses:
         '200':
-          description: Enabled state and generations with pipeline, model, activation, scan state and status counts
+          description: Enabled state and generations with pipeline, model, activation, scan state, status counts and whether they still index
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -10348,7 +10348,7 @@ paths:
       - UserAuth: []
       tags: [config]
       operationId: settings.hrag.post
-      description: Queue reconciliation/backfill, activate a completed generation, or invalidate a generation for reprocessing. Requires ADMIN_OPERATIONS.
+      description: Queue reconciliation/backfill, activate a completed generation, retry its failed items, or invalidate a generation for reprocessing. Requires ADMIN_OPERATIONS.
       requestBody:
         required: true
         content:
@@ -10360,14 +10360,14 @@ paths:
               properties:
                 action:
                   type: string
-                  enum: [backfill, reconcile, activate, reprocess]
+                  enum: [backfill, reconcile, activate, reprocess, retry]
                 generation_id:
                   type: string
                   maxLength: 64
-                  description: Required for activate and reprocess
+                  description: Required for activate, reprocess and retry
       responses:
         '200':
-          description: Generation activated or reprocessing scheduled
+          description: Generation activated, failed items queued for retry, or reprocessing scheduled
         '202':
           description: Reconciliation queued
         '400':

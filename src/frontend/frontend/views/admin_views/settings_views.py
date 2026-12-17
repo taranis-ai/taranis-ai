@@ -25,6 +25,7 @@ HRAG_NOTICES = {
     "backfill": "HRAG indexing queued. Refresh status to follow progress.",
     "reconcile": "HRAG indexing queued. Refresh status to follow progress.",
     "reprocess": "HRAG reprocessing queued. Refresh status to follow progress.",
+    "retry": "Failed HRAG items queued for retry. Refresh status to follow progress.",
 }
 
 
@@ -104,6 +105,11 @@ class SettingsView(AdminBaseView):
                 elif action.action == "activate":
                     notification = {
                         "message": "Could not activate this generation. Wait for its backfill to finish and check its endpoint assignment.",
+                        "error": True,
+                    }
+                elif action.action == "retry":
+                    notification = {
+                        "message": "Could not retry failed items. Only the active generation or the one matching current settings can retry.",
                         "error": True,
                     }
                 else:

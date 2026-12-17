@@ -422,6 +422,8 @@ def test_superseded_replacement_stops_indexing_until_settings_return(configured_
     assert record.id not in {call.kwargs.get("index_id") for call in queue_manager.enqueue_task.call_args_list}
     assert indexing.claim(record.id) is None and record.status == "pending"
     assert indexing.reprocess(replacement.id, "admin")[1] == 409
+    assert indexing.retry_failed(replacement.id, "admin")[1] == 409
+    assert not next(g for g in indexing.index_status()["generations"] if g["id"] == replacement.id)["maintained"]
     configured_index["hrag_chunk_size"] = 1000
     assert indexing.claim(record.id)["pipeline"] == "embedding"
 
@@ -461,8 +463,13 @@ def test_rejected_reasoning_effort_pauses_only_its_extraction(configured_index, 
     assert indexing.claim(rejected.id) is None and (rejected.status, rejected.attempts) == ("pending", 0)
     assert any("extraction is paused" in error for error in indexing.index_status()["configuration_errors"])
     assert indexing.claim(records[True].id)["reasoning_effort"] is None
-    check["extraction_rejected"] = False
-    assert indexing.claim(rejected.id)["reasoning_effort"] == "low"
+    # Stored results only replay into the graph, so graph repairs continue.
+    rejected.result, rejected.revision = ExtractionResult().model_dump(), "stored"
+    db.session.commit()
+    queue_manager.enqueue_task.reset_mock()
+    indexing.resume_pending()
+    assert rejected.id in {call.kwargs.get("index_id") for call in queue_manager.enqueue_task.call_args_list}
+    assert indexing.claim(rejected.id)["cached_result"] == ExtractionResult().model_dump()
 
 
 def test_failing_graph_projection_stops_after_max_attempts(configured_index, monkeypatch):
@@ -489,3 +496,21 @@ def test_failing_graph_projection_stops_after_max_attempts(configured_index, mon
         db.session.commit()
     assert extraction.status == "failed" and extraction.result is not None
     assert project.call_count == indexing.MAX_ATTEMPTS + 1
+
+
+def test_retry_failed_gives_failed_items_fresh_attempts(configured_index):
+    from core.managers.queue_manager import queue_manager
+
+    item = create_story(news_items=[build_news_item_payload(content="Acme reported an incident.")]).news_items[0]
+    indexing.reconcile()
+    record = db.session.scalar(
+        db.select(HragIndex).join(HragGeneration).where(HragIndex.news_item_id == item.id, HragGeneration.pipeline == "embedding")
+    )
+    record.status, record.attempts, record.lease_until = "failed", indexing.MAX_ATTEMPTS, None
+    db.session.commit()
+    assert next(g for g in indexing.index_status()["generations"] if g["id"] == record.generation_id)["maintained"]
+    queue_manager.enqueue_task.reset_mock()
+    assert indexing.retry_failed(record.generation_id, "admin")[1] == 200
+    assert (record.status, record.attempts) == ("queued", 0)
+    assert queue_manager.enqueue_task.call_args.kwargs["meta"]["user_id"] == "admin"
+    assert indexing.claim(record.id)["pipeline"] == "embedding"

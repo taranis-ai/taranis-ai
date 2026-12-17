@@ -18,7 +18,7 @@ from models.hrag import (
     input_fingerprint,
     split_content,
 )
-from sqlalchemy import select
+from sqlalchemy import select, true
 from sqlalchemy.orm import defer, selectinload
 
 from core.config import Config
@@ -357,14 +357,15 @@ def _dispatch(work: list[tuple[str, str, str, str | None]]) -> int:
 def _dispatch_pending(generation_ids: list[str], pipeline: str, limit: int = 50) -> int:
     from core.managers.queue_manager import queue_manager
 
+    dispatchable = true()
     if pipeline == "extraction":
         if not graph_available():
             return 0
         settings = Settings.get_settings()
         generations = db.session.scalars(select(HragGeneration).where(HragGeneration.id.in_(generation_ids)))
-        generation_ids = [generation.id for generation in generations if not _effort_rejected(generation, settings)]
-        if not generation_ids:
-            return 0
+        if rejected := [generation.id for generation in generations if _effort_rejected(generation, settings)]:
+            # Stored results replay into the graph without calling the model.
+            dispatchable = db.or_(HragIndex.generation_id.not_in(rejected), HragIndex.revision.is_not(None))
     now = HragIndex.utcnow()
     eligible = db.session.scalars(
         select(HragIndex)
@@ -372,6 +373,7 @@ def _dispatch_pending(generation_ids: list[str], pipeline: str, limit: int = 50)
             HragIndex.generation_id.in_(generation_ids),
             HragIndex.status.in_(("pending", "queued", "running")),
             db.or_(HragIndex.lease_until.is_(None), HragIndex.lease_until <= now),
+            dispatchable,
         )
         .order_by(HragIndex.updated, HragIndex.id)
         .limit(limit)
@@ -432,16 +434,18 @@ def claim(index_id: str) -> dict | None:
         return None
     endpoints = _index_endpoints(generation)
     settings = Settings.get_settings()
+    expected = fingerprint(item, generation)
+    # Stored results for unchanged input replay into the graph without calling the model.
+    needs_model = index_record.result is None or expected != index_record.fingerprint
     if (
         not endpoints
         or not _maintained(generation, settings)
-        or (generation.pipeline == "extraction" and (not graph_available() or _effort_rejected(generation, settings)))
+        or (generation.pipeline == "extraction" and (not graph_available() or (needs_model and _effort_rejected(generation, settings))))
     ):
         index_record.status, index_record.token, index_record.lease_until = "pending", None, None
         db.session.commit()
         return None
     endpoint, verifier = endpoints
-    expected = fingerprint(item, generation)
     if expected != index_record.fingerprint:
         index_record.fingerprint, index_record.result, index_record.revision, index_record.attempts = expected, None, None, 0
     content = bounded_content(item.content, generation.config["limit"])
@@ -590,6 +594,7 @@ def submit(index_id: str, submission: IndexSubmission) -> tuple[dict, int]:
 
 def index_status(news_item_ids: list[str] | None = None) -> dict:
     generations = []
+    settings = Settings.get_settings()
     for generation in db.session.scalars(db.select(HragGeneration).order_by(HragGeneration.created)):
         chunking = generation.config["chunking"] if generation.pipeline == "embedding" else None
         query = select(HragIndex.status, db.func.count()).where(HragIndex.generation_id == generation.id)
@@ -604,6 +609,7 @@ def index_status(news_item_ids: list[str] | None = None) -> dict:
                 "model": generation.config["model"],
                 "scanned": generation.scanned,
                 "counts": counts,
+                "maintained": bool(_index_endpoints(generation)) and _maintained(generation, settings),
                 "chunk_size": chunking["size"] if chunking else None,
                 "chunk_overlap": chunking["overlap"] if chunking else None,
                 "chunking_enabled": chunking["enabled"] if chunking else None,
@@ -611,7 +617,6 @@ def index_status(news_item_ids: list[str] | None = None) -> dict:
             }
         )
     errors = []
-    settings = Settings.get_settings()
     if Config.HRAG_ENABLED and current_configuration("extraction", settings) is None:
         errors.append(
             "Assign compatible realtime extraction and Decisions verification endpoints, or disable relationship verification."
@@ -673,3 +678,25 @@ def reprocess(generation_id: str, user_id: str) -> tuple[dict, int]:
     if not queue_reconciliation(user_id, generation_id=generation_id, reset=True):
         return {"error": "HRAG reprocessing could not be queued; retry the action"}, 503
     return {"message": "HRAG reprocessing scheduled"}, 200
+
+
+def retry_failed(generation_id: str, user_id: str) -> tuple[dict, int]:
+    """Give failed items fresh attempts after an administrator fixes the cause; ready results stay searchable."""
+    generation = db.session.get(HragGeneration, generation_id)
+    if not generation:
+        return {"error": "Generation not found"}, 404
+    if not _index_endpoints(generation):
+        return {"error": "Generation is unavailable; configure its endpoint or build a current extraction generation"}, 409
+    if not _maintained(generation, Settings.get_settings()):
+        return {"error": "Only the active generation or the one matching current settings can retry failed items"}, 409
+    db.session.execute(
+        db.update(HragIndex)
+        .where(HragIndex.generation_id == generation.id, HragIndex.status == "failed")
+        .values(status="pending", attempts=0, token=None, lease_until=None, user_id=user_id)
+    )
+    db.session.commit()
+    try:
+        _dispatch_pending([generation.id], generation.pipeline)
+    except DispatchError:
+        logger.exception("HRAG retry dispatch failed; worker maintenance will resume pending items")
+    return {"message": "Failed HRAG items queued for retry"}, 200

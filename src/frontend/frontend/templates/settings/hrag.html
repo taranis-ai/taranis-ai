@@ -1,3 +1,20 @@
+{% macro generation_action(action, generation_id, label) %}
+  <form method="post"
+        action="{{ url_for('admin_settings.hrag_indexing') }}"
+        hx-post="{{ url_for('admin_settings.hrag_indexing') }}"
+        hx-target="#settings-hrag-index"
+        hx-select="#settings-hrag-index"
+        hx-swap="outerHTML"
+        hx-status:400="target:#settings-hrag-index"
+        hx-status:4xx="target:#settings-hrag-index"
+        hx-status:5xx="target:#settings-hrag-index"
+        hx-disable="find button">
+    <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
+    <input type="hidden" name="action" value="{{ action }}">
+    <input type="hidden" name="generation_id" value="{{ generation_id }}">
+    <button type="submit" class="btn btn-outline btn-sm">{{ label }}</button>
+  </form>
+{% endmacro %}
 <section id="settings-hrag-index" class="mt-6 border-t border-base-300 pt-5" aria-labelledby="settings-hrag-heading">
   <h3 id="settings-hrag-heading" class="font-semibold">HRAG indexing</h3>
   <p class="mt-2 text-sm text-base-content/70">
@@ -71,25 +88,16 @@
               <td>
                 {% set counts = generation.counts %}
                 {% set settled = generation.scanned and not (counts.get("pending") or counts.get("queued") or counts.get("running")) %}
-                {% if not generation.active and settled and counts.get("failed") and not counts.get("ready") %}
-                  Cannot activate because every item failed.
-                {% elif not generation.active and settled %}
-                  <form method="post"
-                        action="{{ url_for('admin_settings.hrag_indexing') }}"
-                        hx-post="{{ url_for('admin_settings.hrag_indexing') }}"
-                        hx-target="#settings-hrag-index"
-                        hx-select="#settings-hrag-index"
-                        hx-swap="outerHTML"
-                        hx-status:400="target:#settings-hrag-index"
-                        hx-status:4xx="target:#settings-hrag-index"
-                        hx-status:5xx="target:#settings-hrag-index"
-                        hx-disable="find button">
-                    <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
-                    <input type="hidden" name="action" value="activate">
-                    <input type="hidden" name="generation_id" value="{{ generation.id }}">
-                    <button type="submit" class="btn btn-outline btn-sm">Activate</button>
-                  </form>
-                {% endif %}
+                <div class="flex flex-wrap items-center gap-2">
+                  {% if not generation.active and settled and counts.get("failed") and not counts.get("ready") %}
+                    <span>Cannot activate because every item failed.</span>
+                  {% elif not generation.active and settled %}
+                    {{ generation_action("activate", generation.id, "Activate") }}
+                  {% endif %}
+                  {% if generation.maintained and counts.get("failed") %}
+                    {{ generation_action("retry", generation.id, "Retry failed") }}
+                  {% endif %}
+                </div>
               </td>
               {% for state in ['pending', 'queued', 'running', 'ready', 'failed'] %}<td>{{ counts.get(state, 0) }}</td>{% endfor %}
             </tr>
@@ -97,6 +105,6 @@
         </tbody>
       </table>
     </div>
-    <p class="mt-2 text-xs text-base-content/70">Items fail after repeated errors or when embeddings exceed the size or time budget. Try larger chunks or a lower content limit. Failed items retry when their content changes or the generation is reprocessed.</p>
+    <p class="mt-2 text-xs text-base-content/70">Items fail after repeated errors or when embeddings exceed the size or time budget. Try larger chunks or a lower content limit. After fixing the cause, use Retry failed. Failed items also retry when their content changes.</p>
   {% endif %}
 </section>
