@@ -14,6 +14,7 @@ SBOM_PAGE_SIZE = 50
 
 class SbomOccurrence(BaseModel):
     reference: str
+    occurrence_reference: str = ""
     locations: list[str] = Field(default_factory=list)
 
 

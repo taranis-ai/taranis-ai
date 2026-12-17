@@ -532,9 +532,9 @@ class ReportItem(BaseModel):
         reports = {}
         for batch in batched(cpes, 5000):
             values = cpe_lookup_values(batch)
-            links = db.select(ReportItemCpe.report_item_id).where(ReportItemCpe.value.in_(values))
+            links = db.select(ReportItemCpe.report_item_id).where(func.lower(ReportItemCpe.value).in_(values))
             affected_systems = db.select(ReportItemAttribute.report_item_id).where(
-                ReportItemAttribute.attribute_type == AttributeType.CPE, ReportItemAttribute.value.in_(values)
+                ReportItemAttribute.attribute_type == AttributeType.CPE, func.lower(ReportItemAttribute.value).in_(values)
             )
             query = (
                 db.select(cls).where(or_(cls.id.in_(links), cls.completed & cls.id.in_(affected_systems))).options(lazyload(cls.attributes))
@@ -675,6 +675,8 @@ class ReportItem(BaseModel):
         cpes = set()
         if not deleting:
             cpes.update(item.value for item in self.report_item_cpes)
+            if not cpes and not any(attr.attribute_type == AttributeType.CPE for attr in self.attributes):
+                return
             if self.completed:
                 cpes.update(attr.value for attr in self.attributes if attr.attribute_type == AttributeType.CPE and attr.value)
         sync_report_assets(self.id, cpes, deleting=deleting)

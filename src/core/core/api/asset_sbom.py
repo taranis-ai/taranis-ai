@@ -64,6 +64,11 @@ def applied_response(asset: Asset, changed: bool, status: int):
 
 class SbomUpload(MethodView):
     @auth_required("ASSETS_CREATE")
+    def head(self):
+        """Let ingress check the user's upload permission before accepting a large body."""
+        return "", 204
+
+    @auth_required("ASSETS_CREATE")
     def post(self):
         request.max_content_length = current_app.config["SBOM_MAX_CONTENT_LENGTH"]
         upload = request.files.get("file")

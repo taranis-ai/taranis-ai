@@ -7,7 +7,7 @@ from typing import Any
 from models.asset import normalize_asset_tags
 from models.cti import normalize_ioc_type, normalize_ioc_value
 from models.sbom_parser import cpe_lookup_values
-from sqlalchemy import false, or_
+from sqlalchemy import false, func, or_
 from sqlalchemy.orm import Mapped, relationship, selectinload
 from sqlalchemy.sql import Select
 
@@ -79,18 +79,19 @@ class Asset(BaseModel):
         values = cpe_lookup_values(cpes)
         if not values:
             return set()
-        return set(db.session.scalars(db.select(AssetCpe.asset_id).where(AssetCpe.value.in_(values))))
+        return {
+            asset_id
+            for batch in batched(values, 5000)
+            for asset_id in db.session.scalars(db.select(AssetCpe.asset_id).where(func.lower(AssetCpe.value).in_(batch)))
+        }
 
-    def update_vulnerabilities(self, projected_report_ids=()) -> list[str]:
-        """Retire only links created by the previous inventory. Keep surviving decisions intact."""
+    def update_vulnerabilities(self) -> None:
+        """Retire only automatic links. Keep manual associations and surviving decisions intact."""
         matches = {report.id for report in ReportItem.get_by_cpe(cpe.value for cpe in self.asset_cpes)}
-        managed = set(projected_report_ids)
-        removed = managed - matches
-        self.vulnerabilities = [link for link in self.vulnerabilities if link.report_item_id not in removed]
+        self.vulnerabilities = [link for link in self.vulnerabilities if not link.cpe_match or link.report_item_id in matches]
         missing = matches.difference(link.report_item_id for link in self.vulnerabilities)
-        self.vulnerabilities.extend(AssetVulnerability(self.id, report_id) for report_id in missing)
+        self.vulnerabilities.extend(AssetVulnerability(self.id, report_id, automatic=True) for report_id in missing)
         self.vulnerabilities_count = sum(not link.solved for link in self.vulnerabilities)
-        return sorted((managed & matches) | missing)
 
     @classmethod
     def solve_vulnerability(cls, user, asset_id, report_item_id, solved) -> tuple[dict, int]:
@@ -116,7 +117,7 @@ class Asset(BaseModel):
     def accessible_query(cls, organization: Organization | None) -> Select:
         if not organization:
             return db.select(cls).where(false())
-        return db.select(cls).join(AssetGroup).where(or_(AssetGroup.organization_id == organization.id, AssetGroup.key == "default"))
+        return db.select(cls).join(AssetGroup).where(AssetGroup.organization_id == organization.id)
 
     @classmethod
     def lock_for_update(cls, asset_id: str, organization: Organization) -> "Asset | None":
@@ -232,6 +233,7 @@ class Asset(BaseModel):
 
         db.session.add(asset)
         if asset.asset_cpes:
+            AssetVulnerability.lock_matching(inventory=True)
             asset.update_vulnerabilities()
         db.session.commit()
         return {"message": "Asset added", "id": asset.id}, 201
@@ -303,10 +305,22 @@ class AssetVulnerability(BaseModel):
     report_item_id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), db.ForeignKey("report_item.id"))
     report_item: Mapped["ReportItem"] = relationship("ReportItem")
 
-    def __init__(self, asset_id, report_item_id):
+    cpe_match: Mapped["AssetCpeMatch | None"] = relationship("AssetCpeMatch", cascade="all, delete-orphan", lazy="joined")
+
+    def __init__(self, asset_id, report_item_id, automatic=False):
         self.id = self.uuid7_str()
         self.asset_id = asset_id
         self.report_item_id = report_item_id
+        if automatic:
+            self.cpe_match = AssetCpeMatch()
+
+    @staticmethod
+    def lock_matching(inventory: bool) -> None:
+        # A new match may have no common row to lock. Take this before asset locks
+        # so each report writer sees committed inventories and vice versa.
+        if db.session.get_bind().dialect.name == "postgresql":
+            lock = func.pg_advisory_xact_lock_shared if inventory else func.pg_advisory_xact_lock
+            db.session.execute(db.select(lock(func.hashtextextended("taranis.asset.cpe", 0))))
 
     @classmethod
     def visible_to(cls, user):
@@ -317,6 +331,14 @@ class AssetVulnerability(BaseModel):
     @classmethod
     def get_by_report(cls, report_id):
         return cls.get_filtered(db.select(cls).filter_by(report_item_id=report_id))
+
+
+class AssetCpeMatch(BaseModel):
+    """Only links created by CPE matching may be removed when a match disappears."""
+
+    __tablename__ = "asset_cpe_match"
+
+    id: Mapped[str] = db.Column(db.ForeignKey("asset_vulnerability.id", ondelete="CASCADE"), primary_key=True)
 
 
 class AssetObservable(BaseModel):
@@ -366,8 +388,6 @@ class AssetGroup(BaseModel):
     def access_allowed(cls, organization: Organization | None, group_id: str) -> bool:
         if not organization:
             return False
-        if (default_group := cls.get_by_key("default")) and group_id == default_group.id:
-            return True
         if group := cls.get(group_id):
             return group.organization == organization
         return False

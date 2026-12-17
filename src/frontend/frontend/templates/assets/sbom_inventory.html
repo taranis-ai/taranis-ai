@@ -94,6 +94,7 @@
                 {% for occurrence in component.occurrences %}
                   <div class="text-xs break-all my-2">
                     {{ occurrence.reference }}
+                    {% if occurrence.occurrence_reference %}<span class="font-mono">{{ occurrence.occurrence_reference }}</span>{% endif %}
                     <ul>{% for location in occurrence.locations %}<li>{{ location }}</li>{% endfor %}</ul>
                   </div>
                 {% endfor %}

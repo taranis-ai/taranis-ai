@@ -14103,6 +14103,9 @@ components:
       properties:
         reference:
           type: string
+        occurrence_reference:
+          default: ''
+          type: string
         locations:
           items:
             type: string

@@ -30,6 +30,15 @@ class CycloneDxProperty(BaseModel):
     value: str
 
 
+class CycloneDxOccurrence(BaseModel):
+    reference: str = Field(default="", alias="bom-ref")
+    location: str
+
+
+class CycloneDxEvidence(BaseModel):
+    occurrences: list[CycloneDxOccurrence] = Field(default_factory=list)
+
+
 class CycloneDxComponent(BaseModel):
     type: Literal[
         "application",
@@ -55,12 +64,13 @@ class CycloneDxComponent(BaseModel):
     supplier: dict[str, Any] = Field(default_factory=dict)
     publisher: str = ""
     properties: list[CycloneDxProperty] = Field(default_factory=list)
+    evidence: CycloneDxEvidence = Field(default_factory=CycloneDxEvidence)
 
 
 class CycloneDxDocument(BaseModel):
     bomFormat: Literal["CycloneDX"]
     specVersion: Literal["1.5", "1.6", "1.7"]
-    version: int = Field(ge=1, strict=True)
+    version: int = Field(default=1, ge=1, strict=True)
     serialNumber: str = ""
     metadata: dict[str, Any] = Field(default_factory=dict)
     components: list[dict[str, Any]] = Field(default_factory=list)
@@ -89,10 +99,10 @@ def cpe_bindings(value: str) -> frozenset[str]:
 
 def cpe_lookup_values(values: Iterable[str]) -> set[str]:
     """Legacy report and asset values can also be exact, non-standard identifiers."""
-    return {binding for value in values if value for binding in cpe_bindings(value) or (value,)}
+    return {binding.lower() for value in values if value for binding in cpe_bindings(value) or (value,)}
 
 
-def _component_inventory(component: CycloneDxComponent, reference: str) -> tuple[tuple, SbomComponent]:
+def _component_inventory(component: CycloneDxComponent) -> tuple[tuple, SbomComponent]:
     cpes = {p.value.strip() for p in component.properties if p.name == "syft:cpe23" and p.value.strip()}
     if component.cpe.strip():
         cpes.add(component.cpe.strip())
@@ -103,7 +113,14 @@ def _component_inventory(component: CycloneDxComponent, reference: str) -> tuple
         except ValueError:
             raise SbomValidationError("A component has an invalid package URL. Correct the SBOM and upload it again.") from None
     suppliers = sorted({s for s in (component.supplier.get("name"), component.publisher) if isinstance(s, str) and s})
-    locations = sorted({p.value for p in component.properties if p.name.startswith("syft:location:") and p.name.endswith(":path")})
+    locations = {p.value for p in component.properties if p.name.startswith("syft:location:") and p.name.endswith(":path")}
+    occurrences = [
+        SbomOccurrence(reference=component.reference, occurrence_reference=occ.reference, locations=[occ.location])
+        for occ in component.evidence.occurrences
+    ]
+    extra_locations = sorted(locations.difference(occ.location for occ in component.evidence.occurrences))
+    if not occurrences or extra_locations:
+        occurrences.append(SbomOccurrence(reference=component.reference, locations=extra_locations))
     item = SbomComponent(
         name=component.name,
         version=component.version,
@@ -113,7 +130,7 @@ def _component_inventory(component: CycloneDxComponent, reference: str) -> tuple
         suppliers=suppliers,
         cpes=sorted(cpe for cpe in cpes if cpe_bindings(cpe)),
         invalid_cpes=sorted(cpe for cpe in cpes if not cpe_bindings(cpe)),
-        occurrences=[SbomOccurrence(reference=reference, locations=locations)],
+        occurrences=occurrences,
     )
     return component_identity(item.model_dump()), item
 
@@ -155,7 +172,7 @@ def parse_sbom(raw: bytes) -> ParsedSbom:
             excluded_files += raw_component is not root
             continue
         software_records += 1
-        identity, item = _component_inventory(component, component.reference)
+        identity, item = _component_inventory(component)
         if existing := groups.get(identity):
             existing.occurrences.extend(item.occurrences)
             existing.cpes = sorted(set(existing.cpes) | set(item.cpes))

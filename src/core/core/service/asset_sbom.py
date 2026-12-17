@@ -3,7 +3,7 @@
 from models.sbom import SbomComparison, SbomCreateAsset, component_identity
 
 from core.managers.db_manager import db
-from core.model.asset import Asset, AssetCpe, AssetGroup
+from core.model.asset import Asset, AssetCpe, AssetGroup, AssetVulnerability
 from core.model.asset_sbom import AssetSbomImport, AssetSbomUpload
 from core.model.organization import Organization
 from core.model.user import User
@@ -59,6 +59,7 @@ def apply_import(
     expected_sha256: str | None = None,
 ) -> tuple[Asset, bool]:
     """Apply a complete preview in one transaction, rejecting stale replacements."""
+    AssetVulnerability.lock_matching(inventory=True)
     asset = None
     if asset_id:
         asset = Asset.lock_for_update(asset_id, user.organization)
@@ -110,12 +111,11 @@ def apply_import(
     added = [AssetCpe(value) for value in sorted(installed - retained)]
     record.projected_cpe_ids = [c.id for c in asset.asset_cpes if c.id in managed_ids] + [c.id for c in added]
     asset.asset_cpes.extend(added)
-    managed_reports = previous.projected_report_ids if previous else []
     if previous:
         db.session.delete(previous)
         db.session.flush()
     record.asset_id = asset.id
     db.session.flush()
-    record.projected_report_ids = asset.update_vulnerabilities(managed_reports)
+    asset.update_vulnerabilities()
     db.session.commit()
     return asset, True

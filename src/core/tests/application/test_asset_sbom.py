@@ -59,6 +59,10 @@ def prepare_upload(client, upload_id, worker_headers):
 def test_cyclonedx_inventory_preserves_identity_and_coverage(version):
     document = json.loads(FIXTURE.read_bytes())
     document["specVersion"] = version
+    document.pop("version")
+    document["components"][0]["evidence"] = {
+        "occurrences": [{"bom-ref": "installation-a", "location": "usr/lib/libssl.so"}, {"location": "opt/lib/libssl.so"}]
+    }
     parsed = parse_sbom(json.dumps(document).encode())
     summary, components = parsed.summary, parsed.components
     assert summary.software_records == 4
@@ -67,8 +71,11 @@ def test_cyclonedx_inventory_preserves_identity_and_coverage(version):
     assert summary.components_with_cpes == 2
     assert summary.invalid_cpe_count == 1
     openssl = next(c for c in components if c.purl == "pkg:generic/openssl@3.0.2")
-    assert [o.reference for o in openssl.occurrences] == ["openssl-a", "openssl-b"]
-    assert {p for o in openssl.occurrences for p in o.locations} == {"usr/lib/libssl.so", "opt/app/libssl.so"}
+    assert [(o.reference, o.occurrence_reference, o.locations) for o in openssl.occurrences] == [
+        ("openssl-a", "installation-a", ["usr/lib/libssl.so"]),
+        ("openssl-a", "", ["opt/lib/libssl.so"]),
+        ("openssl-b", "", ["opt/app/libssl.so"]),
+    ]
     assert next(c for c in components if c.purl.startswith("pkg:gem/")).cpes
 
 
@@ -262,6 +269,9 @@ def test_asset_tag_updates_filters_and_access(client, auth_header, isolated_comm
 def test_sbom_preparation_is_private_and_requires_complete_worker_batches(
     client, auth_header, auth_header_user_permissions, api_header, isolated_commits
 ):
+    assert client.head("/api/assets/sbom-imports").status_code == 401
+    assert client.head("/api/assets/sbom-imports", headers=auth_header_user_permissions).status_code == 403
+    assert client.head("/api/assets/sbom-imports", headers=auth_header).status_code == 204
     response = client.post(
         "/api/assets/sbom-imports",
         headers={"Authorization": auth_header["Authorization"]},
