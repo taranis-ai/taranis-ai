@@ -1377,7 +1377,7 @@ class Story(BaseModel):
                 }, 409
 
             advance_revisions(affected_stories)
-            # An emptied story is deleted, and ON DELETE CASCADE would drop its report links silently,
+            # An emptied story is deleted, and its report links restrict that deletion,
             # so detach it from its reports explicitly first, clearing its ID from report STORY attributes.
             for report in emptied_reports:
                 stories_to_detach = [story for story in emptied_stories if story in report.stories]

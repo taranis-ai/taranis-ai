@@ -32,7 +32,7 @@ class ReportStorySyncService:
 
     @staticmethod
     def advance_story_revisions(stories: Iterable[Story]) -> dict[str, int]:
-        # Source deletion updates stories in ID order before cascading to report links.
+        # Source deletion updates stories in ID order before detaching emptied stories from their reports.
         # Match that order before changing the collection, since a flush writes its links.
         return {story.id: advance_revision(story) for story in sorted(set(stories), key=lambda story: story.id)}
 
