@@ -9,15 +9,30 @@ from typing import Any
 from models.queue_suspension import read_queue_state
 from models.task import COLLECTION_STOPPED_MESSAGE, FAILURE_MESSAGES
 from models.worker_parameters import effective_parameter_values
+from niquests.exceptions import RequestException
 from redis.exceptions import RedisError
 from rq import Retry, get_current_job
 from rq.job import Job
+from rq.timeouts import JobTimeoutException
 
 import worker.collectors
-from worker.collectors.base_collector import BaseCollector, CollectionPublishError, NoChangeError
-from worker.collectors.base_web_collector import HTTPNotModifiedError
+from worker.collectors.base_collector import (
+    DIGEST_ARTICLE_FETCH_FAILED,
+    RSS_ARTICLE_FETCH_FAILED,
+    BaseCollector,
+    CollectionPublishError,
+    LinkedArticleFetchError,
+    NoChangeError,
+)
+from worker.collectors.base_web_collector import BaseWebCollector, CollectorRequestError, HTTPNotModifiedError
 from worker.collectors.mastodon_collector import MastodonCollectorError
-from worker.collectors.rss_collector import EmptyRSSFeedError, RSSCollector
+from worker.collectors.rss_collector import (
+    RSS_ALTERNATE_FEED_MESSAGE,
+    RSS_INVALID_FEED_MESSAGE,
+    EmptyRSSFeedError,
+    RSSCollector,
+    RSSCollectorError,
+)
 from worker.core_api import CoreApi, build_failure_task_result, build_success_task_result
 from worker.http_client import http_session_scope
 from worker.log import TaranisLogFormatter, TaranisLogger, logger
@@ -98,6 +113,7 @@ def _persist_and_return_result(
     meta_status: str | None = None,
     reason: str | None = None,
     data: Any = None,
+    retryable: bool = False,
 ) -> str:
     if not job:
         return result_message
@@ -118,6 +134,7 @@ def _persist_and_return_result(
         result=build_failure_task_result(
             result_message,
             reason=reason,
+            retryable=retryable,
             data=data,
         ),
     )
@@ -153,8 +170,8 @@ def collector_task(osint_source_id: str, manual: bool = False):
     try:
         source = collector.get_source(osint_source_id)
         source["parameters"] = effective_parameter_values(source["type"], source.get("parameters", {}))
-    except LookupError as exc:
-        result_message = f"Error: {exc}"
+    except LookupError:
+        result_message = f"Error: Source with id {osint_source_id} not found"
         logger.error(result_message)
         return _persist_and_return_result(
             job,
@@ -185,7 +202,7 @@ def collector_task(osint_source_id: str, manual: bool = False):
             collection_result = collector_impl.collect(source, manual)
             result_message = f"'{source.get('name')}': {collection_result if collection_result is not None else 'Collection completed'}"
         except EmptyRSSFeedError as e:
-            result_message = f"RSS feed {e.feed_url} is valid but currently contains no entries"
+            result_message = e.public_message
             logger.info(result_message)
             return _persist_and_return_result(
                 job,
@@ -211,50 +228,85 @@ def collector_task(osint_source_id: str, manual: bool = False):
                 previous_data = previous_result.get("data")
                 previous_data = previous_data if isinstance(previous_data, dict) else {}
                 previous_validators = previous_data.get("http_validators")
-                previous_reason = previous_result.get("reason")
                 preserve_warning = (
                     previous_task_status == "WARNING"
-                    and (
-                        previous_reason == "bot_scheduling_unconfirmed"
-                        or (isinstance(collector_impl, RSSCollector) and previous_reason in ("rss_entry_limit", "rss_empty_entries"))
+                    and previous_result.get("reason")
+                    in (
+                        "bot_scheduling_unconfirmed",
+                        "rss_entry_limit",
+                        "rss_empty_entries",
+                        RSS_ARTICLE_FETCH_FAILED,
+                        DIGEST_ARTICLE_FETCH_FAILED,
                     )
                     and isinstance(previous_validators, dict)
                     and previous_validators.get("url") == e.url
                 )
                 preserve_previous_result = preserve_http_failure or preserve_empty_feed or preserve_warning
-                if preserve_previous_result and not (isinstance(collector_impl, RSSCollector) and collector_impl.collection_warning):
+                if preserve_previous_result and not (isinstance(collector_impl, BaseWebCollector) and collector_impl.collection_outcome):
                     result_data = dict(previous_data)
                     result_data.update(_collector_result_data(osint_source_id, manual, collector_impl))
+                    previous_message = str(previous_result.get("message") or result_message)
+                    unprefixed_message = previous_message.removeprefix("Error: ")
+                    if preserve_empty_feed:
+                        previous_message = EmptyRSSFeedError.public_message
+                    elif isinstance(collector_impl, RSSCollector) and unprefixed_message.startswith(f"{RSS_INVALID_FEED_MESSAGE} at "):
+                        alternate_detected = ". Suggested feed URL: " in unprefixed_message
+                        previous_message = RSS_INVALID_FEED_MESSAGE + (RSS_ALTERNATE_FEED_MESSAGE if alternate_detected else "")
+                    elif (
+                        preserve_http_failure
+                        and previous_result.get("reason") == "collection_failed"
+                        and previous_message != unprefixed_message
+                    ):
+                        previous_message = FAILURE_MESSAGES["collection_failed"]
                     return _persist_and_return_result(
                         job,
                         core_api,
-                        str(previous_result.get("message") or f"No changes: {e.message}"),
+                        previous_message,
                         worker_id=osint_source_id,
                         worker_type=worker_type,
                         meta_status=previous_task_status,
                         reason=previous_result.get("reason"),
                         data=result_data,
+                        retryable=previous_result.get("retryable") is True,
                     )
         except CollectionPublishError as exc:
             data = _collector_result_data(osint_source_id, manual, collector_impl)
             if validators := data.get("http_validators"):
                 validators.update(etag=None, last_modified=None)
             data.update(story_ids=exc.story_ids, news_item_ids=exc.news_item_ids)
+            message = f"Collection stopped after saving {len(exc.story_ids)} stories."
+            if exc.timed_out:
+                message = f"{FAILURE_MESSAGES['job_timeout']} {message}"
             _persist_and_return_result(
                 job,
                 core_api,
-                f"Collection stopped after saving {len(exc.story_ids)} stories.",
+                message,
                 worker_id=osint_source_id,
                 worker_type=worker_type,
                 meta_status="FAILURE",
-                reason="collection_failed",
+                reason="job_timeout" if exc.timed_out else "collection_failed",
                 data=data,
+                retryable=exc.timed_out,
             )
             if exc.story_ids:
                 core_api.run_post_collection_bots(osint_source_id, exc.story_ids)
+            if exc.timed_out:
+                raise JobTimeoutException(message) from None
             raise
-        except MastodonCollectorError as e:
-            logger.error(f"Mastodon collector task failed: {task_description}")
+        except JobTimeoutException:
+            raise
+        except Exception as exc:
+            logger.error(f"Collector task failed ({type(exc).__name__}): {task_description}")
+            if not isinstance(exc, (RequestException, MastodonCollectorError, LinkedArticleFetchError, RSSCollectorError)):
+                logger.exception()
+            reason = exc.reason if isinstance(exc, (MastodonCollectorError, LinkedArticleFetchError)) else "collection_failed"
+            message = (
+                exc.public_message
+                if isinstance(exc, (MastodonCollectorError, LinkedArticleFetchError, RSSCollectorError, CollectorRequestError))
+                else FAILURE_MESSAGES[reason]
+            )
+
+            # Save failure to database
             if job:
                 core_api.save_task_result(
                     job.id,
@@ -263,45 +315,24 @@ def collector_task(osint_source_id: str, manual: bool = False):
                     worker_id=osint_source_id,
                     worker_type=worker_type,
                     result=build_failure_task_result(
-                        e.public_message,
-                        reason=e.reason,
-                        data=_collector_result_data(osint_source_id, manual, collector_impl),
-                    ),
-                )
-            raise RuntimeError(e.public_message) from e
-        except Exception as e:
-            logger.error(f"Collector task failed: {task_description}")
-            task_status = "FAILURE"
-            result_message = f"Error: {e!s}"
-
-            # Save failure to database
-            if job:
-                core_api.save_task_result(
-                    job.id,
-                    "collector_task",
-                    task_status,
-                    worker_id=osint_source_id,
-                    worker_type=worker_type,
-                    result=build_failure_task_result(
-                        result_message,
-                        reason="collection_failed",
+                        message,
+                        reason=reason,
                         data=_collector_result_data(osint_source_id, manual, collector_impl),
                     ),
                 )
 
-            raise RuntimeError(e) from e
+            raise RuntimeError(message) from None
 
         else:
             if collector_impl.affected_story_ids:
                 dispatch_unconfirmed = core_api.run_post_collection_bots(osint_source_id, sorted(collector_impl.affected_story_ids)) is None
 
-    if isinstance(collector_impl, RSSCollector) and (rss_warning := collector_impl.collection_warning):
-        reason, warning = rss_warning
-        task_status = "WARNING"
-        if collector_impl.empty_entries and collector_impl.empty_entries == collector_impl.considered_entries:
-            task_status = "FAILURE"
-            result_message = f"'{source.get('name')}': No usable RSS entries were found."
-        result_message = f"{result_message} {warning}"
+    if isinstance(collector_impl, BaseWebCollector) and (outcome := collector_impl.collection_outcome):
+        task_status, reason, message = outcome
+        if task_status == "FAILURE":
+            result_message = f"'{source.get('name')}': {message}"
+        else:
+            result_message = f"{result_message} {message}"
 
     data = _collector_result_data(osint_source_id, manual, collector_impl)
     if dispatch_unconfirmed:
@@ -350,8 +381,10 @@ def collector_preview(osint_source_id: str):
     except NoChangeError:
         logger.info("No changes detected during preview")
         preview_result = []
+    except JobTimeoutException:
+        raise
     except Exception as exc:
-        reason = exc.reason if isinstance(exc, MastodonCollectorError) else "preview_failed"
+        reason = exc.reason if isinstance(exc, (MastodonCollectorError, LinkedArticleFetchError)) else "preview_failed"
         message = FAILURE_MESSAGES[reason]
         logger.error(f"Collector preview failed for {task_description} ({type(exc).__name__})")
         if job:
@@ -413,6 +446,10 @@ def fetch_single_news_item(parameters: dict[str, Any]):
                     "story_ids": exc.story_ids,
                     "news_item_ids": exc.news_item_ids,
                 }
+            if outcome := collector.collection_outcome:
+                _, _, warning = outcome
+                result["warning"] = f"{result['warning']} {warning}" if result.get("warning") else warning
+                result["message"] += f" {warning}"
             if (
                 collector.collect_images
                 and result["story_ids"]
@@ -445,9 +482,12 @@ def fetch_single_news_item(parameters: dict[str, Any]):
                 )
 
             return {"message": result_message}
-        except Exception:
+        except Exception as exc:
             logger.exception("Failed to fetch news items from URL")
             message = "Failed to fetch news items. Check the URL and collection settings, or see worker logs for details."
+            reason = "collection_failed"
+            if isinstance(exc, LinkedArticleFetchError):
+                reason, message = exc.reason, exc.public_message
             if job:
                 core_api.save_task_result(
                     job.id,
@@ -457,7 +497,7 @@ def fetch_single_news_item(parameters: dict[str, Any]):
                     worker_type=worker_type,
                     result=build_failure_task_result(
                         message,
-                        reason="collection_failed",
+                        reason=reason,
                         data={"source_id": worker_id},
                     ),
                 )

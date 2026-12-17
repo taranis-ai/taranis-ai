@@ -1,7 +1,7 @@
 import asyncio
 import errno
 from unittest.mock import Mock
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 
 import niquests as requests
 import pytest
@@ -9,6 +9,7 @@ from models.worker_parameters import effective_parameter_values
 
 from tests import testdata
 from tests.testdata import news_items
+from worker.collectors.playwright_manager import BrowserHTTPError, PlaywrightManager
 from worker.config import Config
 from worker.http_client import http_request, http_session_scope
 
@@ -27,12 +28,12 @@ def test_base_web_collector_conditional_request(base_web_collector_mock, base_we
     last_attempted = base_web_collector.get_last_attempted({"last_attempted": "2020-03-20T14:00:00+02:00"})
     with pytest.raises(NoChangeError) as exception:
         response = base_web_collector.send_get_request("https://test.org/304", last_attempted)
-    assert str(exception.value) == "https://test.org/304 was not modified"
+    assert str(exception.value) == "Source was not modified"
     assert requests_mock.request_history[-1].headers["If-Modified-Since"] == "Fri, 20 Mar 2020 12:00:00 GMT"
 
     with pytest.raises(requests.exceptions.HTTPError) as exception:
         response = base_web_collector.send_get_request("https://test.org/429")
-    assert str(exception.value) == "Got Response 429 Too Many Requests. Try decreasing REFRESH_INTERVAL."
+    assert str(exception.value) == "Got Response 429 Too Many Requests. Schedule collection less frequently."
 
     with pytest.raises(requests.exceptions.HTTPError) as exception:
         response = base_web_collector.send_get_request("https://test.org/404")
@@ -141,21 +142,17 @@ def test_rss_collector_get_feed(rss_collector_mock, rss_collector):
     from tests.testdata import (
         rss_collector_source_data_no_content,
         rss_collector_source_data_not_modified,
-        rss_collector_url_not_modified,
     )
     from worker.collectors.base_web_collector import NoChangeError
     from worker.collectors.rss_collector import RSSCollectorError
 
     with pytest.raises(NoChangeError) as exception:
         rss_collector.collect(rss_collector_source_data_not_modified)
-    assert str(exception.value) == f"{rss_collector_url_not_modified} was not modified"
+    assert str(exception.value) == "Source was not modified"
 
     with pytest.raises(RSSCollectorError) as exception:
         rss_collector.collect(rss_collector_source_data_no_content)
-    assert str(exception.value) == (
-        f"No parseable RSS or Atom feed was detected at {rss_collector_source_data_no_content['parameters']['FEED_URL']}"
-        ". Suggested feed URL: https://rss.example.com/feed.xml"
-    )
+    assert str(exception.value) == "No parseable RSS or Atom feed was detected. An alternate feed was detected."
 
 
 def test_rss_published_date_uses_first_parseable_value(rss_collector):
@@ -432,7 +429,7 @@ def test_simple_web_collector_basic(simple_web_collector_mock, simple_web_collec
 def test_gather_news_items_uses_playwright(browser_web_collector_mock, browser_web_collector_instance):
     from models.assess import NewsItem
 
-    from tests.testdata import web_collector_result_content, web_collector_result_title
+    from tests.testdata import web_collector_result_content, web_collector_result_title, web_collector_source_xpath
 
     browser_web_collector_instance.web_url = "https://raw.example.com/testweb.html"
     last_modified = "Tue, 11 Aug 2026 09:07:03 GMT"
@@ -447,10 +444,15 @@ def test_gather_news_items_uses_playwright(browser_web_collector_mock, browser_w
         browser_web_collector_instance.web_url,
         manual=False,
     )
-    source = {"id": "browser", "parameters": {"WEB_URL": browser_web_collector_instance.web_url, "BROWSER_MODE": True}}
+    source = {
+        "id": "browser",
+        "parameters": {"WEB_URL": browser_web_collector_instance.web_url, "BROWSER_MODE": True, "XPATH": web_collector_source_xpath},
+    }
     with browser_web_collector_instance.open_source(source):
         items = list(browser_web_collector_instance.collect_news())
-    browser_web_collector_mock.fetch_content_with_js.assert_called_once_with(browser_web_collector_instance.web_url, "")
+    browser_web_collector_mock.fetch_content_with_js.assert_called_once_with(
+        browser_web_collector_instance.web_url, web_collector_source_xpath
+    )
     browser_web_collector_mock.stop_playwright_if_needed.assert_called_once()
     assert "If-Modified-Since" not in browser_web_collector_mock.request_headers
 
@@ -459,7 +461,7 @@ def test_gather_news_items_uses_playwright(browser_web_collector_mock, browser_w
     assert len(items) == 1
     assert isinstance(items[0], NewsItem)
     assert story.title == web_collector_result_title
-    assert story.content.startswith(web_collector_result_content)
+    assert story.content.lstrip().startswith(web_collector_result_content)
     assert story.link == browser_web_collector_instance.web_url
     assert story.source == browser_web_collector_instance.web_url
     assert story.published.isoformat() == "2026-08-11T09:07:03"
@@ -472,6 +474,127 @@ def test_simple_web_collector_xpath(simple_web_collector_mock, simple_web_collec
     result = simple_web_collector.collect(web_collector_source_data)
 
     assert result is None
+
+
+def test_browser_xpath_collects_first_match(simple_web_collector):
+    html = """
+        <script>
+          setTimeout(() => {
+            document.body.innerHTML = '<article hidden>First article</article><article>Second article</article>';
+          }, 250);
+        </script>
+    """
+    source = {
+        "id": "test_source",
+        "parameters": {
+            "WEB_URL": f"data:text/html,{quote(html)}",
+            "BROWSER_MODE": True,
+            "XPATH": "//article",
+        },
+    }
+
+    [item] = simple_web_collector.preview_collector(source)
+
+    assert item["content"] == "First article"
+
+
+def test_browser_xpath_timeout_extracts_loaded_page():
+    manager = PlaywrightManager()
+    try:
+        manager._ensure_started()
+        assert manager.page is not None
+        manager.page.set_default_timeout(1_000)
+
+        html, _ = manager.fetch_content_with_js("data:text/html,<article>Loaded article</article>", "//main")
+
+        assert "Loaded article" in html
+
+        url = "https://example.test/stalled"
+        manager.page.route(url, lambda route: None)
+        with pytest.raises(requests.exceptions.Timeout):
+            manager.fetch_content_with_js(url, "//main")
+    finally:
+        manager.stop_playwright_if_needed()
+
+
+def test_rss_browser_xpath_miss_keeps_feed_title(rss_collector, requests_mock, monkeypatch):
+    feed_url = "https://example.test/feed"
+    article_url = "https://example.test/article"
+    source = {
+        "id": "test_source",
+        "last_attempted": "2026-08-11T09:00:00",
+        "parameters": {"FEED_URL": feed_url, "BROWSER_MODE": True, "XPATH": "//article"},
+    }
+    requests_mock.get(
+        feed_url,
+        text=f'<rss version="2.0"><channel><item><title>Feed title</title><link>{article_url}</link></item></channel></rss>',
+    )
+    published = requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/news-items", json={"message": "News items added"})
+    manager = PlaywrightManager()
+    try:
+        manager._ensure_started()
+        assert manager.page is not None
+        manager.page.set_default_timeout(1_000)
+        manager.page.route(article_url, lambda route: route.fulfill(content_type="text/html", body="<p>Outside XPath</p>"))
+        monkeypatch.setattr("worker.collectors.base_web_collector.PlaywrightManager", lambda *_: manager)
+
+        assert rss_collector.collect(source) == "News items added"
+        [item] = published.last_request.json()
+        assert item["title"] == "Feed title"
+        assert not item["content"]
+    finally:
+        if manager.page and not manager.page.is_closed():
+            manager.stop_playwright_if_needed()
+
+
+def test_browser_fetch_returns_delayed_article_when_network_stays_busy(caplog):
+    url = "https://example.test/article"
+    pending_url = "https://example.test/pending"
+    last_modified = "Tue, 11 Aug 2026 09:07:03 GMT"
+    manager = PlaywrightManager()
+    try:
+        manager._ensure_started()
+        page = manager.page
+        assert page is not None
+        page.set_default_timeout(7_000)
+        body = """
+            <article>Loaded article</article><img src="/pending">
+            <script>setTimeout(() => { document.querySelector('article').textContent = 'Delayed article'; }, 5500);</script>
+        """
+        page.route(
+            url,
+            lambda route: route.fulfill(
+                content_type="text/html",
+                headers={"Last-Modified": last_modified},
+                body=body,
+            ),
+        )
+        page.route(pending_url, lambda route: None)
+
+        with caplog.at_level("DEBUG"), page.expect_request(pending_url):
+            html, modified = manager.fetch_content_with_js(url, "//article")
+
+        assert "<article>Delayed article</article>" in html
+        assert modified == last_modified
+        assert "Browser did not reach network idle" in caplog.text
+    finally:
+        manager.stop_playwright_if_needed()
+
+
+def test_browser_fetch_rechecks_http_status_for_fragment_after_error():
+    url = "https://example.test/missing"
+    manager = PlaywrightManager(collect_images=True, headers={"X-Test": "value"})
+    try:
+        manager._ensure_started()
+        assert manager.context is not None
+        manager.context.route(url, lambda route: route.fulfill(status=404, content_type="text/html", body="<article>Page missing</article>"))
+
+        for link in (url, f"{url}#article"):
+            with pytest.raises(BrowserHTTPError) as error:
+                manager.fetch_content_with_js(link)
+            assert error.value.status_code == 404
+    finally:
+        manager.stop_playwright_if_needed()
 
 
 def test_simple_web_collector_with_additional_headers(simple_web_collector_mock, simple_web_collector):

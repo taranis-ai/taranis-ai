@@ -27,7 +27,7 @@
   <summary class="cursor-pointer list-none rounded-sm py-1">
     <h2 class="flex items-center gap-1.5 text-sm font-semibold">
       {{ heroicon_mini("chevron-right", class="size-4 text-base-content/60 group-open/discussion:rotate-90") }}
-      Comments
+      {{ _("Comments") }}
       {% if not load_error %}<span class="badge badge-ghost badge-xs">{{ discussion.total_count }}</span>{% endif %}
     </h2>
   </summary>
@@ -47,18 +47,18 @@
     {% endif %}
   {% endif %}
   {% if load_error %}
-    <p class="my-1 text-sm text-base-content/70" role="status">Could not load comments.</p>
+    <p class="my-1 text-sm text-base-content/70" role="status">{{ _("Could not load comments.") }}</p>
     <a href="{{ discussion_thread_url }}"
        {% if discussion_preview %} hx-get="{{ retry_url }}" hx-target="#comments" hx-swap="outerHTML" hx-status:4xx="target:#comments swap:outerHTML" hx-status:5xx="target:#comments swap:outerHTML" {% endif %}
-       class="link inline-block text-sm">Try again</a>
+       class="link inline-block text-sm">{{ _("Try again") }}</a>
     {% if discussion_preview %}
-      <a href="{{ discussion_thread_url }}" class="link link-hover ml-2 text-xs font-medium">View discussion</a>
+      <a href="{{ discussion_thread_url }}" class="link link-hover ml-2 text-xs font-medium">{{ _("View discussion") }}</a>
     {% endif %}
   {% else %}
     {% if discussion_preview %}
       <noscript>
         <p class="my-1 text-sm">
-          Comment actions open the discussion in a new tab. Post or save your comment before saving the item to keep your comment changes.
+          {{ _("Comment actions open the discussion in a new tab. Post or save your comment before saving the item to keep your comment changes.") }}
         </p>
       </noscript>
     {% endif %}
@@ -81,15 +81,15 @@
           <li class="group/comment py-1" id="comment-{{ comment.id }}" {% if comment.can_edit %}x-data{% endif %}>
             <div class="flex items-start justify-between gap-2">
               <div class="flex flex-wrap items-baseline gap-x-2 text-sm">
-                <span class="font-semibold [overflow-wrap:anywhere]">{{ comment.author or ("Unknown author" if not comment.created_at else "Deleted user") }}</span>
+                <span class="font-semibold [overflow-wrap:anywhere]">{{ comment.author or (_("Unknown author") if not comment.created_at else _("Deleted user")) }}</span>
                 {% if comment.created_at %}
                   <time class="text-xs text-base-content/70"
                         datetime="{{ comment.created_at }}">{{ comment.created_at | format_datetime }}</time>
                 {% else %}
-                  <span class="text-xs text-base-content/70">Original time unknown</span>
+                  <span class="text-xs text-base-content/70">{{ _("Original time unknown") }}</span>
                 {% endif %}
                 {% if comment.edited_at %}
-                  <span class="text-xs text-base-content/70" title="{{ comment.edited_at | format_datetime }}">Edited</span>
+                  <span class="text-xs text-base-content/70" title="{{ comment.edited_at | format_datetime }}">{{ _("Edited") }}</span>
                 {% endif %}
               </div>
               {% if comment.can_edit or comment.can_delete %}
@@ -97,27 +97,29 @@
                   {% if comment.can_edit %}
                     <button type="button"
                             class="btn btn-ghost btn-xs btn-square group-has-open/comment:hidden"
-                            aria-label="Edit comment"
-                            title="Edit comment"
+                            aria-label="{{ _('Edit comment') }}"
+                            title="{{ _('Edit comment') }}"
                             x-cloak
                             x-ref="editButton"
                             @click="$refs.editor.open = true; $refs.body.focus()">{{ heroicon_mini("pencil", class="size-4") }}</button>
                   {% endif %}
                   {% if comment.can_delete %}
-                    <form {{ comment_form_attrs('delete', comment.id) }} hx-confirm="Delete this comment?" data-confirm-confirm="Delete">
+                    <form {{ comment_form_attrs('delete', comment.id) }}
+                          hx-confirm="{{ _('Delete this comment?') }}"
+                          data-confirm-confirm="{{ _('Delete') }}">
                       {{ hidden_fields('delete', comment.id) }}
                       {% if not request.headers.get("HX-Request") %}
                         <noscript>
                           <label class="text-sm">
                             <input type="checkbox" required>
-                            Confirm deletion
+                            {{ _("Confirm deletion") }}
                           </label>
                         </noscript>
                       {% endif %}
                       <button class="btn btn-ghost btn-xs btn-square text-error"
                               type="submit"
-                              aria-label="Delete comment"
-                              title="Delete comment">{{ heroicon_mini("trash", class="size-4") }}</button>
+                              aria-label="{{ _('Delete comment') }}"
+                              title="{{ _('Delete comment') }}">{{ heroicon_mini("trash", class="size-4") }}</button>
                     </form>
                   {% endif %}
                 </div>
@@ -125,10 +127,10 @@
             </div>
             {% if comment.can_edit %}
               <details class="peer" x-ref="editor" {% if edit_failed %}open{% endif %}>
-                <summary x-show="false" class="cursor-pointer text-sm">Edit comment</summary>
+                <summary x-show="false" class="cursor-pointer text-sm">{{ _("Edit comment") }}</summary>
                 <form {{ comment_form_attrs('edit', comment.id) }} class="mt-1 space-y-1">
                   {{ hidden_fields('edit', comment.id) }}
-                  <label class="sr-only" for="edit-comment-{{ comment.id }}">Edit comment</label>
+                  <label class="sr-only" for="edit-comment-{{ comment.id }}">{{ _("Edit comment") }}</label>
                   <textarea id="edit-comment-{{ comment.id }}"
                             x-ref="body"
                             name="body"
@@ -142,11 +144,11 @@
                     {% endif %}
                   </div>
                   <div class="flex gap-2">
-                    <button class="btn btn-sm btn-primary" type="submit">Save comment</button>
+                    <button class="btn btn-sm btn-primary" type="submit">{{ _("Save comment") }}</button>
                     <button class="btn btn-sm btn-ghost"
                             type="button"
                             x-cloak
-                            @click="$refs.editor.open = false; $refs.body.value = $refs.saved.textContent; $refs.editError.replaceChildren(); $refs.editButton.focus()">Cancel</button>
+                            @click="$refs.editor.open = false; $refs.body.value = $refs.saved.textContent; $refs.editError.replaceChildren(); $refs.editButton.focus()">{{ _("Cancel") }}</button>
                   </div>
                 </form>
               </details>
@@ -164,7 +166,7 @@
         {% endfor %}
       </ol>
     {% else %}
-      <p class="my-1 text-sm text-base-content/70">No comments yet.</p>
+      <p class="my-1 text-sm text-base-content/70">{{ _("No comments yet.") }}</p>
     {% endif %}
     <div class="flex flex-wrap items-baseline justify-between gap-x-3 border-t border-base-300 py-1">
       <details id="comment-composer"
@@ -173,11 +175,11 @@
                {% if not discussion_preview or not discussion.total_count or failed_action == 'post' %}open{% endif %}>
         <summary class="btn btn-ghost btn-xs">
           {{ heroicon_mini("chevron-right", class="size-3 group-open/composer:rotate-90") }}
-          Add a comment
+          {{ _("Add a comment") }}
         </summary>
         <form {{ comment_form_attrs("post") }} class="my-1 space-y-1">
           {{ hidden_fields("post") }}
-          <label for="new-comment-body" class="sr-only">Comment text</label>
+          <label for="new-comment-body" class="sr-only">{{ _("Comment text") }}</label>
           <textarea id="new-comment-body"
                     name="body"
                     class="textarea textarea-sm min-h-0 w-full"
@@ -189,11 +191,11 @@
               {% include "discussion/action_error.html" %}
             {% endif %}
           </div>
-          <button class="btn btn-primary btn-sm" type="submit">Post comment</button>
+          <button class="btn btn-primary btn-sm" type="submit">{{ _("Post comment") }}</button>
         </form>
       </details>
       {% if discussion_preview %}
-        <a href="{{ discussion_thread_url }}" class="link link-hover text-xs font-medium">View discussion</a>
+        <a href="{{ discussion_thread_url }}" class="link link-hover text-xs font-medium">{{ _("View discussion") }}</a>
       {% endif %}
     </div>
   {% endif %}

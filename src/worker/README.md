@@ -50,7 +50,7 @@ uv run --no-sync --frozen taranis-intelowl-setup --url http://127.0.0.1:18080
 
 ## Shared LLM settings
 
-Workers use the bundled `taranis-llm-bot` library. Core resolves [provider settings](../../docs/user/getting-started/08_llm-bot.md) per run. Missing configuration fails the job. Clustering sends only story IDs, summaries, and tags. [Image2Text](../../docs/user/admin/bots.md#image-descriptions) sends stored image bytes to the chosen provider.
+Workers use the bundled `taranis-llm-bot` library. Core resolves [provider settings](../../docs/user/getting-started/08_llm-bot.md) per run. Missing configuration fails the job. Clustering hands the library story IDs, titles, tags and the title, content, publication time, link and source of each news item; the provider receives tags and one short text per story (title, publication time, source host and lead of the earliest item). [Image2Text](../../docs/user/admin/bots.md#image-descriptions) sends stored image bytes to the chosen provider.
 
 Topic classification saves eight probabilities and the highest-scoring topic per item. The story takes the most frequent topic, breaking ties in library order. Empty content clears prior results without inference. Topics include disinformation, security incident, vulnerability, threat intelligence, security policy, security news, general news, and other. Disinformation describes the subject of coverage.
 

@@ -91,7 +91,7 @@ Frontend caching now uses Redis directly and falls back to a no-op cache when di
 
 The frontend uses Flask-Babel for server-rendered translations. English is the default locale and German is the first translated catalog.
 
-Internationalization is currently experimental. At the moment, translated coverage includes login, user settings, and bookmarks.
+Translation coverage is partial. It includes login, user settings, bookmarks, restricted Story warnings in reports, and the locked product editor. The frontend translates known product access messages from Core at display time.
 
 Extract strings after changing translated templates or Python strings:
 
@@ -105,7 +105,7 @@ Initialize a new German catalog once:
 uv run pybabel init -i frontend/translations/messages.pot -d frontend/translations -l de
 ```
 
-Update existing catalogs after extraction:
+Update existing catalogs after extraction, then translate new entries and resolve any fuzzy matches:
 
 ```bash
 uv run pybabel update -i frontend/translations/messages.pot -d frontend/translations
@@ -115,7 +115,10 @@ Compile catalogs before runtime or packaging:
 
 ```bash
 uv run pybabel compile -d frontend/translations
+uv run --extra dev pytest tests/unit/test_i18n.py
 ```
+
+Commit the template, German catalog, and compiled catalog together. The test compares active message IDs with the extracted sources and checks translations, placeholders, and compiled text.
 
 ## Development Setup
 
