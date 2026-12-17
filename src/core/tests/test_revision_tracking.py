@@ -7,7 +7,7 @@ from datetime import datetime
 import pytest
 from sqlalchemy.orm.exc import StaleDataError
 
-from core.managers.db_manager import db
+from core.managers.db_manager import db, handle_database_error
 from core.model.news_item import NewsItem
 from core.model.osint_source import OSINTSource
 from core.model.report_item import ReportItem
@@ -418,6 +418,25 @@ def test_report_add_stories_creates_created_and_update_revisions(sample_report_t
     revisions = _fetch_report_revisions(report_item.id)
     assert report_item.revision == 2
     assert [revision.note for revision in revisions] == ["created", "add_stories"]
+
+
+@pytest.mark.usefixtures("session")
+def test_story_attach_and_delete_race_on_the_story_revision(sample_report_type, admin_user):
+    report_item, _ = ReportItem.add(
+        {"title": "Race report", "completed": False, "report_item_type_id": sample_report_type.id, "stories": []}, admin_user
+    )
+    assert isinstance(report_item, ReportItem)
+    attached, deleted = _create_story(), _create_story()
+    attached_revision = attached.revision
+
+    assert ReportItem.add_stories(report_item.id, [attached.id], admin_user)[1] == 200
+    db.session.refresh(attached)
+    assert attached.revision == attached_revision + 1
+
+    db.session.connection().execute(db.update(Story).where(Story.id == deleted.id).values(revision=deleted.revision + 1))
+    with pytest.raises(StaleDataError) as stale, db.session.begin_nested():
+        Story.delete_by_id(deleted.id, admin_user)
+    assert handle_database_error(stale.value)[1] == 409
 
 
 @pytest.mark.usefixtures("session")
