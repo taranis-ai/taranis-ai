@@ -509,6 +509,11 @@ def test_retry_failed_gives_failed_items_fresh_attempts(configured_index):
     record.status, record.attempts, record.lease_until = "failed", indexing.MAX_ATTEMPTS, None
     db.session.commit()
     assert next(g for g in indexing.index_status()["generations"] if g["id"] == record.generation_id)["maintained"]
+    queue_manager.enqueue_task.return_value = False
+    assert indexing.retry_failed(record.generation_id, "admin")[1] == 503 and record.status == "pending"
+    record.status = "failed"
+    db.session.commit()
+    queue_manager.enqueue_task.return_value = True
     queue_manager.enqueue_task.reset_mock()
     assert indexing.retry_failed(record.generation_id, "admin")[1] == 200
     assert (record.status, record.attempts) == ("queued", 0)

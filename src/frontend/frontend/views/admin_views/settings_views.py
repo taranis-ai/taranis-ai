@@ -109,7 +109,7 @@ class SettingsView(AdminBaseView):
                     }
                 elif action.action == "retry":
                     notification = {
-                        "message": "Could not retry failed items. Only the active generation or the one matching current settings can retry.",
+                        "message": "Could not queue failed items for retry. Check that this generation still indexes and the worker queue is available.",
                         "error": True,
                     }
                 else:

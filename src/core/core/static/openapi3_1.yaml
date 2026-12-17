@@ -10381,7 +10381,7 @@ paths:
         '409':
           description: Generation unavailable, incomplete, entirely failed or unable to replace searchable passages
         '503':
-          description: HRAG disabled, queue unavailable, or index action failed
+          description: HRAG disabled, queue unavailable (retried items stay pending for worker maintenance), or index action failed
   /worker/hrag/reconcile:
     post:
       security:

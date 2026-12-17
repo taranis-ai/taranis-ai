@@ -699,4 +699,5 @@ def retry_failed(generation_id: str, user_id: str) -> tuple[dict, int]:
         _dispatch_pending([generation.id], generation.pipeline)
     except DispatchError:
         logger.exception("HRAG retry dispatch failed; worker maintenance will resume pending items")
+        return {"error": "Failed items were reset but could not be queued. Worker maintenance will resume them."}, 503
     return {"message": "Failed HRAG items queued for retry"}, 200
