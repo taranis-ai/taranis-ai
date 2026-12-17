@@ -8,6 +8,9 @@ def init(app: Flask):
 
     analyze_bp.add_url_rule("/analyze", view_func=ReportItemView.as_view("analyze"))
     analyze_bp.add_url_rule("/report/<string:report_id>", view_func=ReportItemView.as_view("report"))
+    analyze_bp.add_url_rule(
+        "/report/<string:report_id>/stories", view_func=ReportItemView.stage_stories, methods=["POST"], endpoint="report_stories"
+    )
     analyze_bp.add_url_rule("/report/<string:report_id>/cti", view_func=ReportItemView.cti_dialog, endpoint="report_cti")
     analyze_bp.add_url_rule("/report/<string:report_id>/versions", view_func=ReportItemView.versions_view, endpoint="report_versions")
     analyze_bp.add_url_rule(

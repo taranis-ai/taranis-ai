@@ -8,7 +8,6 @@
 {% set supported_reports = supported_report_items | tojson %}
 {% set selected_report_items = selected_report_items | default(product.report_items | default([])) %}
 {% set rendered_product = product.render_result %}
-{% set rendered_mime_type = product.mime_type %}
 {% set report_access_warning = report_access_warning | default(product.report_access_warning | default(none)) %}
 {% set render_access_warning = product.render_access_warning | default(none) %}
 
@@ -274,64 +273,7 @@
       </div>
 
       {% if is_edit %}
-        <div class="col-span-12 lg:col-span-6 p-3">
-          <div class="border rounded-md p-3 bg-base-50 min-h-40" id="preview" data-testid="product-render">
-            {% if render_access_warning %}
-              <div class="alert alert-warning"
-                   role="note"
-                   data-testid="product-render-access-warning">{{ render_access_warning | translate_product_message }}</div>
-            {% elif rendered_product %}
-              {% if rendered_mime_type in ["text/html", "application/json", "text/plain"] %}
-                <div x-data="{ previewOpen: false }">
-                  <button type="button"
-                          class="btn btn-outline"
-                          x-cloak
-                          x-show="!previewOpen"
-                          @click="previewOpen = true"
-                          data-testid="load-product-preview">{{ _("Load preview") }}</button>
-                  <template x-if="previewOpen">
-                    <iframe class="w-full h-[80vh]"
-                            title="{{ _('Product preview') }}"
-                            data-testid="html-render"
-                            sandbox
-                            src="data:{{ rendered_mime_type }};charset=utf-8;base64,{{ rendered_product }}"></iframe>
-                  </template>
-                  <noscript>
-                    <a class="btn btn-outline"
-                       href="{{ url_for('publish.product_download', product_id=product.id) }}">{{ _("Download rendered product") }}</a>
-                  </noscript>
-                </div>
-              {% elif rendered_mime_type == "application/pdf" %}
-                <iframe class="w-full h-[80vh]"
-                        title="{{ _('PDF preview') }}"
-                        src="data:application/pdf;base64,{{ rendered_product }}"
-                        data-testid="pdf-render"></iframe>
-              {% else %}
-                <div class="alert">Preview for {{ rendered_mime_type }} is not supported. Please download the file instead.</div>
-              {% endif %}
-            {% elif render_error %}
-              <div class="text-center">
-                <h2 class="text-xl mb-2">{{ _("Failed to render Product") }}</h2>
-                <pre class="bg-base-200 p-2 rounded">{{ render_error }}</pre>
-                <button class="btn btn-outline mt-4"
-                        {% if report_access_warning %}disabled aria-describedby="product-report-access-warning"{% endif %}
-                        @click="triggerAction('render')">{{ _("Render") }}</button>
-              </div>
-            {% else %}
-              <div class="text-center">
-                {% if selected_report_items %}
-                  <h2 class="text-xl mb-2">{{ _("No rendered Product Found") }}</h2>
-                  <button class="btn btn-outline mt-2"
-                          {% if report_access_warning %}disabled aria-describedby="product-report-access-warning"{% endif %}
-                          @click="triggerAction('render')">{{ _("Render") }}</button>
-                {% else %}
-                  <h2 class="text-xl mb-2">{{ _("No Report selected") }}</h2>
-                  <p class="mb-2">{{ _("Please select at least one Report Item to render the Product.") }}</p>
-                {% endif %}
-              </div>
-            {% endif %}
-          </div>
-        </div>
+        <div class="col-span-12 lg:col-span-6 p-3">{% include "publish/product_preview.html" %}</div>
 
         <!-- Dirty Dialog -->
         <dialog id="dirty_dialog" class="modal" x-ref="dirtyDialog" @close="pendingAction = ''">
@@ -340,7 +282,7 @@
             <p class="py-4">{{ _("You have unsaved changes. Do you want to save before continuing?") }}</p>
             <div class="modal-action">
               <form method="dialog">
-                <button class="btn">{{ _("Close") }}</button>
+                <button type="submit" class="btn">{{ _("Close") }}</button>
               </form>
               <button type="submit"
                       form="product_form"
@@ -367,7 +309,8 @@
                 </select>
               </label>
               <div class="mt-4 flex justify-start gap-2">
-                <button class="btn btn-primary"
+                <button type="button"
+                        class="btn btn-primary"
                         hx-post="{{ url_for('publish.product_publish', product_id=product.id) }}"
                         hx-target="#notification-bar"
                         hx-status:4xx="target:#notification-bar"
@@ -375,7 +318,7 @@
                         hx-include="#publisher_select"
                         hx-swap="outerHTML">Publish</button>
                 <form method="dialog">
-                  <button class="btn">Close</button>
+                  <button type="submit" class="btn">Close</button>
                 </form>
               </div>
             </div>

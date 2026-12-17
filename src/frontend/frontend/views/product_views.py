@@ -1,10 +1,11 @@
 from typing import Any
 
-from flask import abort, render_template, request, url_for
+from flask import abort, flash, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
 from flask_babel import gettext
 from models.product import Product, ProductMetadata, ProductTypeChoice, PublisherPreset
 from models.report import ReportItem
+from requests import HTTPError, RequestException
 from werkzeug.exceptions import HTTPException
 
 from frontend.auth import auth_required
@@ -13,6 +14,7 @@ from frontend.core_api import CoreApi
 from frontend.data_persistence import DataPersistenceLayer
 from frontend.filters import render_count, render_datetime, render_item_type, render_story_count, translate_product_message
 from frontend.log import logger
+from frontend.utils.router_helpers import is_htmx_request
 from frontend.views.base_view import BaseView
 from frontend.views.discussion_views import discussion_preview
 
@@ -96,6 +98,25 @@ class ProductView(BaseView):
         return [readable_by_id.get(report_id) or {"id": report_id, "restricted": True} for report_id in selected_report_ids]
 
     @classmethod
+    def edit_view(cls, object_id: str = "0"):
+        panel = is_htmx_request() and request.headers.get("HX-Target", "").split("#")[-1] == "report-product-preview"
+        if not panel and not request.args.get("report_preview"):
+            return super().edit_view(object_id)
+
+        # Preview only the saved output, without applying the Product editor's Report preselection.
+        report_id = request.args.get("report_id" if panel else "report_preview")
+        status = 200
+        product = None
+        try:
+            product = DataPersistenceLayer().get_required_object(Product, object_id)
+        except HTTPError as exc:
+            status = exc.response.status_code if exc.response is not None and exc.response.status_code in {403, 404} else 502
+        except RequestException, ValueError:
+            logger.exception("Could not load Product preview")
+            status = 502
+        return render_template("analyze/product_preview.html", product=product, report_id=report_id, standalone=not panel), status
+
+    @classmethod
     def get_extra_context(cls, base_context: dict[str, Any]) -> dict[str, Any]:
         """Add publishers, selectable report rows, and compatible product types to the product editor context."""
         if cls.model_name() not in base_context:
@@ -176,6 +197,9 @@ class ProductView(BaseView):
         try:
             core_resp = CoreApi().download_product(product_id)
             if core_resp.ok:
+                # Older Core versions also returned presenter errors with status 200.
+                if core_resp.headers.get("Content-Disposition", "").partition(";")[0].strip().lower() != "attachment":
+                    abort(502)
                 return CoreApi.stream_proxy(core_resp, "products_export")
 
             logger.error(f"Download product failed with status {core_resp.status_code}")
@@ -191,19 +215,26 @@ class ProductView(BaseView):
     @classmethod
     @auth_required()
     def product_render(cls, product_id: str):
+        report_id = request.form.get("report_preview") if not is_htmx_request() else None
         try:
             core_resp = CoreApi().render_product(product_id)
-            if not core_resp.ok:
-                return cls.get_notification_from_response(core_resp), core_resp.status_code
-
-            return cls.render_worker_task_notification(core_resp), 200
+            if not report_id:
+                return cls.render_worker_task_notification(core_resp), core_resp.status_code
+            queued = core_resp.ok
         except HTTPException:
             raise
         except Exception:
             logger.exception("Render product failed")
-            error = gettext("Failed to render product")
+            if not report_id:
+                error = gettext("Failed to render product")
+                return render_template("notification/index.html", notification={"message": error, "error": True}), 400
+            queued = False
 
-        return render_template("notification/index.html", notification={"message": error, "error": True}), 400
+        if queued:
+            flash(gettext("Render queued. Refresh to see the new output."), "success")
+        else:
+            flash(gettext("Failed to render Product"), "error")
+        return redirect(url_for("publish.product", product_id=product_id, report_preview=report_id), code=303)
 
     @classmethod
     @auth_required()

@@ -36,6 +36,8 @@ The views coalesce these events and `realtime:resync` into authoritative HTMX fr
 
 Live table and queue-card refreshes route 5xx notifications to `#notification-bar`, preserving the current table/cards. Browser Back/Forward fetches a fresh full page through HTMX core; the optional HTMX history-cache extension is not bundled.
 
+The open Report preview refreshes only on a matching `product.rendered` resource ID. Refresh remains available without realtime. The general Report refresh notice uses native navigation so the unsaved draft guard runs.
+
 ## Story Editor AI Results
 
 Successful staged bot runs publish user-scoped `story.bot.finished` after commit and frontend cache invalidation, in one publication per saved result, regardless of story/stage count. Its `data.stories` maps story IDs to deduplicated bot types, without result content; rejected, failed, duplicate, and unattributed background runs do not publish these completion events. The Assess invalidation remains separate.

@@ -109,6 +109,7 @@ class TestNoJavaScriptLayout:
         browser: Browser,
         browser_context_args,
         e2e_request_context,
+        pre_seed_stories,
     ):
         context = browser.new_context(**browser_context_args, java_script_enabled=False)
         page: Page = context.new_page()
@@ -125,11 +126,33 @@ class TestNoJavaScriptLayout:
             page.goto(url_for("analyze.analyze", _external=True))
             page.get_by_test_id("new-report-button").click()
             page.wait_for_url("**/report/0", wait_until="domcontentloaded")
-            page.get_by_test_id("report-type-select").select_option(label="OSINT Report")
+            story = pre_seed_stories[0]
+            page.goto(url_for("analyze.report", report_id="0", story_ids=story["story_id"], _external=True))
+            page.get_by_test_id("report-type-select").select_option(label="CERT Report")
             page.locator("#report-title").fill(report_title)
             page.get_by_test_id("save-report").click()
             page.wait_for_url(re.compile(r"/report/(?!0(?:[/?]|$))[^/?]+"), wait_until="domcontentloaded")
-            assert page.get_by_test_id("report-id").inner_text() != "ID: 0"
+            saved_url = page.url
+            revision = page.locator('#report_form [name="revision"]').input_value()
+            news = page.get_by_role("region", name="news")
+            vulns = page.get_by_role("region", name="vulnerabilities")
+            news.get_by_role("listbox").select_option(value=story["story_id"])
+            page.get_by_placeholder("Date").fill("Draft date")
+            page.get_by_label("Report status").select_option("true")
+            page.get_by_test_id("report-stories").get_by_role("button", name="Actions for").click()
+            page.get_by_role("dialog").get_by_role("group", name="vulnerabilities").get_by_role("button", name="Add").click()
+            expect(vulns.get_by_role("listbox")).to_have_values([story["story_id"]])
+            expect(news.get_by_role("listbox")).to_have_values([])
+            expect(page.get_by_placeholder("Date")).to_have_value("Draft date")
+            expect(page.get_by_label("Report status")).to_have_value("true")
+            expect(page.locator('#report_form [name="revision"]')).to_have_value(revision)
+            page.goto(saved_url)
+            expect(vulns.get_by_role("listbox")).to_have_values([])
+            expect(page.get_by_label("Report status")).to_have_value("false")
+            news.get_by_role("listbox").select_option(value=story["story_id"])
+            page.get_by_test_id("save-report").click()
+            page.reload()
+            expect(news.get_by_role("listbox")).to_have_values([story["story_id"]])
 
             product_title = f"No JavaScript product {uuid4()}"
             page.goto(url_for("publish.publish", _external=True))
@@ -148,6 +171,13 @@ class TestNoJavaScriptLayout:
             page.get_by_test_id("save-product").click()
             page.wait_for_load_state("domcontentloaded")
             expect(page.get_by_label(report_title, exact=True)).to_be_checked()
+
+            page.goto(saved_url)
+            page.get_by_role("button", name="Preview").click()
+            with context.expect_page() as preview:
+                page.get_by_role("link", name=re.compile(product_title)).click()
+            expect(preview.value.get_by_test_id("product-render")).to_contain_text("No rendered Product Found")
+            preview.value.close()
 
             page.goto(url_for("publish.publish", _external=True))
             product_row = page.get_by_test_id("product-table").locator("tr", has=page.get_by_role("link", name=product_title, exact=True))

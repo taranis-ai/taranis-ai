@@ -1,0 +1,4 @@
+{% from "analyze/story_actions.html" import membership, story_field with context %}
+{% include "analyze/story_panel.html" %}
+{{ membership(oob=true) }}
+{% for attr in story_fields.values() %}{{ story_field(attr, oob=true) }}{% endfor %}

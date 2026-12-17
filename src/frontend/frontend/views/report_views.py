@@ -19,6 +19,7 @@ from frontend.data_persistence import DataPersistenceLayer
 from frontend.filters import render_count, render_datetime
 from frontend.log import logger
 from frontend.utils.form_data_parser import parse_formdata
+from frontend.utils.router_helpers import is_htmx_request
 from frontend.views.base_view import BaseView
 from frontend.views.discussion_views import discussion_preview
 
@@ -68,44 +69,27 @@ class ReportItemView(BaseView):
             return ",".join(str(item) for item in value if item)
         return "" if value is None else str(value)
 
-    @staticmethod
-    def _normalize_layout(layout: Any) -> str:
-        return layout if layout in {"split", "stacked"} else "split"
-
-    @staticmethod
-    def _strip_layout_keys(data: dict[str, Any]) -> dict[str, Any]:
-        data.pop("layout", None)
-        data.pop("layout_switch", None)
-        return data
-
     @classmethod
     def _parse_form_attributes(cls, attributes: dict[str, Any]) -> dict[str, Any]:
         return {key: cls._normalize_attribute_value(value) for key, value in attributes.items()}
 
     @staticmethod
-    def _normalize_story_ids(stories: Any, remove_story_id: str | None = None, remove_all: bool = False) -> list[str]:
-        if remove_all:
-            return []
-
-        story_ids = stories if isinstance(stories, list) else ([stories] if stories else [])
-        normalized_story_ids = [str(story_id) for story_id in story_ids if story_id]
-        if remove_story_id:
-            normalized_story_ids = [story_id for story_id in normalized_story_ids if story_id != remove_story_id]
-        return normalized_story_ids
+    def _normalize_story_ids(stories: Any) -> list[str]:
+        values = stories if isinstance(stories, list) else [stories]
+        return list(dict.fromkeys(str(story_id) for story_id in values if story_id))
 
     @classmethod
     def _normalize_form_data(cls, form_data: dict[str, Any]) -> dict[str, Any]:
         form_data = dict(form_data)
-        cls._strip_layout_keys(form_data)
+        form_data.pop("continue_to_publish", None)
+        form_data.pop("add_story", None)
         form_data.pop("story_context", None)
 
         if story_ids := form_data.pop("story_ids", None):
             form_data.setdefault("stories", story_ids)
 
-        remove_story_id = form_data.pop("remove_story_id", None)
-        remove_all_stories = form_data.pop("remove_all_stories", None) == "1"
-        if "stories" in form_data or remove_story_id or remove_all_stories:
-            form_data["stories"] = cls._normalize_story_ids(form_data.get("stories"), remove_story_id, remove_all_stories)
+        if "stories" in form_data:
+            form_data["stories"] = cls._normalize_story_ids(form_data["stories"])
 
         attributes = form_data.get("attributes", {})
         form_data["attributes"] = cls._parse_form_attributes(attributes if isinstance(attributes, dict) else {})
@@ -151,7 +135,7 @@ class ReportItemView(BaseView):
     @classmethod
     def _apply_story_ids_to_report(cls, report: ReportItem, story_ids: Any) -> list[str]:
         dpl = DataPersistenceLayer()
-        submitted_ids = list(dict.fromkeys(cls._normalize_story_ids(story_ids)))
+        submitted_ids = cls._normalize_story_ids(story_ids)
         # The editor already classified every linked ID, including those omitted from its readable cards.
         known_ids = set(report.stories or ()) if isinstance(report, ReportEditor) else set()
         missing_ids = [story_id for story_id in submitted_ids if story_id not in known_ids]
@@ -178,12 +162,70 @@ class ReportItemView(BaseView):
             report.story_context.update((story_id, stories_by_id[story_id]) for story_id in batch if story_id in stories_by_id)
         return [story_id for story_id in missing_ids if story_id not in report.story_context]
 
+    @staticmethod
+    def _stage_story_action(report: ReportItem, selections: dict[str, list[str]]) -> None:
+        """Change only this response's form values. Save owns the revision-checked Core write."""
+        action = request.args["story_action"]
+        if action == "remove_all":
+            report.stories = []
+            for selected in selections.values():
+                selected.clear()
+            return
+
+        source = request.values.get("source_field")
+        target = request.values.get("target_field")
+        story_id = request.values.get("story") or request.form.get(f"add_story[{target}]")
+        if not story_id or story_id not in (report.stories or []):
+            abort(400)
+        if action == "remove":
+            report.stories = [member for member in report.stories or [] if member != story_id]
+            for selected in selections.values():
+                if story_id in selected:
+                    selected.remove(story_id)
+        elif action in {"move", "reuse"} and target in selections:
+            destination = selections[target]
+            if target != source and story_id in destination:
+                return
+            if action == "move":
+                # A field move affects just that placement. A move from the pool replaces all placements.
+                for field, selected in selections.items():
+                    if (not source or source == field) and story_id in selected:
+                        selected.remove(story_id)
+            if story_id not in destination:
+                index = request.form.get("position", len(destination), type=int)
+                destination.insert(max(0, min(index, len(destination))), story_id)
+        elif action in {"up", "down", "unassign"} and source in selections and story_id in selections[source]:
+            selected = selections[source]
+            index = selected.index(story_id)
+            selected.remove(story_id)
+            if action != "unassign":
+                selected.insert(max(0, index + (1 if action == "down" else -1)), story_id)
+        else:
+            abort(400)
+
+    @classmethod
+    def _story_context(cls, report: ReportItem, stage: bool) -> dict[str, Any]:
+        fields = {attr.id: attr for group in report.grouped_attributes or [] for attr in group.attributes if attr.type == "STORY" and attr.id}
+        members = set(report.stories or [])
+        selections = {
+            key: list(dict.fromkeys(story.strip() for story in (attr.value or "").split(",") if story.strip() in members))
+            for key, attr in fields.items()
+        }
+        if stage:
+            cls._stage_story_action(report, selections)
+        placements: dict[str, list[str]] = {story: [] for story in report.stories or []}
+        for key, selected in selections.items():
+            for story in selected:
+                placements[story].append(fields[key].title or key)
+        return {"story_fields": fields, "selections": selections, "placements": placements}
+
     @classmethod
     def get_extra_context(cls, base_context: dict[str, Any]) -> dict[str, Any]:
+        stage = request.endpoint == "analyze.report_stories"
         # Apply submitted values before the optional metadata requests below, so a failed request can't revert them.
         if report := base_context.get("report"):
             try:
-                submitted_data = cls._get_normalized_request_values()
+                submitted_data = cls._get_normalized_form_data() if stage else cls._get_normalized_request_values()
                 report = cls._apply_form_data_to_report(report, submitted_data)
                 if (cls.is_create_object_id(report.id) or request.method in {"POST", "PUT"}) and "stories" in submitted_data:
                     base_context["unavailable_story_ids"] = cls._apply_story_ids_to_report(report, submitted_data["stories"])
@@ -191,7 +233,12 @@ class ReportItemView(BaseView):
                 raise
             except Exception:
                 logger.exception("Error applying submitted values for ReportItemView")
+                if stage:
+                    abort(400)
             base_context["report"] = report
+            base_context.update(cls._story_context(report, stage))
+            if stage and is_htmx_request():
+                return base_context
 
         try:
             dpl = DataPersistenceLayer()
@@ -200,23 +247,11 @@ class ReportItemView(BaseView):
             base_context["current_search"] = request.args.get("search", "")
             base_context["current_completed_filter"] = request.args.get("completed", "")
             base_context["current_report_item_type_filter"] = request.args.get("report_item_type_id", "")
-            layout = cls._normalize_layout(request.values.get("layout_switch") or request.values.get("layout") or base_context.get("layout"))
 
             report = base_context.get("report")
             if report:
                 if report.id and not cls.is_create_object_id(report.id):
                     base_context["comment_preview"] = discussion_preview("report", str(report.id))
-                if cls.is_create_object_id(report.id) or "PUBLISH_ACCESS" not in (current_user.permissions or []):
-                    base_context["existing_products"] = []
-                else:
-                    base_context["existing_products"] = [
-                        {
-                            "id": product.id,
-                            "name": f"{product.title} ({product.product_type_title})",
-                        }
-                        for product in dpl.get_objects(ProductChoice)
-                        if product.id
-                    ]
                 if review_run := request.args.get("review_run"):
                     from frontend.views.analyst_review_views import AnalystReviewView
 
@@ -227,36 +262,31 @@ class ReportItemView(BaseView):
                             report_id=report.id,
                             review_run=review_run,
                         )
+                if (
+                    cls.is_create_object_id(report.id)
+                    or base_context.get("analyst_review_run")
+                    or "PUBLISH_ACCESS" not in (current_user.permissions or [])
+                ):
+                    base_context["existing_products"] = []
+                else:
+                    base_context["existing_products"] = [
+                        {
+                            "id": product.id,
+                            "name": f"{product.title} ({product.product_type_title})",
+                        }
+                        for product in dpl.get_objects(ProductChoice)
+                        if product.id
+                    ]
             else:
                 base_context["existing_products"] = []
 
-            base_context |= {
-                "layout": layout,
-                "actions": cls.get_report_actions(),
-            }
+            base_context["actions"] = cls.get_report_actions()
         except HTTPException:
             raise
         except Exception:
             logger.exception("Error getting extra context for ReportItemView")
 
         return base_context
-
-    @classmethod
-    def _render_layout_switch_view(cls, object_id: str = "0") -> tuple[str, int]:
-        if cls.is_create_object_id(object_id):
-            return render_template(cls.get_update_template(), **cls.get_create_context()), 200
-
-        report = cls.get_object_by_id(object_id)
-        if not report:
-            return abort(404)
-
-        return (
-            render_template(
-                cls.get_update_template(),
-                **cls.get_update_context(object_id, model_instance=report, form_action_object_id=object_id),
-            ),
-            200,
-        )
 
     @classmethod
     def get_report_actions(cls) -> list[dict[str, Any]]:
@@ -315,12 +345,23 @@ class ReportItemView(BaseView):
         status = 200 if getattr(response, "ok", False) else 400
         return make_response(ReportItemView.get_notification_from_response(response), status)
 
+    @classmethod
+    @auth_required()
+    def stage_stories(cls, report_id: str) -> tuple[str, int]:
+        context = cls.get_create_context() if cls.is_create_object_id(report_id) else cls.get_item_context(report_id)
+        if not context.get("report"):
+            abort(404)
+        return render_template("analyze/story_updates.html" if is_htmx_request() else cls.get_edit_template(), **context), 200
+
     def post(self, *args: Any, **kwargs: Any) -> tuple[str, int] | ResponseReturnValue:
         object_id = self._get_object_id(kwargs) or "0"
+        # A tab opened before an upgrade can submit an editor action to the Save URL.
+        if "story_action" in request.args or {"layout_switch", "remove_story_id", "remove_all_stories"}.intersection(request.form):
+            return self.handle_submit_error(
+                object_id, error=gettext("The editor changed. Nothing was saved. Review your draft and try again.")
+            )
         if request.form.get("_action") == "delete":
             return self.delete_view(object_id) if not self.is_create_object_id(object_id) else abort(405)
-        if request.form.get("layout_switch"):
-            return self._render_layout_switch_view(object_id)
         return self.update_view_table(object_id=object_id)
 
     def put(self, **kwargs: Any) -> tuple[str, int] | ResponseReturnValue:
@@ -399,10 +440,7 @@ class ReportItemView(BaseView):
                     return cls.get_base_route()
             except Forbidden:
                 return cls.get_base_route()
-        target = cls.get_edit_route(report_id=response_object_id)
-        if cls.is_create_object_id(object_id) and (layout := request.values.get("layout")):
-            target = f"{target}?layout={layout}"
-        return target
+        return cls.get_edit_route(report_id=response_object_id)
 
     @staticmethod
     @auth_required()

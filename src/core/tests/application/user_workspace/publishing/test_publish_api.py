@@ -294,11 +294,17 @@ class TestPublishApi(BaseTest):
                     RoleBasedAccess.delete(acl_id)
 
     def test_rendered_product_download_returns_attachment(self, app, client, auth_header, pdf_product):
+        from core.model.task import Task
+
         file_bytes = b"This is a pdf"
         pdf_product.update_render(base64.b64encode(file_bytes).decode())
         expected_filename = f"Test Product_{datetime.now(UTC).strftime('%d-%m-%Y_%H-%M')}.pdf"
 
-        response = client.get(self.concat_url(f"products/{pdf_product.id}/render"), headers=auth_header)
+        task = Task.add({"id": f"presenter_task_{pdf_product.id}", "task": "presenter_task", "status": "FAILURE", "result": {}})
+        try:
+            response = client.get(self.concat_url(f"products/{pdf_product.id}/render"), headers=auth_header)
+        finally:
+            Task.delete(task.id)
         assert response.status_code == 200
         assert response.data == file_bytes
         assert response.mimetype == "application/pdf"
