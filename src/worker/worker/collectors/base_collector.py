@@ -15,6 +15,10 @@ from worker.core_api import CoreApi
 from worker.log import logger
 
 
+RSS_ARTICLE_FETCH_FAILED = "rss_article_fetch_failed"
+DIGEST_ARTICLE_FETCH_FAILED = "digest_article_fetch_failed"
+
+
 type ImageSelection = tuple[dict[str, str | None], dict[str, str]]
 
 
@@ -33,11 +37,24 @@ class NoChangeError(Exception):
         return self.message
 
 
+class LinkedArticleFetchError(Exception):
+    def __init__(
+        self, reason: str, failed_articles: int, entry_limit_warning: str | None = None, message: str = "Could not fetch any linked articles"
+    ):
+        self.reason = reason
+        detail = f"{failed_articles} failed" if failed_articles else "no articles were attempted"
+        self.public_message = f"{message} ({detail})."
+        if entry_limit_warning:
+            self.public_message = f"{self.public_message} {entry_limit_warning}"
+        super().__init__(self.public_message)
+
+
 class CollectionPublishError(RuntimeError):
-    def __init__(self, story_ids: set[str], news_item_ids: list[str]):
+    def __init__(self, story_ids: set[str], news_item_ids: list[str], timed_out: bool = False):
         super().__init__("Cannot add news items")
         self.story_ids = sorted(story_ids)
         self.news_item_ids = news_item_ids
+        self.timed_out = timed_out
 
 
 class BaseCollector:
@@ -168,9 +185,11 @@ class BaseCollector:
                 self.skipped_images += result.get("skipped_images", 0)
                 images_at_capacity += result.get("images_at_capacity", 0)
                 images_on_duplicates += result.get("images_on_duplicates", 0)
-        except Exception:
+        except LinkedArticleFetchError:
+            raise
+        except Exception as exc:
             logger.exception("Could not publish collected article")
-            raise CollectionPublishError(self.affected_story_ids, news_item_ids) from None
+            raise CollectionPublishError(self.affected_story_ids, news_item_ids, timed_out=isinstance(exc, JobTimeoutException)) from None
         message = f"Collected {len(self.affected_story_ids)} stories" if self.affected_story_ids else "All news items were skipped"
         if self.skipped_images:
             message += f". Skipped {self.skipped_images} images"

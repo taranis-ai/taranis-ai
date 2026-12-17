@@ -1,6 +1,7 @@
 from urllib.parse import urlparse
 
 from models.news_image import MAX_IMAGE_BYTES
+from niquests.exceptions import HTTPError, RequestException, Timeout
 from playwright.sync_api import (
     Browser,
     BrowserContext,
@@ -18,6 +19,12 @@ from worker.collectors.news_images import IMAGE_TIMEOUT_SECONDS
 from worker.log import logger
 
 
+class BrowserHTTPError(HTTPError):
+    def __init__(self, status_code: int):
+        self.status_code = status_code
+        super().__init__(f"Browser navigation returned HTTP {status_code}")
+
+
 class PlaywrightManager:
     def __init__(self, proxies: dict | None = None, headers: dict | None = None, collect_images: bool = False) -> None:
         self.proxies = proxies
@@ -32,12 +39,13 @@ class PlaywrightManager:
         self._article_headers = {k.lower(): v for k, v in self.headers.items() if k.lower() != "user-agent"}
 
     def _ensure_started(self) -> None:
-        if self.playwright and self.browser and self.context and self.page:
+        if self.page and not self.page.is_closed():
             return
 
-        self.playwright = sync_playwright().start()
-        self.browser = self.playwright.chromium.launch(proxy=self.parse_proxies(self.proxies))
-        self.context = self.browser.new_context(user_agent=self.headers.get("User-Agent"))
+        if self.context is None:
+            self.playwright = sync_playwright().start()
+            self.browser = self.playwright.chromium.launch(proxy=self.parse_proxies(self.proxies))
+            self.context = self.browser.new_context(user_agent=self.headers.get("User-Agent"))
         self.page = self.context.new_page()
         if self.collect_images:
             self._cdp = self.context.new_cdp_session(self.page)
@@ -138,20 +146,31 @@ class PlaywrightManager:
                 self._cdp.send("Fetch.enable", {"patterns": [{"urlPattern": f"{origin.scheme}://{origin.netloc}/*"}]})
             elif not self.collect_images:
                 page.context.set_extra_http_headers(self.headers)
-            response = page.goto(url)
+            response = page.goto(url, wait_until="domcontentloaded")
             if response:
+                if response.status == 304 or response.status >= 400:
+                    page.close()
+                    raise BrowserHTTPError(response.status)
                 last_modified = response.header_value("Last-Modified")
 
             if xpath:
-                locator = page.locator(f"xpath={xpath}")
-                locator.wait_for(state="visible")
-            else:
+                try:
+                    page.locator(f"xpath={xpath}").first.wait_for(state="attached")
+                except TimeoutError:
+                    logger.debug("Browser XPath did not match before content extraction")
+            try:
                 page.wait_for_load_state("networkidle")
+            except TimeoutError:
+                logger.debug("Browser did not reach network idle before content extraction")
+            return page.content() or "", last_modified
         except TimeoutError:
+            page.close()
             logger.error("Browser fetch timed out. Check the source and configured XPath.")
+            raise Timeout("The browser request timed out. See worker logs for details.") from None
         except Error as exc:
+            page.close()
             logger.error(f"Browser fetch failed ({type(exc).__name__})")
-        return page.content() or "", last_modified
+            raise RequestException("The browser could not load the page. See worker logs for details.") from None
 
     def image_markup(self) -> tuple[str, list[str | None]]:
         assert self.page is not None

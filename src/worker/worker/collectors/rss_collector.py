@@ -2,7 +2,7 @@ import datetime
 import logging
 from collections.abc import Iterable
 from functools import cache, partial
-from typing import cast
+from typing import Literal, cast
 from urllib.parse import urljoin, urlparse
 
 import feedparser
@@ -11,23 +11,41 @@ from bs4 import BeautifulSoup
 from models.assess import NEWS_ITEM_MISSING_TEXT, NewsItem
 from pydantic import ValidationError
 
-from worker.collectors.base_collector import CollectedArticle, ImageSelection
-from worker.collectors.base_web_collector import BaseWebCollector, parse_datetime
+from worker.collectors.base_collector import (
+    DIGEST_ARTICLE_FETCH_FAILED,
+    RSS_ARTICLE_FETCH_FAILED,
+    CollectedArticle,
+    ImageSelection,
+    LinkedArticleFetchError,
+)
+from worker.collectors.base_web_collector import (
+    BaseWebCollector,
+    CollectorRateLimitError,
+    HTTPNotModifiedError,
+    parse_datetime,
+)
 from worker.collectors.news_images import markup_images, resolve_candidates
+from worker.collectors.playwright_manager import BrowserHTTPError
 from worker.log import logger
+
+
+RSS_INVALID_FEED_MESSAGE = "No parseable RSS or Atom feed was detected"
+RSS_ALTERNATE_FEED_MESSAGE = ". An alternate feed was detected."
 
 
 class RSSCollectorError(Exception):
     """Custom exception for RSSCollector errors."""
 
     def __init__(self, message: str = "Error parsing RSS feed"):
+        self.public_message = message
         super().__init__(message)
 
 
 class EmptyRSSFeedError(RSSCollectorError):
-    def __init__(self, feed_url: str):
-        self.feed_url = feed_url
-        super().__init__(f"RSS feed {feed_url} returned no news items")
+    public_message = "RSS feed is valid but currently contains no entries"
+
+    def __init__(self):
+        super().__init__(self.public_message)
 
 
 class RSSCollector(BaseWebCollector):
@@ -80,15 +98,35 @@ class RSSCollector(BaseWebCollector):
         return None
 
     @property
-    def collection_warning(self) -> tuple[str, str] | None:
-        limit_warning = self.entry_limit_warning
+    def empty_entries_warning(self) -> str | None:
         if self.empty_entries:
             entry_label = "entry" if self.empty_entries == 1 else "entries"
-            warning = f"Skipped {self.empty_entries} RSS {entry_label} with no title or body."
-            return "rss_empty_entries", f"{warning} {limit_warning}" if limit_warning else warning
-        if limit_warning:
-            return "rss_entry_limit", limit_warning
+            return f"Skipped {self.empty_entries} RSS {entry_label} with no title or body."
         return None
+
+    @property
+    def collection_outcome(self) -> tuple[Literal["WARNING", "FAILURE"], str, str] | None:
+        entry_limit = self.entry_limit_warning
+        empty_warning = self.empty_entries_warning
+        status: Literal["WARNING", "FAILURE"] = "WARNING"
+        summary = None
+        if self.failed_articles:
+            if self.digest_splitting:
+                reason = DIGEST_ARTICLE_FETCH_FAILED
+                summary = f"Some RSS digest entries or linked articles could not be collected ({self.failed_articles} skipped)."
+            else:
+                reason = RSS_ARTICLE_FETCH_FAILED
+                summary = f"Some linked articles could not be fetched ({self.failed_articles} skipped)."
+        elif empty_warning:
+            reason = "rss_empty_entries"
+            if self.empty_entries == self.considered_entries:
+                status = "FAILURE"
+                summary = "No usable RSS entries were found."
+        elif entry_limit:
+            reason = "rss_entry_limit"
+        else:
+            return None
+        return status, reason, " ".join(filter(None, (summary, empty_warning, entry_limit)))
 
     def collect(self, source: dict, manual: bool = False):
         with self.open_source(source):
@@ -294,6 +332,16 @@ class RSSCollector(BaseWebCollector):
         for index, entry in enumerate(feed_entries, start=1):
             try:
                 item = self.parse_feed_entry(entry, source, feed_updated)
+            except (requests.exceptions.RequestException, HTTPNotModifiedError) as exc:
+                self.failed_articles += 1
+                status_code = None
+                if isinstance(exc, (BrowserHTTPError, CollectorRateLimitError, HTTPNotModifiedError)):
+                    status_code = exc.status_code
+                elif exc.response is not None:
+                    status_code = exc.response.status_code
+                status = f", HTTP {status_code}" if status_code is not None else ""
+                logger.debug(f"Failed to fetch linked RSS article for entry {index} ({type(exc).__name__}{status})")
+                continue
             except ValidationError as exc:
                 if exc.error_count() != 1 or exc.errors(include_input=False)[0]["type"] != NEWS_ITEM_MISSING_TEXT:
                     raise
@@ -301,21 +349,35 @@ class RSSCollector(BaseWebCollector):
                 logger.warning(f"Skipping RSS entry {index} with no title or body")
                 continue
             yield item
+        if self.failed_articles and self.failed_articles + self.empty_entries == self.considered_entries:
+            skipped_details = " ".join(filter(None, (self.empty_entries_warning, self.entry_limit_warning)))
+            raise LinkedArticleFetchError(RSS_ARTICLE_FETCH_FAILED, self.failed_articles, skipped_details)
 
     def handle_digests(
         self,
         feed_entries: list[feedparser.FeedParserDict],
         feed_updated: datetime.datetime | None = None,
     ) -> Iterable[NewsItem]:
-        self.split_digest_urls = self.get_digest_url_list(feed_entries)
-        logger.info(f"RSS feed returned {len(self.split_digest_urls)} digest URLs")
+        links = self.get_rss_digest_links(feed_entries)
+        logger.info(f"RSS feed returned {len(links)} digest URLs")
+        if not links and not self.failed_articles:
+            return []
 
         validator_date = self.http_validators.get("last_modified") if self.http_validators else None
         published_fallback = feed_updated or (parse_datetime(validator_date) if validator_date else None)
-        return self.parse_digests(published_fallback)
+        return self.parse_digests(self.feed_url, links, published_fallback, entry_limit_warning=self.entry_limit_warning)
 
-    def get_digest_url_list(self, feed_entries: list[feedparser.FeedParserDict]) -> list[str]:
-        return [url for entry in feed_entries if (summary := entry.get("summary")) for url in self.get_urls(self.feed_url, summary)]
+    def get_rss_digest_links(self, feed_entries: list[feedparser.FeedParserDict]) -> list[str]:
+        links = []
+        for index, entry in enumerate(feed_entries, start=1):
+            summary = entry.get("summary")
+            summary = summary if isinstance(summary, str) else ""
+            entry_links = self.get_digest_links(summary) if summary else []
+            if not entry_links and not BeautifulSoup(summary, "html.parser").get_text(strip=True):
+                self.failed_articles += 1
+                logger.debug(f"Skipping RSS digest entry {index} with a missing or blank summary")
+            links.extend(entry_links)
+        return links
 
     def get_feed(self, source: dict) -> feedparser.FeedParserDict:
         """Send GET request to URL of RSS feed."""
@@ -342,10 +404,9 @@ class RSSCollector(BaseWebCollector):
                         and isinstance(href, str)
                         and href.strip()
                     ):
-                        base_url = str(self.feed_content.url or self.feed_url)
-                        suggestion = f". Suggested feed URL: {urljoin(base_url, href.strip())}"
+                        suggestion = RSS_ALTERNATE_FEED_MESSAGE
                         break
-            raise RSSCollectorError(f"No parseable RSS or Atom feed was detected at {self.feed_url}{suggestion}")
+            raise RSSCollectorError(f"{RSS_INVALID_FEED_MESSAGE}{suggestion}")
         if self.collect_images and self.use_feed_content and not self.digest_splitting:
             # Feedparser strips responsive and lazy attributes. Only the image selector sees raw markup.
             @cache
@@ -377,5 +438,5 @@ class RSSCollector(BaseWebCollector):
         logger.info(f"RSS feed returned {len(feed['entries'])} entries")
 
         if not feed["entries"]:
-            raise EmptyRSSFeedError(self.feed_url)
+            raise EmptyRSSFeedError()
         return self.publish(self.collect_news(feed, source), source)

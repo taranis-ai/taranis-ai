@@ -14,9 +14,16 @@ from models.assess import NewsItem
 from niquests.cookies import RequestsCookieJar
 from trafilatura import extract, extract_metadata
 
-from worker.collectors.base_collector import BaseCollector, CollectedArticle, ImageSelection, NoChangeError
+from worker.collectors.base_collector import (
+    DIGEST_ARTICLE_FETCH_FAILED,
+    BaseCollector,
+    CollectedArticle,
+    ImageSelection,
+    LinkedArticleFetchError,
+    NoChangeError,
+)
 from worker.collectors.news_images import markup_images, read_http_image
-from worker.collectors.playwright_manager import PlaywrightManager
+from worker.collectors.playwright_manager import BrowserHTTPError, PlaywrightManager
 from worker.config import Config
 from worker.core_api import IconFile
 from worker.http_client import http_request, http_session_scope
@@ -35,10 +42,28 @@ def parse_datetime(value: str) -> datetime.datetime | None:
 
 
 class HTTPNotModifiedError(NoChangeError):
+    status_code = 304
+
     def __init__(self, url: str, primary_resource: bool):
-        super().__init__(f"{url} was not modified")
+        super().__init__("Source was not modified")
         self.url = url
         self.primary_resource = primary_resource
+
+
+class CollectorRequestError(requests.exceptions.RequestException):
+    public_message = (
+        "The request to the source or proxy failed or timed out. "
+        "Check DNS resolution and network access from the worker container, "
+        "and verify the source's PROXY_SERVER setting if a proxy is required. See worker logs for technical details."
+    )
+
+    def __init__(self):
+        super().__init__(self.public_message)
+
+
+class CollectorRateLimitError(CollectorRequestError, requests.exceptions.HTTPError):
+    status_code = 429
+    public_message = "Got Response 429 Too Many Requests. Schedule collection less frequently."
 
 
 class BaseWebCollector(BaseCollector):
@@ -56,7 +81,7 @@ class BaseWebCollector(BaseCollector):
 
         self.digest_splitting_limit: int
         self.digest_splitting = False
-        self.split_digest_urls: list = []
+        self.failed_articles = 0
 
         self.source_cookies: RequestsCookieJar | None = None
         self.playwright_manager: PlaywrightManager | None = None
@@ -118,11 +143,7 @@ class BaseWebCollector(BaseCollector):
             response = self._source_get(url, headers=self._request_headers(url, modified_since), timeout=self.timeout)
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
             logger.error(f"Collector HTTP request failed ({type(exc).__name__})")
-            raise requests.exceptions.RequestException(
-                "The request to the source or proxy failed or timed out. "
-                "Check DNS resolution and network access from the worker container, "
-                "and verify the source's PROXY_SERVER setting if a proxy is required. See worker logs for technical details."
-            ) from None
+            raise CollectorRequestError() from None
         if http_validators is not None and primary_request and response.status_code == 200:
             http_validators["etag"] = response.headers.get("ETag")
             http_validators["last_modified"] = response.headers.get("Last-Modified")
@@ -131,12 +152,13 @@ class BaseWebCollector(BaseCollector):
         if response.status_code == 304:
             raise HTTPNotModifiedError(url, primary_resource=primary_request)
         if response.status_code == 429:
-            raise requests.exceptions.HTTPError("Got Response 429 Too Many Requests. Try decreasing REFRESH_INTERVAL.")
+            raise CollectorRateLimitError()
         response.raise_for_status()
 
         return response
 
     def parse_source(self, source: dict):
+        self.failed_articles = 0
         self.digest_splitting = source["parameters"].get("DIGEST_SPLITTING", False)
         self.digest_splitting_limit = source["parameters"].get("DIGEST_SPLITTING_LIMIT", 30)
         self.xpath = source["parameters"].get("XPATH", "")
@@ -149,6 +171,12 @@ class BaseWebCollector(BaseCollector):
         self.browser_mode = source["parameters"].get("BROWSER_MODE", False)
 
         self.osint_source_id = str(source["id"])
+
+    @property
+    def collection_outcome(self) -> tuple[Literal["WARNING", "FAILURE"], str, str] | None:
+        if self.failed_articles:
+            return "WARNING", DIGEST_ARTICLE_FETCH_FAILED, f"Some linked articles could not be fetched ({self.failed_articles} skipped)."
+        return None
 
     def set_proxies(self, proxy_server: str | None):
         self.proxies = {"http": proxy_server, "https": proxy_server, "ftp": proxy_server} if proxy_server else None
@@ -264,7 +292,12 @@ class BaseWebCollector(BaseCollector):
 
     def fetch_article_content(self, web_url: str, xpath: str = "") -> tuple[str, datetime.datetime | None] | tuple[Literal[""], None]:
         if self.browser_mode and self.playwright_manager:
-            web_content, last_modified = self.playwright_manager.fetch_content_with_js(web_url, xpath)
+            try:
+                web_content, last_modified = self.playwright_manager.fetch_content_with_js(web_url, xpath)
+            except BrowserHTTPError as exc:
+                if exc.status_code == CollectorRateLimitError.status_code:
+                    raise CollectorRateLimitError() from None
+                raise
             self.article_base_url = self.playwright_manager.page.url if self.playwright_manager.page else web_url
             published_date = parse_datetime(last_modified) if last_modified else None
             return web_content, published_date
@@ -327,7 +360,7 @@ class BaseWebCollector(BaseCollector):
     def extract_web_content(
         self, web_url: str, xpath: str = "", enclosures: Callable[[], dict[str, str | None]] | None = None
     ) -> dict[str, Any]:
-        web_content, published_date = self.fetch_article_content(web_url)
+        web_content, published_date = self.fetch_article_content(web_url, xpath)
         content = ""
         if xpath and web_content:
             content = self.xpath_extraction(web_content, xpath)
@@ -360,19 +393,34 @@ class BaseWebCollector(BaseCollector):
             "review": "",
         }
 
-    def get_urls(self, collector_url: str, html_content: str) -> list:
+    @staticmethod
+    def get_digest_links(html_content: str) -> list[str]:
         soup = BeautifulSoup(html_content, "html.parser")
-        urls = [a["href"] for a in soup.find_all("a", href=True) if isinstance(a, Tag) and a.has_attr("href")]
-        return [urljoin(collector_url, url) for url in urls if isinstance(url, str)]
+        links = []
+        for anchor in soup.find_all("a", href=True):
+            if isinstance(anchor, Tag) and isinstance(href := anchor.get("href"), str) and href.strip():
+                links.append(href.strip())
+        return links
 
-    def parse_digests(self, published_fallback: datetime.datetime | None = None) -> Iterator[NewsItem]:
-        max_elements = min(len(self.split_digest_urls), self.digest_splitting_limit)
-        for split_digest_url in self.split_digest_urls[:max_elements]:
+    def parse_digests(
+        self,
+        base_url: str,
+        links: list[str],
+        published_fallback: datetime.datetime | None = None,
+        entry_limit_warning: str | None = None,
+    ) -> Iterator[NewsItem]:
+        has_articles = False
+        for href in links[: self.digest_splitting_limit]:
             try:
-                yield self.news_item_from_article(split_digest_url, published_fallback=published_fallback)
-            except ValueError as e:
-                logger.warning(f"Failed to parse digest ({type(e).__name__})")
-                continue
-            except Exception as e:
-                logger.error(f"Failed digest splitting ({type(e).__name__})")
-                raise
+                item = self.news_item_from_article(urljoin(base_url, href), published_fallback=published_fallback)
+            except (requests.exceptions.RequestException, HTTPNotModifiedError, ValueError) as e:
+                self.failed_articles += 1
+                logger.warning(f"Failed to collect linked digest article ({type(e).__name__})")
+            else:
+                has_articles = True
+                yield item
+
+        if not has_articles:
+            raise LinkedArticleFetchError(
+                DIGEST_ARTICLE_FETCH_FAILED, self.failed_articles, entry_limit_warning, message="No usable articles remained in the digest"
+            )
