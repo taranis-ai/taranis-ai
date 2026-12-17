@@ -40,7 +40,7 @@ With JavaScript disabled, use the Story menus or the multi-select in each field.
 
 With Publish access, open **Preview** and choose a Product. The panel shows its last saved output and warns if the Report is missing from the Product. Selecting a Product leaves its Report links unchanged. Use **Load preview** for HTML, JSON or text. Expand the preview to read it at full width. With JavaScript disabled, choosing a Product opens its saved preview in a new tab so you can keep editing the Report.
 
-**Refresh** retrieves the saved output. **Render** queues a new output from saved data. Save your Report first to include edits. Refresh manually if live updates are unavailable. Existing automatic publishing settings still apply when saving.
+**Refresh** retrieves the saved output. **Render** queues a new output from saved data. Save your Report first to include edits. **Download** retrieves the last saved output, even if a later render failed. Refresh manually if live updates are unavailable. Existing automatic publishing settings still apply when saving.
 
 **Open Product** and **New Product** take you to [Publish](../publish/_index.md) with the Report preselected. Save your draft before leaving. The editor remembers panel visibility and the selected Product for this Report in the current browser tab.
 

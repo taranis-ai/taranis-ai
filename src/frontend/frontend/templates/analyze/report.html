@@ -152,7 +152,7 @@
           <button type="button"
                   hidden
                   x-ref="drop"
-                  hx-post="{{ url_for('analyze.report', report_id=report.id or '0', story_action='move') }}"
+                  hx-post="{{ url_for('analyze.report_stories', report_id=report.id or '0', story_action='move') }}"
                   hx-target="#story-pool"
                   hx-sync="#report_form:drop"
                   hx-disable="#report [formaction], #save-report"

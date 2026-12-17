@@ -4,7 +4,7 @@
 {% set placements = placements or {} %}
 
 {% macro action(label, operation, story=none, source=none, target=none, disabled=false) %}
-  {% set url = url_for('analyze.report', report_id=report.id or '0', review_run=request.args.get('review_run'), story_action=operation, story=story, source_field=source, target_field=target) %}
+  {% set url = url_for('analyze.report_stories', report_id=report.id or '0', review_run=request.args.get('review_run'), story_action=operation, story=story, source_field=source, target_field=target) %}
   <button type="submit"
           form="report_form"
           formnovalidate

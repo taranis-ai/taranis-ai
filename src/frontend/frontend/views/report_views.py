@@ -221,7 +221,7 @@ class ReportItemView(BaseView):
 
     @classmethod
     def get_extra_context(cls, base_context: dict[str, Any]) -> dict[str, Any]:
-        stage = request.method == "POST" and "story_action" in request.args
+        stage = request.endpoint == "analyze.report_stories"
         # Apply submitted values before the optional metadata requests below, so a failed request can't revert them.
         if report := base_context.get("report"):
             try:
@@ -345,13 +345,21 @@ class ReportItemView(BaseView):
         status = 200 if getattr(response, "ok", False) else 400
         return make_response(ReportItemView.get_notification_from_response(response), status)
 
+    @classmethod
+    @auth_required()
+    def stage_stories(cls, report_id: str) -> tuple[str, int]:
+        context = cls.get_create_context() if cls.is_create_object_id(report_id) else cls.get_item_context(report_id)
+        if not context.get("report"):
+            abort(404)
+        return render_template("analyze/story_updates.html" if is_htmx_request() else cls.get_edit_template(), **context), 200
+
     def post(self, *args: Any, **kwargs: Any) -> tuple[str, int] | ResponseReturnValue:
         object_id = self._get_object_id(kwargs) or "0"
-        if "story_action" in request.args:
-            context = self.get_create_context() if self.is_create_object_id(object_id) else self.get_item_context(object_id)
-            if not context.get("report"):
-                abort(404)
-            return render_template("analyze/story_updates.html" if is_htmx_request() else self.get_edit_template(), **context), 200
+        # A tab opened before an upgrade can submit an editor action to the Save URL.
+        if "story_action" in request.args or {"layout_switch", "remove_story_id", "remove_all_stories"}.intersection(request.form):
+            return self.handle_submit_error(
+                object_id, error=gettext("The editor changed. Nothing was saved. Review your draft and try again.")
+            )
         if request.form.get("_action") == "delete":
             return self.delete_view(object_id) if not self.is_create_object_id(object_id) else abort(405)
         return self.update_view_table(object_id=object_id)

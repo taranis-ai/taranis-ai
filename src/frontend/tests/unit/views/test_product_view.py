@@ -5,6 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import pytest
+import requests
 from flask import render_template, render_template_string, url_for
 from lxml import html
 from models.product import Product, ProductMetadata, ProductTypeChoice, PublisherPreset
@@ -153,6 +154,13 @@ def test_product_download_streams_core_response(authenticated_client, responses_
     finally:
         response.close()
     assert responses_mock.calls[0].response.raw.closed
+
+    # Older Core versions can return a task error with HTTP 200 instead of an attachment.
+    responses_mock.replace("GET", f"{Config.TARANIS_CORE_URL}/publish/products/{product_id}/render", json={"error": "task detail"})
+    failed = authenticated_client.get(f"/product/{product_id}/download")
+    assert failed.status_code == 502
+    assert "Content-Disposition" not in failed.headers
+    assert "task detail" not in failed.text
 
 
 def test_product_list_hides_restricted_story_counts(authenticated_client, responses_mock):
@@ -427,6 +435,13 @@ def test_report_preview_rechecks_product_access_and_render(authenticated_client,
     response = authenticated_client.get(path, headers=headers)
     assert "No rendered Product Found" in response.text
     assert "does not include" not in response.text
+    responses_mock.post(f"{endpoint}/render", body=requests.Timeout("private detail"))
+    failed = authenticated_client.post("/product/daily/render", data={"report_preview": "report-1"})
+    assert failed.status_code == 303
+    assert failed.location == "/publish/daily?report_preview=report-1"
+    preview = authenticated_client.get(failed.location)
+    assert "Failed to render Product" in preview.text and "private detail" not in preview.text
+    assert html.fromstring(preview.text).xpath('//form[@action="/product/daily/render"]')
     responses_mock.replace("GET", endpoint, json={**product, "render_result": "c2F2ZWQ=", "render_access_warning": "Restricted"})
     response = authenticated_client.get(path, headers=headers)
     assert "Restricted" in response.text and "c2F2ZWQ=" not in response.text

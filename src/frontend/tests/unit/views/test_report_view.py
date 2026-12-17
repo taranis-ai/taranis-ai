@@ -141,6 +141,15 @@ def test_report_editor_renders_summary_and_product_choices(app, authenticated_cl
 
     # Reloaded metadata is newer than the rejected draft. Resubmission must keep the original revision.
     write = responses_mock.put(f"{Config.TARANIS_CORE_URL}/analyze/report-items/{report_id}", json={"error": "Report changed"}, status=409)
+    # An editor left open during an upgrade must never save an obsolete button action.
+    for action in ({"layout_switch": "stacked"}, {"remove_story_id": "hidden-1"}, {"remove_all_stories": "1"}):
+        stale = authenticated_client_basic.post(
+            f"/report/{report_id}", data={"title": "Draft", "revision": "3", "stories[]": ["story-1", "hidden-1"], **action}
+        )
+        assert write.call_count == 0
+        assert stale.status_code == 400
+        assert "Nothing was saved" in stale.text
+        assert html.fromstring(stale.text).xpath('//input[@name="title"]/@value') == ["Draft"]
     retry = authenticated_client_basic.post(
         f"/report/{report_id}",
         data={

@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-17 15:10+0100\n"
+"POT-Creation-Date: 2026-12-17 15:15+0100\n"
 "PO-Revision-Date: 2026-12-17 09:28+0100\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: de\n"
@@ -968,7 +968,7 @@ msgstr ""
 "herunter."
 
 #: frontend/templates/publish/product_preview.html:47
-#: frontend/views/product_views.py:221
+#: frontend/views/product_views.py:236
 msgid "Failed to render Product"
 msgstr "Die Produktausgabe konnte nicht erstellt werden"
 
@@ -1272,25 +1272,31 @@ msgstr "Benutzername und Passwort sind erforderlich"
 msgid "Update Product - %(title)s"
 msgstr "Produkt aktualisieren – %(title)s"
 
-#: frontend/views/product_views.py:208
+#: frontend/views/product_views.py:211
 msgid "Failed to download product"
 msgstr "Das Produkt konnte nicht heruntergeladen werden."
 
-#: frontend/views/product_views.py:219
+#: frontend/views/product_views.py:229
+msgid "Failed to render product"
+msgstr "Die Produktausgabe konnte nicht erstellt werden."
+
+#: frontend/views/product_views.py:234
 msgid "Render queued. Refresh to see the new output."
 msgstr ""
 "Rendering in Auftrag gegeben. Aktualisiere die Vorschau, um die neue "
 "Ausgabe zu sehen."
 
-#: frontend/views/product_views.py:231
-msgid "Failed to render product"
-msgstr "Die Produktausgabe konnte nicht erstellt werden."
-
-#: frontend/views/product_views.py:249
+#: frontend/views/product_views.py:253
 msgid "Failed to publish product"
 msgstr "Das Produkt konnte nicht veröffentlicht werden."
 
-#: frontend/views/report_views.py:402
+#: frontend/views/report_views.py:361
+msgid "The editor changed. Nothing was saved. Review your draft and try again."
+msgstr ""
+"Der Editor wurde aktualisiert. Es wurde nichts gespeichert. Prüfe deinen "
+"Entwurf und versuche es erneut."
+
+#: frontend/views/report_views.py:410
 msgid ""
 "You no longer have permission to read this Report. Your submitted changes"
 " are shown below."

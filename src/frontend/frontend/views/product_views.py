@@ -197,6 +197,9 @@ class ProductView(BaseView):
         try:
             core_resp = CoreApi().download_product(product_id)
             if core_resp.ok:
+                # Older Core versions also returned presenter errors with status 200.
+                if core_resp.headers.get("Content-Disposition", "").partition(";")[0].strip().lower() != "attachment":
+                    abort(502)
                 return CoreApi.stream_proxy(core_resp, "products_export")
 
             logger.error(f"Download product failed with status {core_resp.status_code}")
@@ -212,25 +215,26 @@ class ProductView(BaseView):
     @classmethod
     @auth_required()
     def product_render(cls, product_id: str):
+        report_id = request.form.get("report_preview") if not is_htmx_request() else None
         try:
             core_resp = CoreApi().render_product(product_id)
-            if report_id := request.form.get("report_preview"):
-                if core_resp.ok:
-                    flash(gettext("Render queued. Refresh to see the new output."), "success")
-                else:
-                    flash(gettext("Failed to render Product"), "error")
-                return redirect(url_for("publish.product", product_id=product_id, report_preview=report_id), code=303)
-            if not core_resp.ok:
-                return cls.get_notification_from_response(core_resp), core_resp.status_code
-
-            return cls.render_worker_task_notification(core_resp), 200
+            if not report_id:
+                return cls.render_worker_task_notification(core_resp), core_resp.status_code
+            queued = core_resp.ok
         except HTTPException:
             raise
         except Exception:
             logger.exception("Render product failed")
-            error = gettext("Failed to render product")
+            if not report_id:
+                error = gettext("Failed to render product")
+                return render_template("notification/index.html", notification={"message": error, "error": True}), 400
+            queued = False
 
-        return render_template("notification/index.html", notification={"message": error, "error": True}), 400
+        if queued:
+            flash(gettext("Render queued. Refresh to see the new output."), "success")
+        else:
+            flash(gettext("Failed to render Product"), "error")
+        return redirect(url_for("publish.product", product_id=product_id, report_preview=report_id), code=303)
 
     @classmethod
     @auth_required()
