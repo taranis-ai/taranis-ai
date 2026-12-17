@@ -3,7 +3,8 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy.orm import Mapped, deferred, relationship
+from models.sbom import SBOM_BATCH_SIZE
+from sqlalchemy.orm import Mapped, deferred
 
 from core.managers.db_manager import db
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
@@ -23,7 +24,8 @@ class AssetSbomImport(BaseModel):
     created: Mapped[datetime] = db.Column(db.DateTime, nullable=False, default=BaseModel.utcnow)
     confirmed: Mapped[datetime | None] = db.Column(db.DateTime)
     summary: Mapped[dict[str, Any]] = db.Column(db.JSON, nullable=False)
-    components: Mapped[list["AssetSbomComponent"]] = relationship(cascade="all, delete-orphan", passive_deletes=True)
+    # A value alone cannot distinguish a pre-existing manual CPE from one we added.
+    projected_cpe_ids: Mapped[list[str]] = deferred(db.Column(db.JSON, nullable=False, default=list))
 
     def __init__(self, filename: str, sha256: str, user_id: str, organization_id: str, summary: dict[str, Any]):
         self.filename = filename
@@ -31,6 +33,11 @@ class AssetSbomImport(BaseModel):
         self.user_id = user_id
         self.organization_id = organization_id
         self.summary = summary
+
+    def inventory_rows(self):
+        """Read a snapshot without retaining all its occurrence data in Core."""
+        query = db.select(AssetSbomComponent.inventory).where(AssetSbomComponent.import_id == self.id)
+        return db.session.scalars(query.execution_options(yield_per=SBOM_BATCH_SIZE))
 
 
 class AssetSbomComponent(BaseModel):
@@ -50,9 +57,11 @@ class AssetSbomUpload(BaseModel):
 
     id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), primary_key=True, default=BaseModel.uuid7_str)
     user_id: Mapped[str | None] = db.Column(db.String(UUID_STR_LENGTH), db.ForeignKey("user.id", ondelete="SET NULL"))
-    organization_id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), db.ForeignKey("organization.id", ondelete="CASCADE"))
+    organization_id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), db.ForeignKey("organization.id", ondelete="CASCADE"), nullable=False)
     target_asset_id: Mapped[str | None] = db.Column(db.String(UUID_STR_LENGTH))
-    import_id: Mapped[str | None] = db.Column(db.String(UUID_STR_LENGTH), db.ForeignKey("asset_sbom_import.id", ondelete="CASCADE"))
+    import_id: Mapped[str | None] = db.Column(
+        db.String(UUID_STR_LENGTH), db.ForeignKey("asset_sbom_import.id", ondelete="CASCADE"), index=True
+    )
     filename: Mapped[str] = db.Column(db.String(255), nullable=False)
     sha256: Mapped[str] = db.Column(db.String(64), nullable=False, index=True)
     source: Mapped[bytes | None] = deferred(db.Column(db.LargeBinary))

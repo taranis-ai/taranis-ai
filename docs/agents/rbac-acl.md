@@ -6,6 +6,7 @@ Load for: RoleBasedAccess, ACLs, TLP, content/reference visibility, source-group
 
 - ACLs restrict user-facing content/reference data, not admin/config management. Config routes use `CONFIG_*` permissions and must not pass `current_user` into ACL-aware model calls.
 - `ADMIN_OPERATIONS` bypasses RoleBasedAccess, but not role TLP restrictions. Never infer this bypass from the `Admin` role name.
+- Asset report links, counts, filters, and CTI respect `ANALYZE_ACCESS`, Report Type ACLs, and TLP. Asset tags are organization-scoped and confer no access. See [Asset SBOM Import](asset-sbom-import.md).
 - Report queries require every TLP attribute to be readable, matching per-report access. Reports without TLP remain visible; red clearance retains its bypass. Report updates and publish-workflow attribute overrides reject a TLP above the user's clearance with 403 and no changes; `UserProfile.allowed_tlp_levels` limits only the report editor's TLP choices. Shared checks keep lists, product restrictions, and type choices consistent without duplicate rows.
 - Source access comes from direct source ACLs or current source-group membership. A source-group `*` ACL includes all sources, even ungrouped ones. Read-only ACLs do not grant writes.
 - Assess, source/group lists, attachment description search, attachment downloads, and selected exports share a visibility predicate. Require a saved story TLP and clearance for every story TLP and each item’s current effective TLP.

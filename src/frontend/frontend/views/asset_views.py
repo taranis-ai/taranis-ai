@@ -41,8 +41,9 @@ class AssetView(BaseView):
 
     @classmethod
     def _normalize_form_data(cls, form_data: dict[str, Any]) -> dict[str, Any]:
-        if "tags_text" in form_data:
-            form_data["tags"] = str(form_data.pop("tags_text")).splitlines()
+        for key in ("tags", "expected_tags"):
+            if f"{key}_text" in form_data:
+                form_data[key] = str(form_data.pop(f"{key}_text")).splitlines()
         observables = form_data.get("asset_observables", [])
         if isinstance(observables, dict):
             observables = list(observables.values())

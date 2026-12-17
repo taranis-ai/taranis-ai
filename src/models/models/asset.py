@@ -30,9 +30,9 @@ class Asset(TaranisBaseModel):
     serial: str | None = ""
     asset_group_id: str | None = None
     tags: list[str] = Field(default_factory=list)
-    asset_cpes: list[str] = Field(default_factory=list, exclude_if=lambda ids: not ids)
+    asset_cpes: list[str] = Field(default_factory=list)
     asset_observables: list[AssetObservable] = Field(default_factory=list)
-    vulnerabilities: list[str] = Field(default_factory=list, exclude_if=lambda ids: not ids)
+    vulnerabilities: list[str] = Field(default_factory=list)
     vulnerabilities_count: int | None = None
 
 

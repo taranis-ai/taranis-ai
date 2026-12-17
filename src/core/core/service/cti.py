@@ -6,6 +6,7 @@ from typing import Any, Literal
 from models.cti import CanonicalIOCType, CTIItem, CTIResponse, normalize_ioc_type, normalize_ioc_value
 from sqlalchemy.orm import selectinload
 
+from core.managers.db_manager import db
 from core.model.ioc import IOC
 from core.model.news_item import NewsItem
 from core.model.report_item import ReportItem
@@ -48,9 +49,9 @@ class CTIService:
     def get_asset_cti(cls, asset_id: str, user: User | None) -> tuple[dict, int]:
         from core.model.asset import Asset
 
-        if not user or Asset.get_for_api(asset_id, user.organization)[1] != 200:
+        if not user:
             return {"error": "Asset not found"}, 404
-        asset = Asset.get(asset_id)
+        asset = db.session.scalar(Asset.accessible_query(user.organization).where(Asset.id == asset_id))
         if not asset:
             return {"error": "Asset not found"}, 404
 
@@ -76,10 +77,13 @@ class CTIService:
         seen_report_ids: set[str] = set()
         story_ids: set[str] = set()
         extra_iocs: set[tuple[CanonicalIOCType, str]] = set()
+        can_read_reports = "ANALYZE_ACCESS" in user.get_permissions()
         for asset in assets:
             for observable in asset.asset_observables:
                 if ioc_type := normalize_ioc_type(observable.ioc_type):
                     extra_iocs.add((ioc_type, normalize_ioc_value(observable.value, ioc_type)))
+            if not can_read_reports:
+                continue
             for vulnerability in asset.vulnerabilities:
                 report = vulnerability.report_item
                 if not report or report.id in seen_report_ids:

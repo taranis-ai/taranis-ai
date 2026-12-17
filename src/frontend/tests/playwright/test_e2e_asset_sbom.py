@@ -47,8 +47,11 @@ def test_import_and_replace_asset_inventory(logged_in_page: Page, core_request_c
         page.get_by_role("button", name="Update asset").click()
         expect(page.get_by_role("heading", name="Software inventory")).to_be_visible()
         expect(page.get_by_text("pkg:gem/openssl@3.0.2")).to_have_count(0)
-        page.get_by_role("link", name="Assets", exact=True).last.click()
-        page.locator("#asset-tag-filter").select_option("production")
+        page.get_by_role("link", name="Asset details").click()
+        expect(page.locator("#asset-tags")).to_have_value("production")
+        page.locator("#asset-tags").fill("Production\nBranch")
+        with_htmx_wait(page, page.locator("#asset_form input[type=submit]").click)
+        page.locator("#asset-tag-filter").select_option("branch")
         with_htmx_wait(page, page.get_by_role("button", name="Filter assets").click)
         expect(page.get_by_role("row").filter(has_text=host)).to_contain_text("production")
     finally:

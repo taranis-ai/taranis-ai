@@ -55,9 +55,12 @@ class Assets(MethodView):
     @extract_args("search", "vulnerable", "group", "tag", "page", "limit", "order", "fetch_all")
     def get(self, asset_id=None, filter_args=None):
         if asset_id:
-            return asset.Asset.get_for_api(asset_id, current_user.organization)
+            return asset.Asset.get_for_api(asset_id, current_user)
         filter_args = filter_args or {}
         filter_args["organization"] = current_user.organization
+        # The stored count includes reports hidden by ACLs and TLP.
+        if filter_args.get("order", "").rsplit("_", 1)[0] == "vulnerabilities_count":
+            filter_args.pop("order")
         return asset.Asset.get_all_for_api(filter_args=filter_args, with_count=True, user=current_user)
 
     @auth_required("ASSETS_CREATE")
@@ -116,7 +119,7 @@ class AssetVulnerability(MethodView):
         data = request.json or {}
         if "solved" not in data:
             return {"message": "Missing solved field"}, 400
-        response, status = asset.Asset.solve_vulnerability(current_user.organization, asset_id, vulnerability_id, data["solved"])
+        response, status = asset.Asset.solve_vulnerability(current_user, asset_id, vulnerability_id, data["solved"])
         invalidate_frontend_cache_on_success(status, models=("asset",), object_ids={"asset": asset_id})
         return response, status
 

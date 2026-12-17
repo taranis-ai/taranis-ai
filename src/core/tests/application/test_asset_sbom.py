@@ -10,9 +10,11 @@ from core.managers import queue_manager
 from core.managers.db_manager import db
 from core.model.asset import Asset, AssetCpe, AssetGroup, AssetObservable, AssetTag
 from core.model.asset_sbom import AssetSbomComponent, AssetSbomImport, AssetSbomUpload
+from core.model.attribute import AttributeType
 from core.model.organization import Organization
-from core.model.report_item import ReportItem, ReportItemCpe
+from core.model.report_item import ReportItem, ReportItemAttribute, ReportItemCpe
 from core.model.report_item_type import ReportItemType
+from core.model.role import Role
 from core.model.user import User
 
 
@@ -236,9 +238,23 @@ def test_asset_tag_updates_filters_and_access(client, auth_header, isolated_comm
         assert client.put(first, headers=auth_header, json={"tags": invalid}).status_code == 400
     assert client.put(f"/api/assets/{private_asset.id}", headers=auth_header, json={"tags": ["network"]}).status_code == 403
     assert client.put(first, headers=auth_header, json={"tags": []}).status_code == 201
+    stale = {"tags": ["fleet", "network"], "expected_tags": ["fleet", "network"], "serial": "0001"}
+    assert client.put(first, headers=auth_header, json=stale).status_code == 201
+    assert client.put(first, headers=auth_header, json={**stale, "tags": ["reassigned"]}).status_code == 409
     assert client.get(first, headers=auth_header).json["tags"] == []
     assert client.delete(first, headers=auth_header).status_code == 200
     assert not db.session.scalar(db.select(AssetTag).filter_by(asset_id=ids[0]))
+
+    User.find_by_name("admin").organization = None
+    db.session.commit()
+    assert client.get("/api/assets/tags", headers=auth_header).json["tags"] == []
+    assert client.get("/api/assets?tag=fleet", headers=auth_header).json["items"] == []
+    response = client.post(
+        "/api/assets/sbom-imports",
+        headers={"Authorization": auth_header["Authorization"]},
+        data={"file": (io.BytesIO(FIXTURE.read_bytes()), "host.json")},
+    )
+    assert response.status_code == 403
 
 
 def test_sbom_preparation_is_private_and_requires_complete_worker_batches(
@@ -279,7 +295,10 @@ def test_sbom_preparation_is_private_and_requires_complete_worker_batches(
     assert client.get(worker_url, headers=api_header).status_code == 409
 
 
-def test_sbom_preparation_failure_discards_partial_preview_and_allows_retry(client, auth_header, api_header, isolated_commits, monkeypatch):
+def test_sbom_preparation_failure_discards_partial_preview_and_allows_retry(
+    client, auth_header, api_header, isolated_commits, monkeypatch, redis_client
+):
+    from rq.job import Job
 
     def stage():
         return client.post(
@@ -288,7 +307,10 @@ def test_sbom_preparation_failure_discards_partial_preview_and_allows_retry(clie
             data={"file": (io.BytesIO(FIXTURE.read_bytes()), "retry.cdx.json")},
         )
 
-    queued = stage()
+    with monkeypatch.context() as patch:
+        patch.setitem(client.application.config, "MAX_CONTENT_LENGTH", 512)
+        queued = stage()
+        assert client.post("/api/assets", headers=auth_header, json={"name": "a" * 600}).status_code == 413
     assert queued.status_code == 202
     upload_id = queued.json["id"]
     assert stage().json["id"] == upload_id
@@ -309,6 +331,14 @@ def test_sbom_preparation_failure_discards_partial_preview_and_allows_retry(clie
     assert client.post(endpoint + "/complete", headers=api_header, json={}).status_code == 409
     retry_id = stage().json["id"]
     assert retry_id != upload_id
+    retry = db.session.get(AssetSbomUpload, retry_id)
+    redis_client.delete(Job.key_for(retry_id))
+    retry.updated -= timedelta(minutes=2)
+    db.session.commit()
+    fresh_id = stage().json["id"]
+    assert fresh_id != retry_id
+    assert db.session.get(AssetSbomUpload, retry_id).source is None
+    retry_id = fresh_id
     retry = db.session.get(AssetSbomUpload, retry_id)
     retry.updated -= timedelta(days=2)
     db.session.commit()
@@ -340,7 +370,9 @@ def test_sbom_worker_rechecks_importer_permission(client, auth_header, api_heade
     assert upload.status == "FAILED" and upload.source is None and upload.import_id is None
 
 
-def test_replacement_updates_report_links_and_preserves_manual_details(client, auth_header, api_header, isolated_commits):
+def test_replacement_updates_report_links_and_preserves_manual_details(
+    client, auth_header, api_header, auth_header_user_permissions, isolated_commits
+):
     document = json.loads(FIXTURE.read_bytes())
     old_cpe = document["components"][0]["cpe"]
     report = ReportItem(
@@ -350,13 +382,31 @@ def test_replacement_updates_report_links_and_preserves_manual_details(client, a
     asset.asset_observables.append(AssetObservable("domain", "example.invalid"))
     manual_cpe = "cpe:/a:manual:software:1"
     asset.asset_cpes.append(AssetCpe(manual_cpe))
-    db.session.add_all([asset, report])
+    document["components"][0]["properties"].append({"name": "syft:cpe23", "value": manual_cpe})
+    manual_report = ReportItem(
+        "Restricted notice",
+        report.report_item_type_id,
+        completed=True,
+        attributes=[
+            ReportItemAttribute(value=manual_cpe, attribute_type=AttributeType.CPE),
+            ReportItemAttribute(value="red", attribute_type=AttributeType.TLP),
+        ],
+    )
+    reader = User.find_by_name("user")
+    reader_role = Role("Asset reader", permissions=["ASSETS_ACCESS", "ANALYZE_ACCESS"])
+    db.session.add(reader_role)
+    reader.roles = [reader_role]
+    reader.organization = User.find_by_name("admin").organization
+    db.session.add_all([asset, report, manual_report])
     db.session.commit()
     base = f"/api/assets/{asset.id}"
-    preview = upload(client, auth_header, api_header, target=asset.id).json
+    preview = upload(client, auth_header, api_header, document, target=asset.id).json
     body = {"import_id": preview["id"], "expected_sha256": None}
     assert client.put(base + "/sbom", headers=auth_header, json=body).status_code == 200
-    assert [v.report_item_id for v in asset.vulnerabilities] == [report.id]
+    assert {v.report_item_id for v in asset.vulnerabilities} == {report.id, manual_report.id}
+    assert client.put(base, headers=auth_header, json={"tags": ["production"]}).status_code == 201
+    assert client.get(base, headers=auth_header).json["vulnerabilities_count"] == 2
+    assert client.get(base, headers=auth_header_user_permissions).json["vulnerabilities_count"] == 1
 
     document["components"] = document["components"][2:]
     document["components"].append({"type": "library", "name": "new-software", "version": "1"})
@@ -377,4 +427,9 @@ def test_replacement_updates_report_links_and_preserves_manual_details(client, a
     assert [o.value for o in asset.asset_observables] == ["example.invalid"]
     assert manual_cpe in {c.value for c in asset.asset_cpes}
     assert old_cpe not in {c.value for c in asset.asset_cpes}
+    assert [v.report_item_id for v in asset.vulnerabilities] == [manual_report.id]
+    assert client.get(base, headers=auth_header_user_permissions).json["vulnerabilities"] == []
+    filtered = client.get("/api/assets?tag=production&vulnerable=true", headers=auth_header_user_permissions)
+    assert filtered.json["items"] == []
+    assert client.delete(f"/api/analyze/report-items/{manual_report.id}", headers=auth_header).status_code == 200
     assert not asset.vulnerabilities and asset.vulnerabilities_count == 0

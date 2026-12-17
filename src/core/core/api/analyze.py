@@ -137,6 +137,7 @@ class ReportItem(MethodView):
             invalidate_frontend_cache_on_success(
                 code,
                 scopes=(SCOPE_REPORT_VIEWS,),
+                models=("asset",),
                 object_ids={"report": report_item_id},
             )
         return make_response(jsonify(result), code)

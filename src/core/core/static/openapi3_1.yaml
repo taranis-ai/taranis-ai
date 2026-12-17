@@ -8251,6 +8251,9 @@ paths:
               properties:
                 tags:
                   $ref: '#/components/schemas/asset/properties/tags'
+                expected_tags:
+                  description: Original tags when editing. Unchanged submissions preserve later edits.
+                  $ref: '#/components/schemas/asset/properties/tags'
       responses:
         '201':
           description: success
@@ -8266,6 +8269,8 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: The asset tags changed since the edit began.
     delete:
       security:
       - UserAuth: []

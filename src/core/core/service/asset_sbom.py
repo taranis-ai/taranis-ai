@@ -20,7 +20,7 @@ def accessible_asset(asset_id: str, user: User) -> Asset | None:
 
 
 def owned_import(import_id: str, user: User, lock: bool = False) -> AssetSbomImport:
-    query = db.select(AssetSbomImport).filter_by(id=import_id, user_id=user.id, organization_id=user.organization.id)
+    query = db.select(AssetSbomImport).filter_by(id=import_id, user_id=user.id, organization_id=user.organization_id)
     if lock:
         query = query.with_for_update().execution_options(populate_existing=True)
     record = db.session.scalar(query)
@@ -39,8 +39,8 @@ def current_import(asset_id: str) -> AssetSbomImport | None:
 
 def compare_import(record: AssetSbomImport, asset: Asset) -> SbomComparison:
     previous = current_import(asset.id)
-    before = {component_identity(c.inventory) for c in previous.components} if previous else set()
-    after = {component_identity(c.inventory) for c in record.components}
+    before = {component_identity(item) for item in previous.inventory_rows()} if previous else set()
+    after = {component_identity(item) for item in record.inventory_rows()}
     return SbomComparison(
         asset_id=asset.id,
         asset_name=asset.name,
@@ -60,11 +60,7 @@ def apply_import(
     """Apply a complete preview in one transaction, rejecting stale replacements."""
     asset = None
     if asset_id:
-        # A write also serializes replacement on SQLite, where FOR UPDATE is ignored.
-        visible_ids = Asset.accessible_query(user.organization).with_only_columns(Asset.id)
-        asset = db.session.scalar(
-            db.update(Asset).where(Asset.id == asset_id, Asset.id.in_(visible_ids)).values(name=Asset.name).returning(Asset)
-        )
+        asset = Asset.lock_for_update(asset_id, user.organization)
         if asset is None:
             raise SbomImportError("Asset not found.", 404)
     record = owned_import(import_id, user, lock=True)
@@ -95,13 +91,13 @@ def apply_import(
     )
     if not claimed:
         raise SbomImportError("This import has already been applied. Reload the asset.", 409)
-    old_projection = {cpe for c in previous.components for cpe in c.inventory["cpes"]} if previous else set()
-    new_projection = {cpe for c in record.components for cpe in c.inventory["cpes"]}
-    manual_cpes = {c.value for c in asset.asset_cpes} - old_projection
-    desired_cpes = manual_cpes | new_projection
-    asset.asset_cpes = [c for c in asset.asset_cpes if c.value in desired_cpes]
-    retained_cpes = {c.value for c in asset.asset_cpes}
-    asset.asset_cpes.extend(AssetCpe(cpe) for cpe in sorted(desired_cpes - retained_cpes))
+    managed_ids = set(previous.projected_cpe_ids) if previous else set()
+    installed = {cpe for item in record.inventory_rows() for cpe in item["cpes"]}
+    asset.asset_cpes = [c for c in asset.asset_cpes if c.id not in managed_ids or c.value in installed]
+    retained = {c.value for c in asset.asset_cpes}
+    added = [AssetCpe(value) for value in sorted(installed - retained)]
+    record.projected_cpe_ids = [c.id for c in asset.asset_cpes if c.id in managed_ids] + [c.id for c in added]
+    asset.asset_cpes.extend(added)
     if previous:
         db.session.delete(previous)
         db.session.flush()

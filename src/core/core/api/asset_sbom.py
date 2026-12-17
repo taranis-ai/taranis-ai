@@ -2,7 +2,7 @@
 
 from math import ceil
 
-from flask import Response, request
+from flask import Response, current_app, request
 from flask.views import MethodView
 from flask_jwt_extended import current_user
 from models.sbom import SBOM_PAGE_SIZE, SbomComponentBatch, SbomCreateAsset, SbomInventory, SbomReplaceAsset, SbomSummary
@@ -65,6 +65,7 @@ def applied_response(asset: Asset, changed: bool, status: int):
 class SbomUpload(MethodView):
     @auth_required("ASSETS_CREATE")
     def post(self):
+        request.max_content_length = current_app.config["SBOM_MAX_CONTENT_LENGTH"]
         upload = request.files.get("file")
         if not upload or len(request.files.getlist("file")) != 1:
             return {"error": "Select a CycloneDX JSON file."}, 400
@@ -87,7 +88,9 @@ class SbomUploadProgress(MethodView):
         try:
             upload = accessible_upload(upload_id, current_user)
             refresh_upload(upload)
-            return upload_status(upload), 200
+            status = upload_status(upload)
+            db.session.commit()
+            return status, 200
         except SbomImportError as exc:
             db.session.rollback()
             return {"error": exc.public_message}, exc.status
@@ -155,7 +158,9 @@ class SbomPreview(MethodView):
             asset, changed = apply_import(import_id, current_user, create=data)
             return applied_response(asset, changed, 201)
         except ValidationError:
-            return {"error": "Provide an asset name (up to 255 characters) and a destination group."}, 400
+            return {
+                "error": "Check the destination group, asset name (1–255 characters), description and tags (up to 200 characters each)."
+            }, 400
         except SbomImportError as exc:
             db.session.rollback()
             return {"error": exc.public_message}, exc.status

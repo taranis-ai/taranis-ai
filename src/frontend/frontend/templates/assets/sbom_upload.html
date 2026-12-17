@@ -10,7 +10,7 @@
     <h1 class="text-2xl font-bold my-4">{{ 'Software inventory' if read_only else ('Update SBOM' if target_asset_id else 'Import SBOM') }}</h1>
     {% if error %}<div role="alert" class="alert alert-error mb-4">{{ error }}</div>{% endif %}
     {% if not read_only | default(false) %}
-      <p class="mb-4">Upload CycloneDX JSON 1.5, 1.6, or 1.7 containing at least one valid software CPE. The maximum request size is {{ config['MAX_CONTENT_LENGTH'] // (1024 * 1024) }} MiB, including the file and form data.</p>
+      <p class="mb-4">Upload CycloneDX JSON 1.5, 1.6, or 1.7 containing at least one valid software CPE. The maximum request size is {{ config['SBOM_MAX_CONTENT_LENGTH'] // (1024 * 1024) }} MiB, including the file and form data.</p>
       <p class="mb-4">{{ 'Replace the selected asset’s current inventory.' if target_asset_id else 'Create one asset for the scanned application or system.' }} Software packages are grouped with their installation locations. Individual files are excluded.</p>
       <form method="post"
             action="{{ url_for('assets.sbom_upload', asset_id=target_asset_id or none) }}"

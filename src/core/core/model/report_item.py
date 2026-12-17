@@ -524,9 +524,11 @@ class ReportItem(BaseModel):
 
     @classmethod
     def get_by_cpe(cls, cpes):
-        query = db.select(cls).distinct().join(ReportItemCpe, ReportItem.id == ReportItemCpe.report_item_id)
-        query = query.filter(ReportItemCpe.value.in_(cpes))
-        return cls.get_filtered(query)
+        links = db.select(ReportItemCpe.report_item_id).where(ReportItemCpe.value.in_(cpes))
+        affected_systems = db.select(ReportItemAttribute.report_item_id).where(
+            ReportItemAttribute.attribute_type == AttributeType.CPE, ReportItemAttribute.value.in_(cpes)
+        )
+        return cls.get_filtered(db.select(cls).where(or_(cls.id.in_(links), cls.completed & cls.id.in_(affected_systems))))
 
     @classmethod
     def get_for_write(cls, report_id: str, user: User) -> tuple[ReportItem | None, dict, int]:
@@ -665,6 +667,7 @@ class ReportItem(BaseModel):
 
     @classmethod
     def delete(cls, report_id: str, user: User | None = None) -> tuple[dict[str, Any], int]:
+        from core.model.asset import Asset
         from core.model.product import ProductReportItem
 
         report = db.session.get(cls, report_id, populate_existing=True)
@@ -682,6 +685,7 @@ class ReportItem(BaseModel):
         revisions = ReportStorySyncService.advance_story_revisions(affected_stories)
         report.stories = []
         ReportStorySyncService.sync_report_membership(report, affected_stories, "detach", user=user, revisions=revisions)
+        Asset.remove_vulnerability(report.id)
         db.session.delete(report)
         db.session.commit()
         ReportStorySyncService.refresh_auto_update_jobs(affected_stories)
@@ -689,6 +693,8 @@ class ReportItem(BaseModel):
 
     @classmethod
     def delete_all(cls) -> tuple[dict[str, Any], int]:
+        from core.model.asset import Asset
+
         reports = list(db.session.execute(db.select(cls)).scalars())
         affected_stories = [story for report in reports for story in report.stories]
         revisions = ReportStorySyncService.advance_story_revisions(affected_stories)
@@ -697,6 +703,7 @@ class ReportItem(BaseModel):
             report_stories = list(report.stories)
             report.stories = []
             ReportStorySyncService.sync_report_membership(report, report_stories, "detach", revisions=revisions)
+            Asset.remove_vulnerability(report.id)
             db.session.delete(report)
 
         db.session.commit()

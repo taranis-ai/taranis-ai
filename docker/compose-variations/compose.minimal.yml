@@ -193,7 +193,7 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-}"
       OTEL_EXPORTER_OTLP_HEADERS: "${OTEL_EXPORTER_OTLP_HEADERS:-}"
       OTEL_METRIC_EXPORT_INTERVAL: "${OTEL_METRIC_EXPORT_INTERVAL:-60000}"
-      WORKER_TYPES: '["Collectors", "Presenters", "Publishers", "Bots", "Connectors"]'
+      WORKER_TYPES: '["Collectors", "Presenters", "Publishers", "Bots", "Connectors", "Misc"]'
       DEBUG: "${DEBUG:-False}"
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import redis; r = redis.Redis(host='redis', port=6379, decode_responses=True); r.ping()\""]
