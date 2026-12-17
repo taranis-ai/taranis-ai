@@ -77,6 +77,12 @@ def _persist_failure(job: Job, message: str, reason: str, retryable: bool, data:
         logger.warning(f"Skipping synthetic failure persistence for {job.id} because task identity is missing")
         return
 
+    if task_name == "sbom_import_task" and worker_id:
+        try:
+            CoreApi().api_post(f"/worker/sbom-uploads/{worker_id}/failure", {})
+        except Exception:
+            logger.exception("Unable to notify Core about failed SBOM preparation")
+
     CoreApi().save_task_result(
         job.id,
         task_name,
