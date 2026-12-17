@@ -22,6 +22,7 @@ Task entry points and RQ failure hooks own their HTTP session scope, including r
 - Successful presenter results publish user-scoped `product.rendered` after commit; notification failure cannot change task success. See [Realtime Events](realtime-events.md).
 - MISP results reflect completed sync/proposal operations, not dispatch success. Entire failures use one connector failure path; curated reasons include `connector_not_found` and `connector_type_missing`.
 - Bot transport failures use retryable `bot_service_unavailable` so dependents do not run. Log the transport error server-side, retain the curated exception's originating traceback, and suppress the underlying HTTP exception chain from displayed failures.
+- SBOM imports use the misc queue. Worker failures and killed jobs release staged source bytes. Daily task cleanup also expires abandoned uploads. See [Asset SBOM Import](asset-sbom-import.md).
 
 Endpoint probe health is stored separately from execution history; see [LLM Endpoints](llm-endpoints.md#endpoint-checks).
 

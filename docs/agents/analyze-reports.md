@@ -2,6 +2,8 @@
 
 Load for: Analyze lists, report editors, story-count sorting, report-type choices, or the report Publish dialog.
 
+Completed reports with Affected Systems CPEs update asset links in the report transaction. See [Asset SBOM Import](asset-sbom-import.md).
+
 ## Contracts
 
 - Lists load Story IDs and report-type titles without Story content or report attributes. Sort in SQL before paging, with a direction-matching Report ID tie breaker and ACL/TLP-filtered counts.

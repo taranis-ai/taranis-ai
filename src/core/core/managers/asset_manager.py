@@ -1,23 +1,23 @@
+from itertools import batched
+
 from core.managers.db_manager import db
-from core.model.asset import Asset
-from core.model.report_item import ReportItem
+from core.model.asset import Asset, AssetVulnerability
 
 
-def remove_vulnerability(report_item_id):
-    Asset.remove_vulnerability(report_item_id)
-    db.session.commit()
-
-
-def report_item_changed(report_item: "ReportItem"):
-    if not report_item:
-        return
-    if not report_item.completed:
-        return
-    cpes = [cpe.value for cpe in report_item.report_item_cpes]
-    if assets := Asset.get_by_cpe(cpes):
-        notification_groups = set()
+def sync_report_assets(report_id: str, cpes: set[str], *, deleting: bool) -> None:
+    """Change only links gained or lost on this save, retaining solved decisions."""
+    AssetVulnerability.lock_matching(inventory=False)
+    matching = Asset.ids_by_cpe(cpes)
+    existing = {link.asset_id: link for link in AssetVulnerability.get_by_report(report_id) or []}
+    for ids in batched(sorted(matching.symmetric_difference(existing)), 500):
+        assets = db.session.scalars(db.select(Asset).where(Asset.id.in_(ids)).order_by(Asset.id).with_for_update()).all()
         for asset in assets:
-            asset.add_vulnerability(report_item)
-            notification_groups.add(asset.asset_group)
-
-    db.session.commit()
+            if link := existing.get(asset.id):
+                if not deleting and not link.cpe_match:
+                    continue
+                if not link.solved and asset.vulnerabilities_count:
+                    asset.vulnerabilities_count -= 1
+                db.session.delete(link)
+            else:
+                db.session.add(AssetVulnerability(asset.id, report_id, automatic=True))
+                asset.vulnerabilities_count += 1
