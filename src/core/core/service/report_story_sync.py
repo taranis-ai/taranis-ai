@@ -121,6 +121,19 @@ class ReportStorySyncService:
         return reports
 
     @classmethod
+    def detach_from_reports(cls, stories: list[Story], note: str) -> None:
+        """Detach stories that are about to be deleted from all their reports and record a report revision."""
+        # Local import: core.model.report_item imports this module at module level.
+        from core.model.report_item import ReportItem
+
+        reports = ReportItem.get_for_stories([story.id for story in stories])
+        for report in reports:
+            detached = [story for story in stories if story in report.stories]
+            report.stories = [story for story in report.stories if story not in detached]
+            cls.sync_report_membership(report, detached, "detach", record_revision=False)
+        cls.record_report_revisions(reports, None, note)
+
+    @classmethod
     def clear_product_renders(cls, reports: Iterable[ReportItem]) -> None:
         """Discard renders that could expose content from an earlier version of these Reports."""
         from core.model.product import Product, ProductReportItem

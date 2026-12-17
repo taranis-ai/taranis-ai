@@ -1458,6 +1458,10 @@ class Story(BaseModel):
 
     def remove_empty_story(self) -> bool:
         if len(self.news_items) == 0:
+            # Local import: core.model.report_item imports this module at module level.
+            from core.service.report_story_sync import ReportStorySyncService
+
+            ReportStorySyncService.detach_from_reports([self], "delete_empty_story")
             StoryOperationsService.delete_votes_for_story_ids([self.id])
             NewsItemTag.remove_by_story(self)
             db.session.delete(self)

@@ -311,10 +311,8 @@ class StoryService:
 
     @staticmethod
     def delete_stories_with_no_items() -> int:
-        query = db.delete(Story).where(~db.exists().where(NewsItem.story_id == Story.id)).returning(Story.id)
-
-        result = db.session.execute(query)
-        deleted_ids = result.scalars().all()
+        stories = db.session.scalars(db.select(Story).where(~db.exists().where(NewsItem.story_id == Story.id))).all()
+        deleted_ids = [story.id for story in stories if story.remove_empty_story()]
         db.session.commit()
         cancel_misp_auto_update_jobs(deleted_ids)
 
