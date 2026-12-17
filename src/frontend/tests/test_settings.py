@@ -50,7 +50,7 @@ def test_settings_export_error_returns_oob_notification(app, monkeypatch):
             return {"error": "Failed to export stories."}
 
     class FakeCoreApi:
-        def api_download(self, action_url):
+        def api_download(self, action_url, timeout=None):
             assert action_url == "/settings/export-stories"
             return FakeResponse()
 
@@ -68,6 +68,34 @@ def test_settings_export_error_returns_oob_notification(app, monkeypatch):
     assert 'hx-swap-oob="true"' in body
     assert '<span id="notification-message">Failed to export stories.</span>' in body
     assert "&lt;section id=&quot;notification-bar&quot;" not in body
+
+
+def test_settings_export_stories_uses_export_timeout_and_reports_timeout(app, monkeypatch):
+    import requests
+
+    from frontend.config import Config
+    from frontend.views.admin_views import settings_views
+
+    seen = {}
+
+    class TimingOutCoreApi:
+        def api_download(self, action_url, timeout=None):
+            seen["timeout"] = timeout
+            raise requests.ReadTimeout()
+
+    monkeypatch.setattr(settings_views, "CoreApi", TimingOutCoreApi)
+    monkeypatch.setattr(
+        settings_views.SettingsView,
+        "static_view",
+        classmethod(lambda cls: ('<div id="settings-container"></div>', 200)),
+    )
+
+    with app.test_request_context("/admin/settings/export-stories?metadata=true"):
+        body, status = cast(tuple[str, int], settings_views.SettingsView.export_stories())
+
+    assert seen["timeout"] == (5.0, Config.EXPORT_REQUEST_TIMEOUT)
+    assert status == 504
+    assert "Export timed out" in body
 
 
 def test_story_transfer_partial_guards_future_export_dates(authenticated_client, auth_user, responses):

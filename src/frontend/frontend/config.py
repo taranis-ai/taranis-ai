@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     REQUESTS_TIMEOUT: int = 60
     CHAT_ENABLED: bool = False
     CHAT_REQUEST_TIMEOUT: Annotated[int, Field(gt=0)] = 600
+    EXPORT_REQUEST_TIMEOUT: Annotated[int, Field(gt=0)] = 600
     REQUESTS_TRUST_ENV: bool = True
     CORE_API_KEY: SecretStr = SecretStr("supersecret")
     MAX_CONTENT_LENGTH: int = 50 * 1024 * 1024
