@@ -8,6 +8,24 @@ from worker.config import Config
 from worker.endpoint_health import check_endpoint
 
 
+def test_rejected_extraction_effort_keeps_endpoint_healthy(requests_mock):
+    route = f"{Config.TARANIS_CORE_URL}/worker/endpoint-health/llm/test-id"
+    config = {"base_url": "http://model.test/v1", "api_format": "chat_completions", "model": "gpt-4.1", "timeout": 10}
+    requests_mock.get(route, json={"config": config, "extraction": {"api_format": "chat_completions", "reasoning_effort": "low"}})
+    saved = requests_mock.post(route, json={"accepted": True})
+    upstream = requests_mock.post(
+        "http://model.test/v1/chat/completions",
+        [
+            {"status_code": 400, "json": {"error": {"message": "Unsupported parameter"}}},
+            {"json": {"choices": [{"message": {"content": "OK"}}]}},
+        ],
+    )
+    check_endpoint("llm", "test-id", "current-check")
+    assert saved.last_request.json() == {"check_id": "current-check", "healthy": True, "extraction_rejected": True}
+    assert upstream.request_history[0].json()["reasoning_effort"] == "low"
+    assert "reasoning_effort" not in upstream.last_request.json()
+
+
 @pytest.mark.parametrize("api_format", ["responses", "chat_completions"])
 def test_batch_endpoint_check_waits_for_inference(requests_mock, monkeypatch, api_format):
     config = {

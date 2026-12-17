@@ -101,6 +101,18 @@ def generation_endpoint(generation: HragGeneration) -> dict | None:
     return _frozen_endpoint(generation.config, generation.pipeline)
 
 
+def _generation_key(pipeline: str, configuration: dict) -> str:
+    return hashlib.sha256(json.dumps({"pipeline": pipeline, **configuration}, sort_keys=True).encode()).hexdigest()
+
+
+def _maintained(generation: HragGeneration, settings: dict) -> bool:
+    """Index the active generation and the current settings' replacement; superseded replacements wait for a revert."""
+    if generation.active:
+        return True
+    configuration = current_configuration(generation.pipeline, settings)
+    return configuration is not None and generation.id == _generation_key(generation.pipeline, configuration)
+
+
 def generation_verification_endpoint(generation: HragGeneration) -> dict | None:
     configuration = generation.config["verification"]
     return _frozen_endpoint(configuration, "extraction_verification") if configuration else None
@@ -174,7 +186,7 @@ def reconcile(
         config = current_configuration(pipeline, settings)
         if not config:
             continue
-        new_generation_id = hashlib.sha256(json.dumps({"pipeline": pipeline, **config}, sort_keys=True).encode()).hexdigest()
+        new_generation_id = _generation_key(pipeline, config)
         generation = db.session.get(HragGeneration, new_generation_id)
         if generation is None:
             active = db.session.scalar(db.select(HragGeneration.id).where(HragGeneration.pipeline == pipeline, HragGeneration.active))
@@ -187,7 +199,7 @@ def reconcile(
     scope = HragGeneration.id == generation_id if generation_id else db.or_(HragGeneration.id.in_(selected), HragGeneration.active)
     work = []
     for generation in db.session.scalars(select(HragGeneration).where(scope)):
-        if not _index_endpoints(generation):
+        if not _index_endpoints(generation) or (generation_id and not _maintained(generation, settings)):
             continue
         if generation_id and cursor is not None and generation.cursor != cursor:
             continue
@@ -301,7 +313,12 @@ def resume_pending() -> dict:
     """Worker maintenance resumes interrupted passes, never a new scan."""
     if not Config.HRAG_ENABLED:
         return {"queued": 0}
-    work = [(g.id, g.pipeline, g.cursor, g.scan_user_id) for g in db.session.scalars(select(HragGeneration)) if _index_endpoints(g)]
+    settings = Settings.get_settings()
+    work = [
+        (g.id, g.pipeline, g.cursor, g.scan_user_id)
+        for g in db.session.scalars(select(HragGeneration))
+        if _maintained(g, settings) and _index_endpoints(g)
+    ]
     db.session.rollback()
     return {"queued": _dispatch(work)}
 
@@ -362,7 +379,7 @@ def _dispatch_pending(generation_ids: list[str], pipeline: str, limit: int = 50)
 
 def _continue_indexing(generation: HragGeneration):
     try:
-        if _index_endpoints(generation):
+        if _maintained(generation, Settings.get_settings()) and _index_endpoints(generation):
             _dispatch_pending([generation.id], generation.pipeline, limit=1)
     except Exception:
         db.session.rollback()
@@ -392,7 +409,11 @@ def claim(index_id: str) -> dict | None:
     if not generation or not item:
         return None
     endpoints = _index_endpoints(generation)
-    if not endpoints or (generation.pipeline == "extraction" and not graph_available()):
+    if (
+        not endpoints
+        or not _maintained(generation, Settings.get_settings())
+        or (generation.pipeline == "extraction" and not graph_available())
+    ):
         index_record.status, index_record.token, index_record.lease_until = "pending", None, None
         db.session.commit()
         return None
@@ -572,6 +593,14 @@ def index_status(news_item_ids: list[str] | None = None) -> dict:
             if settings["hrag_relationship_verification_enabled"]
             else "Assign a compatible realtime HRAG extraction endpoint in LLM Endpoints."
         )
+    elif Config.HRAG_ENABLED:
+        from core.service.endpoint_health import get_status
+
+        endpoint_id = Settings.get_llm_endpoint_id("extraction", settings)
+        if endpoint_id and endpoint_id in settings["llm_endpoints"] and get_status("llm", endpoint_id, settings)["extraction_rejected"]:
+            errors.append(
+                "The extraction model rejected the HRAG extraction reasoning effort. Set it to Default in Chat settings, or assign a model that supports it."
+            )
     if Config.HRAG_ENABLED and not graph_available():
         errors.append("FalkorDB is unreachable. Graph indexing is paused and Chat answers use passage evidence only.")
     if Config.HRAG_ENABLED and not vectors_supported():
@@ -612,6 +641,8 @@ def reprocess(generation_id: str, user_id: str) -> tuple[dict, int]:
         return {"error": "Generation not found"}, 404
     if not _index_endpoints(generation):
         return {"error": "Generation is unavailable; configure its endpoint or build a current extraction generation"}, 409
+    if not _maintained(generation, Settings.get_settings()):
+        return {"error": "Only the active generation or the one matching current settings can be reprocessed"}, 409
     db.session.rollback()
     # The worker-owned pass resets results, so a failed enqueue leaves ready evidence intact.
     if not queue_reconciliation(user_id, generation_id=generation_id, reset=True):

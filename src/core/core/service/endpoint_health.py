@@ -27,6 +27,7 @@ MESSAGES = {
     "embedding_dimensions_unsupported": "Embedding output exceeds the supported size of 16000 dimensions. Select a smaller output size.",
     "pending": "Endpoint check pending.",
     "up": "Endpoint check succeeded.",
+    "extraction_rejected": "Endpoint check succeeded, but the model rejected the HRAG extraction reasoning effort. Set HRAG extraction reasoning to Default in Chat settings, or assign a model that supports it.",
     "down": "Endpoint check failed. Check the URL, credentials, model, and service availability. Save to test again.",
     "n/a": "Endpoint checks require an enabled worker queue.",
     "disabled": "Endpoint disabled. Health checks and bot scheduling are paused.",
@@ -85,11 +86,15 @@ def get_status(kind: str, endpoint_id: str, settings: dict) -> dict:
     message = MESSAGES.get(state.get("failure_reason") or "", MESSAGES[status]) if current and status == "down" else MESSAGES[status]
     if status == "down" and state.get("enqueue_failed"):
         message = "Endpoint check could not be queued. Save to test again."
+    extraction_rejected = current and status == "up" and bool(state.get("extraction_rejected"))
+    if extraction_rejected:
+        message = MESSAGES["extraction_rejected"]
     return {
         "status": status,
         "message": message,
         "checked_at": state.get("checked_at") if current else None,
         "embedding_dimensions": state.get("embedding_dimensions") if current else None,
+        "extraction_rejected": extraction_rejected,
     }
 
 
@@ -200,7 +205,13 @@ def schedule_all(only_missing_or_failed: bool = False) -> None:
 
 
 def record_result(
-    kind: str, endpoint_id: str, check_id: str, healthy: bool, embedding_dimensions: int | None = None, failure_reason: str | None = None
+    kind: str,
+    endpoint_id: str,
+    check_id: str,
+    healthy: bool,
+    embedding_dimensions: int | None = None,
+    failure_reason: str | None = None,
+    extraction_rejected: bool = False,
 ) -> bool:
     qm = getattr(queue_manager, "queue_manager", None)
     if not Config.QUEUE_ENABLED or not qm or not qm.redis:
@@ -218,6 +229,7 @@ def record_result(
                 checked_at=datetime.now(UTC).isoformat(),
                 embedding_dimensions=embedding_dimensions,
                 failure_reason=failure_reason,
+                extraction_rejected=extraction_rejected,
             )
             pipe.multi()
             pipe.set(key, json.dumps(state))

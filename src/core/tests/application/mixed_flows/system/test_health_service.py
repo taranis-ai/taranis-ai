@@ -238,8 +238,11 @@ def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_pers
                 assert bot_id in {item.id for item in Bot.get_collector_run_graph()[0]}
                 check_id = read_state("llm", endpoint_id)["check_id"]
                 assert check_id != current["check_id"]
-                result = {"check_id": check_id, "healthy": True, "embedding_dimensions": 768}
+                result = {"check_id": check_id, "healthy": True, "embedding_dimensions": 768, "extraction_rejected": True}
                 assert client.post(route, json=result, headers=api_header).json["accepted"]
+                # A rejected extraction effort leaves the endpoint healthy for Chat and bots.
+                endpoint_health = client.get(f"/api/config/bots/{bot_id}", headers=auth_header).json["endpoint_health"]
+                assert endpoint_health["status"] == "up" and "rejected the HRAG extraction" in endpoint_health["message"]
                 chat = {"chat_max_stories": 7, "hrag_extraction_reasoning_effort": "low"}
                 assert client.patch("/api/settings/settings", json={"settings": chat}, headers=auth_header).status_code == 200
                 assert read_state("llm", endpoint_id)["embedding_dimensions"] == 768

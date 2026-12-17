@@ -133,31 +133,42 @@ def probe(
         payload: dict = {"messages": [{"role": "user", "content": text}]} if chat else {"input": text, "store": False}
         if config.get("model"):
             payload["model"] = config["model"]
-        if extraction and extraction["api_format"] == config["api_format"] and extraction.get("reasoning_effort") is not None:
-            if chat:
-                payload["reasoning_effort"] = extraction["reasoning_effort"]
-            else:
-                payload["reasoning"] = {"effort": extraction["reasoning_effort"]}
         api_key = config.get("api_key", "")
-        timeout = min(config["timeout"], 120)
-        response = http_request(
-            "POST",
-            url,
-            json=payload,
-            headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
-            timeout=timeout,
-            verify=True,
-        )
+
+        def generate(request_payload: dict):
+            return http_request(
+                "POST",
+                url,
+                json=request_payload,
+                headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
+                timeout=min(config["timeout"], 120),
+                verify=True,
+            )
+
+        effort = extraction.get("reasoning_effort") if extraction and extraction["api_format"] == config["api_format"] else None
+        rejected = False
+        if effort is None:
+            response = generate(payload)
+        else:
+            response = generate({**payload, "reasoning_effort": effort} if chat else {**payload, "reasoning": {"effort": effort}})
+            # Chat and bots never send the extraction effort, so a rejected effort must not mark the endpoint down.
+            if response.status_code in {400, 422}:
+                rejected = True
+                response = generate(payload)
         response.raise_for_status()
         result = response.json()
         if not isinstance(result, dict) or result.get("error") is not None:
             return False
         if chat:
-            return any(
+            healthy = any(
                 isinstance(choice, dict) and isinstance(choice.get("message"), dict) and bool(choice["message"].get("content"))
                 for choice in result.get("choices", [])
             )
-        return _valid_responses_result(result)
+        else:
+            healthy = _valid_responses_result(result)
+        if healthy and rejected:
+            details["extraction_rejected"] = True
+        return healthy
     except EmbeddingDimensionMismatch:
         logger.exception("Endpoint embedding dimension check failed")
         details["failure_reason"] = "embedding_dimensions_mismatch"

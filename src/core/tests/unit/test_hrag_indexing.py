@@ -402,3 +402,25 @@ def test_scan_keeps_a_claim_made_after_it_read_the_index(configured_index, monke
     monkeypatch.setattr(indexing, "fingerprint", claim_during_scan)
     indexing.reconcile()
     assert (extraction.status, extraction.token) == ("running", "worker")
+
+
+def test_superseded_replacement_stops_indexing_until_settings_return(configured_index):
+    from core.managers.queue_manager import queue_manager
+
+    item = create_story(news_items=[build_news_item_payload(content="Acme reported an incident.")]).news_items[0]
+    indexing.reconcile()
+    configured_index["hrag_chunk_size"] = 1000
+    indexing.reconcile()
+    replacement = db.session.scalar(db.select(HragGeneration).where(HragGeneration.pipeline == "embedding", ~HragGeneration.active))
+    record = db.session.scalar(db.select(HragIndex).filter_by(generation_id=replacement.id, news_item_id=item.id))
+    configured_index["hrag_chunk_size"] = 1500
+    indexing.reconcile()
+    record.status, record.lease_until = "pending", None
+    db.session.commit()
+    queue_manager.enqueue_task.reset_mock()
+    indexing.resume_pending()
+    assert record.id not in {call.kwargs.get("index_id") for call in queue_manager.enqueue_task.call_args_list}
+    assert indexing.claim(record.id) is None and record.status == "pending"
+    assert indexing.reprocess(replacement.id, "admin")[1] == 409
+    configured_index["hrag_chunk_size"] = 1000
+    assert indexing.claim(record.id)["pipeline"] == "embedding"

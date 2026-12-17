@@ -21,6 +21,8 @@ class EndpointCheckResult(BaseModel):
     healthy: bool = Field(strict=True)
     embedding_dimensions: EmbeddingDimensions | None = None
     failure_reason: Literal["embedding_dimensions_mismatch", "embedding_dimensions_unsupported"] | None = None
+    # The endpoint works, but rejected the HRAG extraction reasoning effort.
+    extraction_rejected: bool = Field(default=False, strict=True)
 
 
 LLM_FEATURES = {

@@ -39,7 +39,7 @@ Read for provider settings, Chat, LLM bots and health checks.
 
 ## HRAG endpoints
 
-- Extraction and graph planning require realtime generation. With HRAG disabled, its inherited assignments allow a batch default. Extraction defaults to low reasoning effort. Changing or clearing an override or default must preserve inherited realtime capabilities. Reuse active and successful checks only when the recorded provider, extraction format and effort match. Save again to retry a failed probe (`probe_queued: false` on queue failure).
+- Extraction and graph planning require realtime generation. With HRAG disabled, its inherited assignments allow a batch default. Extraction defaults to low reasoning effort. Probes send it; if the provider rejects it with 400 or 422, they retry without it and record `extraction_rejected`, keeping the endpoint up for Chat and bots while HRAG status reports the error. Changing or clearing an override or default must preserve inherited realtime capabilities. Reuse active and successful checks only when the recorded provider, extraction format and effort match. Save again to retry a failed probe (`probe_queued: false` on queue failure).
 - Embeddings send explicit dimensions (1–16000) or omit them for discovery. Cache the dimension of a finite, nonzero probe vector by endpoint fingerprint before building an automatic generation.
 - Generations freeze format, URL, model, dimension and request mode. Credentials can rotate at the same URL. Moving the URL or removing the format requires a replacement generation.
 

@@ -191,7 +191,13 @@ class EndpointHealth(MethodView):
         except ValidationError:
             return {"error": "Invalid endpoint check result"}, 400
         accepted = record_result(
-            kind, endpoint_id, data.check_id, data.healthy, embedding_dimensions=data.embedding_dimensions, failure_reason=data.failure_reason
+            kind,
+            endpoint_id,
+            data.check_id,
+            data.healthy,
+            embedding_dimensions=data.embedding_dimensions,
+            failure_reason=data.failure_reason,
+            extraction_rejected=data.extraction_rejected,
         )
         return {"accepted": accepted}, 200
 

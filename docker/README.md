@@ -30,7 +30,15 @@ Open file `.env` and defaults if needed
 
 ### Hybrid retrieval (HRAG)
 
-The overlay adds dedicated indexing workers, FalkorDB and PostgreSQL 18 with pgvector. Back up the database volumes before upgrading. For an older PostgreSQL major version, use `pg_upgrade` or restore a logical dump into a fresh volume. Core needs permission to install `vector`.
+The overlay adds dedicated indexing workers, FalkorDB and PostgreSQL 18 with pgvector. Core needs permission to install `vector`.
+
+The overlay's PostgreSQL image is Debian-based, while the default `postgres:18-alpine` image is not. Alpine and Debian sort text differently, so never start the overlay on an existing Alpine `database_data` volume: PostgreSQL starts without error, but text indexes stop matching their rows. Move the data with a logical dump instead:
+
+1. Run `database/backup.sh` and keep the printed backup directory.
+2. Run `docker compose down` and `docker volume rm <project>_database_data`.
+3. Complete the `.env` settings below and add `COMPOSE_FILE=compose.yml:compose.hrag.yml`. Run `database/restore.sh --database <backup_dir>`; it initializes the fresh volume with the overlay's image. Keep the backup until the restored data is verified.
+
+The same steps move data from an older PostgreSQL major version.
 
 Set `CHAT_ENABLED=true` and `HRAG_FALKORDB_PASSWORD` (`openssl rand -hex 32`) in the private Compose `.env`, then run
 
