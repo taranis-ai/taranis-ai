@@ -13,9 +13,9 @@ from frontend.config import Config
 from frontend.views.report_views import ReportItemView
 
 
-@pytest.mark.parametrize(("layout_switch", "unavailable_status"), [(False, None), (True, None), (False, 403), (False, 404), (False, 503)])
+@pytest.mark.parametrize("unavailable_status", [None, 403, 404, 503])
 def test_report_create_preserves_selected_stories_outside_first_page(
-    app, authenticated_client_basic, responses_mock, test_cache_backend, layout_switch, unavailable_status
+    app, authenticated_client_basic, responses_mock, test_cache_backend, unavailable_status
 ):
     story_ids = [f"00000000-0000-0000-0000-{index:012d}" for index in range(123, 0, -1)]
     requested_batches = []
@@ -41,13 +41,7 @@ def test_report_create_preserves_selected_stories_outside_first_page(
 
     with app.test_request_context():
         target = url_for("analyze.report", report_id="0")
-        if layout_switch:
-            response = authenticated_client_basic.post(
-                target,
-                data={"stories[]": [*story_ids, story_ids[0]], "layout_switch": "stacked", "title": "Unsaved selection"},
-            )
-        else:
-            response = authenticated_client_basic.get(target, query_string={"story_ids": [*story_ids, story_ids[0]]})
+        response = authenticated_client_basic.get(target, query_string={"story_ids": [*story_ids, story_ids[0]]})
 
     assert response.status_code == (502 if unavailable_status == 503 else unavailable_status or 200)
     assert len(requested_batches) == 3
@@ -132,17 +126,16 @@ def test_report_editor_renders_summary_and_product_choices(app, authenticated_cl
     tree = html.fromstring(markup)
     assert tree.xpath('//input[@name="revision"]/@value') == ["4"]
     restricted_notice = tree.xpath('//*[@data-testid="report-restricted-stories"]')[0]
-    assert "not allowed to read 2 stories" in restricted_notice.text_content()
-    assert restricted_notice.xpath(".//li/code/text()") == ["hidden-1", "hidden-2"]
-    assert restricted_notice.xpath(".//button[@name='remove_story_id']/@value") == ["hidden-1", "hidden-2"]
-    # Every linked story is submitted, but only readable ones get a story card.
+    assert "Restricted stories" in restricted_notice.text_content()
+    assert tree.xpath('//*[@data-testid="report-stories"]//code/text()') == ["hidden-1", "hidden-2"]
+    # Every linked story is submitted, but only readable ones get titles and links.
     assert tree.xpath('//input[@name="stories[]"]/@value') == ["story-1", "hidden-1", "hidden-2"]
     assert tree.xpath('//*[@data-testid="report-stories"]//a[contains(@href, "/story/")]/text()') == ["Linked story"]
     # Story attributes only carry IDs; readable stories are labeled with their title, the others with their ID.
     story_options = tree.xpath('//select[@id="attribute_story_story-attr"]/option')
     assert [(option.get("value"), option.text_content().strip(), option.get("selected") is not None) for option in story_options] == [
-        ("story-1", "Linked story", True),
         ("hidden-1", "hidden-1", True),
+        ("story-1", "Linked story", True),
         ("hidden-2", "hidden-2", False),
     ]
 
@@ -150,17 +143,29 @@ def test_report_editor_renders_summary_and_product_choices(app, authenticated_cl
     write = responses_mock.put(f"{Config.TARANIS_CORE_URL}/analyze/report-items/{report_id}", json={"error": "Report changed"}, status=409)
     retry = authenticated_client_basic.post(
         f"/report/{report_id}",
-        data={"title": "My edits", "revision": "3", "stories[]": ["story-1", "hidden-1"], "attributes[story-attr][]": ["hidden-1"]},
+        data={
+            "title": "My edits",
+            "revision": "3",
+            "completed": "true",
+            "stories[]": ["", "story-1", "hidden-1"],
+            "attributes[story-attr][]": ["", "story-1", "hidden-1"],
+        },
     )
     assert retry.status_code == 409
-    assert json.loads(write.calls[0].request.body)["revision"] == 3
+    payload = json.loads(write.calls[0].request.body)
+    assert payload["revision"] == 3
+    assert payload["completed"] is True
+    assert payload["stories"] == ["story-1", "hidden-1"]
+    assert payload["attributes"] == {"story-attr": "story-1,hidden-1"}
     retry_tree = html.fromstring(retry.text)
     assert retry_tree.xpath('//input[@name="revision"]/@value') == ["3"]
     assert retry_tree.xpath('//input[@name="title"]/@value') == ["My edits"]
     assert retry_tree.xpath('//a[@target="_blank"]/@href').count(f"/report/{report_id}") == 1
     assert retry_tree.xpath('//input[@name="stories[]"]/@value') == ["story-1", "hidden-1"]
     assert retry_tree.xpath('//*[@data-testid="report-stories"]//a[contains(@href, "/story/")]/text()') == ["Linked story"]
-    assert retry_tree.xpath('//*[@data-testid="report-restricted-stories"]//li/code/text()') == ["hidden-1"]
+    assert retry_tree.xpath('//*[@data-testid="report-stories"]//code/text()') == ["hidden-1"]
+    assert retry_tree.xpath('//select[@name="completed"]/option[@selected]/@value') == ["true"]
+    assert retry_tree.xpath("//select[@multiple]/option[@selected]/@value") == ["story-1", "hidden-1"]
 
     reader = auth_user_basic.model_copy(deep=True)
     reader.permissions = ["ANALYZE_ACCESS"]
@@ -178,7 +183,7 @@ def test_report_editor_renders_summary_and_product_choices(app, authenticated_cl
     assert "Kommentar hinzufügen" in response.text
     tree = html.fromstring(response.text)
     restricted_notice = tree.xpath('//*[@data-testid="report-restricted-stories"]')[0]
-    assert "Du darfst 2 Stories in diesem Bericht nicht lesen." in restricted_notice.text_content()
+    assert "Eingeschränkte Stories werden nur mit ihrer ID angezeigt." in restricted_notice.text_content()
     assert not tree.xpath('//*[@data-testid="report-publish-button" or @data-testid="report-publish-dialog"]')
     assert tree.xpath(tlp_options_xpath) == ["clear", "green", "amber", "amber+strict", "red"]
     assert len([call for call in responses_mock.calls if call.request.url.split("?")[0] == choices_url]) == 1
@@ -190,7 +195,7 @@ def test_report_editor_renders_summary_and_product_choices(app, authenticated_cl
     add_user_to_cache(auth_user_basic.model_dump(mode="json"))
     responses_mock.replace("GET", f"{Config.TARANIS_CORE_URL}/analyze/report-types", body=requests.ConnectionError("unreachable"))
     no_types = authenticated_client_basic.post(
-        f"/report/{report_id}", data={"title": "Draft title", "stories[]": ["story-1", "hidden-1", "hidden-2"], "remove_story_id": "hidden-2"}
+        f"/report/{report_id}", data={"title": "Draft title", "stories[]": ["", "story-1", "hidden-1"]}
     )
     assert no_types.status_code == 400
     no_types_tree = html.fromstring(no_types.text)
@@ -204,8 +209,7 @@ def test_report_editor_renders_summary_and_product_choices(app, authenticated_cl
     draft = {
         "title": "Draft title",
         "revision": "3",
-        "stories[]": ["story-1", "hidden-1", "hidden-2"],
-        "remove_story_id": "hidden-2",
+        "stories[]": ["", "story-1", "hidden-1"],
         "attributes[tlp-1]": "amber",
     }
     unreloaded = authenticated_client_basic.post(f"/report/{report_id}", data=draft)
@@ -213,7 +217,8 @@ def test_report_editor_renders_summary_and_product_choices(app, authenticated_cl
     unreloaded_tree = html.fromstring(unreloaded.text)
     assert unreloaded_tree.xpath('//input[@name="title"]/@value') == ["Draft title"]
     assert unreloaded_tree.xpath('//input[@name="stories[]"]/@value') == ["story-1", "hidden-1"]
-    assert unreloaded_tree.xpath('//*[@data-testid="report-unavailable-stories"]//code/text()') == ["story-1", "hidden-1"]
+    assert unreloaded_tree.xpath('//*[@data-testid="report-unavailable-stories"]')
+    assert unreloaded_tree.xpath('//*[@data-testid="report-stories"]//code/text()') == ["story-1", "hidden-1"]
     assert not unreloaded_tree.xpath('//*[@data-testid="report-restricted-stories"]')
 
     responses_mock.replace("GET", editor_url, json={"error": "Forbidden"}, status=403)
@@ -388,7 +393,7 @@ def test_report_update_response_fetches_saved_report_when_core_response_only_con
     monkeypatch.setattr("frontend.views.report_views.DataPersistenceLayer.get_object", mock_get_object)
     monkeypatch.setattr("frontend.views.report_views.DataPersistenceLayer.get_objects", mock_get_objects)
 
-    with app.test_request_context("/report/0?layout=split"):
+    with app.test_request_context("/report/0"):
         persisted_object_id, model_instance, response_message = ReportItemView.resolve_update_response(
             "0", {"id": saved_report_id, "message": "Report item created"}
         )
@@ -435,12 +440,12 @@ def test_report_create_post_renders_saved_report_when_core_response_only_contain
     with app.test_request_context():
         response = authenticated_client_basic.post(
             url_for("analyze.report", report_id="0"),
-            data={"title": "test title", "report_item_type_id": "report-type-1", "layout": "split"},
+            data={"title": "test title", "report_item_type_id": "report-type-1"},
             headers={"HX-Request": "true"},
         )
 
     assert response.status_code == 204
-    assert response.headers["HX-Redirect"].endswith(f"/report/{saved_report_id}?layout=split")
+    assert response.headers["HX-Redirect"].endswith(f"/report/{saved_report_id}")
 
     warning = "Report saved. Automatic publishing could not be scheduled for all linked products."
     responses_mock.put(f"{Config.TARANIS_CORE_URL}/analyze/report-items/{saved_report_id}", json={"id": saved_report_id, "warning": warning})
@@ -454,42 +459,14 @@ def test_report_create_post_renders_saved_report_when_core_response_only_contain
         assert ("warning", warning) in session["_flashes"]
 
 
-def test_report_process_form_data_keeps_stories_when_remove_all_flag_is_false(app, monkeypatch):
-    captured: dict[str, object] = {}
-
-    def mock_store_form_data(cls, form_data, object_id):
-        captured["form_data"] = form_data
-        captured["object_id"] = object_id
-        return {"id": object_id}, None
-
-    monkeypatch.setattr(ReportItemView, "store_form_data", classmethod(mock_store_form_data))
-
-    with app.test_request_context(
-        "/report/test-report",
-        method="POST",
-        data={
-            "layout": "stacked",
-            "remove_all_stories": "0",
-            "stories[]": ["story-1", "story-2"],
-            "attributes[1][]": ["alpha", "beta"],
-        },
-    ):
-        core_response, error = ReportItemView.process_form_data("test-report")
-
-    assert error is None
-    assert core_response == {"id": "test-report"}
-    assert captured["object_id"] == "test-report"
-    assert captured["form_data"] == {
-        "stories": ["story-1", "story-2"],
-        "attributes": {"1": "alpha,beta"},
-    }
-
-
-def test_report_submit_redirect_target_uses_clean_edit_route(app, monkeypatch):
-    monkeypatch.setattr(ReportItemView, "get_object_by_id", classmethod(lambda cls, object_id: ReportItem.model_construct(id=object_id)))
-
-    with app.test_request_context("/report/test-report", method="POST", data={"layout": "stacked"}):
-        redirect_target = ReportItemView.get_submit_redirect_target("test-report", {"id": "test-report"})
-
-    assert redirect_target.endswith("/report/test-report")
-    assert "layout=" not in redirect_target
+def test_report_save_clears_last_story_and_placements(authenticated_client_basic, responses_mock):
+    saved = responses_mock.put(f"{Config.TARANIS_CORE_URL}/analyze/report-items/report-1", json={"id": "report-1"})
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}/analyze/report-editors/report-1", json={"id": "report-1"})
+    response = authenticated_client_basic.post(
+        "/report/report-1", data={"revision": "2", "stories[]": "", "attributes[news][]": "", "attributes[vulns][]": ""}
+    )
+    assert response.location.endswith("/report/report-1")
+    payload = json.loads(saved.calls[0].request.body)
+    assert payload["revision"] == 2
+    assert payload["stories"] == []
+    assert payload["attributes"] == {"news": "", "vulns": ""}

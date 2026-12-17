@@ -10,10 +10,14 @@ function getCSRFToken() {
   return cookieName ? getCookieValue(cookieName) : undefined;
 }
 
-function confirmDiscardCommentDraft(event) {
+function hasCommentDraft() {
   const fields = document.querySelectorAll("#comments textarea[name=body]");
+  return Array.from(fields).some((field) => field.value !== field.defaultValue);
+}
+
+function confirmDiscardCommentDraft(event) {
   if (
-    Array.from(fields).some((field) => field.value !== field.defaultValue) &&
+    hasCommentDraft() &&
     !window.confirm("Discard your unfinished comment changes and continue?")
   ) {
     event.preventDefault();

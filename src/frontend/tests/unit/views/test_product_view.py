@@ -386,3 +386,53 @@ def test_product_copy_missing_source_returns_not_found(authenticated_client):
         response = authenticated_client.get("/publish/0?copy_from=missing")
 
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize("mime", ["text/html", "application/json", "text/plain", "application/pdf", "application/zip"])
+def test_report_preview_uses_saved_product_output_only(app, authenticated_client, responses_mock, mime):
+    product = {
+        "id": "daily",
+        "title": "Test",
+        "product_type_id": "cert",
+        "report_items": ["other"],
+        "mime_type": mime,
+        "render_result": "c2F2ZWQ=",
+    }
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}/publish/products/daily", json=product)
+    response = authenticated_client.get(
+        "/publish/daily?report_id=report-1", headers={"HX-Request": "true", "HX-Target": "div#report-product-preview"}
+    )
+    assert response.status_code == 200
+    assert len(responses_mock.calls) == 1
+    assert "This Product does not include this Report." in response.text
+    tree = html.fromstring(response.text)
+    assert not tree.xpath("//form")
+    assert tree.xpath('//*[@data-testid="download-product"]/@href') == ["/product/daily/download"]
+    assert tree.xpath("//button[@hx-post]/@hx-post") == ["/product/daily/render"]
+    if mime == "application/zip":
+        assert "not supported" in response.text
+        assert not tree.xpath("//iframe")
+    elif mime == "application/pdf":
+        assert tree.xpath("//iframe/@src") == ["data:application/pdf;base64,c2F2ZWQ="]
+    else:
+        assert tree.xpath("//template/iframe[@sandbox]/@src") == [f"data:{mime};charset=utf-8;base64,c2F2ZWQ="]
+
+
+def test_report_preview_rechecks_product_access_and_render(authenticated_client, responses_mock, test_cache_backend):
+    product = {"id": "daily", "title": "Test", "product_type_id": "cert", "report_items": ["report-1"], "mime_type": "text/plain"}
+    endpoint = f"{Config.TARANIS_CORE_URL}/publish/products/daily"
+    headers = {"HX-Request": "true", "HX-Target": "div#report-product-preview"}
+    path = "/publish/daily?report_id=report-1"
+    responses_mock.get(endpoint, json=product)
+    response = authenticated_client.get(path, headers=headers)
+    assert "No rendered Product Found" in response.text
+    assert "does not include" not in response.text
+    responses_mock.replace("GET", endpoint, json={**product, "render_result": "c2F2ZWQ=", "render_access_warning": "Restricted"})
+    response = authenticated_client.get(path, headers=headers)
+    assert "Restricted" in response.text and "c2F2ZWQ=" not in response.text
+    assert "download-product" not in response.text
+    assert html.fromstring(response.text).xpath("//button[@hx-post and @disabled]")
+    responses_mock.replace("GET", endpoint, status=403, json={"error": "private detail"})
+    denied = authenticated_client.get(path, headers=headers)
+    assert denied.status_code == 403
+    assert "Product preview unavailable" in denied.text and "private detail" not in denied.text

@@ -1126,12 +1126,11 @@ class TestEndToEndAdmin(BaseE2ETest):
             page.get_by_test_id("new-report-button").click()
             expect(page.get_by_role("heading", name="Create Report")).to_be_visible()
 
-            page.locator(".col-span-12 > .grid > div").first.click()
             expect(page.get_by_role("textbox", name="Title")).to_have_attribute("required", "")
             page.get_by_role("textbox", name="Title").fill("number 5 in report")
             page.get_by_test_id("report-type-select").select_option(label="report item type test 5")
             page.get_by_test_id("save-report").click()
-            expect(page.get_by_role("heading", name="Update Report - number 5 in")).to_be_visible()
+            expect(page.locator("#report-title")).to_have_value("number 5 in report")
             expect(page.get_by_role("heading", name="group1")).to_be_visible()
             attr_field = page.get_by_role("spinbutton", name="attr title text")
             expect(attr_field).to_have_value("5")
@@ -1157,7 +1156,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             page.get_by_role("button", name="Update Attribute").click()
             expect(page.get_by_role("row", name="Attachment Attachment")).to_be_visible()
 
-            page.get_by_role("link", name="Analyze").click()
+            page.get_by_role("link", name="Analyze", exact=True).click()
             expect(page.get_by_role("row", name="number 5 in report")).to_be_visible()
 
             page.get_by_test_id("new-report-button").click()
@@ -1172,7 +1171,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             expect(attr_field).to_have_value("6")
 
         def test_attribute_delete():
-            page.get_by_role("link", name="Analyze").click()
+            page.get_by_role("link", name="Analyze", exact=True).click()
             expect(page.get_by_role("row", name="update attr use")).to_be_visible()
 
             item_id = self.get_table_row_id_by_link_text(page, "report-table", "update attr use")

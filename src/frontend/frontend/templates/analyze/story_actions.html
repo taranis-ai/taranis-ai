@@ -1,0 +1,155 @@
+{% set story_ids = report.stories or [] %}
+{% set story_context = report.story_context or {} %}
+{% set story_fields = story_fields or {} %}
+{% set placements = placements or {} %}
+
+{% macro action(label, operation, story=none, source=none, target=none, disabled=false) %}
+  {% set url = url_for('analyze.report', report_id=report.id or '0', review_run=request.args.get('review_run'), story_action=operation, story=story, source_field=source, target_field=target) %}
+  <button type="submit"
+          form="report_form"
+          formnovalidate
+          formaction="{{ url }}"
+          hx-post="{{ url }}"
+          hx-target="#story-pool"
+          hx-sync="#report_form:drop"
+          hx-disable="#report [formaction], #save-report"
+          hx-status:400="swap:none"
+          class="btn btn-sm {% if operation in ['remove','remove_all'] %}btn-ghost text-error{% endif %}"
+          {% if disabled %}disabled{% endif %}>{{ label }}</button>
+{% endmacro %}
+
+{% macro card(story_id, field=none) %}
+  {% set story = story_context.get(story_id) %}
+  {% set title = story.title or story_id %}
+  {% set assigned = placements.get(story_id, []) %}
+  {% set menu = 'actions-' ~ (field or 'pool') ~ '-' ~ story_id %}
+  <article class="flex gap-2 rounded-box border border-base-300 bg-base-100 p-3 text-sm"
+           data-story="{{ story_id }}"
+           {% if not field %}:hidden="(!showAll && {{ 'true' if assigned else 'false' }}) || !$el.querySelector('[data-summary]').textContent.toLowerCase().includes(search)"{% endif %}>
+    {% if story_fields %}
+      <span x-cloak data-handle class="cursor-grab touch-none text-base-content/50 pt-0.5" aria-hidden="true">
+        {{ heroicon_outline("bars-3", class="size-4") }}
+      </span>
+    {% endif %}
+    <div data-summary class="flex-1 min-w-0 [overflow-wrap:anywhere]">
+      {% if story %}
+        <a data-title
+           class="font-semibold link link-hover"
+           target="_blank"
+           rel="noopener"
+           href="{{ url_for('assess.story', story_id=story_id) }}">{{ title }}</a>
+        {% if story.links and story.links[0] | article_link %}
+          <a class="flex items-center gap-1 mt-1 text-xs text-base-content/70 link link-hover"
+             href="{{ story.links[0] }}"
+             title="{{ story.links[0] }}"
+             target="_blank"
+             rel="noopener noreferrer"
+             {% if not field %}data-testid="story-link-{{ story_id }}"{% endif %}>
+            {{ heroicon_mini("arrow-top-right-on-square", class="size-3 shrink-0") }} <span class="truncate">{{ story.links[0] }}</span>
+          </a>
+        {% endif %}
+        {% if story.summary %}<p class="line-clamp-2 text-xs leading-5 text-base-content/75 mt-1">{{ story.summary | striptags | truncate(300) }}</p>{% endif %}
+      {% else %}
+        <code data-title>{{ story_id }}</code>
+      {% endif %}
+      {% if not field and assigned %}<p class="mt-1 text-xs font-medium text-info">{{ assigned | join(", ") }}</p>{% endif %}
+    </div>
+    <button type="button"
+            class="btn btn-xs btn-square btn-ghost"
+            popovertarget="{{ menu }}"
+            aria-label="{{ _('Actions for %(story)s', story=title) }}">{{ heroicon_outline("ellipsis-horizontal", class="size-5") }}</button>
+    <div popover id="{{ menu }}" role="dialog" aria-labelledby="{{ menu }}-title" class="report-actions">
+      <header class="flex items-start gap-2">
+        <h3 id="{{ menu }}-title" class="font-semibold [overflow-wrap:anywhere]">{{ title }}</h3>
+        <button type="button" class="ml-auto btn btn-sm btn-square btn-ghost" popovertarget="{{ menu }}" aria-label="{{ _('Close') }}">
+          {{ heroicon_outline("x-mark", class="size-5") }}
+        </button>
+      </header>
+      {% if field %}
+        <div class="flex flex-wrap gap-2">
+          {{ action(_("Move up"), "up", story_id, field, disabled=story_id == selections[field] | first) }}
+          {{ action(_("Move down"), "down", story_id, field, disabled=story_id == selections[field] | last) }}
+        </div>
+      {% endif %}
+      {% for key, destination in story_fields.items() if story_id not in selections[key] %}
+        <fieldset class="flex flex-wrap gap-2">
+          <legend class="mb-1">{{ destination.title or key }}</legend>
+          {{ action(_("Move to field") if assigned else _("Add"), "move", story_id, field, key) }}
+          {% if assigned %}{{ action(_("Also add to…"), "reuse", story_id, field, key) }}{% endif %}
+        </fieldset>
+      {% endfor %}
+      <div class="flex flex-wrap gap-2 border-t border-base-300 pt-3">
+        {% if field %}{{ action(_("Remove from field"), "unassign", story_id, field) }}{% endif %}
+        {{ action(_("Remove from report"), "remove", story_id) }}
+      </div>
+    </div>
+  </article>
+{% endmacro %}
+
+{% macro membership(oob=false) %}
+  <div id="report-membership" hidden {% if oob %}hx-swap-oob="outerHTML"{% endif %}>
+    {% for story_id in story_ids or [''] %}<input type="hidden" name="stories[]" value="{{ story_id }}">{% endfor %}
+  </div>
+{% endmacro %}
+
+{% macro story_field(attr, oob=false) %}
+  {% set field = attr.id %}
+  {% set selected = selections[field] %}
+  {% set available = story_ids | reject('in', selected) | list %}
+  {% set field_id = 'attribute-' ~ field %}
+  <section id="{{ field_id }}"
+           data-story-field
+           class="group/field"
+           aria-labelledby="{{ field_id }}-title"
+           {% if oob %}hx-swap-oob="outerHTML"{% endif %}>
+    <header class="flex items-center gap-2 mb-2">
+      <h3 id="{{ field_id }}-title" class="font-semibold break-words">{{ attr.title or field }}</h3>
+      {% if attr.required %}<span class="text-error" aria-hidden="true">*</span>{% endif %}
+      <span class="badge badge-sm badge-ghost">{{ selected | length }}</span>
+      <span class="hidden group-has-[[data-valid]]/field:inline text-xs text-info">{{ _("Drop stories here") }}</span>
+      <button type="button" class="btn btn-sm btn-ghost ml-auto" popovertarget="add-{{ field }}" {% if not available %}disabled{% endif %}>
+        {{ heroicon_outline("plus", class="size-4") }} {{ _("Add") }}
+      </button>
+      {% if available %}
+        <div id="add-{{ field }}" popover role="dialog" aria-labelledby="{{ field_id }}-title" class="report-actions group/chooser">
+          <label class="block text-sm">
+            {{ _("Story") }}
+            <select class="select w-full mt-1" name="add_story[{{ field }}]">
+              {% for story_id in available %}
+                <option value="{{ story_id }}" {% if placements[story_id] %}data-placed{% endif %}>{{ story_context.get(story_id, {}).title or story_id }}{% if placements[story_id] %} — {{ placements[story_id] | join(", ") }}{% endif %}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <div class="flex flex-wrap gap-2">
+            <span class="group-has-[[data-placed]:checked]/chooser:hidden">{{ action(_("Add"), "move", target=field) }}</span>
+            <div class="hidden group-has-[[data-placed]:checked]/chooser:flex flex-wrap gap-2">
+              {{ action(_("Move to field"), "move", target=field) }}
+              {{ action(_("Also add to…"), "reuse", target=field) }}
+            </div>
+          </div>
+        </div>
+      {% endif %}
+    </header>
+    <input type="hidden" name="attributes[{{ field }}][]" value="">
+    <select id="attribute_story_{{ field }}"
+            name="attributes[{{ field }}][]"
+            multiple
+            class="select w-full h-32 mb-2"
+            aria-labelledby="{{ field_id }}-title"
+            x-show="false">
+      {% for story_id in selected + available %}
+        <option value="{{ story_id }}"
+                {% if story_id in selected %}selected{% endif %}>{{ story_context.get(story_id, {}).title or story_id }}</option>
+      {% endfor %}
+    </select>
+    <div class="relative">
+      <div data-drop="{{ field }}"
+           x-data="reportStoryList"
+           class="peer flex flex-col gap-2 min-h-20 rounded-box empty:border empty:border-dashed empty:border-base-content/25">{% for story_id in selected %}{{ card(story_id, field) }}{% endfor %}</div>
+      <p x-cloak
+         class="hidden peer-empty:flex pointer-events-none absolute inset-0 items-center justify-center gap-2 text-sm text-base-content/60">
+        {{ heroicon_outline("inbox-arrow-down", class="size-5") }} {{ _("Drop stories here") }}
+      </p>
+    </div>
+  </section>
+{% endmacro %}

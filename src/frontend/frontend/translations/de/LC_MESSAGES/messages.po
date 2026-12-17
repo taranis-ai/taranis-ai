@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-17 09:28+0100\n"
+"POT-Creation-Date: 2026-12-17 13:44+0100\n"
 "PO-Revision-Date: 2026-12-17 09:28+0100\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: de\n"
@@ -73,6 +73,7 @@ msgstr "OK"
 msgid "Delete"
 msgstr "Löschen"
 
+#: frontend/templates/analyze/story_panel.html:15
 #: frontend/templates/base.html:25
 #: frontend/templates/discussion/section.html:151
 #: frontend/templates/login/index.html:20
@@ -83,41 +84,297 @@ msgstr "Abbrechen"
 msgid "Debug mode"
 msgstr "Debug-Modus"
 
-#: frontend/templates/analyze/attribute_macros.html:110
-msgid "Add Story"
-msgstr "Story hinzufügen"
+#: frontend/templates/analyze/preview_panel.html:8
+#: frontend/templates/analyze/report.html:61
+#: frontend/templates/analyze/report.html:62
+#: frontend/templates/publish/product_preview.html:15
+msgid "Product preview"
+msgstr "Produktvorschau"
 
-#: frontend/templates/analyze/attribute_macros.html:111
-msgid "No stories found"
-msgstr "Keine Storys gefunden"
+#: frontend/templates/analyze/preview_panel.html:12
+msgid "Expand preview"
+msgstr "Vorschau vergrößern"
 
-#: frontend/templates/analyze/attribute_macros.html:112
-msgid "No stories to choose from"
-msgstr "Keine Storys zur Auswahl"
+#: frontend/templates/analyze/preview_panel.html:17
+msgid "Close preview"
+msgstr "Vorschau schließen"
 
-#: frontend/templates/analyze/report.html:181
+#: frontend/templates/analyze/preview_panel.html:24
+msgid "Existing Product"
+msgstr "Vorhandenes Produkt"
+
+#: frontend/templates/analyze/preview_panel.html:28
+msgid "Select a product"
+msgstr "Produkt auswählen"
+
+#: frontend/templates/analyze/preview_panel.html:35
+#: frontend/templates/analyze/report.html:70
+msgid "No existing products available."
+msgstr "Keine Produkte vorhanden."
+
+#: frontend/templates/analyze/preview_panel.html:50
+#: frontend/templates/analyze/product_preview.html:8
+#: frontend/templates/partials/realtime_notices.html:17
+msgid "Refresh"
+msgstr "Aktualisieren"
+
+#: frontend/templates/analyze/preview_panel.html:54
+#: frontend/templates/analyze/product_preview.html:9
+msgid "Open Product"
+msgstr "Produkt öffnen"
+
+#: frontend/templates/analyze/preview_panel.html:58
+#: frontend/templates/analyze/report.html:75
+msgid "New Product"
+msgstr "Neues Produkt"
+
+#: frontend/templates/analyze/preview_panel.html:61
+#: frontend/templates/analyze/report.html:63
+msgid ""
+"Unsaved edits are not included. Save the Report, then render the Product "
+"to see your changes."
+msgstr ""
+"Ungespeicherte Änderungen sind nicht enthalten. Speichere den Bericht und"
+" rendere dann das Produkt, um deine Änderungen zu sehen."
+
+#: frontend/templates/analyze/preview_panel.html:65
+#: frontend/templates/analyze/product_preview.html:48
+msgid "Product preview unavailable. Check your access or try again."
+msgstr ""
+"Produktvorschau nicht verfügbar. Prüfe deine Berechtigungen oder versuche"
+" es erneut."
+
+#: frontend/templates/analyze/product_preview.html:16
+msgid "This Product does not include this Report."
+msgstr "Dieses Produkt enthält den Bericht nicht."
+
+#: frontend/templates/analyze/product_preview.html:25
+#: frontend/templates/analyze/product_preview.html:36
+#: frontend/templates/publish/product.html:79
+#: frontend/templates/publish/product_preview.html:53
+#: frontend/templates/publish/product_preview.html:64
+msgid "Render"
+msgstr "Ausgabe erstellen"
+
+#: frontend/templates/analyze/product_preview.html:43
+msgid "Download"
+msgstr "Herunterladen"
+
+#: frontend/templates/analyze/report.html:28
+msgid "Back to Analyze"
+msgstr "Zurück zu Analysieren"
+
+#: frontend/templates/analyze/report.html:29
+#: frontend/templates/partials/navbar.html:53
+#: frontend/templates/user_profile/hotkey_kbd.html:76
+msgid "Analyze"
+msgstr "Analysieren"
+
+#: frontend/templates/analyze/report.html:36
+msgid "Report status"
+msgstr "Berichtsstatus"
+
+#: frontend/templates/analyze/report.html:38
+msgid "Incomplete"
+msgstr "Unvollständig"
+
+#: frontend/templates/analyze/report.html:39
+#: frontend/templates/publish/product.html:19
+msgid "Completed"
+msgstr "Abgeschlossen"
+
+#: frontend/templates/analyze/report.html:42
+msgid "Create Report"
+msgstr "Bericht erstellen"
+
+#: frontend/templates/analyze/report.html:47
+msgid "Unsaved changes"
+msgstr "Ungespeicherte Änderungen"
+
+#: frontend/templates/analyze/report.html:56
+#: frontend/templates/analyze/story_panel.html:5
+#: frontend/templates/publish/product.html:18
+msgid "Stories"
+msgstr "Stories"
+
+#: frontend/templates/analyze/report.html:60
+#: frontend/templates/analyze/report.html:85
+msgid "Preview"
+msgstr "Vorschau"
+
+#: frontend/templates/analyze/report.html:90
+msgid "Report actions"
+msgstr "Berichtsaktionen"
+
+#: frontend/templates/analyze/report.html:95
+msgid "Version History"
+msgstr "Versionsverlauf"
+
+#: frontend/templates/analyze/report.html:99
+msgid "CTI information"
+msgstr "CTI-Informationen"
+
+#: frontend/templates/analyze/report.html:104
+msgid "Copy report ID"
+msgstr "Berichts-ID kopieren"
+
+#: frontend/templates/analyze/report.html:118
+msgid "Save and continue to Publish"
+msgstr "Speichern und weiter zu Veröffentlichen"
+
+#: frontend/templates/analyze/report.html:118
+#: frontend/templates/publish/product.html:83
+msgid "Save"
+msgstr "Speichern"
+
+#: frontend/templates/analyze/report.html:151
+msgid "Story changes could not be applied. Please try again."
+msgstr ""
+"Die Änderungen an den Stories konnten nicht übernommen werden. Bitte "
+"versuche es erneut."
+
+#: frontend/templates/analyze/report.html:163
+msgid "Open latest Report in a new tab"
+msgstr "Aktuellste Version des Berichts in einem neuen Tab öffnen"
+
+#: frontend/templates/analyze/report.html:166
+msgid ""
+"Review the Report, organize its Stories, and complete any required fields"
+" before continuing to Publish."
+msgstr ""
+"Prüfe den Bericht, ordne die Stories zu und fülle alle Pflichtfelder aus,"
+" bevor du mit der Veröffentlichung fortfährst."
+
+#: frontend/templates/analyze/report.html:174
+#: frontend/templates/publish/product.html:16
+#: frontend/templates/publish/product.html:130
+msgid "Title"
+msgstr "Titel"
+
+#: frontend/templates/analyze/report.html:175
+msgid "Report title"
+msgstr "Berichtstitel"
+
+#: frontend/templates/analyze/report.html:190
+msgid ""
+"Report attribute fields could not be loaded. Your submitted values are "
+"kept for retry."
+msgstr ""
+"Die Berichtsfelder konnten nicht geladen werden. Deine Eingaben bleiben "
+"für einen erneuten Versuch erhalten."
+
+#: frontend/templates/analyze/report.html:195
+msgid "No attributes found for this report."
+msgstr "Keine Attribute für diesen Bericht gefunden."
+
+#: frontend/templates/analyze/report.html:200
+msgid "Report Type"
+msgstr "Berichtstyp"
+
+#: frontend/templates/analyze/report.html:202
+msgid "Select a report type"
+msgstr "Berichtstyp auswählen"
+
+#: frontend/templates/analyze/report.html:209
+msgid "Attributes will be generated after the report item has been created."
+msgstr "Die Attribute werden nach dem Erstellen des Berichts angelegt."
+
+#: frontend/templates/analyze/story_actions.html:60
+#, python-format
+msgid "Actions for %(story)s"
+msgstr "Aktionen für %(story)s"
+
+#: frontend/templates/analyze/story_actions.html:64
+#: frontend/templates/publish/product.html:285
+msgid "Close"
+msgstr "Schließen"
+
+#: frontend/templates/analyze/story_actions.html:70
+msgid "Move up"
+msgstr "Nach oben"
+
+#: frontend/templates/analyze/story_actions.html:71
+msgid "Move down"
+msgstr "Nach unten"
+
+#: frontend/templates/analyze/story_actions.html:77
+#: frontend/templates/analyze/story_actions.html:126
+msgid "Move to field"
+msgstr "In Feld verschieben"
+
+#: frontend/templates/analyze/story_actions.html:77
+#: frontend/templates/analyze/story_actions.html:111
+#: frontend/templates/analyze/story_actions.html:124
+msgid "Add"
+msgstr "Hinzufügen"
+
+#: frontend/templates/analyze/story_actions.html:78
+#: frontend/templates/analyze/story_actions.html:127
+msgid "Also add to…"
+msgstr "Auch hinzufügen zu…"
+
+#: frontend/templates/analyze/story_actions.html:82
+msgid "Remove from field"
+msgstr "Aus Feld entfernen"
+
+#: frontend/templates/analyze/story_actions.html:83
+msgid "Remove from report"
+msgstr "Aus Bericht entfernen"
+
+#: frontend/templates/analyze/story_actions.html:109
+#: frontend/templates/analyze/story_actions.html:151
+msgid "Drop stories here"
+msgstr "Stories hier ablegen"
+
+#: frontend/templates/analyze/story_actions.html:116
+msgid "Story"
+msgstr "Story"
+
+#: frontend/templates/analyze/story_panel.html:11
+#: frontend/templates/analyze/story_panel.html:14
+msgid "Remove all"
+msgstr "Alle entfernen"
+
+#: frontend/templates/analyze/story_panel.html:13
+msgid "Remove all stories and their placements from this Report on save?"
+msgstr ""
+"Beim Speichern alle Stories und ihre Zuordnungen aus diesem Bericht "
+"entfernen?"
+
+#: frontend/templates/analyze/story_panel.html:18
+msgid "Close stories"
+msgstr "Stories schließen"
+
+#: frontend/templates/analyze/story_panel.html:27
+#: frontend/templates/analyze/story_panel.html:28
+msgid "Search stories"
+msgstr "Stories suchen"
+
+#: frontend/templates/analyze/story_panel.html:37
+msgid "Unplaced"
+msgstr "Nicht zugeordnet"
+
+#: frontend/templates/analyze/story_panel.html:42
+msgid "All"
+msgstr "Alle"
+
+#: frontend/templates/analyze/story_panel.html:49
 msgid "Story details could not be loaded. These IDs are kept for retry."
 msgstr ""
 "Die Story-Details konnten nicht geladen werden. Die IDs bleiben für einen"
 " erneuten Versuch erhalten."
 
-#: frontend/templates/analyze/report.html:183
-msgid ""
-"You are not allowed to read 1 story in this report due to permissions. "
-"Story ID:"
-msgstr "Du darfst eine Story in diesem Bericht nicht lesen. Story-ID:"
+#: frontend/templates/analyze/story_panel.html:54
+msgid "Restricted stories are shown by ID only."
+msgstr "Eingeschränkte Stories werden nur mit ihrer ID angezeigt."
 
-#: frontend/templates/analyze/report.html:185
-#, python-format
-msgid ""
-"You are not allowed to read %(count)s stories in this report due to "
-"permissions. Story IDs:"
-msgstr "Du darfst %(count)s Stories in diesem Bericht nicht lesen. Story-IDs:"
+#: frontend/templates/analyze/story_panel.html:60
+msgid "No matching stories."
+msgstr "Keine passenden Stories."
 
-#: frontend/templates/analyze/report.html:197
-#: frontend/templates/assess/simple_story_card.html:45
-msgid "Remove from report"
-msgstr "Aus Bericht entfernen"
+#: frontend/templates/analyze/story_panel.html:60
+msgid "No stories assigned to this report."
+msgstr "Diesem Bericht sind keine Stories zugeordnet."
 
 #: frontend/templates/assess/assess_top_bar.html:84
 msgid "Edit"
@@ -451,11 +708,6 @@ msgstr "Bewerten"
 msgid "Chat"
 msgstr "Chat"
 
-#: frontend/templates/partials/navbar.html:53
-#: frontend/templates/user_profile/hotkey_kbd.html:76
-msgid "Analyze"
-msgstr "Analysieren"
-
 #: frontend/templates/partials/navbar.html:61
 #: frontend/templates/user_profile/hotkey_kbd.html:77
 msgid "Publish"
@@ -513,10 +765,6 @@ msgstr "Neue Daten sind verfügbar."
 msgid "New stories are available in Assess."
 msgstr "Neue Stories sind in Assess verfügbar."
 
-#: frontend/templates/partials/realtime_notices.html:17
-msgid "Refresh"
-msgstr "Aktualisieren"
-
 #: frontend/templates/partials/realtime_notices.html:18
 msgid "Load new stories"
 msgstr "Neue Stories laden"
@@ -561,43 +809,20 @@ msgstr "Keine Berichtstypen gefunden"
 msgid "No report types to choose from"
 msgstr "Keine Berichtstypen zur Auswahl"
 
-#: frontend/templates/publish/product.html:16
+#: frontend/templates/publish/product.html:15
 msgid "ID"
 msgstr "ID"
 
 #: frontend/templates/publish/product.html:17
-#: frontend/templates/publish/product.html:131
-msgid "Title"
-msgstr "Titel"
-
-#: frontend/templates/publish/product.html:18
 msgid "Created"
 msgstr "Erstellt"
 
-#: frontend/templates/publish/product.html:19
-msgid "Stories"
-msgstr "Stories"
-
-#: frontend/templates/publish/product.html:20
-msgid "Completed"
-msgstr "Abgeschlossen"
-
-#: frontend/templates/publish/product.html:56
-#: frontend/templates/publish/product.html:61
+#: frontend/templates/publish/product.html:55
+#: frontend/templates/publish/product.html:60
 msgid "Create copy"
 msgstr "Kopie erstellen"
 
-#: frontend/templates/publish/product.html:80
-#: frontend/templates/publish/product.html:318
-#: frontend/templates/publish/product.html:326
-msgid "Render"
-msgstr "Ausgabe erstellen"
-
-#: frontend/templates/publish/product.html:84
-msgid "Save"
-msgstr "Speichern"
-
-#: frontend/templates/publish/product.html:93
+#: frontend/templates/publish/product.html:92
 msgid ""
 "Report Type permissions, TLP clearance, or access to linked stories block"
 " report links, type changes, publishing settings, copying, rendering, and"
@@ -612,23 +837,23 @@ msgstr ""
 "Verknüpfungen und Ausgabe erhalten. Ein Administrator kann deine Rechte "
 "prüfen."
 
-#: frontend/templates/publish/product.html:98
+#: frontend/templates/publish/product.html:97
 msgid "Why editing is limited"
 msgstr "Warum die Bearbeitung eingeschränkt ist"
 
-#: frontend/templates/publish/product.html:127
+#: frontend/templates/publish/product.html:126
 msgid "Product Type"
 msgstr "Produkttyp"
 
-#: frontend/templates/publish/product.html:132
+#: frontend/templates/publish/product.html:131
 msgid "Description"
 msgstr "Beschreibung"
 
-#: frontend/templates/publish/product.html:137
+#: frontend/templates/publish/product.html:136
 msgid "Report Items (locked)"
 msgstr "Verknüpfte Berichte (gesperrt)"
 
-#: frontend/templates/publish/product.html:138
+#: frontend/templates/publish/product.html:137
 msgid ""
 "Restricted reports show only their ID. All existing report links will be "
 "kept when you save."
@@ -636,79 +861,79 @@ msgstr ""
 "Bei eingeschränkten Berichten wird nur die ID angezeigt. Beim Speichern "
 "bleiben alle bestehenden Berichtsverknüpfungen erhalten."
 
-#: frontend/templates/publish/product.html:209
+#: frontend/templates/publish/product.html:208
 msgid "Last published product"
 msgstr "Zuletzt veröffentlichtes Produkt"
 
-#: frontend/templates/publish/product.html:218
+#: frontend/templates/publish/product.html:217
 msgid "This product has not been published yet."
 msgstr "Dieses Produkt wurde noch nicht veröffentlicht."
 
-#: frontend/templates/publish/product.html:227
+#: frontend/templates/publish/product.html:226
 msgid "Publish (manually)"
 msgstr "Manuell veröffentlichen"
 
-#: frontend/templates/publish/product.html:231
+#: frontend/templates/publish/product.html:230
 msgid "Default Publisher"
 msgstr "Standard-Publisher"
 
-#: frontend/templates/publish/product.html:240
+#: frontend/templates/publish/product.html:239
 msgid "Required only when Autopublish is enabled."
 msgstr "Nur bei automatischer Veröffentlichung erforderlich."
 
-#: frontend/templates/publish/product.html:245
+#: frontend/templates/publish/product.html:244
 msgid "Autopublish"
 msgstr "Automatisch veröffentlichen"
 
-#: frontend/templates/publish/product.html:291
-msgid "Load preview"
-msgstr "Vorschau laden"
-
-#: frontend/templates/publish/product.html:294
-msgid "Product preview"
-msgstr "Produktvorschau"
-
-#: frontend/templates/publish/product.html:301
-msgid "Download rendered product"
-msgstr "Produktausgabe herunterladen"
-
-#: frontend/templates/publish/product.html:306
-msgid "PDF preview"
-msgstr "PDF-Vorschau"
-
-#: frontend/templates/publish/product.html:314
-msgid "Failed to render Product"
-msgstr "Die Produktausgabe konnte nicht erstellt werden"
-
-#: frontend/templates/publish/product.html:323
-msgid "No rendered Product Found"
-msgstr "Keine Produktausgabe gefunden"
-
-#: frontend/templates/publish/product.html:328
-msgid "No Report selected"
-msgstr "Kein Bericht ausgewählt"
-
-#: frontend/templates/publish/product.html:329
-msgid "Please select at least one Report Item to render the Product."
-msgstr "Wähle mindestens einen Bericht aus, um die Produktausgabe zu erstellen."
-
-#: frontend/templates/publish/product.html:339
+#: frontend/templates/publish/product.html:281
 msgid "Unsaved Changes"
 msgstr "Ungespeicherte Änderungen"
 
-#: frontend/templates/publish/product.html:340
+#: frontend/templates/publish/product.html:282
 msgid "You have unsaved changes. Do you want to save before continuing?"
 msgstr ""
 "Du hast ungespeicherte Änderungen. Möchtest du sie speichern, bevor du "
 "fortfährst?"
 
-#: frontend/templates/publish/product.html:343
-msgid "Close"
-msgstr "Schließen"
-
-#: frontend/templates/publish/product.html:349
+#: frontend/templates/publish/product.html:291
 msgid "Save and Continue"
 msgstr "Speichern und fortfahren"
+
+#: frontend/templates/publish/product_preview.html:29
+msgid "Load preview"
+msgstr "Vorschau laden"
+
+#: frontend/templates/publish/product_preview.html:33
+msgid "Download rendered product"
+msgstr "Produktausgabe herunterladen"
+
+#: frontend/templates/publish/product_preview.html:39
+msgid "PDF preview"
+msgstr "PDF-Vorschau"
+
+#: frontend/templates/publish/product_preview.html:43
+#, python-format
+msgid "Preview for %(format)s is not supported. Please download the file instead."
+msgstr ""
+"Für %(format)s ist keine Vorschau verfügbar. Bitte lade die Datei "
+"herunter."
+
+#: frontend/templates/publish/product_preview.html:47
+#: frontend/views/product_views.py:221
+msgid "Failed to render Product"
+msgstr "Die Produktausgabe konnte nicht erstellt werden"
+
+#: frontend/templates/publish/product_preview.html:59
+msgid "No rendered Product Found"
+msgstr "Keine Produktausgabe gefunden"
+
+#: frontend/templates/publish/product_preview.html:67
+msgid "No Report selected"
+msgstr "Kein Bericht ausgewählt"
+
+#: frontend/templates/publish/product_preview.html:68
+msgid "Please select at least one Report Item to render the Product."
+msgstr "Wähle mindestens einen Bericht aus, um die Produktausgabe zu erstellen."
 
 #: frontend/templates/schedule/completion_notice.html:12
 msgid "1 job you were viewing has finished."
@@ -993,24 +1218,30 @@ msgstr "API ist nicht erreichbar - %(url)s"
 msgid "Username and password are required"
 msgstr "Benutzername und Passwort sind erforderlich"
 
-#: frontend/views/product_views.py:125
+#: frontend/views/product_views.py:146
 #, python-format
 msgid "Update Product - %(title)s"
 msgstr "Produkt aktualisieren – %(title)s"
 
-#: frontend/views/product_views.py:187
+#: frontend/views/product_views.py:208
 msgid "Failed to download product"
 msgstr "Das Produkt konnte nicht heruntergeladen werden."
 
-#: frontend/views/product_views.py:204
+#: frontend/views/product_views.py:219
+msgid "Render queued. Refresh to see the new output."
+msgstr ""
+"Rendering in Auftrag gegeben. Aktualisiere die Vorschau, um die neue "
+"Ausgabe zu sehen."
+
+#: frontend/views/product_views.py:231
 msgid "Failed to render product"
 msgstr "Die Produktausgabe konnte nicht erstellt werden."
 
-#: frontend/views/product_views.py:222
+#: frontend/views/product_views.py:249
 msgid "Failed to publish product"
 msgstr "Das Produkt konnte nicht veröffentlicht werden."
 
-#: frontend/views/report_views.py:369
+#: frontend/views/report_views.py:402
 msgid ""
 "You no longer have permission to read this Report. Your submitted changes"
 " are shown below."

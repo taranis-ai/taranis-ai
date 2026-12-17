@@ -1,5 +1,9 @@
 {% extends "base.html" %}
 
+{% block head %}
+  <script src="{{ url_for('static', filename='js/report-editor.js') }}" defer></script>
+{% endblock head %}
+
 {% block content %}
   {% include "analyze/report.html" %}
 {% endblock content %}

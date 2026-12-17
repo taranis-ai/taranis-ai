@@ -1,0 +1,67 @@
+<aside id="preview-panel"
+       aria-labelledby="preview-title"
+       x-cloak
+       x-show="previewVisible"
+       :class="expanded ? 'absolute inset-0 z-20' : 'max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-20 w-full max-w-[32rem] lg:w-[36%] 2xl:w-[31%]'"
+       class="shrink-0 flex flex-col gap-3 overflow-y-auto border-l border-base-300 bg-base-100 p-4">
+  <header class="flex items-center gap-1">
+    <h2 id="preview-title" class="font-semibold mr-auto">{{ _("Product preview") }}</h2>
+    <button type="button"
+            class="btn btn-sm btn-ghost btn-square"
+            @click="expanded = !expanded"
+            aria-label="{{ _('Expand preview') }}"
+            :aria-pressed="expanded">
+      <span x-show="!expanded">{{ heroicon_outline("arrows-pointing-out", class="size-5") }}</span>
+      <span x-show="expanded">{{ heroicon_outline("arrows-pointing-in", class="size-5") }}</span>
+    </button>
+    <button type="button" class="btn btn-sm btn-ghost btn-square" @click="togglePanel('preview')" aria-label="{{ _('Close preview') }}">
+      {{ heroicon_outline("x-mark", class="size-5") }}
+    </button>
+  </header>
+  {% if existing_products %}
+    <select class="select select-sm w-full shrink-0"
+            id="existing_product"
+            aria-label="{{ _('Existing Product') }}"
+            data-testid="report-publish-existing-product-select"
+            x-ref="product"
+            @change="selectProduct()">
+      <option value="" disabled selected>{{ _("Select a product") }}</option>
+      {% for option in existing_products %}
+        <option value="{{ option.id }}"
+                data-url="{{ url_for('publish.product', product_id=option.id, report_id=report.id) }}">{{ option.name }}</option>
+      {% endfor %}
+    </select>
+  {% else %}
+    <p class="text-sm">{{ _("No existing products available.") }}</p>
+  {% endif %}
+  <div class="flex flex-wrap items-center gap-1">
+    {% if existing_products %}
+      <button type="button"
+              x-ref="refresh"
+              :disabled="!productId"
+              class="btn btn-sm"
+              hx-get="{{ url_for('publish.publish') }}"
+              hx-trigger="click, preview:refresh, realtime:product.rendered from:document"
+              hx-target="#report-product-preview"
+              hx-sync="this:replace"
+              hx-status:4xx="target:#report-product-preview"
+              hx-status:5xx="target:#report-product-preview"
+              @htmx:config:request="configurePreview($event)"
+              @htmx:error="previewFailed = true">{{ heroicon_outline("arrow-path", class="size-4") }} {{ _("Refresh") }}</button>
+      <a class="btn btn-ghost btn-sm"
+         x-show="productId"
+         :href="productId && $refs.product.selectedOptions[0]?.dataset.url"
+         data-testid="report-open-existing-product-button">{{ _("Open Product") }}</a>
+    {% endif %}
+    <a class="btn btn-ghost btn-sm"
+       href="{{ url_for('publish.product', product_id='0', report_id=report.id) }}"
+       data-testid="report-new-product-button">{{ _("New Product") }}</a>
+  </div>
+  <p x-show="dirty && productId" role="note" class="alert alert-warning alert-soft text-sm">
+    {{ _("Unsaved edits are not included. Save the Report, then render the Product to see your changes.") }}
+  </p>
+  <p x-show="previewFailed"
+     role="alert"
+     class="alert alert-warning">{{ _("Product preview unavailable. Check your access or try again.") }}</p>
+  <div id="report-product-preview" x-ref="preview" class="space-y-3 flex-1 flex flex-col" aria-live="polite"></div>
+</aside>

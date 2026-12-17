@@ -26,19 +26,27 @@ Analyze is where analysts create and maintain Reports. Report fields are defined
 
 ### Report editor
 
-The report editor supports split and stacked layouts. The Report Type is selected when the Report is created; after creation, its configured attributes are shown in the editor.
+Choose a Report Type when creating a Report. Its fields appear after the first save. Edit the title, fields and completion status, then select **Save** to apply all changes together. Closing a panel keeps your draft. If someone else saves first, your draft stays on screen. Open the latest version in a new tab to reapply your changes.
 
-If the Report changes while you edit it, your save shows a conflict and keeps your draft on screen. Open the latest version in a new tab to reapply your changes.
+Open **Stories** to search the Stories linked from [Assess](../assess/_index.md). **Unplaced** shows Stories that have no field yet. **All** includes Stories already in the document. Restricted Stories appear by ID only. Reports without Story fields still show their linked Stories.
 
-Reports can contain multiple Stories. Stories you can read have cards with their titles and source links. The editor lists restricted Stories by ID. Saving keeps their links unless you explicitly remove them.
+* Drag a Story by its handle to place or reorder it. Alternatively, use **Add** in a field or open the Story’s **…** menu to choose a destination or move it up or down.
+* Moving a card changes its field. Choose **Also add to…** to keep the original placement as well.
+* **Remove from field** keeps the Story linked. **Remove from report** clears every placement and unlinks the Story when you save. **Remove all** asks for confirmation.
 
-### Product handoff
+With JavaScript disabled, use the Story menus or the multi-select in each field. Story actions reload the draft. Only **Save** updates the Report.
 
-Use **Publish** in the report editor to open an existing Product or create a new Product prefilled with the current Report. Product rendering and external delivery happen in [Publish](../publish/_index.md).
+### Product preview
+
+With Publish access, open **Preview** and choose a Product. The panel shows its last saved output and warns if the Report is missing from the Product. Selecting a Product leaves its Report links unchanged. Use **Load preview** for HTML, JSON or text. Expand the preview to read it at full width. With JavaScript disabled, choosing a Product opens its saved preview in a new tab so you can keep editing the Report.
+
+**Refresh** retrieves the saved output. **Render** queues a new output from saved data. Save your Report first to include edits. Refresh manually if live updates are unavailable. Existing automatic publishing settings still apply when saving.
+
+**Open Product** and **New Product** take you to [Publish](../publish/_index.md) with the Report preselected. Save your draft before leaving. The editor remembers panel visibility and the selected Product for this Report in the current browser tab.
 
 ### Version history
 
-Reports keep a revision history. Use **Version History** from the report editor to inspect saved revisions and compare adjacent revisions. Changes to linked Stories are shown by ID, including Stories that have since been deleted. Revision diffs are for audit and troubleshooting; they do not currently provide rollback.
+Reports keep a revision history. Open **…** and choose **Version History** to inspect saved revisions and compare adjacent revisions. Changes to linked Stories are shown by ID, including Stories that have since been deleted. Revision diffs support audit and troubleshooting. Rollback is currently unavailable.
 
 ### Filter
 

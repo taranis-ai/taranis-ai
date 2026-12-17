@@ -1,5 +1,4 @@
 import re
-import time
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlparse
 from uuid import uuid4
@@ -170,7 +169,7 @@ class TestUserWorkflow(BaseE2ETest):
             expect(page.get_by_test_id("analyst-review-report-step")).to_be_visible()
             expect(page.get_by_test_id(f"story-link-{first_story_id}")).to_be_visible()
             expect(page.locator("[data-testid^='story-link-']")).to_have_count(1)
-            report_id = page.get_by_test_id("report-id").inner_text().removeprefix("ID: ").strip()
+            report_id = urlparse(page.url).path.split("/")[-1]
             page.get_by_test_id("save-report").click()
             page.wait_for_url("**/publish/0?report_id=*", wait_until="domcontentloaded")
 
@@ -509,7 +508,7 @@ class TestUserWorkflow(BaseE2ETest):
             self.highlight_element(page.get_by_role("textbox", name="Title", exact=True)).fill("Test Report")
             self.highlight_element(page.get_by_test_id("report-type-select")).select_option(label="CERT Report")
             self.highlight_element(page.get_by_test_id("save-report")).click()
-            expect(page.get_by_role("button", name="Completed", exact=True)).to_be_visible()
+            expect(page.get_by_label("Report status")).to_be_visible()
             self.capture_screenshot(page, "./tests/playwright/screenshots/report_item_add.png")
 
         def report_2():
@@ -517,7 +516,7 @@ class TestUserWorkflow(BaseE2ETest):
             self.highlight_element(page.get_by_role("textbox", name="Title", exact=True)).fill("Test Disinformation Title")
             self.highlight_element(page.get_by_test_id("report-type-select")).select_option(label="Disinformation")
             self.highlight_element(page.get_by_test_id("save-report")).click()
-            expect(page.get_by_role("button", name="Completed", exact=True)).to_be_visible()
+            expect(page.get_by_label("Report status")).to_be_visible()
 
         def add_stories_to_report_1():
             page.goto(url_for("assess.assess", _external=True, limit=50))
@@ -560,40 +559,19 @@ class TestUserWorkflow(BaseE2ETest):
             self.highlight_element(page.get_by_placeholder("Handler", exact=True), scroll=False).fill("John Doe")
             self.highlight_element(page.get_by_placeholder("CO-Handler"), scroll=False).fill("Arthur Doyle")
 
-            # NEWS dropdown
-            self.highlight_element(page.get_by_role("searchbox", name="news")).click()
-            news_choices = page.locator(".choices", has=page.get_by_role("searchbox", name="news"))
-            self.highlight_element(news_choices.get_by_role("option").nth(0)).click()
-            news_choices = page.locator(".choices", has=page.get_by_role("searchbox", name="news"))
-            self.highlight_element(news_choices.get_by_role("option").nth(1)).click()
-            page.keyboard.press("Escape")
-
-            # VULNERABILITIES dropdown
-            self.highlight_element(page.get_by_role("searchbox", name="vulnerabilities")).click()
-            vuln_choices = page.locator(".choices", has=page.get_by_role("searchbox", name="vulnerabilities"))
-            self.highlight_element(vuln_choices.get_by_role("option").nth(2)).click()
-
-            self.highlight_element(page.get_by_role("searchbox", name="vulnerabilities")).click()
-            vuln_choices = page.locator(".choices", has=page.get_by_role("searchbox", name="vulnerabilities"))
-            self.highlight_element(vuln_choices.get_by_role("option").nth(3)).click()
-            page.keyboard.press("Escape")
-
-            # Save & toggle report views
+            for index, field in enumerate(["news", "news", "vulnerabilities", "vulnerabilities"]):
+                section = page.get_by_role("region", name=field)
+                self.highlight_element(section.get_by_role("button", name="Add")).click()
+                dialog = page.get_by_role("dialog")
+                dialog.get_by_role("combobox").select_option(value=selected_story_ids[index])
+                self.highlight_element(dialog.get_by_role("button", name="Add", exact=True)).click()
+                expect(dialog).not_to_be_visible()
+            page.get_by_label("Report status").select_option("true")
             self.highlight_element(page.get_by_test_id("save-report")).click()
-            self.expect_list_of_test_ids_visible(page, [f"story-link-{story_id}" for story_id in selected_story_ids])
-
-            self.highlight_element(page.get_by_role("button", name="Stacked view")).click()
-            self.expect_list_of_test_ids_visible(page, [f"story-link-{story_id}" for story_id in selected_story_ids])
-
-            self.highlight_element(page.get_by_role("button", name="Split view")).click()
-            self.expect_list_of_test_ids_visible(page, [f"story-link-{story_id}" for story_id in selected_story_ids])
-
-            self.highlight_element(page.get_by_role("button", name="Completed")).click()
-            self.expect_list_of_test_ids_visible(page, [f"story-link-{story_id}" for story_id in selected_story_ids])
-
-            # TODO: see if needed:
-            # page.get_by_test_id("save-report").click()
-            time.sleep(1)
+            expect(page.get_by_label("Report status")).to_have_value("true")
+            expect(page.locator("[data-drop] article")).to_have_count(4)
+            self.highlight_element(page.get_by_role("button", name=f"All {len(selected_story_ids)}", exact=True)).click()
+            expect(page.get_by_test_id("report-stories").get_by_role("article")).to_have_count(len(selected_story_ids))
             self.capture_screenshot(page, "./tests/playwright/screenshots/report_item_view.png")
 
         #           Run test
