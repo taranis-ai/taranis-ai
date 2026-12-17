@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
 from core.managers.db_manager import db, handle_database_error
@@ -12,7 +13,7 @@ from core.model.news_item import NewsItem
 from core.model.osint_source import OSINTSource
 from core.model.report_item import ReportItem
 from core.model.revision import ReportRevision, StoryRevision
-from core.model.story import Story
+from core.model.story import ReportItemStory, Story
 from core.service.news_item import NewsItemService
 from core.service.news_item_tag import NewsItemTagService
 
@@ -432,6 +433,9 @@ def test_story_attach_and_delete_race_on_the_story_revision(sample_report_type, 
     assert ReportItem.add_stories(report_item.id, [attached.id], admin_user)[1] == 200
     db.session.refresh(attached)
     assert attached.revision == attached_revision + 1
+    with pytest.raises(IntegrityError), db.session.begin_nested():
+        db.session.execute(db.delete(Story).where(Story.id == attached.id))
+    assert ReportItemStory.is_assigned(attached.id)
 
     db.session.connection().execute(db.update(Story).where(Story.id == deleted.id).values(revision=deleted.revision + 1))
     with pytest.raises(StaleDataError) as stale, db.session.begin_nested():
