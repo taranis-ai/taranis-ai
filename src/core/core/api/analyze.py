@@ -1,4 +1,7 @@
-from flask import Blueprint, Flask, abort, jsonify, make_response, request
+from collections.abc import Callable
+
+from flask import Blueprint, Flask, abort, g, jsonify, make_response, request
+from flask.typing import ResponseReturnValue
 from flask.views import MethodView
 from flask_jwt_extended import current_user
 
@@ -6,7 +9,7 @@ from core.api.utils import request_id_list
 from core.config import Config
 from core.log import logger
 from core.managers import asset_manager, queue_manager
-from core.managers.auth_manager import auth_required
+from core.managers.auth_manager import AUTH_ERROR, auth_required
 from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.managers.realtime_publisher import realtime_publisher
 from core.model import report_item, report_item_type
@@ -18,23 +21,19 @@ from core.service.report_publish_workflow import ReportPublishWorkflowService
 
 
 class ReportTypes(MethodView):
-    @auth_required("ANALYZE_ACCESS")
     def get(self):
         return report_item_type.ReportItemType.get_all_for_user_api(user=current_user)
 
 
 class ReportEditor(MethodView):
-    @auth_required("ANALYZE_ACCESS")
     def get(self, report_item_id: str):
         return report_item.ReportItem.get_editor_for_api(report_item_id, current_user)
 
 
 class ReportStories(MethodView):
-    @auth_required("ANALYZE_ACCESS")
     def get(self, report_item_id: str):
         return report_item.ReportItem.get_story_ids(report_item_id, current_user)
 
-    @auth_required("ANALYZE_UPDATE")
     def put(self, report_item_id: str):
         request_data = request.json
         if not isinstance(request_data, list):
@@ -48,7 +47,6 @@ class ReportStories(MethodView):
         )
         return make_response(jsonify(response), status)
 
-    @auth_required("ANALYZE_UPDATE")
     def post(self, report_item_id: str):
         request_data = request.json
         if not isinstance(request_data, list):
@@ -64,16 +62,14 @@ class ReportStories(MethodView):
 
 
 class ReportItem(MethodView):
-    @auth_required("ANALYZE_ACCESS")
     def get(self, report_item_id: str | None = None):
         if report_item_id:
-            return report_item.ReportItem.get_for_api(report_item_id, current_user)
+            return g.analyze_report
         filter_keys = ["search", "completed", "range", "order", "group", "page", "limit", "story_id", "report_item_type_id"]
         filter_args: dict[str, str | int] = {k: v for k, v in request.args.items() if k in filter_keys}
 
-        return report_item.ReportItem.get_all_for_api(filter_args=filter_args, with_count=True, user=current_user)
+        return g.analyze_visible_reports(filter_args)
 
-    @auth_required("ANALYZE_CREATE")
     def post(self):
         try:
             if not request.json:
@@ -99,7 +95,6 @@ class ReportItem(MethodView):
             status,
         )
 
-    @auth_required("ANALYZE_UPDATE")
     def put(self, report_item_id: str | None = None):
         if not report_item_id:
             return {"error": "No report_item_id provided"}, 400
@@ -127,7 +122,6 @@ class ReportItem(MethodView):
             response["warning"] = "Report saved. Automatic publishing could not be scheduled for all linked products."
         return response, status
 
-    @auth_required("ANALYZE_DELETE")
     def delete(self, report_item_id: str | None = None):
         if not report_item_id:
             return {"error": "No report_item_id provided"}, 400
@@ -143,37 +137,19 @@ class ReportItem(MethodView):
 
 
 class ReportItemCTI(MethodView):
-    @auth_required("ANALYZE_ACCESS")
     def get(self, report_item_id: str):
         return CTIService.get_report_cti(report_item_id, current_user)
 
 
 class ReportItemPublishProduct(MethodView):
-    @auth_required(["ANALYZE_CREATE", "PUBLISH_CREATE", "PUBLISH_PRODUCT"])
     def post(self):
-        required_permissions = {"ANALYZE_CREATE", "PUBLISH_CREATE", "PUBLISH_PRODUCT"}
-        user_permissions = set(current_user.get_permissions()) if current_user else set()
-        if not required_permissions.issubset(user_permissions):
-            return {"error": "forbidden"}, 403
         response, status = ReportPublishWorkflowService.create_and_publish(request.json, current_user)
         return make_response(jsonify(response), status)
 
 
 class ReportBotActions(MethodView):
-    @auth_required("ANALYZE_UPDATE")
     def post(self):
-        payload = request.get_json(silent=True) or {}
-        bot_id = payload.get("bot_id")
-        if not bot_id:
-            return {"error": "No bot_id provided"}, 400
-        report_ids = request_id_list(payload, "report_id", "report_ids")
-        if not report_ids:
-            return {"error": "No report_id provided"}, 400
-        for report_id in report_ids:
-            report = report_item.ReportItem.get(report_id)
-            if not report or not report.access_allowed(current_user, require_write_access=True):
-                return {"error": "User does not have write access to all requested reports"}, 403
-
+        bot_id, report_ids = g.analyze_bot_action
         response, code = queue_manager.queue_manager.execute_bot_task(
             bot_id=bot_id,
             filter={"report_ids": report_ids},
@@ -184,7 +160,6 @@ class ReportBotActions(MethodView):
 
 
 class CloneReportItem(MethodView):
-    @auth_required("ANALYZE_CREATE")
     def post(self, report_item_id: str):
         try:
             result, status = report_item.ReportItem.clone(report_item_id, current_user)
@@ -199,13 +174,8 @@ class CloneReportItem(MethodView):
 
 
 class ReportItemRevisions(MethodView):
-    @auth_required("ANALYZE_ACCESS")
     def get(self, report_item_id: str):
         """Get all revisions for a report item"""
-        access_response, access_status = report_item.ReportItem.get_for_api(report_item_id, current_user)
-        if access_status != 200:
-            return make_response(jsonify(access_response), access_status)
-
         revisions = (
             db.session.execute(
                 db.select(ReportRevision).filter(ReportRevision.report_item_id == report_item_id).order_by(ReportRevision.revision.desc())
@@ -231,13 +201,8 @@ class ReportItemRevisions(MethodView):
 
 
 class ReportItemRevisionData(MethodView):
-    @auth_required("ANALYZE_ACCESS")
     def get(self, report_item_id: str, revision_number: int):
         """Get data for a specific revision"""
-        access_response, access_status = report_item.ReportItem.get_for_api(report_item_id, current_user)
-        if access_status != 200:
-            return access_response, access_status
-
         if revision := db.session.execute(
             db.select(ReportRevision)
             .filter(ReportRevision.report_item_id == report_item_id)
@@ -256,8 +221,102 @@ class ReportItemRevisionData(MethodView):
         return {"error": "Revision not found"}, 404
 
 
+def _scope_reports():
+    def visible_reports(filter_args):
+        return report_item.ReportItem.get_all_for_api(filter_args=filter_args, with_count=True, user=current_user)
+
+    g.analyze_visible_reports = visible_reports
+
+
+def _load_readable_report():
+    report_id = (request.view_args or {})["report_item_id"]
+    data, status = report_item.ReportItem.get_for_api(report_id, current_user)
+    if status != 200:
+        return data, status
+    g.analyze_report = data
+
+
+def _check_bot_reports():
+    payload = request.get_json(silent=True) or {}
+    bot_id = payload.get("bot_id")
+    if not bot_id:
+        return {"error": "No bot_id provided"}, 400
+    report_ids = request_id_list(payload, "report_id", "report_ids")
+    if not report_ids:
+        return {"error": "No report_id provided"}, 400
+    for report_id in report_ids:
+        report = report_item.ReportItem.get(report_id)
+        if not report or not report.access_allowed(current_user, require_write_access=True):
+            return {"error": "User does not have write access to all requested reports"}, 403
+    g.analyze_bot_action = bot_id, report_ids
+
+
+_PUBLISH_PERMISSIONS = ["ANALYZE_CREATE", "PUBLISH_CREATE", "PUBLISH_PRODUCT"]
+
+
+def _check_publish():
+    # auth_required(list) uses ANY. This workflow requires ALL three.
+    if not set(_PUBLISH_PERMISSIONS).issubset(current_user.get_permissions()):
+        return {"error": "forbidden"}, 403
+
+
+def _require(permissions: str | list[str], check: Callable[[], ResponseReturnValue | None] | None = None):
+    @auth_required(permissions)
+    def authorize():
+        # A missing user means unrestricted access to some internal model methods.
+        if not current_user:
+            return AUTH_ERROR
+        if check is not None:
+            return check()
+
+    return authorize
+
+
+_read = _require("ANALYZE_ACCESS")
+_create = _require("ANALYZE_CREATE")
+_update = _require("ANALYZE_UPDATE")
+# ReportItem.delete reloads the report and checks write ACL and TLP immediately before mutation.
+_delete = _require("ANALYZE_DELETE")
+_read_report = _require("ANALYZE_ACCESS", _load_readable_report)
+# Collection PUT and DELETE are routed by MethodView and return 400 after authorization.
+_collection = {
+    "GET": _require("ANALYZE_ACCESS", _scope_reports),
+    "POST": _create,
+    "PUT": _update,
+    "DELETE": _delete,
+}
+_detail = {"GET": _read_report, "PUT": _update, "DELETE": _delete}
+ANALYZE_POLICIES = {
+    "analyze.report_items": _collection,
+    "analyze.reports": _collection,
+    "analyze.report_item": _detail,
+    "analyze.report": _detail,
+    "analyze.report_types": {"GET": _read},
+    "analyze.report_editor": {"GET": _read},
+    "analyze.report_item_cti": {"GET": _read},
+    "analyze.report_item_revisions": {"GET": _read_report},
+    "analyze.report_item_revision_data": {"GET": _read_report},
+    "analyze.report_stories": {"GET": _read, "PUT": _update, "POST": _update},
+    "analyze.clone_report_item": {"POST": _create},
+    "analyze.report_bot_actions": {"POST": _require("ANALYZE_UPDATE", _check_bot_reports)},
+    "analyze.report_items_publish_product": {"POST": _require(_PUBLISH_PERMISSIONS, _check_publish)},
+}
+
+
+def _authorize_analyze():
+    if request.method == "OPTIONS" and getattr(request.url_rule, "provide_automatic_options", False):
+        return None
+    method = "GET" if request.method == "HEAD" else request.method
+    policy = ANALYZE_POLICIES.get(request.endpoint or "", {}).get(method)
+    if policy is None:
+        logger.error("Missing Analyze policy for %s %s", request.method, request.endpoint)
+        return {"error": "forbidden"}, 403
+    return policy()
+
+
 def initialize(app: Flask):
     analyze_bp = Blueprint("analyze", __name__, url_prefix=f"{Config.APPLICATION_ROOT}api/analyze")
+    analyze_bp.before_request(_authorize_analyze)
 
     analyze_bp.add_url_rule("/report-types", view_func=ReportTypes.as_view("report_types"))
     analyze_bp.add_url_rule("/report-editors/<string:report_item_id>", view_func=ReportEditor.as_view("report_editor"))
