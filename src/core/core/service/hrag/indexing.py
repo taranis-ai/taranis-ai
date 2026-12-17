@@ -35,7 +35,7 @@ from core.service.task_events import batch_task_changes
 
 PIPELINES = ("embedding", "extraction")
 SCAN_BATCH_SIZE = 500
-# Items that keep failing stop consuming provider calls until their content changes or an admin reprocesses.
+# Items that keep failing inference or graph projection stop retrying until their content changes or an admin reprocesses.
 MAX_ATTEMPTS = 8
 INDEX_JOB_TIMEOUT = INDEX_INFERENCE_TIMEOUT + 120  # Reserve time for the claim and result submission.
 LEASE = timedelta(minutes=15)
@@ -45,7 +45,8 @@ class DispatchError(RuntimeError):
     """The scan committed but a queue write failed."""
 
 
-def current_configuration(pipeline: str, settings: dict) -> dict | None:
+def current_configuration(pipeline: str, settings: dict, known_dimensions: int | None = None) -> dict | None:
+    """known_dimensions stands in for an automatic embedding size while its endpoint check is not current."""
     endpoint = Settings.get_llm_endpoint(pipeline, settings)
     if not endpoint or endpoint["processing_mode"] != "realtime":
         return None
@@ -60,7 +61,7 @@ def current_configuration(pipeline: str, settings: dict) -> dict | None:
     if pipeline == "embedding":
         from core.service.endpoint_health import get_status
 
-        dimensions = endpoint.get("dimensions") or get_status("llm", endpoint_id, settings).get("embedding_dimensions")
+        dimensions = endpoint.get("dimensions") or get_status("llm", endpoint_id, settings).get("embedding_dimensions") or known_dimensions
         if dimensions is None:
             return None
     configuration = {
@@ -109,8 +110,23 @@ def _maintained(generation: HragGeneration, settings: dict) -> bool:
     """Index the active generation and the current settings' replacement; superseded replacements wait for a revert."""
     if generation.active:
         return True
-    configuration = current_configuration(generation.pipeline, settings)
+    # Endpoint rechecks hide the measured size until they finish; a size change still supersedes this build.
+    known = generation.config["dimensions"] if generation.config.get("automatic_dimensions") else None
+    configuration = current_configuration(generation.pipeline, settings, known)
     return configuration is not None and generation.id == _generation_key(generation.pipeline, configuration)
+
+
+def _effort_rejected(generation: HragGeneration, settings: dict) -> bool:
+    """The endpoint check found that the extraction model rejects this generation's reasoning effort."""
+    from core.service.endpoint_health import get_status
+
+    if generation.pipeline != "extraction" or generation.config["reasoning_effort"] is None:
+        return False
+    current = current_configuration("extraction", settings)
+    probed = ("endpoint_id", "base_url", "model", "api_format", "reasoning_effort")
+    if current is None or any(current[key] != generation.config[key] for key in probed):
+        return False
+    return get_status("llm", current["endpoint_id"], settings)["extraction_rejected"]
 
 
 def generation_verification_endpoint(generation: HragGeneration) -> dict | None:
@@ -276,7 +292,7 @@ def reconcile(
                         HragIndex.revision == revision,
                         HragIndex.updated < snapshot_started,
                     )
-                    .values(status="pending", user_id=user_id, token=None, lease_until=None)
+                    .values(status="pending", user_id=user_id, token=None, lease_until=None, attempts=0)
                 )
     db.session.commit()
     queued = _dispatch(work)
@@ -341,8 +357,14 @@ def _dispatch(work: list[tuple[str, str, str, str | None]]) -> int:
 def _dispatch_pending(generation_ids: list[str], pipeline: str, limit: int = 50) -> int:
     from core.managers.queue_manager import queue_manager
 
-    if pipeline == "extraction" and not graph_available():
-        return 0
+    if pipeline == "extraction":
+        if not graph_available():
+            return 0
+        settings = Settings.get_settings()
+        generations = db.session.scalars(select(HragGeneration).where(HragGeneration.id.in_(generation_ids)))
+        generation_ids = [generation.id for generation in generations if not _effort_rejected(generation, settings)]
+        if not generation_ids:
+            return 0
     now = HragIndex.utcnow()
     eligible = db.session.scalars(
         select(HragIndex)
@@ -409,10 +431,11 @@ def claim(index_id: str) -> dict | None:
     if not generation or not item:
         return None
     endpoints = _index_endpoints(generation)
+    settings = Settings.get_settings()
     if (
         not endpoints
-        or not _maintained(generation, Settings.get_settings())
-        or (generation.pipeline == "extraction" and not graph_available())
+        or not _maintained(generation, settings)
+        or (generation.pipeline == "extraction" and (not graph_available() or _effort_rejected(generation, settings)))
     ):
         index_record.status, index_record.token, index_record.lease_until = "pending", None, None
         db.session.commit()
@@ -428,7 +451,7 @@ def claim(index_id: str) -> dict | None:
             save_chunks(index_record.id, [])
         _finish(index_record, generation, "ready")
         return None
-    if index_record.result is None and index_record.attempts >= MAX_ATTEMPTS:
+    if index_record.attempts >= MAX_ATTEMPTS:
         _finish(index_record, generation, "failed")
         return None
     chunks = []
@@ -443,8 +466,7 @@ def claim(index_id: str) -> dict | None:
             return None
     index_record.status, index_record.token = "running", HragIndex.uuid7_str()
     index_record.lease_until = HragIndex.utcnow() + LEASE
-    if index_record.result is None:
-        index_record.attempts += 1
+    index_record.attempts += 1
     payload = {
         "id": index_record.id,
         "token": index_record.token,
@@ -508,7 +530,7 @@ def submit(index_id: str, submission: IndexSubmission) -> tuple[dict, int]:
     if index_record.status == "ready":
         return {"message": "HRAG result already accepted"}, 200
     if submission.failure:
-        if submission.failure == "budget_exceeded" or (index_record.result is None and index_record.attempts >= MAX_ATTEMPTS):
+        if submission.failure == "budget_exceeded" or index_record.attempts >= MAX_ATTEMPTS:
             _finish(index_record, generation, "failed")
             return {"message": "HRAG item marked failed"}, 200
         return _retry_item(index_record, generation, input_changed=False)
@@ -520,6 +542,9 @@ def submit(index_id: str, submission: IndexSubmission) -> tuple[dict, int]:
             result = submission.extraction.validate_content(content).validate_profile(extraction_profile(item.get_classification()))
         except ValueError:
             return {"error": "Invalid extraction evidence or topic profile"}, 400
+        if index_record.result is None:
+            # Claims replay stored results, so this one is new and starts its own graph projection attempts.
+            index_record.attempts = 0
         index_record.result = result.model_dump()
         index_record.revision = result_revision(index_record.fingerprint, index_record.result)
         # Freeze identifiers before commit expires ORM state. The revision key keeps a stale
@@ -599,7 +624,7 @@ def index_status(news_item_ids: list[str] | None = None) -> dict:
         endpoint_id = Settings.get_llm_endpoint_id("extraction", settings)
         if endpoint_id and endpoint_id in settings["llm_endpoints"] and get_status("llm", endpoint_id, settings)["extraction_rejected"]:
             errors.append(
-                "The extraction model rejected the HRAG extraction reasoning effort. Set it to Default in Chat settings, or assign a model that supports it."
+                "The extraction model rejected the HRAG extraction reasoning effort, so extraction is paused. Set it to Default in Chat settings, or assign a model that supports it."
             )
     if Config.HRAG_ENABLED and not graph_available():
         errors.append("FalkorDB is unreachable. Graph indexing is paused and Chat answers use passage evidence only.")

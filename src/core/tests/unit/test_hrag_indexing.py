@@ -424,3 +424,68 @@ def test_superseded_replacement_stops_indexing_until_settings_return(configured_
     assert indexing.reprocess(replacement.id, "admin")[1] == 409
     configured_index["hrag_chunk_size"] = 1000
     assert indexing.claim(record.id)["pipeline"] == "embedding"
+
+
+def test_replacement_keeps_indexing_while_its_endpoint_is_rechecked(configured_index, monkeypatch):
+    check = {"embedding_dimensions": 3, "extraction_rejected": False}
+    monkeypatch.setattr("core.service.endpoint_health.get_status", lambda *args: check)
+    del configured_index["llm_endpoints"]["embed"]["api_formats"]["embeddings"]["dimensions"]
+    item = create_story(news_items=[build_news_item_payload(content="Acme reported an incident.")]).news_items[0]
+    indexing.reconcile()
+    configured_index["hrag_chunk_size"] = 1000
+    indexing.reconcile()
+    replacement = db.session.scalar(db.select(HragGeneration).where(HragGeneration.pipeline == "embedding", ~HragGeneration.active))
+    record = db.session.scalar(db.select(HragIndex).filter_by(generation_id=replacement.id, news_item_id=item.id))
+    check["embedding_dimensions"] = None  # A saved endpoint queues a new check.
+    assert indexing.claim(record.id)["dimensions"] == 3
+
+
+def test_rejected_reasoning_effort_pauses_only_its_extraction(configured_index, monkeypatch):
+    from core.managers.queue_manager import queue_manager
+
+    check = {"embedding_dimensions": None, "extraction_rejected": False}
+    monkeypatch.setattr("core.service.endpoint_health.get_status", lambda *args: check)
+    configured_index["hrag_extraction_reasoning_effort"] = "default"
+    item = create_story(news_items=[build_news_item_payload(content="Acme reported an incident.")]).news_items[0]
+    indexing.reconcile()
+    configured_index["hrag_extraction_reasoning_effort"] = "low"
+    check["extraction_rejected"] = True
+    queue_manager.enqueue_task.reset_mock()
+    indexing.reconcile()
+    records = {
+        generation.active: db.session.scalar(db.select(HragIndex).filter_by(generation_id=generation.id, news_item_id=item.id))
+        for generation in db.session.scalars(db.select(HragGeneration).where(HragGeneration.pipeline == "extraction"))
+    }
+    rejected = records[False]
+    assert rejected.id not in {call.kwargs.get("index_id") for call in queue_manager.enqueue_task.call_args_list}
+    assert indexing.claim(rejected.id) is None and (rejected.status, rejected.attempts) == ("pending", 0)
+    assert any("extraction is paused" in error for error in indexing.index_status()["configuration_errors"])
+    assert indexing.claim(records[True].id)["reasoning_effort"] is None
+    check["extraction_rejected"] = False
+    assert indexing.claim(rejected.id)["reasoning_effort"] == "low"
+
+
+def test_failing_graph_projection_stops_after_max_attempts(configured_index, monkeypatch):
+    item = create_story(news_items=[build_news_item_payload(content="Acme reported an incident.")]).news_items[0]
+    indexing.reconcile()
+    extraction = db.session.scalar(
+        db.select(HragIndex).join(HragGeneration).where(HragIndex.news_item_id == item.id, HragGeneration.pipeline == "extraction")
+    )
+    project = Mock(side_effect=RuntimeError("Graph write timed out"))
+    monkeypatch.setattr(indexing, "project_graph", project)
+    # Inference succeeds on its last attempt; graph projection gets its own attempts.
+    extraction.attempts = indexing.MAX_ATTEMPTS - 1
+    db.session.commit()
+    for _ in range(2 * indexing.MAX_ATTEMPTS):
+        if (job := indexing.claim(extraction.id)) is None:
+            break
+        result = ExtractionResult.model_validate(job["cached_result"] or {})
+        with pytest.raises(RuntimeError):
+            indexing.submit(extraction.id, IndexSubmission(token=job["token"], fingerprint=job["fingerprint"], extraction=result))
+        db.session.rollback()
+        failure = IndexSubmission(token=job["token"], fingerprint=job["fingerprint"], failure="retryable")
+        assert indexing.submit(extraction.id, failure)[1] == 200
+        extraction.lease_until = None
+        db.session.commit()
+    assert extraction.status == "failed" and extraction.result is not None
+    assert project.call_count == indexing.MAX_ATTEMPTS + 1
