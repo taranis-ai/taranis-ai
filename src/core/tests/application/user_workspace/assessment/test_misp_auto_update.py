@@ -443,14 +443,19 @@ def test_connector_deletion_cancels_configured_story_jobs(admin_user, monkeypatc
 
 
 @pytest.mark.usefixtures("session")
-def test_administrative_story_deletion_cancels_jobs(monkeypatch):
-    story = _story()
+def test_administrative_story_deletion_unlinks_reports_and_cancels_jobs(monkeypatch):
+    story_id = _story().id
+    report = ReportItem("Delete all", None, stories=[story_id])
+    db.session.add(report)
+    db.session.commit()
     cancelled = []
     monkeypatch.setattr("core.service.story.cancel_misp_auto_update_jobs", cancelled.extend)
 
     assert StoryService.delete_all()[1] == 200
 
-    assert story.id in cancelled
+    assert story_id in cancelled
+    db.session.expire_all()
+    assert ReportItem.get(report.id).stories == []
 
 
 @pytest.mark.usefixtures("session")

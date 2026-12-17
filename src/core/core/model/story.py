@@ -1125,6 +1125,12 @@ class Story(BaseModel):
         return self.delete_by_id(self.id, user)
 
     @classmethod
+    def delete_all(cls) -> tuple[dict[str, Any], int]:
+        # Report links restrict story deletion, so remove them first.
+        db.session.execute(db.delete(ReportItemStory))
+        return super().delete_all()
+
+    @classmethod
     def is_assigned_to_report(cls, story_ids: list) -> bool:
         return any(ReportItemStory.is_assigned(story_id) for story_id in story_ids)
 
