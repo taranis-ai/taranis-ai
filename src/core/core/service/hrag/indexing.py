@@ -218,9 +218,25 @@ def reconcile(
                 )
                 db.session.add(index_record)
             elif index_record.fingerprint != expected:
-                index_record.fingerprint, index_record.status, index_record.result, index_record.token = expected, "pending", None, None
-                index_record.user_id, index_record.revision = scan_user_id, None
-                index_record.attempts, index_record.lease_until = 0, None
+                # The scan read this row unlocked; a worker claim may since have adopted the new input and issued a token.
+                db.session.execute(
+                    db.update(HragIndex)
+                    .where(HragIndex.id == index_record.id, HragIndex.fingerprint == index_record.fingerprint)
+                    .values(
+                        fingerprint=expected,
+                        status="pending",
+                        result=None,
+                        token=None,
+                        user_id=scan_user_id,
+                        revision=None,
+                        attempts=0,
+                        lease_until=None,
+                        truncated=len(item.content or "") > generation.config["limit"],
+                    )
+                    .execution_options(synchronize_session=False)
+                )
+                db.session.expire(index_record)
+                continue
             index_record.truncated = len(item.content or "") > generation.config["limit"]
         generation.cursor = items[-1][0].id if len(items) == SCAN_BATCH_SIZE else ""
         generation.scan_user_id = scan_user_id if generation.cursor else None

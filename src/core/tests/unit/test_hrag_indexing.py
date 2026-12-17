@@ -375,3 +375,30 @@ def test_unreachable_graph_pauses_paid_extraction(configured_index, monkeypatch)
     assert indexing.resume_pending()["queued"]
     assert queue_manager.enqueue_task.call_args.kwargs["meta"]["user_id"] is None
     assert indexing.claim(extraction.id)["pipeline"] == "extraction"
+
+
+def test_scan_keeps_a_claim_made_after_it_read_the_index(configured_index, monkeypatch):
+    item = create_story(news_items=[build_news_item_payload(content="Acme reported an incident.")]).news_items[0]
+    indexing.reconcile()
+    extraction = db.session.scalar(
+        db.select(HragIndex).join(HragGeneration).where(HragIndex.news_item_id == item.id, HragGeneration.pipeline == "extraction")
+    )
+    item.content = "Acme patched the incident."
+    db.session.commit()
+    scan_fingerprint = indexing.fingerprint
+
+    def claim_during_scan(news_item, generation):
+        expected = scan_fingerprint(news_item, generation)
+        if generation.id == extraction.generation_id:
+            # A worker claims the edited item after the scan read the stale row.
+            db.session.execute(
+                db.update(HragIndex)
+                .where(HragIndex.id == extraction.id)
+                .values(fingerprint=expected, status="running", token="worker")
+                .execution_options(synchronize_session=False)
+            )
+        return expected
+
+    monkeypatch.setattr(indexing, "fingerprint", claim_during_scan)
+    indexing.reconcile()
+    assert (extraction.status, extraction.token) == ("running", "worker")
