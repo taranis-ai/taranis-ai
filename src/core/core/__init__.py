@@ -3,6 +3,7 @@ from importlib.metadata import version
 from flask import Flask
 
 from core.config import Config
+from core.log import logger
 from core.managers import api_manager, auth_manager, db_manager, queue_manager, telemetry_manager
 from core.security import init_app as init_security
 
@@ -15,6 +16,8 @@ def create_app(initial_setup: bool = True, db_setup: bool = False) -> Flask:
     app = Flask(__name__, static_url_path=f"{Config.APPLICATION_ROOT}static")
     app.config.from_object("core.config.Config")
     init_security(app)
+    if Config._hrag_requires_chat:
+        logger.warning("HRAG_ENABLED is ignored because CHAT_ENABLED is false; HRAG answers only through Chat")
 
     with app.app_context():
         if db_setup:

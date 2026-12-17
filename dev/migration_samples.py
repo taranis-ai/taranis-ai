@@ -4,7 +4,7 @@ import json
 import sys
 from pathlib import Path
 
-from sqlalchemy import String, cast, select
+from sqlalchemy import String, cast, select, text
 
 from core import create_app
 from core.managers.db_manager import db
@@ -116,6 +116,24 @@ def verify_comments(expected, *, before_upgrade):
         raise SystemExit(f"Migration sample comments differ. Expected {rows!r}, found {actual!r}")
 
 
+def verify_hrag_without_stores():
+    """An upgrade with HRAG enabled must start without FalkorDB and, where PostgreSQL lacks it, pgvector."""
+    from core.config import Config
+    from core.service.hrag.indexing import index_status
+    from core.service.hrag.retrieval import search_available
+    from core.service.hrag.stores import vectors_supported
+
+    if not Config.HRAG_ENABLED:
+        return
+    # The harness points FalkorDB at a closed port; pgvector depends on the PostgreSQL image.
+    has_pgvector = db.session.scalar(text("SELECT 1 FROM pg_available_extensions WHERE name = 'vector'")) is not None
+    errors = index_status()["configuration_errors"]
+    unreported = not any("FalkorDB" in error for error in errors) or (not has_pgvector and not any("pgvector" in error for error in errors))
+    # No index is active right after the upgrade, so HRAG stays unavailable instead of failing turns.
+    if vectors_supported() != has_pgvector or search_available() or unreported:
+        raise SystemExit(f"HRAG did not report its unavailable stores. Configuration errors: {errors!r}")
+
+
 if __name__ == "__main__":
     action, snapshot_file = sys.argv[1:]
     snapshot = Path(snapshot_file)
@@ -128,3 +146,5 @@ if __name__ == "__main__":
             samples = json.loads(snapshot.read_text())
         verify_paths(samples["paths"])
         verify_comments(samples["legacy_comments"], before_upgrade=action == "seed")
+        if action == "verify":
+            verify_hrag_without_stores()

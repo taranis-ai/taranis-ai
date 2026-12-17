@@ -1,9 +1,70 @@
+import json
+
 from flask import url_for
 from lxml import html
 from models.llm import OPENROUTER_DECISIONS_URL
 from responses import matchers
 
 from frontend.config import Config
+
+
+def test_hrag_indexing_start_refresh_and_failures(authenticated_client, responses_mock):
+    route = url_for("admin_settings.hrag_indexing")
+    upstream = f"{Config.TARANIS_CORE_URL}/settings/hrag"
+    headers = {"HX-Request": "true"}
+    responses_mock.get(
+        upstream, json={"enabled": True, "generations": [], "configuration_errors": ["Configure HRAG relationship verification."]}
+    )
+    response = authenticated_client.get(route, headers=headers)
+    assert response.status_code == 200
+    assert "No indexing generations yet" in response.text
+    assert "Configure HRAG relationship verification." in response.text
+
+    responses_mock.get(
+        upstream,
+        json={
+            "enabled": True,
+            "generations": [
+                {
+                    "id": "generation",
+                    "pipeline": "embedding",
+                    "active": True,
+                    "model": "embedding-model",
+                    "scanned": True,
+                    "counts": {"ready": 7, "running": 1, "queued": 2, "pending": 3, "failed": 4},
+                    "maintained": True,
+                }
+            ],
+        },
+    )
+    response = authenticated_client.get(route, headers=headers)
+    assert html.fromstring(response.text).xpath(".//tbody/tr/td/text()")[-5:] == ["3", "2", "1", "7", "4"]
+    assert html.fromstring(response.text).xpath(".//tbody//form[input[@name='action'][@value='retry']]//button/text()") == ["Retry failed"]
+    responses_mock.post(upstream, json={"message": "Failed HRAG items queued for retry"})
+    response = authenticated_client.post(route, headers=headers, data={"action": "retry", "generation_id": "generation"})
+    assert response.status_code == 200 and "Failed HRAG items queued for retry" in response.text
+
+    responses_mock.post(upstream, json={"message": "HRAG generation activated"})
+    response = authenticated_client.post(route, headers=headers, data={"action": "activate", "generation_id": "replacement"})
+    assert response.status_code == 200 and "HRAG generation activated" in response.text
+    submitted = next(call for call in reversed(responses_mock.calls) if call.request.method == "POST")
+    assert json.loads(submitted.request.body) == {"action": "activate", "generation_id": "replacement"}
+    response = authenticated_client.post(route, headers=headers, data={"action": "activate"})
+    assert response.status_code == 400
+    # Native form posts redirect after success, so refreshing cannot queue another action.
+    response = authenticated_client.post(route, data={"action": "activate", "generation_id": "replacement"})
+    assert response.status_code == 303 and "hrag_notice=activate" in response.location
+
+    responses_mock.post(upstream, json={"error": "Queue unavailable"}, status=503)
+    response = authenticated_client.post(route, headers=headers)
+    assert response.status_code == 503 and "Could not start HRAG indexing" in response.text
+    response = authenticated_client.post(route, headers=headers, data={"action": "activate", "generation_id": "replacement"})
+    assert response.status_code == 503 and "Could not activate this generation" in response.text
+    responses_mock.get(upstream, json={"enabled": False, "generations": []})
+    response = authenticated_client.get(route, headers=headers)
+    assert "HRAG is disabled" in response.text and "Start indexing" not in response.text
+    responses_mock.get(upstream, status=503)
+    assert "indexing status is unavailable" in authenticated_client.get(route, headers=headers).text
 
 
 def test_decisions_model_suggestions_use_provider_url(app, authenticated_client, responses_mock):
