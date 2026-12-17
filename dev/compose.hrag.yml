@@ -1,0 +1,22 @@
+# Infrastructure for host-run core/frontend/worker; enable HRAG in their environment.
+services:
+  database:
+    image: pgvector/pgvector:0.8.7-pg18-trixie
+  falkordb:
+    image: docker.io/falkordb/falkordb:6.2.1
+    environment:
+      BROWSER: "0"
+      VALKEY_ARGS: "--requirepass ${HRAG_FALKORDB_PASSWORD:?Set HRAG_FALKORDB_PASSWORD} --appendonly yes --appendfsync everysec"
+      VALKEYCLI_AUTH: "${HRAG_FALKORDB_PASSWORD}"
+    volumes:
+      - falkordb_data:/var/lib/falkordb/data
+    healthcheck:
+      test: ["CMD-SHELL", 'test "$$(valkey-cli --raw PING)" = PONG']
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    ports:
+      - "127.0.0.1:${HRAG_FALKORDB_PORT:-6380}:6379"
+
+volumes:
+  falkordb_data:

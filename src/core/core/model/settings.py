@@ -3,9 +3,11 @@ from copy import deepcopy
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from models.hrag import EmbeddingSettings, ExtractionReasoningEffort, HragIndexIntervalMinutes
 from models.llm import DECISIONS_FEATURES, LLM_FEATURES, LLMEndpoint, LLMProvider
 from models.news_image import MAX_RETAINED_IMAGES
 from models.queue_suspension import QueueState
+from pydantic import TypeAdapter
 from sqlalchemy import event
 from sqlalchemy.orm import Mapped, Session
 
@@ -17,6 +19,7 @@ from core.model.role import TLPLevel
 
 
 _SETTINGS_CACHE_KEY = "core.settings"
+HRAG_FEATURES = ("embedding", "extraction", "extraction_verification", "graph_planning")
 
 
 @event.listens_for(Session, "after_flush")
@@ -81,6 +84,12 @@ class Settings(BaseModel):
         for feature in LLM_FEATURES:
             merged.setdefault(f"llm_{feature}_endpoint", "")
         merged.setdefault("chat_max_stories", 5)
+        merged.setdefault("hrag_extraction_reasoning_effort", "low")
+        merged.setdefault("hrag_index_interval_minutes", 60)
+        merged.setdefault("hrag_relationship_verification_enabled", False)
+        merged.setdefault("hrag_embedding_limit", Config.HRAG_EMBEDDING_LIMIT)
+        merged.setdefault("hrag_vector_limit", Config.HRAG_VECTOR_LIMIT)
+        merged.update(EmbeddingSettings.model_validate(merged).model_dump())
         return merged
 
     def to_dict(self) -> dict[str, Any]:
@@ -91,7 +100,7 @@ class Settings(BaseModel):
         from core.service.endpoint_health import get_status
 
         for endpoint_id, endpoint in public_settings["llm_endpoints"].items():
-            endpoint["health"] = get_status("llm", endpoint_id, dict(endpoint))
+            endpoint["health"] = get_status("llm", endpoint_id, public_settings)
             endpoint["api_key_configured"] = bool(endpoint.pop("api_key", ""))
         data["settings"] = public_settings
         return data
@@ -148,12 +157,22 @@ class Settings(BaseModel):
                 not isinstance(update_data[key], str) or (update_data[key] and update_data[key] not in current_settings["llm_endpoints"])
             ):
                 return {"error": "Select an existing LLM endpoint"}, 400
+        for feature in HRAG_FEATURES:
+            if endpoint_id := update_data.get(f"llm_{feature}_endpoint"):
+                provider = LLMProvider.model_validate(current_settings["llm_endpoints"][endpoint_id])
+                if feature == "extraction_verification" and endpoint_id == current_settings["llm_extraction_verification_endpoint"]:
+                    # Enabling verification is validated against the merged settings below.
+                    continue
+                if feature == "extraction_verification" and (not provider.enabled or not provider.supports(feature)):
+                    return {"error": "HRAG relationship verification requires an enabled realtime Decisions endpoint."}, 400
+                if (provider.for_feature(feature) or {}).get("processing_mode") != "realtime":
+                    return {"error": "HRAG requires a compatible realtime endpoint"}, 400
         assignments = {**current_settings, **update_data}
         if cls._chat_uses_batch(assignments):
             return {"error": "Chat requires a realtime LLM endpoint. Assign Chat explicitly before using a batch default."}, 400
         if cls._generative_feature_uses_decisions(assignments):
             return {
-                "error": "Decisions endpoints support only topic classification and sentiment. Use a Responses or Chat Completions default."
+                "error": "Decisions endpoints support sentiment, topic classification and HRAG relationship verification. Use a Responses or Chat Completions default."
             }, 400
         for feature in DECISIONS_FEATURES:
             key = f"llm_{feature}_endpoint"
@@ -172,6 +191,15 @@ class Settings(BaseModel):
                     return {
                         "error": f"Assign {LLM_FEATURES[feature].lower()} to an enabled Decisions endpoint before changing its default."
                     }, 400
+        if Config.HRAG_ENABLED:
+            default_id = assignments["llm_default_endpoint"] or None
+            for feature in HRAG_FEATURES:
+                if assignments[f"llm_{feature}_endpoint"] or cls.get_llm_endpoint_id(feature, current_settings) == default_id:
+                    continue
+                previous = cls.get_llm_endpoint(feature, current_settings) or {}
+                inherited = cls.get_llm_endpoint(feature, assignments) or {}
+                if previous.get("processing_mode") == "realtime" and inherited.get("processing_mode") != "realtime":
+                    return {"error": f"Assign a compatible realtime endpoint to {LLM_FEATURES[feature]} before changing its default."}, 400
         if "chat_max_stories" in update_data:
             try:
                 value = cls._validate_non_negative_int(update_data["chat_max_stories"])
@@ -180,9 +208,48 @@ class Settings(BaseModel):
                 update_data["chat_max_stories"] = value
             except (TypeError, ValueError):
                 return {"error": "Maximum stories must be between 1 and 20"}, 400
+        if "hrag_relationship_verification_enabled" in update_data:
+            try:
+                update_data["hrag_relationship_verification_enabled"] = TypeAdapter(bool).validate_python(
+                    update_data["hrag_relationship_verification_enabled"]
+                )
+            except ValueError:
+                return {"error": "Invalid HRAG relationship verification setting"}, 400
+        verification_settings = {**current_settings, **update_data}
+        if (
+            verification_settings["hrag_relationship_verification_enabled"]
+            and (
+                {"hrag_relationship_verification_enabled", "llm_extraction_verification_endpoint"}.intersection(update_data)
+                or (Config.HRAG_ENABLED and "llm_default_endpoint" in update_data)
+            )
+            and not cls.get_llm_endpoint("extraction_verification", verification_settings)
+        ):
+            return {
+                "error": "Enable a realtime Decisions endpoint and assign it to HRAG relationship verification before enabling verification."
+            }, 400
+        if "hrag_index_interval_minutes" in update_data:
+            try:
+                update_data["hrag_index_interval_minutes"] = TypeAdapter(HragIndexIntervalMinutes).validate_python(
+                    update_data["hrag_index_interval_minutes"]
+                )
+            except ValueError:
+                return {"error": "HRAG indexing interval must be between 0 and 525600 minutes"}, 400
+        if embedding_keys := EmbeddingSettings.model_fields.keys() & update_data.keys():
+            try:
+                update_data.update(EmbeddingSettings.model_validate(assignments).model_dump(include=embedding_keys))
+            except ValueError:
+                return {"error": "Invalid semantic search settings. Use valid limits and overlap less than half the chunk size."}, 400
+        if "hrag_extraction_reasoning_effort" in update_data:
+            try:
+                update_data["hrag_extraction_reasoning_effort"] = TypeAdapter(ExtractionReasoningEffort).validate_python(
+                    update_data["hrag_extraction_reasoning_effort"]
+                )
+            except ValueError:
+                return {"error": "Select a supported HRAG extraction reasoning effort"}, 400
 
         if "collector_state" in update_data:
             return {"error": "Manage the collector stop on OSINT Sources"}, 400
+        previous_extraction_endpoint = cls.get_llm_endpoint_id("extraction", current_settings)
         if update_data:
             onboarding_changed = (
                 "onboarding_enabled" in update_data and update_data["onboarding_enabled"] != current_settings["onboarding_enabled"]
@@ -198,10 +265,36 @@ class Settings(BaseModel):
             from core.model.bot import Bot
 
             Bot.schedule_all_bots()
-        return {"message": "Successfully updated settings", "settings": settings.to_dict()["settings"]}, 200
+        probe_failure = {}
+        probe_keys = {"hrag_extraction_reasoning_effort", "llm_default_endpoint", "llm_extraction_endpoint"}
+        if Config.HRAG_ENABLED and probe_keys.intersection(update_data):
+            from core.service.endpoint_health import read_state, schedule_check
+
+            # Redis may still hold the old assignment if the previous save could not queue its check.
+            endpoint_id = cls.get_llm_endpoint_id("extraction", current_settings)
+            for checked_id, config in current_settings["llm_endpoints"].items():
+                if not config["enabled"]:
+                    continue
+                if checked_id not in (previous_extraction_endpoint, endpoint_id) and not read_state("llm", checked_id).get("extraction"):
+                    continue
+                if not schedule_check("llm", checked_id, preserve_active=True, preserve_success=True):
+                    probe_failure = {"probe_queued": False}
+        if "hrag_index_interval_minutes" in update_data and Config.HRAG_ENABLED:
+            from core.managers.queue_manager import queue_manager
+
+            if not queue_manager.schedule_hrag_indexing():
+                return {
+                    **probe_failure,
+                    "saved": True,
+                    "error": "Settings saved, but the indexing schedule could not be applied. Retry saving the interval.",
+                }, 503
+        message = "Settings saved, but an extraction health check could not be queued." if probe_failure else "Successfully updated settings"
+        return {"message": message, "settings": settings.to_dict()["settings"], **probe_failure}, 200
 
     @classmethod
     def _validate_llm_settings(cls, values: dict) -> None:
+        values["hrag_relationship_verification_enabled"] = TypeAdapter(bool).validate_python(values["hrag_relationship_verification_enabled"])
+        values["hrag_index_interval_minutes"] = TypeAdapter(HragIndexIntervalMinutes).validate_python(values["hrag_index_interval_minutes"])
         endpoints = {key: LLMProvider.model_validate(value).model_dump() for key, value in values["llm_endpoints"].items()}
         names = [endpoint["name"].casefold() for endpoint in endpoints.values()]
         if len(names) != len(set(names)):
@@ -213,8 +306,11 @@ class Settings(BaseModel):
         if cls._chat_uses_batch(values):
             raise ValueError("Chat requires a realtime LLM endpoint")
         if cls._generative_feature_uses_decisions(values):
-            raise ValueError("Decisions endpoints support only topic classification and sentiment")
+            raise ValueError("Decisions endpoints support sentiment, topic classification and HRAG relationship verification")
         values["chat_max_stories"] = cls._validate_non_negative_int(values["chat_max_stories"])
+        values["hrag_extraction_reasoning_effort"] = TypeAdapter(ExtractionReasoningEffort).validate_python(
+            values["hrag_extraction_reasoning_effort"]
+        )
         if not 1 <= values["chat_max_stories"] <= 20:
             raise ValueError("Maximum stories must be between 1 and 20")
 
@@ -226,7 +322,7 @@ class Settings(BaseModel):
 
     @classmethod
     def _generative_feature_uses_decisions(cls, values: dict) -> bool:
-        for feature in LLM_FEATURES.keys() - DECISIONS_FEATURES:
+        for feature in LLM_FEATURES.keys() - {*DECISIONS_FEATURES, *HRAG_FEATURES}:
             endpoint_id = values.get(f"llm_{feature}_endpoint")
             # A saved Decisions-only default can predate the optional Image2Text feature.
             if not endpoint_id and feature != "image2text":
@@ -300,7 +396,7 @@ class Settings(BaseModel):
                 endpoint = LLMProvider.model_validate({**existing, **submitted}).model_dump()
             except (TypeError, ValueError):
                 return {
-                    "error": "Invalid LLM endpoint. Check the name, base URL, model, API format, processing mode, and positive timeout."
+                    "error": "Invalid LLM endpoint. Check the name, base URL, model, API format, dimensions (1–16000), processing mode, and positive timeout."
                 }, 400
             if any(item["name"].casefold() == endpoint["name"].casefold() for key, item in endpoints.items() if key != endpoint_id):
                 return {"error": "An LLM endpoint with this name already exists"}, 400
@@ -310,13 +406,22 @@ class Settings(BaseModel):
         if cls._chat_uses_batch(values):
             return {"error": "Chat requires a realtime LLM endpoint. Reassign Chat before changing this endpoint to batch."}, 400
         if cls._generative_feature_uses_decisions(values):
-            return {"error": "Decisions endpoints support only topic classification and sentiment. Reassign other features first."}, 400
+            return {
+                "error": "Decisions endpoints support sentiment, topic classification and HRAG relationship verification. Reassign other features first."
+            }, 400
         from core.model.bot import Bot
 
         provider = LLMProvider.model_validate(endpoints[endpoint_id]) if endpoint_id in endpoints else None
         lost_features = {
             feature for feature in LLM_FEATURES if provider and previous and previous.supports(feature) and not provider.supports(feature)
         }
+        for feature in HRAG_FEATURES:
+            if Config.HRAG_ENABLED and provider and endpoint_id == cls.get_llm_endpoint_id(feature, values):
+                was_realtime = previous and (previous.for_feature(feature) or {}).get("processing_mode") == "realtime"
+                if (values.get(f"llm_{feature}_endpoint") or was_realtime) and (provider.for_feature(feature) or {}).get(
+                    "processing_mode"
+                ) != "realtime":
+                    return {"error": "Reassign HRAG before changing this endpoint's capability or processing mode"}, 400
         for feature in DECISIONS_FEATURES:
             if feature in lost_features and endpoint_id == (values.get(f"llm_{feature}_endpoint") or values.get("llm_default_endpoint")):
                 return {"error": f"Reassign {LLM_FEATURES[feature].lower()} before changing this endpoint's API format."}, 400
@@ -325,7 +430,6 @@ class Settings(BaseModel):
                 return {"error": "Reassign incompatible bots before changing this endpoint's API format."}, 400
         entry.settings = values
         db.session.commit()
-        from core.model.bot import Bot
         from core.service.endpoint_health import schedule_check
 
         Bot.schedule_all_bots()

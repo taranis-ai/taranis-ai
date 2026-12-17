@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-17 13:44+0100\n"
+"POT-Creation-Date: 2026-12-17 15:10+0100\n"
 "PO-Revision-Date: 2026-12-17 09:28+0100\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: de\n"
@@ -416,7 +416,7 @@ msgid "No attributes to choose from"
 msgstr "Keine Attribute zur Auswahl"
 
 #: frontend/templates/chat/workspace.html:5
-#: frontend/templates/chat/workspace.html:115
+#: frontend/templates/chat/workspace.html:145
 msgid "Planning…"
 msgstr "Planung…"
 
@@ -465,25 +465,45 @@ msgstr ""
 " Administration > Einstellungen > Chat einzurichten."
 
 #: frontend/templates/chat/workspace.html:52
-#: frontend/templates/chat/workspace.html:107
+#: frontend/templates/chat/workspace.html:137
 msgid "You"
 msgstr "Du"
 
 #: frontend/templates/chat/workspace.html:52
-#: frontend/templates/chat/workspace.html:111
+#: frontend/templates/chat/workspace.html:141
 msgid "Taranis Chat"
 msgstr "Taranis-Chat"
 
-#: frontend/templates/chat/workspace.html:60
+#: frontend/templates/chat/workspace.html:54
+msgid "Uses graph and semantic evidence"
+msgstr "Nutzt Belege aus dem Graphen und der semantischen Suche"
+
+#: frontend/templates/chat/workspace.html:61
+msgid "Graph evidence"
+msgstr "Belege aus dem Graphen"
+
+#: frontend/templates/chat/workspace.html:61
+msgid "Similar passages"
+msgstr "Ähnliche Textstellen"
+
+#: frontend/templates/chat/workspace.html:69
+msgid "Entity mentions in this source; no relationship was retrieved."
+msgstr "In dieser Quelle erwähnte Entitäten; es wurde keine Beziehung gefunden."
+
+#: frontend/templates/chat/workspace.html:79
+msgid "Only the beginning of this item was indexed."
+msgstr "Nur der Anfang dieser Meldung wurde indexiert."
+
+#: frontend/templates/chat/workspace.html:90
 #, python-format
 msgid "View %(count)s matching stories in Assess"
 msgstr "%(count)s passende Stories unter „Bewerten“ anzeigen"
 
-#: frontend/templates/chat/workspace.html:69
+#: frontend/templates/chat/workspace.html:99
 msgid "What can I ask?"
 msgstr "Was kann ich fragen?"
 
-#: frontend/templates/chat/workspace.html:71
+#: frontend/templates/chat/workspace.html:101
 msgid ""
 "Explore the stories you are allowed to access in Taranis, or ask general "
 "knowledge questions."
@@ -491,29 +511,29 @@ msgstr ""
 "Durchsuche die Stories, auf die du in Taranis zugreifen darfst, oder "
 "stelle allgemeine Wissensfragen."
 
-#: frontend/templates/chat/workspace.html:75
+#: frontend/templates/chat/workspace.html:105
 msgid "Try asking"
 msgstr "Beispielfragen"
 
-#: frontend/templates/chat/workspace.html:78
+#: frontend/templates/chat/workspace.html:108
 msgid "Show me important ransomware stories from the last seven days."
 msgstr "Zeige mir wichtige Ransomware-Stories der letzten sieben Tage."
 
-#: frontend/templates/chat/workspace.html:79
+#: frontend/templates/chat/workspace.html:109
 msgid "How many unread stories mention Austria?"
 msgstr "Wie viele ungelesene Stories erwähnen Österreich?"
 
-#: frontend/templates/chat/workspace.html:80
+#: frontend/templates/chat/workspace.html:110
 msgid "Summarize the latest German-language stories about energy."
 msgstr "Fasse die neuesten deutschsprachigen Stories zum Thema Energie zusammen."
 
-#: frontend/templates/chat/workspace.html:81
+#: frontend/templates/chat/workspace.html:111
 msgid "Show relevant cybersecurity stories included in a report."
 msgstr ""
 "Zeige relevante Cybersecurity-Stories, die in einem Bericht enthalten "
 "sind."
 
-#: frontend/templates/chat/workspace.html:95
+#: frontend/templates/chat/workspace.html:125
 msgid ""
 "Story searches can use text, dates, sources, groups, tags, languages, and"
 " review statuses such as read, important, relevant, or included in a "
@@ -524,7 +544,7 @@ msgstr ""
 "enthalten durchsucht werden. Du kannst auch Folgefragen zu den letzten "
 "Suchergebnissen stellen."
 
-#: frontend/templates/chat/workspace.html:98
+#: frontend/templates/chat/workspace.html:128
 msgid ""
 "Chat cannot inspect collector schedules, source configuration, worker "
 "status, report contents, or other administrative and system data."
@@ -533,7 +553,7 @@ msgstr ""
 " Worker-Status, Berichtsinhalte oder andere Administrations- und "
 "Systemdaten zugreifen."
 
-#: frontend/templates/chat/workspace.html:101
+#: frontend/templates/chat/workspace.html:131
 msgid ""
 "Messages and selected story summaries are sent to the configured LLM "
 "provider."
@@ -541,15 +561,48 @@ msgstr ""
 "Nachrichten und ausgewählte Story-Zusammenfassungen werden an den "
 "konfigurierten LLM-Anbieter gesendet."
 
-#: frontend/templates/chat/workspace.html:131
+#: frontend/templates/chat/workspace.html:163
+msgid "Mode"
+msgstr "Modus"
+
+#: frontend/templates/chat/workspace.html:169
+#: frontend/templates/partials/navbar.html:44
+msgid "Chat"
+msgstr "Chat"
+
+#: frontend/templates/chat/workspace.html:170
+msgid "HRAG"
+msgstr "HRAG"
+
+#: frontend/templates/chat/workspace.html:174
+msgid ""
+"In HRAG mode, the embedding provider receives your question. The graph "
+"planner and answering provider receive your question and recent messages."
+" The answering provider also receives excerpts from matching news items."
+msgstr ""
+"Im HRAG-Modus erhält der Embedding-Anbieter deine Frage. Der Graph-Planer"
+" und der Antwort-Anbieter erhalten deine Frage und die letzten "
+"Nachrichten. Der Antwort-Anbieter erhält außerdem Auszüge aus passenden "
+"Meldungen."
+
+#: frontend/templates/chat/workspace.html:178
+msgid ""
+"HRAG is unavailable until a search index is active and its store is "
+"reachable. Ask an administrator to check indexing in Admin Settings."
+msgstr ""
+"HRAG ist erst verfügbar, wenn ein Suchindex aktiv und sein Speicher "
+"erreichbar ist. Bitte einen Administrator, die Indexierung unter "
+"Administration > Einstellungen zu prüfen."
+
+#: frontend/templates/chat/workspace.html:182
 msgid "Message"
 msgstr "Nachricht"
 
-#: frontend/templates/chat/workspace.html:139
+#: frontend/templates/chat/workspace.html:190
 msgid "Ask Taranis…"
 msgstr "Frag Taranis …"
 
-#: frontend/templates/chat/workspace.html:142
+#: frontend/templates/chat/workspace.html:193
 msgid "Send"
 msgstr "Senden"
 
@@ -703,10 +756,6 @@ msgstr "Dashboard"
 #: frontend/templates/user_profile/hotkey_kbd.html:75
 msgid "Assess"
 msgstr "Bewerten"
-
-#: frontend/templates/partials/navbar.html:44
-msgid "Chat"
-msgstr "Chat"
 
 #: frontend/templates/partials/navbar.html:61
 #: frontend/templates/user_profile/hotkey_kbd.html:77

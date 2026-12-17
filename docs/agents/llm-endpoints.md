@@ -6,7 +6,7 @@ Read for provider settings, Chat, LLM bots and health checks.
 
 - [Provider setup](../user/getting-started/08_llm-bot.md) works independently of `CHAT_ENABLED`. Require a case-insensitive unique name, positive timeout and at least one enabled `api_formats` entry. Formats share credentials and mode (default realtime). Preserve models and assignments when converting single-format settings.
 - Resolve `LLM_ENDPOINT`, feature assignment, then default per run or Chat turn. Titles use summarization. [Image2Text](news-item-images.md) uses image descriptions or Media Miner credentials. See [worker parameters](worker-parameters.md) for timeouts and imports.
-- Sentiment and classification always use realtime Decisions, preferring `systemone` to `openai_decisions`. Overrides supply full inference URLs. Other features prefer Responses to Chat Completions and override the base URL.
+- Sentiment, classification and HRAG relationship verification use realtime Decisions, preferring `systemone` to `openai_decisions`. Overrides supply full inference URLs. Generative features prefer Responses to Chat Completions and override the base URL.
 - The Decisions card submits one format, model and enabled flag. Map OpenRouter both ways to `systemone` at `https://openrouter.ai/api/alpha/decisions`. Disable and hide its override, clearing it on switch away. Map native fields before filtering in `SettingsView.llm_endpoint_action()` to preserve unchecked values on errors.
 - Model suggestions refresh on open and URL, Decisions format or mode changes. Match advertised paths against runtime URLs and allow manual IDs. The admin catalog reads one public OpenRouter snapshot without keys. Serialize refreshes per process, allow five seconds and cache success for five minutes or failure for 15 seconds.
 
@@ -36,6 +36,12 @@ Read for provider settings, Chat, LLM bots and health checks.
 - Watch Redis before reading PostgreSQL. Publish the RQ job and `check_id` atomically. Preserve matching active checks and same-build successes through unrelated key rotation. Full rebuilds record rechecks before submission for joining replicas. Legacy job IDs can restart probes. Explicit saves request fresh IDs. Reject stale IDs and fingerprints. Report failed submissions with saved settings and mark down only current or pending checks.
 - Deletion or disabling clears state. Disabled endpoints skip probes and aggregate health. With no enabled endpoints or queues, report `n/a`. Pending or failed endpoints return 503 with `worker_endpoints=down` on `/health`. Container checks tolerate endpoint-only degradation. Keep public results free of credentials and provider errors.
 - Read each endpoint once per aggregate or filter. Bot status prioritizes disabled, then failed/pending probes, then last execution. Keep health separate from execution failures. Invalidate settings, bots, menu badges, dashboard and health caches on completion.
+
+## HRAG endpoints
+
+- Extraction and graph planning require realtime generation. With HRAG disabled, its inherited assignments allow a batch default. Extraction defaults to low reasoning effort. Probes send it; if the provider rejects it with 400 or 422, they retry without it and record `extraction_rejected`, keeping the endpoint up for Chat and bots while HRAG status reports the error and pauses extraction for generations using that effort. Changing or clearing an override or default must preserve inherited realtime capabilities. Reuse active and successful checks only when the recorded provider, extraction format and effort match. Save again to retry a failed probe (`probe_queued: false` on queue failure).
+- Embeddings send explicit dimensions (1–16000) or omit them for discovery. Cache the dimension of a finite, nonzero probe vector by endpoint fingerprint before building an automatic generation.
+- Generations freeze format, URL, model, dimension and request mode. Credentials can rotate at the same URL. Moving the URL or removing the format requires a replacement generation.
 
 ## Code and Tests
 

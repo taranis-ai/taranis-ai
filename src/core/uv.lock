@@ -18,6 +18,7 @@ exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for 
 exclude-newer-span = "P1W"
 
 [options.exclude-newer-package]
+taranis-llm-bot = false
 fuzzbite = "2026-09-15T00:00:00Z"
 
 [[package]]
@@ -824,6 +825,32 @@ wheels = [
 ]
 
 [[package]]
+name = "langcodes"
+version = "3.5.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/a9/75/f9edc5d72945019312f359e69ded9f82392a81d49c5051ed3209b100c0d2/langcodes-3.5.1.tar.gz", hash = "sha256:40bff315e01b01d11c2ae3928dd4f5cbd74dd38f9bd912c12b9a3606c143f731", size = 191084, upload-time = "2025-12-02T16:22:01.627Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/dd/c1/d10b371bcba7abce05e2b33910e39c33cfa496a53f13640b7b8e10bb4d2b/langcodes-3.5.1-py3-none-any.whl", hash = "sha256:b6a9c25c603804e2d169165091d0cdb23934610524a21d226e4f463e8e958a72", size = 183050, upload-time = "2025-12-02T16:21:59.954Z" },
+]
+
+[package.optional-dependencies]
+data = [
+    { name = "language-data" },
+]
+
+[[package]]
+name = "language-data"
+version = "1.4.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "marisa-trie" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/61/50/2518b4d0805f4d1f10166837829ad0bd71dcee3ec33fa84aa8c0db23c13c/language_data-1.4.0.tar.gz", hash = "sha256:800e6457e7beda781c156e02d7707e38db2ded026472e07e2c055dc8446ee574", size = 5309660, upload-time = "2025-11-28T13:45:25.217Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ad/d1/68e2bcca94c9bbdc122a71e504e0b6a6c3e31541b1bad33fee0205996006/language_data-1.4.0-py3-none-any.whl", hash = "sha256:f741927c24ab14cbed2a57bc2bfe82b00cff266c427179597e8b14123364f084", size = 5572678, upload-time = "2025-11-28T13:45:23.381Z" },
+]
+
+[[package]]
 name = "language-tags"
 version = "1.3.2"
 source = { registry = "https://pypi.org/simple" }
@@ -913,6 +940,50 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/a1/f7/50057e31bb5a5bbf3f9cd938dcfdef84b09f99d20399385344d1da1562a5/lxml-6.2.1-cp315-cp315t-win32.whl", hash = "sha256:eccf9096415ed2994bd0cca51e05e1d355ef800a716b500f9dfcd593dcc8cdd5", size = 3968158, upload-time = "2026-11-30T04:39:32.652Z" },
     { url = "https://files.pythonhosted.org/packages/4b/83/5cbd8815d5d57d7fdffe738309a15d7e20c21c19f8178bb257fb78dac774/lxml-6.2.1-cp315-cp315t-win_amd64.whl", hash = "sha256:60a0ad8056e931123cfac1852f31dd03f662984b978806f8265b89452d7d315b", size = 4466203, upload-time = "2026-11-30T04:39:34.769Z" },
     { url = "https://files.pythonhosted.org/packages/98/c1/e3d231bab7df4a259eab37b9243ab09d2ab56b1631a5fb5701f22fac33c3/lxml-6.2.1-cp315-cp315t-win_arm64.whl", hash = "sha256:5401478a4870d0542b5180a4474557b21ad515ec7fc63aa2cee8d6a346ce2dd3", size = 3976588, upload-time = "2026-11-30T04:39:36.834Z" },
+]
+
+[[package]]
+name = "marisa-trie"
+version = "1.4.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/8f/93/103a159d5482b6717ba41a457d167e553d3371f19cf63f21ed4db03ef846/marisa_trie-1.4.2.tar.gz", hash = "sha256:036bea00b28251e9842d91c3cd1a065038b3cd2c499a65c4201c454388d2eb5f", size = 283447, upload-time = "2026-12-01T10:38:35.49Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7b/91/f2a10fe55b4d3e732800755d04b66f387f182ab83c902cbed3cf275303f4/marisa_trie-1.4.2-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:509ac09aed7cbe73998d657d1fffa6aa8bf6b8a732213f10a314b6bf7b686278", size = 228958, upload-time = "2026-12-01T10:37:53.133Z" },
+    { url = "https://files.pythonhosted.org/packages/59/f7/b5abd3f5b4db8c9b610aa63341a13f6df648338794af51075576efc5d627/marisa_trie-1.4.2-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:fb6975e6a3cf6207e3957476f425eb71f87c6cf8a2326fc23f918ff4cc8cc8aa", size = 213192, upload-time = "2026-12-01T10:37:54.301Z" },
+    { url = "https://files.pythonhosted.org/packages/d0/bc/c7ac3b8fb68812b693e057b03bd9c35275800f09a668a7008b56f831e783/marisa_trie-1.4.2-cp314-cp314-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:2c36d6edd946285f75258c64e0b923e63a566d35cab97b45acf3e2a343abb8b0", size = 1576892, upload-time = "2026-12-01T10:37:55.317Z" },
+    { url = "https://files.pythonhosted.org/packages/09/8a/97398d64c064dd8200166f342c3c4402bcc2167d04d0fae9d42f30d86dcb/marisa_trie-1.4.2-cp314-cp314-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:c13dc9a1f70ce80e932fcc830c74086112cf177e9e4c184c2773b9c9662531b7", size = 1598239, upload-time = "2026-12-01T10:37:56.615Z" },
+    { url = "https://files.pythonhosted.org/packages/62/ee/981f19294321220d12e619d56218c6b0fc8444b2f2b2dfa157c07609ad5a/marisa_trie-1.4.2-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:0066d361d2c2b2ee226b9d87f5fbcc0bbd03bbf4f7e48160a59ae216a67c52ae", size = 2493547, upload-time = "2026-12-01T10:37:57.736Z" },
+    { url = "https://files.pythonhosted.org/packages/84/c3/c2e6fb51e95353f4fdf63d394700458a6be7329bc00d06968106f83f2858/marisa_trie-1.4.2-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:3993d51146265dac653f76e9a72c8da668a249acf20f70d3dadca72d16ffe234", size = 2579471, upload-time = "2026-12-01T10:37:58.896Z" },
+    { url = "https://files.pythonhosted.org/packages/45/7c/9efdb49a75919b67a4fd87e3d2d1bbda72bd881d6c3300ba30a33431c6be/marisa_trie-1.4.2-cp314-cp314-win32.whl", hash = "sha256:7b42a51e5c1e90e3a7eb109f04a3243c7d3a4344de509ca8ecd2b2a83ca4c10c", size = 345201, upload-time = "2026-12-01T10:38:00.186Z" },
+    { url = "https://files.pythonhosted.org/packages/12/fc/830f38d39521945451fab68295ae71b386b70402ac9cb0156d6ef6fea6c4/marisa_trie-1.4.2-cp314-cp314-win_amd64.whl", hash = "sha256:12d9bb044082ea2d5f0b4cff966ef37076fa3d4fc3e9e91f85295f67d188d70c", size = 368411, upload-time = "2026-12-01T10:38:01.251Z" },
+    { url = "https://files.pythonhosted.org/packages/1d/99/58de25bde3fad1ff60fd948e56712a7f8018a2dc2af2460cc679225f7493/marisa_trie-1.4.2-cp314-cp314-win_arm64.whl", hash = "sha256:299d9442061785f393be0d474fba219efa82f0a2e97a5b3a2f460e7e2004a4f0", size = 529059, upload-time = "2026-12-01T10:38:02.212Z" },
+    { url = "https://files.pythonhosted.org/packages/e2/51/6634a857dc973f6eab98d41a65b77e599e3544e800253068ae5089c7442d/marisa_trie-1.4.2-cp314-cp314t-macosx_10_15_x86_64.whl", hash = "sha256:d1e406124d5c041b3b20a2d2b97f40e7c76602ea0cf718253b0e1f668f721721", size = 233567, upload-time = "2026-12-01T10:38:03.13Z" },
+    { url = "https://files.pythonhosted.org/packages/38/b5/76a2ca2650deb0cb4f9e35c2914f81b34060ae183e9dbbd1ac9bdb245a32/marisa_trie-1.4.2-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:fcafe2d08d8b7e0318486e7fe332c76fb92d88b0336909c5d6956e3a8f236d1c", size = 219698, upload-time = "2026-12-01T10:38:04.012Z" },
+    { url = "https://files.pythonhosted.org/packages/76/a5/1b06e3c233a773a1389af7e02d06d03a523c81418aa433790cd12fe34411/marisa_trie-1.4.2-cp314-cp314t-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:a1fa99988d8d0c610c6e776e9b25774bc5f59344e2bab1be4f1b97e95808e551", size = 1629058, upload-time = "2026-12-01T10:38:04.926Z" },
+    { url = "https://files.pythonhosted.org/packages/d8/7d/6caa9e170465e71acf4f2bde837b61aaea58a1b0b3d88c0e9977dcc402ab/marisa_trie-1.4.2-cp314-cp314t-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:0efb60c36c998ba592fc3705d0e6de570335a20075a2b024f08c88a325c1f10a", size = 1626929, upload-time = "2026-12-01T10:38:06.135Z" },
+    { url = "https://files.pythonhosted.org/packages/17/bb/22c2c4167c7a8ed00f607a4143541c6561bd3c1f868ba78c642f596b54ba/marisa_trie-1.4.2-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:f97eaa54733977c47057a96043b925e29a5c47ebe8128845dc564915898ec892", size = 2537173, upload-time = "2026-12-01T10:38:07.316Z" },
+    { url = "https://files.pythonhosted.org/packages/23/9a/6c2fc29ba236865c1a7308205a890f1b68e4233733d34803496a0ed3b284/marisa_trie-1.4.2-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:90bcf8411bc7220e31cc3e9fa117630026445c8d7f98ad83f8c42e216f507c4e", size = 2627543, upload-time = "2026-12-01T10:38:08.488Z" },
+    { url = "https://files.pythonhosted.org/packages/27/92/5bc5337a4345b31b22c05d707e8f735b6135fae210e3ec5dc6cb2a90c009/marisa_trie-1.4.2-cp314-cp314t-win32.whl", hash = "sha256:40ba3d0c388f7e61a0d1f201533ef27a40fe63336003ce7a7b46440d3797fc94", size = 354129, upload-time = "2026-12-01T10:38:10.559Z" },
+    { url = "https://files.pythonhosted.org/packages/96/bb/53e4ad99718aadce0c8fc0e7b5c4c3b23a3d0765918ea9b319dc5fae85dc/marisa_trie-1.4.2-cp314-cp314t-win_amd64.whl", hash = "sha256:f534ad03eaee72a779b57a50ca22c24b22682b4743a87627ed6387d42de71f27", size = 376428, upload-time = "2026-12-01T10:38:12.273Z" },
+    { url = "https://files.pythonhosted.org/packages/eb/d3/abc80f4a8470fcc5a2ee0e89d7b2be7d914e342a7e6ad7f3f06c4f51d1b3/marisa_trie-1.4.2-cp314-cp314t-win_arm64.whl", hash = "sha256:3f810b1fffde0a8ad64bbdbf350c22b4c1cda71822ba5f60a978239e6cf2f014", size = 539187, upload-time = "2026-12-01T10:38:13.307Z" },
+    { url = "https://files.pythonhosted.org/packages/f2/b6/7f44e9f5f6f15ba1320bac1ff539e98637ddd3eedbef58f3d84c1703d208/marisa_trie-1.4.2-cp315-cp315-macosx_10_15_x86_64.whl", hash = "sha256:8c383eb808fb4ed33b50ae7c67263edd1095d4d3f407694c58c518148f3a98d2", size = 228244, upload-time = "2026-12-01T10:38:14.399Z" },
+    { url = "https://files.pythonhosted.org/packages/dc/53/3f2571946b58b5cedcb539ab357a8a002f0e14893d1b4913647fc5a30a9f/marisa_trie-1.4.2-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:9fb100615a5b72286226b760590a8550010c2f72c39470cb6413c6f8228d8599", size = 212280, upload-time = "2026-12-01T10:38:15.319Z" },
+    { url = "https://files.pythonhosted.org/packages/25/dc/036bec725cd2e6b375436661d7e789328aa698d3093ad1002008116ac967/marisa_trie-1.4.2-cp315-cp315-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:8bbbbb443c16491802fca6d11059d49614e788fc2a663525dc9b01f3896a1b23", size = 1575957, upload-time = "2026-12-01T10:38:16.515Z" },
+    { url = "https://files.pythonhosted.org/packages/4f/72/7490a0b6cb0adcf019bf2cbe5a7c2b9bf1f0d9be28385d849dfa0944b768/marisa_trie-1.4.2-cp315-cp315-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:8f65ff4368ffa1df55b7977412830a3dae33b99982d05840ab1550017442684d", size = 1600175, upload-time = "2026-12-01T10:38:17.645Z" },
+    { url = "https://files.pythonhosted.org/packages/88/89/4019d5af0ce720488f7b6a75f8df77681665eb195c09adbe76411a0775f8/marisa_trie-1.4.2-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:297c989f308029fa509e4bc5b3ac19b12febb483274f8dceeed3d716c59ce338", size = 2492055, upload-time = "2026-12-01T10:38:18.746Z" },
+    { url = "https://files.pythonhosted.org/packages/4d/3a/ec0bc34dfdb93232058ab521c5e7da3cff604fd23c64141e3d21518d62b7/marisa_trie-1.4.2-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:11b62649584bb363261b2a673c8194508da61e3a64dddac2524326136b5ecead", size = 2580441, upload-time = "2026-12-01T10:38:19.902Z" },
+    { url = "https://files.pythonhosted.org/packages/d1/a9/5d98a3168b41eba394f586f956bdba4f8d37e687dd8e6c2549a13e276dbf/marisa_trie-1.4.2-cp315-cp315-win32.whl", hash = "sha256:bbb244338a986551bd40afee2cd82b90f480d661f2bc0ff8eb1771ee55c0ab73", size = 345256, upload-time = "2026-12-01T10:38:21.395Z" },
+    { url = "https://files.pythonhosted.org/packages/f1/bb/64aed2b1bea3a4357fcefead480889f49f7338d01af899429f892433d3fb/marisa_trie-1.4.2-cp315-cp315-win_amd64.whl", hash = "sha256:97186625d57e112054764a84d1f695cf8fc89282050f72e3c84c0d279cd26a9a", size = 368422, upload-time = "2026-12-01T10:38:22.31Z" },
+    { url = "https://files.pythonhosted.org/packages/d1/c9/1dadfd212dbc34da45438650bcc0ce4f21cd19f09806f0455193516b27ba/marisa_trie-1.4.2-cp315-cp315-win_arm64.whl", hash = "sha256:ab4bb36d02a927efe53bf9287c00bdfa450b7a50c4979573bf4173d2aab5d223", size = 529071, upload-time = "2026-12-01T10:38:23.46Z" },
+    { url = "https://files.pythonhosted.org/packages/54/c6/160cdeb93f61c77ce2d8226c9e7e31980216541b582900c2203dafeadfc5/marisa_trie-1.4.2-cp315-cp315t-macosx_10_15_x86_64.whl", hash = "sha256:2ab8e97542af11458a85ba1989d1a2b0674c0f095e1c423e8532afaa99480dc5", size = 232773, upload-time = "2026-12-01T10:38:24.57Z" },
+    { url = "https://files.pythonhosted.org/packages/55/32/eeda0e9d7756094cdaece6362a657733b106dec661d93fd0564d5f13ffd7/marisa_trie-1.4.2-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:c25a62d434bda21f7eb2bdc9cc29daa071bf654ae1385152739578f7963acab4", size = 218467, upload-time = "2026-12-01T10:38:25.548Z" },
+    { url = "https://files.pythonhosted.org/packages/28/7b/b30703f0b623f2eaf8f611b517d1a39e0f71ba33a1ed7451d38533ff9e18/marisa_trie-1.4.2-cp315-cp315t-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:5108c5034428f188ce85aa7ce1e62ee90ad12ee60283d222c7cccc81f293f5d1", size = 1626112, upload-time = "2026-12-01T10:38:26.519Z" },
+    { url = "https://files.pythonhosted.org/packages/8a/b4/4c038986fb7ae33db4abd20096adbedde2419887b722d8287378dc484eed/marisa_trie-1.4.2-cp315-cp315t-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:92f98f8b63441ab54ee6f7cb4c02e461d5c4cccd6a51c34cb4ac6fc2f81b42fc", size = 1636134, upload-time = "2026-12-01T10:38:28.026Z" },
+    { url = "https://files.pythonhosted.org/packages/aa/3a/fd3004e61c889a09ddfb51291cd6dca686bb0f423d2227ea21c4458a66c1/marisa_trie-1.4.2-cp315-cp315t-musllinux_1_2_aarch64.whl", hash = "sha256:b7d5b605665658d93b221873c7cbf0850d34b76c2b620e1a2aabb7acf2015edf", size = 2532513, upload-time = "2026-12-01T10:38:29.471Z" },
+    { url = "https://files.pythonhosted.org/packages/17/34/fdb1806958ae190aff14bb8c17873d334b212df7e90252bd853c490cb6c9/marisa_trie-1.4.2-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:813d5ba523ea2037705f9011a46b4030c4c1d139ddf10707373e8b886cfe6fa4", size = 2626927, upload-time = "2026-12-01T10:38:30.842Z" },
+    { url = "https://files.pythonhosted.org/packages/b8/d8/ce28b9eb3b2d25ee6100af2d6989a6aba2e50c4d6633e97601961f3804b0/marisa_trie-1.4.2-cp315-cp315t-win32.whl", hash = "sha256:096f7a5f36a2147ec174952a821930314fc5cc068530ee3062b8ee16bda70ebd", size = 354148, upload-time = "2026-12-01T10:38:32.421Z" },
+    { url = "https://files.pythonhosted.org/packages/3a/44/4969e7c9c8603fd0994efbab32cff35b84ffbcf928b5e21a5cdaefb7c340/marisa_trie-1.4.2-cp315-cp315t-win_amd64.whl", hash = "sha256:5dab64f2336609b0a6f00c652f183f274c269ab08ac9b429c85f2a1d697dcccf", size = 375904, upload-time = "2026-12-01T10:38:33.516Z" },
+    { url = "https://files.pythonhosted.org/packages/d5/5b/05e36f745534d250006432c9407a49137aa56911840ec132629c20c77192/marisa_trie-1.4.2-cp315-cp315t-win_arm64.whl", hash = "sha256:04cecbce06e1a17462ac7940aad324057a4b10d3995b73696edf0432ad9a081e", size = 538209, upload-time = "2026-12-01T10:38:34.45Z" },
 ]
 
 [[package]]
@@ -1941,6 +2012,7 @@ dependencies = [
     { name = "sentry-sdk", extra = ["flask"] },
     { name = "setuptools" },
     { name = "sqlalchemy" },
+    { name = "taranis-llm-bot" },
     { name = "taranis-models", extra = ["images"] },
     { name = "yoyo-migrations" },
 ]
@@ -1999,6 +2071,7 @@ requires-dist = [
     { name = "setuptools" },
     { name = "setuptools-scm", marker = "extra == 'dev'" },
     { name = "sqlalchemy" },
+    { name = "taranis-llm-bot", specifier = "==0.2.0" },
     { name = "taranis-models", extras = ["images"], editable = "../models" },
     { name = "ty", marker = "extra == 'dev'", specifier = ">=1.2.0" },
     { name = "wheel", marker = "extra == 'dev'" },
@@ -2008,6 +2081,20 @@ provides-extras = ["dev"]
 
 [package.metadata.requires-dev]
 e2e = [{ name = "psycopg", extras = ["binary"] }]
+
+[[package]]
+name = "taranis-llm-bot"
+version = "0.2.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "langcodes", extra = ["data"] },
+    { name = "pydantic" },
+    { name = "pydantic-settings" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/05/08/0d7de774d51c7fdc45fbcff62b1acfc5e74415f7679418722bc98b51ac7e/taranis_llm_bot-0.2.0.tar.gz", hash = "sha256:33f73a653a924203425f45a45aa2c8c53ebf904f184ff7ffc5a9306a53f2b17b", size = 189638, upload-time = "2026-12-01T10:24:11.143Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/38/cf/208b305d743d1968ce3d10158d572a2d6777c6f3dfa2d5191d88c47dd3a2/taranis_llm_bot-0.2.0-py3-none-any.whl", hash = "sha256:3dceeb353e69107c79fa6aaf0fbc086a141b2b2d056bba4380368985e3f30fae", size = 74812, upload-time = "2026-12-01T10:24:10.131Z" },
+]
 
 [[package]]
 name = "taranis-models"

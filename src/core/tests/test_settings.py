@@ -114,6 +114,11 @@ def test_realtime_secrets_have_no_usable_defaults():
         )
 
 
+def test_hrag_requires_chat():
+    assert Settings(CHAT_ENABLED=False, HRAG_ENABLED=True).HRAG_ENABLED is False
+    assert Settings(CHAT_ENABLED=True, HRAG_ENABLED=True).HRAG_ENABLED is True
+
+
 def test_core_sentry_dsn_is_read_from_settings():
     settings = Settings(TARANIS_CORE_SENTRY_DSN="https://core@example.invalid/2")
 
@@ -290,6 +295,7 @@ def test_pre_seed_settings_initialization(session, admin_user, monkeypatch):
         "default_collector_proxy": "http://proxy:8080",
         "chat_llm_base_url": "https://provider.example/v1",
         "chat_llm_api_key": "legacy-test-key",
+        "hrag_vector_limit": "3",
     }
     monkeypatch.setattr(Config, "DEBUG", False)
     monkeypatch.setenv("PRE_SEED_SETTINGS", json.dumps(seed))
@@ -306,12 +312,13 @@ def test_pre_seed_settings_initialization(session, admin_user, monkeypatch):
     expected["llm_endpoints"] = initialized["llm_endpoints"]
     expected["llm_default_endpoint"] = initialized["llm_default_endpoint"]
     expected["internal_llm_endpoint_id"] = initialized["llm_default_endpoint"]
-    assert PersistentSettings.get_settings() == expected
+    assert initialized == expected
+    assert PersistentSettings.get_settings_entry().settings["hrag_vector_limit"] == 3
     assert admin_user.profile["onboarding_enabled"] is False
     assert config.PRE_SEED_SETTINGS == seed
     assert PersistentSettings.get_llm_endpoint("chat")["api_key"] == "legacy-test-key"
     assert PersistentSettings.get_llm_endpoint("clustering")["base_url"] == "http://llm-inference:8000/v1"
-    assert "chat_llm_api_key" not in PersistentSettings.get_settings()
+    assert "chat_llm_api_key" not in initialized
 
     _, status = PersistentSettings.update({"settings": {"rss_collector_max_entries": 25}})
     assert status == 200

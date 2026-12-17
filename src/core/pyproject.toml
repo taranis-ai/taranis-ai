@@ -37,6 +37,7 @@ dependencies = [
     "opentelemetry-instrumentation-flask",
     "sentry-sdk[flask]",
     "fuzzbite",
+    "taranis-llm-bot==0.2.0",
 ]
 dynamic = ["version"]
 
@@ -120,7 +121,7 @@ config-settings = { editable_mode = "compat" }
 no-binary-package = ["urllib3-future"]
 extra-build-variables = { "urllib3-future" = { URLLIB3_NO_OVERRIDE = "1" } }
 exclude-newer = "1 week"
-exclude-newer-package = { fuzzbite = "2026-09-15T00:00:00Z" }
+exclude-newer-package = { "taranis-llm-bot" = false, fuzzbite = "2026-09-15T00:00:00Z" }
 
 required-environments = [
   "sys_platform == 'linux' and platform_machine == 'x86_64'",

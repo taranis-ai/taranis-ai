@@ -16,7 +16,9 @@ from core.service.chat import (
     ChatProviderTimeoutError,
     ChatService,
     ChatTurnConflictError,
+    ChatTurnMismatchError,
     ChatUnavailableError,
+    HragUnavailableError,
 )
 
 
@@ -30,10 +32,17 @@ def _turn_error(exc: Exception) -> tuple[dict[str, str], int]:
     db.session.rollback()
     if isinstance(exc, ChatConversationNotFoundError):
         return {"error": "Chat conversation not found"}, 404
+    if isinstance(exc, ChatTurnMismatchError):
+        return {
+            "error": "A different message was already saved for this turn. Send again to start a new turn.",
+            "code": "turn_id_reused",
+        }, 409
     if isinstance(exc, ChatTurnConflictError):
         return {"error": "Another response is already being generated for this chat"}, 409
     if isinstance(exc, ChatCoordinationUnavailableError):
         return {"error": "Chat is temporarily unavailable"}, 503
+    if isinstance(exc, HragUnavailableError):
+        return {"error": "HRAG is unavailable. Use Chat mode, or ask an administrator to check the HRAG setup."}, 503
     if isinstance(exc, ChatUnavailableError):
         return {"error": "Chat is not configured"}, 503
     if isinstance(exc, ChatProviderError):
@@ -61,7 +70,7 @@ class ChatConversations(MethodView):
         if isinstance(payload := _parse_turn(), tuple):
             return payload
         try:
-            return {"conversation": ChatService.create_turn(current_user, payload.content, str(payload.turn_id))}, 201
+            return {"conversation": ChatService.create_turn(current_user, payload.content, str(payload.turn_id), mode=payload.mode)}, 201
         except Exception as exc:
             return _turn_error(exc)
 
@@ -86,7 +95,11 @@ class ChatMessages(MethodView):
         if isinstance(payload := _parse_turn(), tuple):
             return payload
         try:
-            return {"conversation": ChatService.create_turn(current_user, payload.content, str(payload.turn_id), conversation_id)}, 201
+            return {
+                "conversation": ChatService.create_turn(
+                    current_user, payload.content, str(payload.turn_id), conversation_id, mode=payload.mode
+                )
+            }, 201
         except Exception as exc:
             return _turn_error(exc)
 

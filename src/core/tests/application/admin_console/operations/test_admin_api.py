@@ -243,9 +243,14 @@ class TestAdminApi(BaseTest):
             self.concat_url(f"llm-endpoints/{endpoint_id}"), json={"processing_mode": "openrouter_batch"}, headers=auth_header
         )
         assert response.status_code == 400
-        self.assert_patch_ok(
-            client, "settings", {"settings": {"llm_chat_endpoint": endpoint_id, "llm_default_endpoint": override_id}}, auth_header
-        )
+        assignments = {"llm_chat_endpoint": endpoint_id, "llm_default_endpoint": override_id}
+        monkeypatch.setattr("core.model.settings.Config.HRAG_ENABLED", True)
+        response = client.patch(self.concat_url("settings"), json={"settings": assignments}, headers=auth_header)
+        assert response.status_code == 400 and "hrag" in response.json["error"].lower()
+        monkeypatch.setattr("core.model.settings.Config.HRAG_ENABLED", False)
+        self.assert_patch_ok(client, "settings", {"settings": assignments}, auth_header)
+        self.assert_post_ok(client, f"llm-endpoints/{override_id}", {"processing_mode": "realtime"}, auth_header)
+        self.assert_post_ok(client, f"llm-endpoints/{override_id}", {"processing_mode": "openrouter_batch"}, auth_header)
         assert client.get(worker_url, headers=worker_headers).json["llm_endpoint"]["processing_mode"] == "openrouter_batch"
         self.assert_patch_ok(client, "settings", {"settings": {"llm_default_endpoint": endpoint_id, "llm_chat_endpoint": ""}}, auth_header)
         self.assert_patch_ok(client, "settings", {"settings": {f"llm_{feature}_endpoint": override_id}}, auth_header)
@@ -340,6 +345,56 @@ class TestAdminApi(BaseTest):
             )
             assert response.status_code == 400
         self.assert_patch_ok(client, "settings", {"settings": {assignment: endpoint_id}}, auth_header)
+        self.assert_patch_ok(
+            client,
+            "settings",
+            {
+                "settings": {
+                    "llm_extraction_verification_endpoint": endpoint_id,
+                    "hrag_extraction_reasoning_effort": "low",
+                    "hrag_relationship_verification_enabled": True,
+                }
+            },
+            auth_header,
+        )
+        self.assert_post_ok(client, f"llm-endpoints/{endpoint_id}", {"enabled": False}, auth_header)
+        for invalid_settings in (
+            {"hrag_relationship_verification_enabled": True},
+            {"llm_extraction_verification_endpoint": endpoint_id},
+        ):
+            invalid = client.patch(self.concat_url("settings"), json={"settings": invalid_settings}, headers=auth_header)
+            assert invalid.status_code == 400 and "Decisions endpoint" in invalid.json["error"]
+        self.assert_patch_ok(client, "settings", {"settings": {"hrag_relationship_verification_enabled": False}}, auth_header)
+        self.assert_post_ok(client, f"llm-endpoints/{endpoint_id}", {"enabled": True}, auth_header)
+        invalid = client.patch(
+            self.concat_url("settings"), json={"settings": {"hrag_extraction_reasoning_effort": "private-invalid"}}, headers=auth_header
+        )
+        assert invalid.status_code == 400 and "private-invalid" not in invalid.text
+        self.assert_patch_ok(
+            client,
+            "settings",
+            {
+                "settings": {
+                    "hrag_chunk_size": "1000",
+                    "hrag_chunk_overlap": "100",
+                    "hrag_chunking_enabled": "false",
+                    "hrag_vector_limit": "8",
+                    "hrag_relationship_verification_enabled": "false",
+                }
+            },
+            auth_header,
+        )
+        invalid = client.patch(self.concat_url("settings"), json={"settings": {"hrag_chunk_overlap": 1000}}, headers=auth_header)
+        assert invalid.status_code == 400
+        current = client.get(self.concat_url("settings"), headers=auth_header).json["items"][0]["settings"]
+        assert current["hrag_chunk_size"] == 1000 and current["hrag_chunk_overlap"] == 100
+        assert current["hrag_chunking_enabled"] is False and current["hrag_vector_limit"] == 8
+        assert current["hrag_relationship_verification_enabled"] is False
+        invalid = client.patch(
+            self.concat_url("settings"), json={"settings": {"hrag_relationship_verification_enabled": "invalid"}}, headers=auth_header
+        )
+        assert invalid.status_code == 400
+        assert client.post(self.concat_url(f"llm-endpoints/{endpoint_id}/delete"), json={}, headers=auth_header).status_code == 409
         for incompatible_format in ("responses", "chat_completions"):
             response = client.post(
                 endpoint_url, json={"base_url": "https://provider.example/v1", "api_format": incompatible_format}, headers=auth_header
@@ -370,6 +425,15 @@ class TestAdminApi(BaseTest):
             Settings.get_settings_entry().settings = values
             Bot.get(bot.json["id"]).parameters = {"LLM_ENDPOINT": incompatible_id}
             db.session.commit()
+        self.assert_post_ok(
+            client,
+            f"llm-endpoints/{incompatible_id}",
+            {"name": "Updated provider", "enabled": False, "api_key": "rotated-test-key", "timeout": 45},
+            auth_header,
+        )
+        with app.app_context():
+            saved = Settings.get_settings()["llm_endpoints"][incompatible_id]
+            assert (saved["enabled"], saved["api_key"], saved["timeout"]) == (False, "rotated-test-key", 45)
         rejected = client.patch(self.concat_url("settings"), json={"settings": {assignment: incompatible_id}}, headers=auth_header)
         assert rejected.status_code == 400
         for update in (client.put, client.patch):
@@ -434,6 +498,7 @@ class TestAdminApi(BaseTest):
         self.assert_patch_ok(client, "settings", {"settings": {"llm_default_endpoint": ""}}, auth_header)
         assert client.delete(f"/api/config/bots/{bot.json['id']}", headers=auth_header).status_code == 200
         self.assert_patch_ok(client, "settings", {"settings": {assignment: ""}}, auth_header)
+        self.assert_patch_ok(client, "settings", {"settings": {"llm_extraction_verification_endpoint": ""}}, auth_header)
         self.assert_post_ok(client, f"llm-endpoints/{endpoint_id}/delete", {}, auth_header)
         self.assert_post_ok(client, f"llm-endpoints/{incompatible_id}/delete", {}, auth_header)
 
