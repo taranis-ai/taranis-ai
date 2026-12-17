@@ -1105,7 +1105,7 @@ class Story(BaseModel):
 
         if cls.is_assigned_to_report([story_id]):
             logger.debug(f"Story with: {story_id} assigned to a report")
-            return {"error": "Story is assigned to a report"}, 500
+            return {"error": "Story is assigned to a report"}, 409
 
         for news_item in story.news_items[:]:
             if news_item.allowed_with_acl(user, True):
