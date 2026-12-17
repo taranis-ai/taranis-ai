@@ -1,5 +1,7 @@
 """Small synthetic requests exercise the same endpoints used by bot jobs."""
 
+import time
+
 from llm_bot.client import UpstreamLLMError
 from llm_bot.decisions_client import ChoiceQuestion
 from llm_bot.tasks.llm_utils import LLMTask
@@ -135,26 +137,30 @@ def probe(
             payload["model"] = config["model"]
         api_key = config.get("api_key", "")
 
-        def generate(request_payload: dict):
+        timeout = min(config["timeout"], 120)
+        # Core's per-format job timeout covers one request budget, so a fallback request uses what remains of it.
+        deadline = time.monotonic() + timeout
+
+        def generate(request_payload: dict, request_timeout: float):
             return http_request(
                 "POST",
                 url,
                 json=request_payload,
                 headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
-                timeout=min(config["timeout"], 120),
+                timeout=request_timeout,
                 verify=True,
             )
 
         effort = extraction.get("reasoning_effort") if extraction and extraction["api_format"] == config["api_format"] else None
         rejected = False
         if effort is None:
-            response = generate(payload)
+            response = generate(payload, timeout)
         else:
-            response = generate({**payload, "reasoning_effort": effort} if chat else {**payload, "reasoning": {"effort": effort}})
+            response = generate({**payload, "reasoning_effort": effort} if chat else {**payload, "reasoning": {"effort": effort}}, timeout)
             # Chat and bots never send the extraction effort, so a rejected effort must not mark the endpoint down.
-            if response.status_code in {400, 422}:
+            if response.status_code in {400, 422} and (remaining := deadline - time.monotonic()) >= 1:
                 rejected = True
-                response = generate(payload)
+                response = generate(payload, remaining)
         response.raise_for_status()
         result = response.json()
         if not isinstance(result, dict) or result.get("error") is not None:

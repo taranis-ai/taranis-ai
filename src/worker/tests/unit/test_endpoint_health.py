@@ -24,6 +24,7 @@ def test_rejected_extraction_effort_keeps_endpoint_healthy(requests_mock):
     assert saved.last_request.json() == {"check_id": "current-check", "healthy": True, "extraction_rejected": True}
     assert upstream.request_history[0].json()["reasoning_effort"] == "low"
     assert "reasoning_effort" not in upstream.last_request.json()
+    assert max(upstream.last_request.timeout) < config["timeout"]
 
 
 @pytest.mark.parametrize("api_format", ["responses", "chat_completions"])
