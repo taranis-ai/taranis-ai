@@ -2423,14 +2423,16 @@ paths:
           description: invalid story_id
         '401':
           $ref: '#/components/responses/401Unauthorized'
-        '500':
-          description: story in use
+        '409':
+          description: story is assigned to a report
           content:
             application/json:
               schema:
-                type: string
-                examples:
-                - Story is in use
+                type: object
+                required: [error]
+                properties:
+                  error:
+                    type: string
         '404':
           $ref: '#/components/responses/404NotFound'
     patch:

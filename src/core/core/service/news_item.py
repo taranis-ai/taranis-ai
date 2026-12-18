@@ -120,13 +120,14 @@ class NewsItemService:
         surviving: set[str] = set()
         deleted: set[str] = set()
         for ids in batched(story_ids, 500):
-            # Deleting an empty story also removes its report links.
             ReportStorySyncService.clear_product_renders(ReportItem.get_for_stories(list(ids)))
             db.session.execute(db.delete(NewsItem).where(source_items, NewsItem.story_id.in_(ids)))
-            emptied = db.delete(Story).where(Story.id.in_(ids), ~Story.news_items.any()).returning(Story.id)
-            deleted.update(db.session.scalars(emptied))
             for story in db.session.scalars(db.select(Story).where(Story.id.in_(ids))):
                 db.session.expire(story, ["news_items"])
+                # Detaches an emptied story from its reports before deleting it.
+                if story.remove_empty_story():
+                    deleted.add(story.id)
+                    continue
                 story.update_status(change="internal")
                 story.record_revision(note="delete_osint_source", number=story.revision)
                 surviving.add(story.id)
