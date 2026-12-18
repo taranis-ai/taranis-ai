@@ -311,7 +311,11 @@ class StoryService:
 
     @staticmethod
     def delete_stories_with_no_items() -> int:
+        # Local import: core.service.report_story_sync imports this module at module level.
+        from core.service.report_story_sync import ReportStorySyncService
+
         stories = db.session.scalars(db.select(Story).where(~db.exists().where(NewsItem.story_id == Story.id))).all()
+        ReportStorySyncService.advance_story_revisions(stories)
         deleted_ids = [story.id for story in stories if story.remove_empty_story()]
         db.session.commit()
         cancel_misp_auto_update_jobs(deleted_ids)

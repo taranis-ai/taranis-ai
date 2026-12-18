@@ -16,6 +16,7 @@ from core.model.revision import ReportRevision, StoryRevision
 from core.model.story import ReportItemStory, Story
 from core.service.news_item import NewsItemService
 from core.service.news_item_tag import NewsItemTagService
+from core.service.story import StoryService
 
 
 def _news_item_payload(source: str = "unit-test") -> dict:
@@ -464,6 +465,30 @@ def test_story_delete_fails_when_an_attach_commits_after_the_report_check(sample
     assert ReportItemStory.is_assigned(story_id)
     assert Story.get(story_id) is not None
     assert handle_database_error(stale.value)[1] == 409
+
+
+@pytest.mark.usefixtures("session")
+def test_empty_story_cleanup_fails_when_an_attach_commits_after_loading(sample_report_type, admin_user):
+    linked, late = _create_story(), _create_story()
+    report_item, _ = ReportItem.add(
+        {"title": "Cleanup report", "completed": False, "report_item_type_id": sample_report_type.id, "stories": [linked.id]},
+        admin_user,
+    )
+    assert isinstance(report_item, ReportItem)
+    db.session.execute(db.update(NewsItem).where(NewsItem.story_id.in_([linked.id, late.id])).values(story_id=None))
+    db.session.commit()
+    late_id, late_revision = late.id, late.revision
+    # The cleanup has loaded the empty stories when a concurrent attach of the second one to the same report commits.
+    connection = db.session.connection()
+    connection.execute(db.insert(ReportItemStory).values(report_item_id=report_item.id, story_id=late_id))
+    connection.execute(db.update(Story).where(Story.id == late_id).values(revision=late_revision + 1))
+
+    with pytest.raises(StaleDataError), db.session.begin_nested():
+        StoryService.delete_stories_with_no_items()
+
+    db.session.expire_all()
+    assert ReportItemStory.is_assigned(late_id)
+    assert Story.get(late_id) is not None
 
 
 @pytest.mark.usefixtures("session")

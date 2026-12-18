@@ -122,7 +122,11 @@ class ReportStorySyncService:
 
     @classmethod
     def detach_from_reports(cls, stories: list[Story], note: str) -> None:
-        """Detach stories that are about to be deleted from all their reports and record a report revision."""
+        """Detach stories that are about to be deleted from all their reports and record a report revision.
+
+        Callers must first reserve the revisions of all stories they are going to delete, because
+        `ReportItem.get_for_stories` refreshes loaded stories through `populate_existing`.
+        """
         # Local import: core.model.report_item imports this module at module level.
         from core.model.report_item import ReportItem
 
