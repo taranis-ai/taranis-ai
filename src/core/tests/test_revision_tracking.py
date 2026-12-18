@@ -444,6 +444,29 @@ def test_story_attach_and_delete_race_on_the_story_revision(sample_report_type, 
 
 
 @pytest.mark.usefixtures("session")
+def test_story_delete_fails_when_an_attach_commits_after_the_report_check(sample_report_type, admin_user, monkeypatch):
+    report_item, _ = ReportItem.add(
+        {"title": "Late attach report", "completed": False, "report_item_type_id": sample_report_type.id, "stories": []}, admin_user
+    )
+    assert isinstance(report_item, ReportItem)
+    story = _create_story()
+    story_id = story.id
+    # The delete checked membership before a concurrent attach committed the link and the next story revision.
+    monkeypatch.setattr(Story, "is_assigned_to_report", classmethod(lambda cls, story_ids: False))
+    connection = db.session.connection()
+    connection.execute(db.insert(ReportItemStory).values(report_item_id=report_item.id, story_id=story_id))
+    connection.execute(db.update(Story).where(Story.id == story_id).values(revision=story.revision + 1))
+
+    with pytest.raises(StaleDataError) as stale, db.session.begin_nested():
+        Story.delete_by_id(story_id, admin_user)
+
+    db.session.expire_all()
+    assert ReportItemStory.is_assigned(story_id)
+    assert Story.get(story_id) is not None
+    assert handle_database_error(stale.value)[1] == 409
+
+
+@pytest.mark.usefixtures("session")
 def test_report_revisions_keep_story_ids_and_show_deleted_stories_by_id(sample_report_type, admin_user):
     report_item, _ = ReportItem.add(
         {"title": "History report", "completed": False, "report_item_type_id": sample_report_type.id, "stories": []}, admin_user

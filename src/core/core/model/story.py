@@ -1467,6 +1467,9 @@ class Story(BaseModel):
             # Local import: core.model.report_item imports this module at module level.
             from core.service.report_story_sync import ReportStorySyncService
 
+            # Reserve the loaded revision first: an attach committed since then makes this fail stale
+            # instead of the detach below silently removing the new link.
+            advance_revision(self)
             ReportStorySyncService.detach_from_reports([self], "delete_empty_story")
             StoryOperationsService.delete_votes_for_story_ids([self.id])
             NewsItemTag.remove_by_story(self)
