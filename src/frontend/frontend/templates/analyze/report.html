@@ -202,7 +202,12 @@
             {% endfor %}
             {% if story_ids | select("in", story_context) | list %}
               <div class="space-y-3" data-testid="report-stories">
-                {% for story_id in story_ids if story_id in story_context %}{{ analyze_story_card(story_context[story_id], report.used_story_ids | default([])) }}{% endfor %}
+                <div class="space-y-3" data-assigned>
+                  {% for story_id in story_ids if story_id in story_context %}{{ analyze_story_card(story_context[story_id]) }}{% endfor %}
+                </div>
+                <div class="space-y-3" data-unassigned hidden>
+                  <h4 class="font-semibold">Unassigned</h4>
+                </div>
               </div>
             {% elif not story_ids %}
               <div class="alert alert-info">No stories assigned to this report.</div>
@@ -231,16 +236,124 @@
 </div>
 <script>
   function initMarkedChoices(root = document) {
-    root.querySelectorAll("select[data-choice-type]").forEach((select) => {
-      if (!select.id || select.dataset.choicesInitialized === "true") {
-        return;
+    const form = root.matches?.("#report_form") ? root : root.querySelector("#report_form");
+    if (!form || form.dataset.choicesInitialized) return;
+    form.dataset.choicesInitialized = "true";
+
+    const categories = new Map();
+    form.querySelectorAll("select[data-choice-type]").forEach((select) => {
+      const choices = initChoices(select.id, {
+        itemSelectText: select.dataset.choiceItemText || "",
+        placeholderValue: select.dataset.choicePlaceholder || "",
+      });
+      if (choices && select.dataset.choiceType === "story") {
+        const { categoryId: id, categoryLabel: label } = select.dataset;
+        categories.set(id, { id, label, select, choices });
+      }
+    });
+    if (!categories.size) return;
+
+    const assigned = form.querySelector("[data-assigned]");
+    const unassigned = form.querySelector("[data-unassigned]");
+    // Keep the original report order even after cards change sections.
+    const cards = Array.from(form.querySelectorAll("article[data-story-id]"));
+
+    function renderActions(control, memberships) {
+      control.length = 1;
+      control.selectedIndex = 0;
+      function action(label, source, destination) {
+        const option = new Option(label);
+        if (source) option.dataset.source = source.id;
+        if (destination) option.dataset.destination = destination.id;
+        control.add(option);
+      }
+      for (const category of categories.values()) {
+        if (memberships.includes(category)) {
+          action(`Remove from ${category.label}`, category);
+        } else {
+          action(`Add to ${category.label}`, null, category);
+          for (const source of memberships) {
+            action(`Move from ${source.label} to ${category.label}`, source, category);
+          }
+        }
+      }
+    }
+
+    function readAssignments() {
+      const assignments = new Map();
+      for (const category of categories.values()) {
+        for (const option of category.select.selectedOptions) {
+          if (!assignments.has(option.value)) assignments.set(option.value, []);
+          assignments.get(option.value).push(category);
+        }
       }
 
-      const placeholder = select.dataset.choicePlaceholder || "";
-      const itemSelectText = select.dataset.choiceItemText || "";
-      initChoices(select.id, { itemSelectText, placeholderValue: placeholder });
-      select.dataset.choicesInitialized = "true";
-    });
+      return assignments;
+    }
+
+    function refresh(changedId) {
+      const assignments = readAssignments();
+      for (const [index, card] of cards.entries()) {
+        if (changedId && card.dataset.storyId !== changedId) continue;
+        const memberships = assignments.get(card.dataset.storyId) || [];
+        const badges = card.querySelector("[data-category-badges]");
+        badges.replaceChildren();
+        for (const category of memberships) {
+          const badge = document.createElement("span");
+          badge.className = "badge badge-success badge-outline badge-sm";
+          badge.textContent = category.label;
+          badges.append(badge);
+        }
+        renderActions(card.querySelector("[data-category-controls] select"), memberships);
+        const section = memberships.length ? assigned : unassigned;
+        if (card.parentElement !== section) {
+          const next = changedId && cards.slice(index + 1).find(other => other.parentElement === section);
+          section.insertBefore(card, next || null);
+        }
+      }
+      if (assigned) {
+        assigned.hidden = !assigned.querySelector("article");
+        unassigned.hidden = !unassigned.querySelector("article");
+      }
+
+      for (const { select } of categories.values()) {
+        annotate(select.closest(".choices"), assignments);
+      }
+    }
+
+    // Keep Choices' search labels and the submitted IDs untouched.
+    function annotate(container, assignments) {
+      container.querySelectorAll("[data-item][data-value], [data-choice][data-value]").forEach((item) => {
+        const labels = assignments.get(item.dataset.value)?.map(category => category.label);
+        let note = item.querySelector("[data-assignments]");
+        if (!note) {
+          note = document.createElement("small");
+          note.dataset.assignments = "";
+          note.className = "ml-2 opacity-80";
+          item.append(note);
+        }
+        note.textContent = labels?.join(", ") || "Unassigned";
+      });
+    }
+
+    for (const card of cards) {
+      const controls = card.querySelector("[data-category-controls]");
+      controls.hidden = false;
+      controls.querySelector("select").addEventListener("change", (event) => {
+        const { source, destination } = event.target.selectedOptions[0].dataset;
+        const id = card.dataset.storyId;
+        if (destination) categories.get(destination).choices.setChoiceByValue(id);
+        if (source) categories.get(source).choices.removeActiveItemsByValue(id);
+        refresh(id);
+      });
+    }
+    for (const { select, choices } of categories.values()) {
+      select.addEventListener("change", event => refresh(event.detail?.value));
+      // Searching can replace the dropdown options without changing the selection.
+      const list = choices.choiceList.element;
+      new MutationObserver(() => annotate(list, readAssignments())).observe(list, { childList: true });
+    }
+    refresh();
   }
 
   if (typeof htmx !== "undefined" && htmx.onLoad) {

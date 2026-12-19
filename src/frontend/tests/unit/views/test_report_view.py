@@ -97,11 +97,13 @@ def test_report_editor_renders_summary_and_product_choices(app, authenticated_cl
                             "value": "hidden-1,story-1",
                             "render_data": {"story_choices": [{"id": "story-1"}, {"id": "hidden-1"}, {"id": "hidden-2"}]},
                         },
+                        {"id": "other", "title": 'Other & "more"', "type": "STORY", "value": "story-1"},
                     ],
                 }
             ],
-            "stories": ["story-1", "hidden-1", "hidden-2"],
+            "stories": ["story-1", "story-2", "hidden-1", "hidden-2"],
             "story_context": {
+                "story-2": {"id": "story-2", "title": "Unassigned story"},
                 "story-1": {"id": "story-1", "title": "Linked story", "summary": "Story summary", "links": ["https://example.org/story"]},
             },
             "used_story_ids": ["hidden-1", "story-1"],
@@ -136,12 +138,23 @@ def test_report_editor_renders_summary_and_product_choices(app, authenticated_cl
     assert restricted_notice.xpath(".//li/code/text()") == ["hidden-1", "hidden-2"]
     assert restricted_notice.xpath(".//button[@name='remove_story_id']/@value") == ["hidden-1", "hidden-2"]
     # Every linked story is submitted, but only readable ones get a story card.
-    assert tree.xpath('//input[@name="stories[]"]/@value') == ["story-1", "hidden-1", "hidden-2"]
-    assert tree.xpath('//*[@data-testid="report-stories"]//a[contains(@href, "/story/")]/text()') == ["Linked story"]
+    assert tree.xpath('//input[@name="stories[]"]/@value') == ["story-1", "story-2", "hidden-1", "hidden-2"]
+    assert tree.xpath('//*[@data-testid="report-stories"]//a[contains(@href, "/story/")]/text()') == ["Linked story", "Unassigned story"]
+    pickers = tree.xpath('//select[@data-choice-type="story" and @multiple]')
+    assert [(picker.get("data-category-id"), picker.get("data-category-label")) for picker in pickers] == [
+        ("story-attr", "Referenced stories"),
+        ("other", 'Other & "more"'),
+    ]
+    assert pickers[1].xpath("./option[@selected]/@value") == ["story-1"]
+    for picker in pickers:
+        name = f"attributes[{picker.get('data-category-id')}][]"
+        assert picker.get("name") == name
+        assert tree.xpath('//input[@type="hidden" and @name=$name]/@value', name=name) == [""]
     # Story attributes only carry IDs; readable stories are labeled with their title, the others with their ID.
     story_options = tree.xpath('//select[@id="attribute_story_story-attr"]/option')
     assert [(option.get("value"), option.text_content().strip(), option.get("selected") is not None) for option in story_options] == [
         ("story-1", "Linked story", True),
+        ("story-2", "Unassigned story", False),
         ("hidden-1", "hidden-1", True),
         ("hidden-2", "hidden-2", False),
     ]

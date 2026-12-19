@@ -1565,6 +1565,7 @@ class TestEndToEndUser(BaseE2ETest):
 
     def test_user_analyze(
         self,
+        core_request_client,
         non_admin_logged_in_page: Page,
         forward_console_and_page_errors_non_admin,
         pre_seed_report_stories,
@@ -1882,6 +1883,69 @@ class TestEndToEndUser(BaseE2ETest):
             report_uuid_2 = test_clone_and_delete_report()
             cleanup_reports(report_uuid_2)
 
+        def check_story_categories():
+            first, second = report_story_one["id"], report_story_two["id"]
+            fields = [
+                {"title": label, "description": label, "index": index, "attribute": "Story"}
+                for index, label in enumerate(["Alerts", "News", "Research"])
+            ]
+            group = {"title": "Categories", "index": 0, "attribute_group_items": fields}
+            type_id = core_request_client.json_request(
+                "POST", "/config/report-item-types", json_data={"title": "Category report", "attribute_groups": [group]}
+            )["id"]
+            report_id = None
+            try:
+                report_id = core_request_client.json_request(
+                    "POST",
+                    "/analyze/report-items",
+                    json_data={"title": "Category assignments", "report_item_type_id": type_id, "stories": [first, second]},
+                )["id"]
+                editor = url_for("analyze.report", report_id=report_id, _external=True)
+                page.goto(editor)
+                card = page.locator(f'article[data-story-id="{first}"]')
+                badges = card.locator("[data-category-badges] span")
+                actions = card.get_by_role("combobox")
+                unassigned = page.locator("[data-unassigned]")
+                attachments = page.locator('#report_form input[name="stories[]"]')
+                alerts = page.locator('.choices:has(select[data-category-label="Alerts"])')
+                research = page.locator('.choices:has(select[data-category-label="Research"])')
+                actions.select_option(label="Add to Alerts")
+                actions.select_option(label="Add to News")
+                page.get_by_test_id("save-report").click()
+                page.goto(editor)
+                expect(badges).to_have_text(["Alerts", "News"])
+                expect(unassigned.locator(f'article[data-story-id="{second}"]')).to_be_visible()
+                selected = alerts.locator(f'[data-item][data-value="{first}"]')
+                expect(selected.locator("[data-assignments]")).to_have_text("Alerts, News")
+                research.locator(".choices__inner").click()
+                choice = research.locator(f'[data-choice][data-value="{first}"]')
+                expect(choice.locator("[data-assignments]")).to_have_text("Alerts, News")
+                choice.click()
+                page.keyboard.press("Escape")
+                expect(badges).to_have_text(["Alerts", "News", "Research"])
+                expect(selected.locator("[data-assignments]")).to_have_text("Alerts, News, Research")
+                actions.select_option(label="Remove from Research")
+                actions.select_option(label="Move from Alerts to Research")
+                expect(badges).to_have_text(["News", "Research"])
+                actions.select_option(label="Remove from News")
+                actions.select_option(label="Remove from Research")
+                order = attachments.evaluate_all("inputs => inputs.map(input => input.value)")
+                assert unassigned.locator("article").evaluate_all("cards => cards.map(card => card.dataset.storyId)") == order
+                assert sorted(order) == sorted([first, second])
+                actions.select_option(label="Add to News")
+                actions.select_option(label="Add to Research")
+                page.get_by_test_id("save-report").click()
+                page.goto(editor)
+                expect(badges).to_have_text(["News", "Research"])
+                expect(alerts.locator("select")).to_have_values([])
+                expect(page.locator('select[data-category-label="News"]')).to_have_values([first])
+                expect(research.locator("select")).to_have_values([first])
+                assert sorted(attachments.evaluate_all("inputs => inputs.map(input => input.value)")) == sorted([first, second])
+            finally:
+                if report_id:
+                    core_request_client.delete(f"/analyze/report-items/{report_id}", raise_for_status=False)
+                core_request_client.delete(f"/config/report-item-types/{type_id}", raise_for_status=False)
+
         def check_various_report_type_fields():
             def create_new_report():
                 page.get_by_test_id("new-report-button").click()
@@ -1931,10 +1995,10 @@ class TestEndToEndUser(BaseE2ETest):
 
                 page.get_by_role("link", name="all attr report").click()
                 page.locator(".choices__inner").click()
-                page.get_by_role("option", name="Report Story 1 Add Story").click()
-                expect(page.get_by_role("option", name="Report Story 1 Remove item:")).to_be_visible()
+                page.locator("[data-choice][data-value]").filter(has_text="Report Story 1").click()
+                expect(page.locator("[data-item][data-value]").filter(has_text="Report Story 1")).to_be_visible()
                 page.locator(".choices__inner").click()
-                page.get_by_role("option", name="Report Story 2 Add Story").click()
+                page.locator("[data-choice][data-value]").filter(has_text="Report Story 2").click()
                 page.keyboard.press("Escape")  # press esc  key to close the dropdown
 
                 page.get_by_placeholder("STRING field").click()
@@ -1953,18 +2017,17 @@ class TestEndToEndUser(BaseE2ETest):
                 page.get_by_role("textbox", name="Time", exact=True).fill("11:11")
                 page.get_by_role("textbox", name="Date Time").fill("2026-02-05T11:11")
                 # page.get_by_label("TLP Level").select_option("red")
-                page.locator("div").filter(has_text="Stories Remove all Report").nth(4).click()
+                page.get_by_role("heading", name="Stories", exact=True).click()
                 page.get_by_placeholder("CVE field").fill("CVE-2026-24888")
                 page.get_by_placeholder("CVSS field").fill("1")
                 page.get_by_test_id("save-report").click()
-                expect(page.get_by_text("Used in attributes").nth(0)).to_be_visible()
-                expect(page.get_by_text("Used in attributes").nth(1)).to_be_visible()
+                expect(page.locator("[data-category-badges] span")).to_have_text(["Related Story", "Related Story"])
                 dismiss_notifications(page)
 
             def empty_report_fields():
                 boolean_attribute = page.get_by_test_id("report-boolean-attribute-checkbox")
-                page.get_by_role("option", name="Report Story 1 Remove item:").get_by_role("button").click()
-                page.get_by_role("option", name="Report Story 2 Remove item:").get_by_role("button").click()
+                page.locator("[data-item][data-value]").filter(has_text="Report Story 1").get_by_role("button").click()
+                page.locator("[data-item][data-value]").filter(has_text="Report Story 2").get_by_role("button").click()
                 page.get_by_placeholder("STRING field").fill("")
                 page.get_by_placeholder("NUMBER field").fill("")
                 expect(boolean_attribute).to_be_visible()
@@ -1990,7 +2053,7 @@ class TestEndToEndUser(BaseE2ETest):
 
                 page.get_by_role("link", name="all attr report").click()
                 expect(page.get_by_role("textbox", name="Title")).to_have_value("all attr report")
-                expect(page.get_by_role("option", name="Report Story 1 Remove item:")).not_to_be_visible()
+                expect(page.locator("[data-item][data-value]").filter(has_text="Report Story 1")).not_to_be_visible()
                 expect(page.get_by_placeholder("STRING field")).to_be_empty()
                 expect(page.get_by_placeholder("NUMBER field")).to_be_empty()
                 expect(boolean_attribute).not_to_be_checked()
@@ -2075,8 +2138,8 @@ class TestEndToEndUser(BaseE2ETest):
 
                 page.get_by_role("link", name="all attr report REQUIRED").click()
                 page.locator(".choices__inner").click()
-                page.get_by_role("option", name="Report Story 1 Add Story").click()
-                expect(page.get_by_role("option", name="Report Story 1 Remove item:")).to_be_visible()
+                page.locator("[data-choice][data-value]").filter(has_text="Report Story 1").click()
+                expect(page.locator("[data-item][data-value]").filter(has_text="Report Story 1")).to_be_visible()
                 page.keyboard.press("Escape")  # press esc  key to close the dropdown
 
                 page.get_by_placeholder("STRING field*").click()
@@ -2093,7 +2156,7 @@ class TestEndToEndUser(BaseE2ETest):
                 page.get_by_role("textbox", name="Time *", exact=True).fill("11:11")
                 page.get_by_role("textbox", name="Date Time *").fill("2026-02-05T11:11")
                 page.get_by_label("TLP Level").select_option("clear")
-                page.locator("div").filter(has_text="Stories Remove all Report").nth(4).click()
+                page.get_by_role("heading", name="Stories", exact=True).click()
                 page.get_by_placeholder("CVE field*").fill("CVE-2026-24888")
                 page.get_by_placeholder("CVSS field*").fill("1")
                 dismiss_notifications(page)
@@ -2147,6 +2210,7 @@ class TestEndToEndUser(BaseE2ETest):
         verify_report_actions(report_uuid)
         go_to_analyze()
         check_various_report_type_fields()
+        check_story_categories()
 
     def test_user_report_tlp_choices_match_clearance(
         self,

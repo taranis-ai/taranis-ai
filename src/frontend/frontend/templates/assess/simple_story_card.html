@@ -8,22 +8,24 @@
   </div>
 {% endmacro %}
 
-{% macro analyze_story_card(story, used_story_ids) %}
-  {% set is_used = story.id in used_story_ids %}
+{% macro analyze_story_card(story) %}
   {% set card_classes = ["card", "card-bordered", "bg-base-200", "mx-4", "my-2", "shadow-sm", "transition-shadow", "duration-200", "hover:shadow-lg"] %}
-  {% if is_used %}
-    {% set card_classes = card_classes + ["border-success/60", "ring-1", "ring-success/30"] %}
-  {% elif story.important %}
+  {% if story.important %}
     {% set card_classes = card_classes + ["border-warning/60", "ring-1", "ring-warning/30"] %}
   {% else %}
     {% set card_classes = card_classes + ["border-base-300"] %}
   {% endif %}
 
-  <article class="{{ ' '.join(card_classes) }}">
+  <article data-story-id="{{ story.id }}" class="{{ ' '.join(card_classes) }}">
     <div class="card-body p-4 flex flex-col gap-3">
       <div class="flex items-start justify-between gap-2">
         <a class="text-lg link link-base" href="{{ url_for('assess.story', story_id=story.id) }}">{{ story.title }}</a>
-        {% if is_used %}<span class="badge badge-success badge-xs badge-outline whitespace-nowrap">Used in attributes</span>{% endif %}
+      </div>
+      <div class="flex flex-wrap items-center gap-2" data-category-controls hidden>
+        <div class="flex flex-wrap gap-1" data-category-badges></div>
+        <select class="select select-sm w-fit max-w-full" aria-label="Edit categories for {{ story.title }}">
+          <option value="" disabled selected>Edit categories</option>
+        </select>
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
