@@ -1,10 +1,13 @@
 from collections.abc import Iterable, Iterator, Sequence
 from datetime import timedelta
+from hashlib import sha256
+from itertools import groupby
+from operator import itemgetter
 from typing import TYPE_CHECKING, Any
 
 from flask import Response, abort, jsonify
 from flask_jwt_extended import current_user
-from models.admin import ExportStoriesQuery
+from models.admin import ExportStoriesQuery, story_membership
 from models.assess import Story as StoryPayload
 from sqlalchemy import bindparam, func
 from sqlalchemy.orm import joinedload, load_only, selectinload
@@ -161,16 +164,31 @@ class StoryService:
             refresh_misp_auto_update_jobs(story_ids)
         return result
 
-    @classmethod
-    def export_page(cls, filters: ExportStoriesQuery, after: str | None = None, limit: int | None = None) -> list[dict]:
-        # Limit the parent query so a page boundary cannot split a story's news items.
-        query = db.select(Story).where(Story.news_items.any()).order_by(Story.id).limit(limit)
-        if after:
-            query = query.where(Story.id > after)
+    @staticmethod
+    def _export_query(filters: ExportStoriesQuery) -> Select:
+        query = db.select(Story).order_by(Story.id)
         if filters.timefrom is not None:
             query = query.where(Story.created >= filters.timefrom)
         if filters.timeto is not None:
             query = query.where(Story.created <= filters.timeto)
+        return query
+
+    @classmethod
+    def export_membership(cls, filters: ExportStoriesQuery, through: str) -> str:
+        """Check all exported groups in one read, without reloading any content."""
+        query = cls._export_query(filters).join(Story.news_items).where(Story.id <= through).with_only_columns(Story.id, NewsItem.id)
+        rows = db.session.execute(query.execution_options(yield_per=1000))
+        digest = sha256()
+        for story_id, items in groupby(rows, itemgetter(0)):
+            digest.update(story_membership(story_id, (item_id for _, item_id in items)))
+        return digest.hexdigest()
+
+    @classmethod
+    def export_page(cls, filters: ExportStoriesQuery, after: str | None = None, limit: int | None = None) -> list[dict]:
+        # Limit the parent query so a page boundary cannot split a story's news items.
+        query = cls._export_query(filters).where(Story.news_items.any()).limit(limit)
+        if after:
+            query = query.where(Story.id > after)
         if filters.metadata:
             return [story.to_export_dict() for story in cls._load_export_stories(query)]
         query = query.options(

@@ -175,15 +175,21 @@ class SettingsView(AdminBaseView):
         endpoint = f"/settings/export-stories/{file_id}"
         api = CoreApi()
         if request.method == "POST":
-            response = api.api_delete(endpoint)
-            if not response.ok:
-                flash("Could not remove the export. It may have expired.", "error")
+            try:
+                if not api.api_delete(endpoint).ok:
+                    flash("Could not remove the export. It may have expired.", "error")
+            except requests.RequestException:
+                flash("Could not confirm removal. Refresh My Tasks to check the export.", "error")
             return redirect(url_for("user.tasks"), code=303)
         headers = {"Accept-Encoding": "identity"}
         for name in ("Range", "If-Range"):
             if name in request.headers:
                 headers[name] = request.headers[name]
-        response = api.api_download(endpoint, headers=headers)
+        try:
+            response = api.api_download(endpoint, headers=headers)
+        except requests.RequestException:
+            flash("Could not download the export. Please try again.", "error")
+            return redirect(url_for("user.tasks"))
         if response.status_code == 416:
             return "", 416, {"Content-Range": response.headers["Content-Range"]}
         if not response.ok:

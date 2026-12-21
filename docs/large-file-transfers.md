@@ -1,15 +1,15 @@
 # Temporary files in Redis
 
-Core and the existing `misc` worker share a [FileTransfer](../src/models/models/file_transfer.py) through their binary Redis connection. RQ receives only the file ID. No additional service, database table or shared filesystem is required.
+Core and the existing `misc` worker share a [FileTransfer](../src/models/models/file_transfer.py) through their binary Redis connection. RQ receives only the file ID. The worker reads a private token from the assigned file and sends it in `X-Transfer-Token` alongside its API key. No additional service, database table or shared filesystem is required.
 
 ## Story transfers
 
-- **[Export](https://github.com/taranis-ai/taranis-ai/issues/1349)**. Settings calls `POST /api/settings/export-stories`. Core checks the filters, reserves a file and returns a job ID with HTTP 202. The worker requests pages of 100 whole stories from Core by ID and writes one JSON array. Core checks the owner's current permissions on every page. Concurrent edits can appear in later pages. If regrouping repeats a News Item ID, the worker discards the export and asks the user to retry.
+- **[Export](https://github.com/taranis-ai/taranis-ai/issues/1349)**. Settings calls `POST /api/settings/export-stories`. Core checks the filters, reserves a file and returns a job ID with HTTP 202. The worker requests pages of 100 whole stories and writes one JSON array. Core checks permission on every page. For multi-page exports, Core reads just the Story and News Item IDs through the last exported Story in one query. The worker compares that grouping with the file before publishing. If they differ, it discards the export and asks the user to retry. Edits to content can still appear in later pages.
 - **Download**. My Tasks reads ready exports from Redis and checks ownership and current permission. `GET /api/settings/export-stories/{id}` streams the file and supports a single byte range. Retrying a download never repeats the database work. `DELETE` frees the slot early.
 - **[Import](https://github.com/taranis-ai/taranis-ai/issues/1376)**. Both forms send the file size and a reservation UUID to `POST /api/assess/imports`. Retrying with the same UUID recovers the owner's upload. The browser sends parts starting at zero and verifies saved checksums on resume. Completion and queueing share one Redis transaction. After completion, status and completion retries can return the owner's receipt.
-- **Processing**. The worker asks Core to claim the upload once. Core streams UTF-8, UTF-16 or UTF-32 JSON, rechecks permission and expiry, commits once and releases the file. Invalid data rolls back the import.
+- **Processing**. The worker asks Core to claim the upload once. Core streams UTF-8, UTF-16 or UTF-32 JSON, rechecks permission and expiry, commits once and releases the file. Invalid data, including duplicate top-level `items` fields, rolls back the import.
 
-If a job disappears, My Tasks and new transfers check the active files. Core releases unclaimed jobs and uses the [PostgreSQL transaction ID](https://www.postgresql.org/docs/18/functions-info.html#FUNCTIONS-PG-SNAPSHOT) in Redis to check interrupted imports without replaying them. If Redis loses the file or the outcome is unknown, check Assess before retrying. SQLite has no transaction lookup.
+If a job disappears, My Tasks and new transfers check the active files. Core releases unclaimed jobs and checks interrupted imports without replaying them. Redis keeps the [PostgreSQL transaction ID](https://www.postgresql.org/docs/18/functions-info.html#FUNCTIONS-PG-SNAPSHOT) or, on SQLite, the ID of an ordinary Story revision created by the import. Recovery leaves active writes alone. If Redis loses the file or the outcome is unknown, check Assess before retrying.
 
 [Story formats and permissions](story-exports.md) also apply to the existing synchronous integration APIs. Assess selection exports still check access to the selected content.
 

@@ -3,6 +3,7 @@
 from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, datetime
 from hashlib import sha256
+from secrets import token_urlsafe
 from time import time
 from typing import Any, Literal, Self
 from uuid import UUID, uuid4
@@ -14,12 +15,13 @@ from models.task import TaskSubmission, UserTask, UserTaskResult
 
 PART_SIZE = 8_000_000
 SLOTS = "taranis:transfers"
+TOKEN_HEADER = "X-Transfer-Token"
 
 
 def save_transfer_result(redis, submission: TaskSubmission, ttl: int, release: "FileTransfer | None" = None) -> None:
     """Keep one public receipt per transfer. A late failure cannot replace a committed import."""
     index = f"taranis:transfer-results:{submission.user_id}"
-    key = f"{index}:{submission.id}"
+    key = f"taranis:transfer-result:{submission.id}"
     task = UserTask(
         id=submission.id,
         job_id=submission.id,
@@ -54,8 +56,15 @@ def transfer_results(redis, owner: str) -> Iterator[UserTask]:
 
 
 def transfer_result(redis, owner: str, job_id: str) -> UserTask | None:
-    raw = redis.get(f"taranis:transfer-results:{owner}:{job_id}")
+    key = f"taranis:transfer-result:{job_id}"
+    if redis.zscore(f"taranis:transfer-results:{owner}", key) is None:
+        return None
+    raw = redis.get(key)
     return UserTask.model_validate_json(raw) if raw else None
+
+
+def transfer_id_in_use(redis, job_id: str) -> bool:
+    return bool(redis.exists(f"taranis:transfer:{job_id}", f"taranis:transfer-result:{job_id}"))
 
 
 class TransferError(Exception):
@@ -86,6 +95,7 @@ class FileTransfer(BaseModel):
     id: str
     owner: str
     purpose: str
+    worker_token: str = Field(default_factory=token_urlsafe, repr=False)
     expires: int
     limit: int
     expected: int | None = None
@@ -209,6 +219,9 @@ class FileTransfer(BaseModel):
         if self.state != "ready":
             raise TransferError("File is incomplete or already claimed.")
         return self._save(redis, {"state": "processing", "options": self.options | (options or {})})
+
+    def update_options(self, redis, **options) -> Self:
+        return self._save(redis, {"options": self.options | options})
 
     @property
     def pending_work(self) -> bool:

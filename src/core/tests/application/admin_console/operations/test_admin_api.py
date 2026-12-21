@@ -797,7 +797,7 @@ def test_cache_invalidate_scope_endpoint_rejects_unknown_scope(client, auth_head
 def test_staged_story_import(
     client, isolated_commits, redis_client, admin_user, auth_header, auth_header_user_permissions, api_header, monkeypatch, caplog
 ):
-    from models.file_transfer import PART_SIZE
+    from models.file_transfer import PART_SIZE, FileTransfer
     from rq.job import Job
 
     from core.config import Config
@@ -840,7 +840,10 @@ def test_staged_story_import(
     work = f"/api/worker/story-imports/{file_id}"
     assert client.post(work, headers=auth_header, json={"content": "private-transfer-content"}).status_code == 401
     assert "private-transfer-content" not in caplog.text
-    assert client.post(work, headers=api_header).json == {"message": "Imported 1 story successfully", "result_saved": True}
+    assert client.post(work, headers=api_header).status_code == 403
+    file = FileTransfer.get(redis_client, file_id, "story_import")
+    assigned = {**api_header, "X-Transfer-Token": file.worker_token}
+    assert client.post(work, headers=assigned).json == {"message": "Imported 1 story successfully", "result_saved": True}
     assert Story.get(story_id).news_items[0].osint_source.key == "manual"
     forged_result = {
         "id": file_id,
@@ -849,6 +852,8 @@ def test_staged_story_import(
         "status": "SUCCESS",
         "result": {"message": "Fake success"},
     }
+    assert client.post("/api/tasks", headers=api_header, json=forged_result).status_code == 403
+    forged_result["task"] = "scheduler_test"
     assert client.post("/api/tasks", headers=api_header, json=forged_result).status_code == 403
     task = client.get("/api/tasks/user", query_string={"search": file_id}, headers=auth_header).json["items"][0]
     assert task["status"] == "SUCCESS" and task["result"]["message"] == "Imported 1 story successfully"
@@ -863,6 +868,8 @@ def test_staged_story_import(
 
 
 def test_staged_import_rolls_back_invalid_tail(client, isolated_commits, redis_client, admin_user, auth_header, api_header):
+    from models.file_transfer import FileTransfer
+
     from core.model.news_item import NewsItem
     from core.model.task import Task
 
@@ -872,7 +879,8 @@ def test_staged_import_rolls_back_invalid_tail(client, isolated_commits, redis_c
     file_id = client.post(create, json={"size": len(data)}, headers=auth_header).json["id"]
     assert client.put(f"{create}/{file_id}/0", data=data, headers=auth_header).status_code == 200
     assert client.post(f"{create}/{file_id}/complete", headers=auth_header).status_code == 202
-    failure = client.post(f"/api/worker/story-imports/{file_id}", headers=api_header)
+    file = FileTransfer.get(redis_client, file_id, "story_import")
+    failure = client.post(f"/api/worker/story-imports/{file_id}", headers={**api_header, "X-Transfer-Token": file.worker_token})
     assert failure.status_code == 400
     assert NewsItem.get(news_id) is None
     task = client.get("/api/tasks/user", query_string={"search": file_id}, headers=auth_header).json["items"][0]
@@ -882,6 +890,9 @@ def test_staged_import_rolls_back_invalid_tail(client, isolated_commits, redis_c
 
 
 def test_staged_export_download_and_expiry(client, isolated_commits, redis_client, admin_user, auth_header, api_header, monkeypatch):
+    from hashlib import sha256
+
+    from models.admin import story_membership
     from models.file_transfer import FileTransfer, TransferError
 
     from core.config import Config
@@ -895,17 +906,26 @@ def test_staged_export_download_and_expiry(client, isolated_commits, redis_clien
     response = client.post(f"{create}?metadata=true", headers=auth_header)
     assert response.status_code == 202
     file_id = response.json["id"]
-    page = client.get(f"/api/worker/story-exports/{file_id}", headers=api_header).json
+    file = FileTransfer.get(redis_client, file_id, "story_export", admin_user.id)
+    assert file.worker_token not in response.text
+    work = f"/api/worker/story-exports/{file_id}"
+    assert client.get(work, headers=api_header).status_code == 403
+    assigned = {**api_header, "X-Transfer-Token": file.worker_token}
+    page = client.get(work, headers=assigned).json
     assert any(item["id"] == story.id and "attributes" in item for item in page["items"])
+    digest = sha256()
+    for item in page["items"]:
+        digest.update(story_membership(item["id"], (news["id"] for news in item["news_items"])))
+    tail = client.get(work, query_string={"after": page["items"][-1]["id"]}, headers=assigned).json
+    assert tail["membership"] == digest.hexdigest()
     roles = list(admin_user.roles)
     admin_user.roles = []
     isolated_commits.commit()
-    assert client.get(f"/api/worker/story-exports/{file_id}", headers=api_header).status_code == 403
+    assert client.get(work, headers=assigned).status_code == 403
     admin_user.roles = roles
     isolated_commits.commit()
     url = f"{create}/{file_id}"
     assert client.get(url, headers=auth_header).status_code == 409
-    file = FileTransfer.get(redis_client, file_id, "story_export", admin_user.id)
     assert redis_client.ttl(file.key) > 0
     with pytest.raises(TransferError):
         file.append(redis_client, 0, b"x" * 101)

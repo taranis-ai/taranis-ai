@@ -2,9 +2,11 @@
 
 import json
 from collections.abc import Iterator
+from hashlib import sha256
 
 import niquests
-from models.file_transfer import FileTransfer, TransferError, save_transfer_result
+from models.admin import story_membership
+from models.file_transfer import TOKEN_HEADER, FileTransfer, TransferError, save_transfer_result
 from models.task import TaskResult, TaskSubmission
 from rq import get_current_job
 from rq.job import Job
@@ -15,6 +17,12 @@ from worker.http_client import http_session_scope
 from worker.log import logger
 from worker.task_events import task_started
 from worker.telemetry import instrument_job
+
+
+def job_file(job: Job, api: CoreApi) -> FileTransfer:
+    file = FileTransfer.get(job.connection, job.id, job.meta["task"], job.meta["user_id"])
+    api.headers[TOKEN_HEADER] = file.worker_token
+    return file
 
 
 def save_result(job: Job, status: str, result: TaskResult) -> None:
@@ -29,6 +37,8 @@ def save_result(job: Job, status: str, result: TaskResult) -> None:
                 return
             if file.purpose == "story_export" and file.state == "ready":
                 return
+            if file.state == "processing" and file.options.get("xid"):
+                return  # Core can still commit after the worker stops waiting.
         except TransferError as error:
             if error.status == 409:
                 # Another request advanced this file while we were handling the failure.
@@ -39,16 +49,15 @@ def save_result(job: Job, status: str, result: TaskResult) -> None:
 def export_json(api: CoreApi, file_id: str) -> Iterator[bytes]:
     yield b"["
     after = None
-    seen_items = set()
+    membership = sha256()
     while True:
         page = api.api_get(f"/worker/story-exports/{file_id}", {"after": after} if after else None)
         if page is None:
             raise TransferError("Could not load stories for export.")
         for story in page["items"]:
-            for item in story["news_items"]:
-                if item["id"] in seen_items:
-                    raise TransferError("Story grouping changed during export. Please retry.")
-                seen_items.add(item["id"])
+            membership.update(story_membership(story["id"], (item["id"] for item in story["news_items"])))
+        if after and not page["after"] and membership.hexdigest() != page.get("membership"):
+            raise TransferError("Story grouping changed during export. Please retry.")
         if after and page["items"]:
             yield b","
         yield json.dumps(page["items"], ensure_ascii=False, separators=(",", ":"))[1:-1].encode()
@@ -67,7 +76,7 @@ def export_stories(file_id: str):
         raise RuntimeError("Missing export job")
     api = CoreApi()
     try:
-        file = FileTransfer.get(job.connection, file_id, "story_export", job.meta["user_id"])
+        file = job_file(job, api)
         # My Tasks reads the finished file directly.
         file.write(job.connection, export_json(api, file_id)).finish(job.connection)
     except JobTimeoutException:
@@ -88,6 +97,7 @@ def import_stories(file_id: str):
     api = CoreApi()
     message = "Import outcome unknown. Check Assess before retrying."
     try:
+        job_file(job, api)
         # A dropped response can follow a successful commit. Never replay the POST.
         response = api.api_post_response(f"/worker/story-imports/{file_id}", timeout=max(1, (job.timeout or api.timeout) - 30))
         body = response.json()
@@ -97,6 +107,8 @@ def import_stories(file_id: str):
             return
         if response.status_code in {400, 403, 404, 409, 410} and isinstance(body.get("error"), str):
             message = body["error"]
+    except TransferError as error:
+        message = error.public_message
     except (niquests.RequestException, ValueError, AttributeError):
         logger.exception("Unable to confirm story import")
     save_result(job, "FAILURE", build_task_result(message))

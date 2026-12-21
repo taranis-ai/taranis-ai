@@ -1,9 +1,10 @@
+from secrets import compare_digest
 from uuid import UUID
 
 from flask import Blueprint, Flask, Response, request
 from flask_jwt_extended import current_user
 from models.admin import ExportStoriesQuery
-from models.file_transfer import PART_SIZE, FileTransfer, TransferError, UploadSize, transfer_result
+from models.file_transfer import PART_SIZE, TOKEN_HEADER, FileTransfer, TransferError, UploadSize, transfer_result
 from pydantic import ValidationError
 from redis.exceptions import RedisError
 
@@ -115,16 +116,23 @@ def download(file_id: UUID):
     return response
 
 
+def worker_file(file_id: UUID, purpose: str) -> FileTransfer:
+    file = FileTransfer.get(transfers.connection(), str(file_id), purpose)
+    if not compare_digest(request.headers.get(TOKEN_HEADER, "").encode(), file.worker_token.encode()):
+        raise TransferError("Worker is not authorized for this file.", 403)
+    return file
+
+
 @bp.get("/worker/story-exports/<uuid:file_id>")
 @api_key_required
 def export_page(file_id: UUID):
-    return transfers.export_page(str(file_id), request.args.get("after"))
+    return transfers.export_page(worker_file(file_id, transfers.EXPORT), request.args.get("after"))
 
 
 @bp.post("/worker/story-imports/<uuid:file_id>")
 @api_key_required
 def process_import(file_id: UUID):
-    return transfers.process_import(str(file_id))
+    return transfers.process_import(worker_file(file_id, transfers.IMPORT))
 
 
 def initialize(app: Flask):

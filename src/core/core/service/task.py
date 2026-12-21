@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from models.file_transfer import TransferError
 from models.task import FAILURE_MESSAGES, TaskHistoryResponse, TaskResult, TaskRunFilter, TaskSubmission, UserTaskFilter, UserTaskList
 from models.task import Task as TaskResponseModel
 from redis.exceptions import RedisError
@@ -137,8 +138,11 @@ class TaskService:
 
     @classmethod
     def save_task_result(cls, submission: TaskSubmission) -> tuple[dict[str, Any], int]:
-        if submission.task in {story_transfer.EXPORT, story_transfer.IMPORT}:
-            return {"error": "Story transfer results cannot be submitted through the task API."}, 403
+        try:
+            if story_transfer.is_transfer_task(submission):
+                return {"error": "Story transfer results cannot be submitted through the task API."}, 403
+        except (TransferError, RedisError):
+            return {"error": "Could not verify the task ID."}, 503
         if submission.task == "collector_preview" and not OSINTSource.accepts_preview_result(submission.id, submission.worker_id):
             return {"message": "Preview superseded."}, 200
         task_kind = cls._resolve_task_kind(submission.id, submission.task)

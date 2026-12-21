@@ -2874,13 +2874,13 @@ paths:
     get:
       operationId: story_transfer.export_page.get
       tags: [worker]
-      security: [{APIKey: []}]
+      security: [{APIKey: [], TransferToken: []}]
       description: Read a page of complete stories after verifying the export owner's permission.
       parameters:
       - $ref: '#/components/parameters/TransferId'
       - {name: after, in: query, schema: {type: string}}
       responses:
-        '200': {description: Story items and next cursor}
+        '200': {description: Story items and next cursor. The last page of a multi-page export includes a grouping checksum.}
         '401': {$ref: '#/components/responses/401Unauthorized'}
         '403': {description: Forbidden}
         '404': {$ref: '#/components/responses/404NotFound'}
@@ -2890,7 +2890,7 @@ paths:
     post:
       operationId: story_transfer.process_import.post
       tags: [worker]
-      security: [{APIKey: []}]
+      security: [{APIKey: [], TransferToken: []}]
       description: Claim and import a completed upload in one transaction. Never retry after an unknown outcome.
       parameters:
       - $ref: '#/components/parameters/TransferId'
@@ -3129,7 +3129,9 @@ paths:
         '400':
           description: invalid payload
         '403':
-          description: Story transfer results are managed internally
+          description: Story transfer task names and active or completed transfer IDs are reserved
+        '503':
+          description: Transfer ID verification unavailable
         '409':
           description: Story revisions changed before a bot run could commit
         '401':
@@ -14344,6 +14346,11 @@ components:
       type: apiKey
       in: header
       name: X-Realtime-Proxy-Key
+    TransferToken:
+      type: apiKey
+      in: header
+      name: X-Transfer-Token
+      description: Temporary token from the assigned Redis file
   parameters:
     TransferId:
       name: file_id

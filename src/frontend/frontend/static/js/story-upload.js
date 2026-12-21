@@ -117,10 +117,18 @@ Alpine.data("storyUpload", () => {
         if (file.size <= 1_000_000) {
           try {
             const bytes = new Uint8Array(await file.arrayBuffer());
-            // UTF-16 and UTF-32 JSON start with a zero byte in the first four. Core decodes those.
-            if (!bytes.subarray(0, 4).includes(0)) {
+            const [a, b, c, d] = bytes;
+            const little = (a === 0xff && b === 0xfe) || (a !== 0 && b === 0);
+            const big = (a === 0xfe && b === 0xff) || a === 0;
+            // TextDecoder lacks UTF-32. Only defer matching four-byte sequences to Core.
+            const utf32 = bytes.length % 4 === 0 &&
+              ((little && c === 0 && d === 0) ||
+                (a === 0 && b === 0 &&
+                  (c === 0 || (c === 0xfe && d === 0xff))));
+            if (!utf32) {
+              const encoding = little ? "utf-16le" : big ? "utf-16be" : "utf-8";
               JSON.parse(
-                new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+                new TextDecoder(encoding, { fatal: true }).decode(bytes),
               );
             }
           } catch {

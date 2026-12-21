@@ -5,15 +5,16 @@ from codecs import BOM_UTF8, iterdecode
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from itertools import chain, takewhile
+from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
 from time import time
 
 import ijson
 from models.admin import ExportStoriesQuery
-from models.file_transfer import FileTransfer, TransferError, save_transfer_result, transfer_results
+from models.file_transfer import FileTransfer, TransferError, save_transfer_result, transfer_id_in_use, transfer_results
 from models.task import TaskResult, TaskSubmission, UserTask, UserTaskResult
 from redis.exceptions import RedisError
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from werkzeug.exceptions import BadRequest
 
 from core.config import Config
@@ -21,6 +22,8 @@ from core.log import logger
 from core.managers import queue_manager
 from core.managers.db_manager import db
 from core.managers.realtime_publisher import realtime_publisher
+from core.model.base_model import UUID_STR_LENGTH
+from core.model.revision import StoryRevision
 from core.model.story import Story
 from core.model.user import User
 from core.service.cache_invalidation import invalidate_frontend_cache_on_success
@@ -38,6 +41,15 @@ def connection():
     if manager.queue_action_error() or manager.redis is None:
         raise TransferError("File transfers require an available queue.", 503)
     return manager.redis
+
+
+def is_transfer_task(submission: TaskSubmission) -> bool:
+    if submission.task in {IMPORT, EXPORT}:
+        return True
+    # A caller can change the task name. Reserve both active and completed transfer UUIDs.
+    if len(submission.id) != UUID_STR_LENGTH or not Config.QUEUE_ENABLED:
+        return False
+    return transfer_id_in_use(connection(), submission.id)
 
 
 def begin(owner: str, purpose: str, expected: int | None = None, options=None) -> FileTransfer:
@@ -98,13 +110,18 @@ def authorized_owner(file: FileTransfer, permission: str) -> User:
     return owner
 
 
-def export_page(file_id: str, after: str | None) -> dict:
-    file = FileTransfer.get(connection(), file_id, EXPORT)
+def export_page(file: FileTransfer, after: str | None) -> dict:
     authorized_owner(file, "ADMIN_OPERATIONS")
     if file.state != "writing":
         raise TransferError("This export is already finished.")
-    items = StoryService.export_page(ExportStoriesQuery.model_validate(file.options), after, PAGE_SIZE)
-    return {"items": items, "after": items[-1]["id"] if len(items) == PAGE_SIZE else None}
+    filters = ExportStoriesQuery.model_validate(file.options)
+    items = StoryService.export_page(filters, after, PAGE_SIZE)
+    if len(items) == PAGE_SIZE:
+        return {"items": items, "after": items[-1]["id"]}
+    page = {"items": items, "after": None}
+    if after:
+        page["membership"] = StoryService.export_membership(filters, items[-1]["id"] if items else after)
+    return page
 
 
 def utf8_parts(parts: Iterator[bytes]) -> Iterator[bytes]:
@@ -133,8 +150,9 @@ def import_items(parts: Iterator[bytes]) -> Iterator[dict]:
             # A later key named "items.item" has the same ijson prefix as an array element.
             array = takewhile(lambda event: event[:2] != ("items", "end_array"), events)
             yield from ijson.items(array, "items.item")
-            for _ in events:  # Validate the remaining JSON before committing.
-                pass
+            for key, kind, name in events:  # Validate the tail before committing.
+                if key == "" and kind == "map_key" and name == "items":
+                    raise ValueError("Duplicate items field")
             return
         single.event(event, value)
     if not isinstance(single.value, dict):
@@ -142,19 +160,22 @@ def import_items(parts: Iterator[bytes]) -> Iterator[dict]:
     yield single.value
 
 
-def process_import(file_id: str) -> dict:
+def process_import(file: FileTransfer) -> dict:
     redis = connection()
-    file = FileTransfer.get(redis, file_id, IMPORT)
     # Redis alone holds the transaction ID. PostgreSQL can tell us the outcome after a lost connection.
     xid = db.session.scalar(text("SELECT pg_current_xact_id()::text")) if db.engine.dialect.name == "postgresql" else None
     file = file.claim(redis, {"xid": xid})
     try:
-        message = commit_import(redis, file)
+        file, message = commit_import(redis, file)
     except TransferError as error:
-        if error.status < 500 or not xid:
+        if error.status < 500:
             finish_result(redis, file, "FAILURE", error.public_message)
         raise
 
+    return import_committed(redis, file, message)
+
+
+def import_committed(redis, file: FileTransfer, message: str) -> dict:
     saved = finish_result(redis, file, "SUCCESS", message)
     try:
         invalidate_frontend_cache_on_success(200, full=True)
@@ -164,7 +185,7 @@ def process_import(file_id: str) -> dict:
     return {"message": message, "result_saved": saved}
 
 
-def commit_import(redis, file: FileTransfer) -> str:
+def commit_import(redis, file: FileTransfer) -> tuple[FileTransfer, str]:
     try:
         user = authorized_owner(file, "ASSESS_CREATE")
         count = 0
@@ -175,6 +196,11 @@ def commit_import(redis, file: FileTransfer) -> str:
                 db.session.flush()
         # Do not commit after the file expired or access changed during a long import.
         db.session.flush()
+        if db.engine.dialect.name == "sqlite" and record is not None:
+            # Use an ordinary revision created by this import. Only Redis stores the link.
+            story_id = record.id if isinstance(record, Story) else record.story_id
+            revision_id = db.session.scalar(db.select(StoryRevision.id).where(StoryRevision.story_id == story_id))
+            file = file.update_options(redis, revision_id=revision_id)
         db.session.expire_all()
         authorized_owner(FileTransfer.get(redis, file.id, IMPORT, file.owner), "ASSESS_CREATE")
         db.session.commit()
@@ -192,7 +218,7 @@ def commit_import(redis, file: FileTransfer) -> str:
         logger.exception("Story file import failed")
         raise TransferError("Could not confirm story import. Check Assess before retrying.", 500) from None
     kind = ("story" if count == 1 else "stories") if isinstance(record, Story) else ("news item" if count == 1 else "news items")
-    return f"Imported {count} {kind} successfully"
+    return file, f"Imported {count} {kind} successfully"
 
 
 def finish_result(redis, file: FileTransfer, status: str, message: str) -> bool:
@@ -212,6 +238,30 @@ def finish_result(redis, file: FileTransfer, status: str, message: str) -> bool:
     return True
 
 
+def import_outcome(file: FileTransfer) -> str | None:
+    if xid := file.options.get("xid"):
+        return db.session.scalar(text("SELECT pg_xact_status(CAST(:xid AS xid8))"), {"xid": xid})
+    if db.engine.dialect.name != "sqlite":
+        return None
+    # A missing revision alone cannot distinguish a rollback from a writer still committing.
+    # Only check after the job disappeared, and never wait for the SQLite writer.
+    with db.engine.connect() as conn:
+        timeout = conn.exec_driver_sql("PRAGMA busy_timeout").scalar_one()
+        try:
+            conn.exec_driver_sql("PRAGMA busy_timeout=0")
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+        except OperationalError as error:
+            if getattr(error.orig, "sqlite_errorcode", 0) & 0xFF in (SQLITE_BUSY, SQLITE_LOCKED):
+                return None
+            raise
+        finally:
+            conn.exec_driver_sql(f"PRAGMA busy_timeout={timeout}")
+        revision_id = file.options.get("revision_id")
+        if revision_id and conn.scalar(db.select(StoryRevision.id).where(StoryRevision.id == revision_id)):
+            return "committed"
+        return "aborted"
+
+
 def recover_transfers(redis, owner: str | None = None) -> None:
     """Check only the bounded set of active files. Never replay a job to recover its result."""
     for file in FileTransfer.active(redis, owner):
@@ -220,11 +270,9 @@ def recover_transfers(redis, owner: str | None = None) -> None:
         if queue_manager.active_job_status(redis, file.id):
             continue
         if file.state == "processing":
-            if not (xid := file.options.get("xid")):
-                continue
-            outcome = db.session.scalar(text("SELECT pg_xact_status(CAST(:xid AS xid8))"), {"xid": xid})
+            outcome = import_outcome(file)
             if outcome == "committed":
-                finish_result(redis, file, "SUCCESS", "Story import committed successfully.")
+                import_committed(redis, file, "Story import committed successfully.")
                 continue
             if outcome != "aborted":
                 continue
