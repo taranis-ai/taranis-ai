@@ -409,7 +409,7 @@ def test_replacement_updates_report_links_and_preserves_manual_details(
         "OpenSSL notice",
         ReportItemType.get_by_title("Vulnerability Report").id,
         completed=True,
-        report_item_cpes=[ReportItemCpe("cpe:/a:openssl:openssl:3.0.2")],
+        report_item_cpes=[ReportItemCpe("cpe:/a:openssl:openssl:3.0.2:")],
     )
     asset = Asset("Customer portal", "asset-123", "Maintained description", tags=["production"])
     asset.asset_observables.append(AssetObservable("domain", "example.invalid"))
@@ -475,7 +475,7 @@ def test_inventory_retains_independent_links_and_follows_completed_reports(clien
     link = AssetVulnerability(asset.id, independent.id)
     link.solved = True
     asset.vulnerabilities.append(link)
-    cpe = ReportItemAttribute(value="cpe:/a:openssl:openssl:3.0.2", attribute_type=AttributeType.CPE)
+    cpe = ReportItemAttribute(value="cpe:/a:openssl:openssl:3.0.2:::", attribute_type=AttributeType.CPE)
     report = ReportItem("OpenSSL notice", report_type.id, attributes=[cpe])
     db.session.add_all([asset, independent, report])
     db.session.commit()
@@ -486,5 +486,12 @@ def test_inventory_retains_independent_links_and_follows_completed_reports(clien
     endpoint = f"/api/analyze/report-items/{report.id}"
     assert client.put(endpoint, headers=auth_header, json={"completed": True}).status_code == 200
     assert asset.vulnerabilities_count == 1
+    automatic = next(v for v in asset.vulnerabilities if v.report_item_id == report.id)
+    assert client.put(f"/api/assets/{asset.id}/vulnerabilities/{report.id}", headers=auth_header, json={"solved": True}).status_code == 200
+    replacement = upload(client, auth_header, api_header, {**json.loads(FIXTURE.read_bytes()), "version": 2}, target=asset.id).json
+    body = {"import_id": replacement["id"], "expected_sha256": preview["sha256"]}
+    assert client.put(f"/api/assets/{asset.id}/sbom", headers=auth_header, json=body).status_code == 200
+    assert automatic in asset.vulnerabilities and automatic.solved
+    assert cpe.value == "cpe:/a:openssl:openssl:3.0.2:::"
     assert client.put(endpoint, headers=auth_header, json={"attributes": {cpe.id: "cpe:/a:openssl:openssl:3.0.3"}}).status_code == 200
     assert asset.vulnerabilities == [link] and link.solved and asset.vulnerabilities_count == 0

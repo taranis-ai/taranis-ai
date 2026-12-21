@@ -6,7 +6,7 @@ from itertools import batched
 from typing import Any, ClassVar, Literal
 
 from models.sbom_parser import cpe_lookup_values
-from sqlalchemy import func, inspect, or_
+from sqlalchemy import func, inspect, or_, select
 from sqlalchemy.orm import Mapped, joinedload, lazyload, relationship, selectinload
 from sqlalchemy.sql import Select
 from sqlalchemy.sql.expression import false
@@ -528,20 +528,23 @@ class ReportItem(BaseModel):
 
     @classmethod
     def get_by_cpe(cls, cpes):
-        # Both subqueries bind each spelling. Bound each batch even for a 100,000-component inventory.
-        reports = {}
-        for batch in batched(cpes, 5000):
-            values = cpe_lookup_values(batch)
-            links = db.select(ReportItemCpe.report_item_id).where(func.lower(ReportItemCpe.value).in_(values))
-            affected_systems = db.select(ReportItemAttribute.report_item_id).where(
-                ReportItemAttribute.attribute_type == AttributeType.CPE, func.lower(ReportItemAttribute.value).in_(values)
-            )
-            query = (
-                db.select(cls).where(or_(cls.id.in_(links), cls.completed & cls.id.in_(affected_systems))).options(lazyload(cls.attributes))
-            )
-            for report in db.session.scalars(query):
-                reports[report.id] = report
-        return list(reports.values())
+        values = cpe_lookup_values(cpes)
+        if not values:
+            return []
+        links = select(ReportItemCpe.report_item_id, ReportItemCpe.value)
+        affected_systems = (
+            select(ReportItemAttribute.report_item_id, ReportItemAttribute.value)
+            .join(cls, cls.id == ReportItemAttribute.report_item_id)
+            .where(cls.completed, ReportItemAttribute.attribute_type == AttributeType.CPE)
+        )
+        # Normalize both sides without changing the displayed identifiers.
+        stored = links.union_all(affected_systems).execution_options(yield_per=5000)
+        matches = {report_id for report_id, value in db.session.execute(stored) if not values.isdisjoint(cpe_lookup_values([value]))}
+        return [
+            report
+            for batch in batched(matches, 5000)
+            for report in db.session.scalars(db.select(cls).where(cls.id.in_(batch)).options(lazyload(cls.attributes)))
+        ]
 
     @classmethod
     def get_for_write(cls, report_id: str, user: User) -> tuple[ReportItem | None, dict, int]:
