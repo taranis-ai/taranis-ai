@@ -199,8 +199,8 @@ msgstr "Stories"
 
 #: frontend/templates/analyze/report.html:60
 #: frontend/templates/analyze/report.html:85
-msgid "Preview"
-msgstr "Vorschau"
+msgid "Product & Preview"
+msgstr "Produkt & Vorschau"
 
 #: frontend/templates/analyze/report.html:90
 msgid "Report actions"

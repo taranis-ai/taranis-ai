@@ -185,7 +185,7 @@ msgstr ""
 
 #: frontend/templates/analyze/report.html:60
 #: frontend/templates/analyze/report.html:85
-msgid "Preview"
+msgid "Product & Preview"
 msgstr ""
 
 #: frontend/templates/analyze/report.html:90

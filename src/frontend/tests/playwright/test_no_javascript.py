@@ -173,7 +173,7 @@ class TestNoJavaScriptLayout:
             expect(page.get_by_label(report_title, exact=True)).to_be_checked()
 
             page.goto(saved_url)
-            page.get_by_role("button", name="Preview").click()
+            page.get_by_role("button", name="Product & Preview").click()
             with context.expect_page() as preview:
                 page.get_by_role("link", name=re.compile(product_title)).click()
             expect(preview.value.get_by_test_id("product-render")).to_contain_text("No rendered Product Found")

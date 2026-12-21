@@ -1634,7 +1634,7 @@ class TestEndToEndUser(BaseE2ETest):
             page.get_by_placeholder("Date").fill("yesterday")
             page.get_by_label("Report status").select_option("true")
             page.get_by_role("button", name="Stories", exact=True).click()
-            page.get_by_role("button", name="Preview", exact=True).click()
+            page.get_by_role("button", name="Product & Preview", exact=True).click()
             expect(page.get_by_role("complementary", name="Product preview")).to_be_visible()
             page.get_by_role("button", name="Close preview").click()
             expect(page.get_by_placeholder("Date")).to_have_value("yesterday")
@@ -2367,7 +2367,7 @@ class TestEndToEndUser(BaseE2ETest):
         try:
             page.goto(url_for("analyze.report", report_id=report_id, _external=True))
             page.locator("#report-title").fill("Unsaved report title")
-            page.get_by_role("button", name="Preview", exact=True).click()
+            page.get_by_role("button", name="Product & Preview", exact=True).click()
             chooser = page.get_by_label("Existing Product")
             render_requests.clear()
             with_htmx_wait(page, lambda: chooser.select_option(value=copy_id))

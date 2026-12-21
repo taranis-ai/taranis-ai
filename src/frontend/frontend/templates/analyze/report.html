@@ -57,7 +57,7 @@
       {% endif %}
       {% if can_preview %}
         <noscript>
-          <button type="button" class="btn btn-sm" popovertarget="saved-products">{{ _("Preview") }}</button>
+          <button type="button" class="btn btn-sm" popovertarget="saved-products">{{ _("Product & Preview") }}</button>
           <div id="saved-products" popover class="report-actions" role="dialog" aria-label="{{ _('Product preview') }}">
             <h2 class="font-semibold">{{ _("Product preview") }}</h2>
             <p class="text-sm">{{ _("Unsaved edits are not included. Save the Report, then render the Product to see your changes.") }}</p>
@@ -82,7 +82,7 @@
                 aria-controls="preview-panel"
                 :aria-expanded="previewVisible"
                 :class="previewVisible && 'btn-active'"
-                @click="togglePanel('preview')">{{ heroicon_outline("eye", class="size-4") }} <span class="max-sm:sr-only">{{ _("Preview") }}</span></button>
+                @click="togglePanel('preview')">{{ heroicon_outline("eye", class="size-4") }} <span class="max-sm:sr-only">{{ _("Product & Preview") }}</span></button>
       {% endif %}
       {% if is_edit %}
         <details class="dropdown dropdown-end" @click.outside="$el.open = false" @keydown.escape="$el.open = false">
