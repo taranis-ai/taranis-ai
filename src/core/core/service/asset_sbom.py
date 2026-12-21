@@ -5,7 +5,6 @@ from models.sbom import SbomComparison, SbomCreateAsset, component_identity
 from core.managers.db_manager import db
 from core.model.asset import Asset, AssetCpe, AssetGroup, AssetVulnerability
 from core.model.asset_sbom import AssetSbomImport, AssetSbomUpload
-from core.model.organization import Organization
 from core.model.user import User
 
 
@@ -80,15 +79,7 @@ def apply_import(
         if not create:
             raise SbomImportError("Provide an asset name.", 400)
         if create.asset_group_id == "default":
-            # Organizations created after seeding can have no groups. Create their first
-            # destination only when the analyst confirms, under the organization lock.
-            db.session.execute(db.update(Organization).where(Organization.id == user.organization_id).values(name=Organization.name))
-            groups = db.select(AssetGroup).filter_by(organization_id=user.organization_id)
-            group = db.session.scalar(groups.where(AssetGroup.name == "Default"))
-            if not group and not db.session.scalar(groups):
-                group = AssetGroup("Default", "Default group for uncategorized assets", user.organization)
-                db.session.add(group)
-                db.session.flush()
+            group = AssetGroup.default_for_organization(user.organization)
         else:
             group = AssetGroup.get(create.asset_group_id)
         if not group or group.organization_id != user.organization_id:

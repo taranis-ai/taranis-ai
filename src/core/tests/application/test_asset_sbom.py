@@ -206,6 +206,12 @@ def test_asset_inventory_uses_current_organization_access(client, auth_header, a
     assert client.get(f"/api/assets/{created.json['id']}/sbom", headers=auth_header).status_code == 404
     assert client.get(f"/api/assets/sbom-imports/{preview['id']}", headers=auth_header).status_code == 404
 
+    details = {"name": "Manual host", "description": "", "serial": ""}
+    assert client.post("/api/assets", headers=auth_header, json={**details, "group": group.id}).status_code == 403
+    manual = client.post("/api/assets", headers=auth_header, json=details)
+    assert manual.status_code == 201
+    assert Asset.get(manual.json["id"]).asset_group.organization == user.organization
+
 
 def test_asset_tag_updates_filters_and_access(client, auth_header, isolated_commits):
     group = AssetGroup("Tagged hosts", "", User.find_by_name("admin").organization)

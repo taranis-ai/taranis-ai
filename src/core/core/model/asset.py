@@ -223,7 +223,11 @@ class Asset(BaseModel):
 
     @classmethod
     def add(cls, organization: Organization, data) -> tuple[dict, int]:
+        if not organization:
+            return {"error": "Access Denied"}, 403
         try:
+            if not data.get("group"):
+                data = {**data, "group": AssetGroup.default_for_organization(organization, allow_other=True)}
             asset = cls.from_dict(data)
         except ValueError:
             logger.exception("Failed to add asset")
@@ -391,6 +395,24 @@ class AssetGroup(BaseModel):
         if group := cls.get(group_id):
             return group.organization == organization
         return False
+
+    @classmethod
+    def default_for_organization(cls, organization: Organization, allow_other: bool = False) -> "AssetGroup | None":
+        groups = db.select(cls).filter_by(organization_id=organization.id)
+        if allow_other:
+            groups = groups.order_by((cls.key == "default").desc().nulls_last())
+        groups = groups.order_by((cls.name == "Default").desc(), cls.name, cls.id).limit(1)
+        group = db.session.scalar(groups)
+        if not group:
+            # Serialize first-group creation across ordinary assets and SBOM confirmations.
+            db.session.execute(db.update(Organization).where(Organization.id == organization.id).values(name=Organization.name))
+            group = db.session.scalar(groups)
+        if group:
+            return group if allow_other or group.name == "Default" else None
+        group = cls("Default", "Default group for uncategorized assets", organization)
+        db.session.add(group)
+        db.session.flush()
+        return group
 
     @classmethod
     def get_default_group(cls) -> "AssetGroup":
