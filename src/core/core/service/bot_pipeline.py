@@ -4,14 +4,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from models.news_image import image_caption
+from models.task import BotTokenUsage, TaskSubmission
 from models.task import Task as TaskResponseModel
-from models.task import TaskSubmission
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
 from core.log import logger
 from core.managers.db_manager import TRANSACTION_ERRORS, db
-from core.model.base_model import UUID_STR_LENGTH
 from core.model.bot import Bot
 from core.model.ioc import IOC
 from core.model.news_item import NewsItem
@@ -198,24 +197,20 @@ class BotPipelineService:
     @staticmethod
     def _record_token_usage(bot: Bot, token_usage: Any) -> None:
         """Add one row per provider call of a successful stage; the run's commit makes this exactly once."""
-        if (
-            not isinstance(token_usage, dict)
-            or not isinstance(endpoint_id := token_usage.get("llm_endpoint_id"), str | None)
-            or len(endpoint_id or "") > UUID_STR_LENGTH
-            or any(not isinstance(token_usage.get(key), str) for key in ("endpoint_name", "model", "api_format"))
-            or not isinstance(token_usage.get("calls"), list)
-        ):
-            raise InvalidBotRun
+        try:
+            stage_usage = BotTokenUsage.model_validate(token_usage)
+        except ValidationError:
+            raise InvalidBotRun from None
         # The bot may have lost its LLM feature during the run, e.g. Image2Text switched to Media Miner.
         if not (feature := bot.llm_feature):
             return
-        for usage in token_usage["calls"]:
+        for usage in stage_usage.calls:
             TokenUsage.record(
                 feature,
-                endpoint_id,
-                token_usage["endpoint_name"],
-                token_usage["model"],
-                token_usage["api_format"],
+                stage_usage.llm_endpoint_id,
+                stage_usage.endpoint_name,
+                stage_usage.model,
+                stage_usage.api_format,
                 usage,
             )
 

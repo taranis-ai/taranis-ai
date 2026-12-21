@@ -7,6 +7,7 @@ from functools import partial
 from typing import Any
 
 from models.llm import LLM_BOT_FEATURES
+from models.task import BotTokenUsage
 from models.types import TLPLevel
 from models.worker_parameters import effective_parameter_values
 from rq import Retry, get_current_job
@@ -246,13 +247,13 @@ def _token_usage(config: dict, state: dict | None) -> dict | None:
     calls = (state or {}).get("usage")
     if not endpoint or not calls:
         return None
-    return {
-        "llm_endpoint_id": config.get("llm_endpoint_id"),
-        "endpoint_name": endpoint["name"],
-        "model": endpoint.get("model", ""),
-        "api_format": endpoint.get("api_format", "responses"),
-        "calls": calls,
-    }
+    return BotTokenUsage(
+        llm_endpoint_id=config.get("llm_endpoint_id"),
+        endpoint_name=endpoint["name"],
+        model=endpoint.get("model", ""),
+        api_format=endpoint.get("api_format", "responses"),
+        calls=calls,
+    ).model_dump()
 
 
 def _apply_context(stories: dict[str, dict], aliases: dict[str, str], bot_type: str, result: dict) -> None:
