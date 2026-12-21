@@ -5,6 +5,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from models.asset import AssetGroup, normalize_asset_tags
+from models.base import TaranisBaseModel
 
 
 MAX_COMPONENTS = 100_000
@@ -58,7 +59,9 @@ class SbomComponentBatch(BaseModel):
     items: list[SbomComponent] = Field(min_length=1, max_length=SBOM_BATCH_SIZE)
 
 
-class SbomUploadStatus(BaseModel):
+class SbomUploadStatus(TaranisBaseModel):
+    _core_endpoint = "/assets/sbom-uploads"
+
     id: str
     filename: str
     status: Literal["QUEUED", "PROCESSING", "READY", "FAILED"]
@@ -76,7 +79,9 @@ class SbomComparison(BaseModel):
     components_removed: int
 
 
-class SbomInventory(BaseModel):
+class SbomInventory(TaranisBaseModel):
+    _core_endpoint = "/assets"
+
     id: str
     asset_id: str | None = None
     filename: str

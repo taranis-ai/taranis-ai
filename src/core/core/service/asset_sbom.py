@@ -1,10 +1,12 @@
 """Compare and apply prepared inventory snapshots independently of the upload UI."""
 
-from models.sbom import SbomComparison, SbomCreateAsset, component_identity
+from math import ceil
+
+from models.sbom import SBOM_PAGE_SIZE, SbomComparison, SbomCreateAsset, SbomInventory, component_identity
 
 from core.managers.db_manager import db
 from core.model.asset import Asset, AssetCpe, AssetGroup, AssetVulnerability
-from core.model.asset_sbom import AssetSbomImport, AssetSbomUpload
+from core.model.asset_sbom import AssetSbomComponent, AssetSbomImport, AssetSbomUpload
 from core.model.user import User
 
 
@@ -37,14 +39,65 @@ def current_import(asset_id: str) -> AssetSbomImport | None:
     return db.session.scalar(db.select(AssetSbomImport).filter_by(asset_id=asset_id))
 
 
+def asset_inventory(asset_id: str, user: User) -> AssetSbomImport:
+    if not accessible_asset(asset_id, user):
+        raise SbomImportError("Asset not found.", 404)
+    if not (record := current_import(asset_id)):
+        raise SbomImportError("This asset has no SBOM inventory.", 404)
+    return record
+
+
+def inventory_page(record: AssetSbomImport, user: User, page: int, target_id: str | None = None) -> dict:
+    pages = max(1, ceil(record.summary["component_count"] / SBOM_PAGE_SIZE))
+    page = min(pages, max(1, page))
+    components = db.session.scalars(
+        db.select(AssetSbomComponent)
+        .filter_by(import_id=record.id)
+        .order_by(AssetSbomComponent.position)
+        .offset((page - 1) * SBOM_PAGE_SIZE)
+        .limit(SBOM_PAGE_SIZE)
+    ).all()
+    comparison = None
+    groups = []
+    if target_id:
+        if not (target := accessible_asset(target_id, user)):
+            raise SbomImportError("Asset not found.", 404)
+        comparison = compare_import(record, target)
+    elif not record.asset_id:
+        choices = AssetGroup.get_filter_query({"organization": user.organization})
+        groups = [dict(row) for row in db.session.execute(choices.with_only_columns(AssetGroup.id, AssetGroup.name)).mappings()]
+    return SbomInventory(
+        id=record.id,
+        asset_id=record.asset_id,
+        filename=record.filename,
+        sha256=record.sha256,
+        imported_at=record.serialize_datetime(record.confirmed or record.created),
+        summary=record.summary,
+        components=[{**c.inventory, "id": c.id} for c in components],
+        page=page,
+        pages=pages,
+        comparison=comparison,
+        groups=groups,
+    ).model_dump(mode="json", exclude_none=False)
+
+
 def compare_import(record: AssetSbomImport, asset: Asset) -> SbomComparison:
-    previous = current_import(asset.id)
-    before = {component_identity(item) for item in previous.inventory_rows()} if previous else set()
+    # A replacement may commit between statements. Read the hash and inventory together.
+    rows = (
+        db.select(AssetSbomImport.sha256, AssetSbomComponent.inventory)
+        .join(AssetSbomComponent)
+        .where(AssetSbomImport.asset_id == asset.id)
+        .execution_options(yield_per=SBOM_PAGE_SIZE)
+    )
+    previous_hash = None
+    before = set()
+    for previous_hash, item in db.session.execute(rows):
+        before.add(component_identity(item))
     after = {component_identity(item) for item in record.inventory_rows()}
     return SbomComparison(
         asset_id=asset.id,
         asset_name=asset.name,
-        expected_sha256=previous.sha256 if previous else None,
+        expected_sha256=previous_hash,
         components_added=len(after - before),
         components_removed=len(before - after),
     )

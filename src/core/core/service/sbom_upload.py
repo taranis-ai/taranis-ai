@@ -19,7 +19,7 @@ TERMINAL_STATUSES = {"READY", "FAILED"}
 
 
 def upload_status(upload: AssetSbomUpload) -> dict:
-    return SbomUploadStatus.model_validate(upload, from_attributes=True).model_dump()
+    return SbomUploadStatus.model_validate(upload, from_attributes=True).model_dump(exclude_none=False)
 
 
 def accessible_upload(upload_id: str, user: User | None = None) -> AssetSbomUpload:

@@ -1,5 +1,8 @@
 {% extends "base.html" %}
 {% from "assets/navigation.html" import asset_navigation with context %}
+{% block head %}
+  <script src="{{ url_for('static', filename='js/sbom-upload.js') }}" defer></script>
+{% endblock head %}
 {% block content %}
   <div class="p-4 space-y-4">
     {% if target_asset_id %}
@@ -13,10 +16,14 @@
       <p class="mb-4">Upload CycloneDX JSON 1.5, 1.6, or 1.7 containing at least one valid software CPE. The maximum request size is {{ config['SBOM_MAX_CONTENT_LENGTH'] // (1024 * 1024) }} MiB, including the file and form data.</p>
       <p class="mb-4">{{ 'Replace the selected asset’s current inventory.' if target_asset_id else 'Create one asset for the scanned application or system.' }} Software packages are grouped with their installation locations. Individual files are excluded.</p>
       <form method="post"
-            action="{{ url_for('assets.sbom_upload', asset_id=target_asset_id or none) }}"
+            action="{{ config['TARANIS_BASE_PATH'] }}api/assets/sbom-imports{% if target_asset_id %}?{{ {'asset_id': target_asset_id} | urlencode }}{% endif %}"
             enctype="multipart/form-data"
-            class="space-y-4 max-w-3xl">
-        <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
+            data-progress-url="{{ url_for('assets.sbom_progress', upload_id='__id__', asset_id=target_asset_id) }}"
+            class="space-y-4 max-w-3xl"
+            x-data="{ uploading: false, error: '' }"
+            x-on:submit.prevent="uploading = true; error = ''; error = await uploadSbom($el); uploading = false">
+        <noscript>Enable JavaScript to upload an SBOM.</noscript>
+        <p x-cloak x-show="error" x-text="error" role="alert" class="alert alert-error"></p>
         <label class="block" for="sbom-file">CycloneDX file</label>
         <input id="sbom-file"
                name="file"
@@ -25,7 +32,8 @@
                required
                class="file-input file-input-bordered w-full"
                data-test-id="sbom-file">
-        <button class="btn btn-primary" type="submit" data-test-id="sbom-preview">Preview SBOM</button>
+        <button class="btn btn-primary" type="submit" disabled x-bind:disabled="uploading" data-test-id="sbom-preview">Preview SBOM</button>
+        <p role="status" x-text="uploading ? 'Uploading SBOM…' : ''"></p>
       </form>
     {% endif %}
   </div>

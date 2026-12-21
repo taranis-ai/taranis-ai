@@ -283,9 +283,8 @@ def test_asset_tag_updates_filters_and_access(client, auth_header, isolated_comm
 def test_sbom_preparation_is_private_and_requires_complete_worker_batches(
     client, auth_header, auth_header_user_permissions, api_header, isolated_commits
 ):
-    assert client.head("/api/assets/sbom-imports").status_code == 401
-    assert client.head("/api/assets/sbom-imports", headers=auth_header_user_permissions).status_code == 403
-    assert client.head("/api/assets/sbom-imports", headers=auth_header).status_code == 204
+    assert client.post("/api/assets/sbom-imports").status_code == 401
+    assert client.post("/api/assets/sbom-imports", headers=auth_header_user_permissions).status_code == 403
     response = client.post(
         "/api/assets/sbom-imports",
         headers={"Authorization": auth_header["Authorization"]},

@@ -1,20 +1,18 @@
 """User-scoped SBOM previews, confirmation and inventory replacement."""
 
-from math import ceil
-
 from flask import Response, current_app, request
 from flask.views import MethodView
 from flask_jwt_extended import current_user
-from models.sbom import SBOM_PAGE_SIZE, SbomComponentBatch, SbomCreateAsset, SbomInventory, SbomReplaceAsset, SbomSummary
+from models.sbom import SbomComponentBatch, SbomCreateAsset, SbomReplaceAsset, SbomSummary
 from pydantic import ValidationError
 from werkzeug.http import parse_content_range_header
 from werkzeug.utils import secure_filename
 
 from core.managers.auth_manager import api_key_required, auth_required
 from core.managers.db_manager import db
-from core.model.asset import Asset, AssetGroup
-from core.model.asset_sbom import AssetSbomComponent, AssetSbomImport, AssetSbomUpload
-from core.service.asset_sbom import SbomImportError, accessible_asset, apply_import, compare_import, current_import, owned_import
+from core.model.asset import Asset
+from core.model.asset_sbom import AssetSbomUpload
+from core.service.asset_sbom import SbomImportError, apply_import, asset_inventory, inventory_page, owned_import
 from core.service.cache_invalidation import invalidate_frontend_cache_on_success
 from core.service.sbom_upload import (
     accessible_upload,
@@ -28,40 +26,6 @@ from core.service.sbom_upload import (
 )
 
 
-def inventory_response(record: AssetSbomImport) -> dict:
-    pages = max(1, ceil(record.summary["component_count"] / SBOM_PAGE_SIZE))
-    page = min(pages, max(1, request.args.get("page", default=1, type=int)))
-    components = db.session.scalars(
-        db.select(AssetSbomComponent)
-        .filter_by(import_id=record.id)
-        .order_by(AssetSbomComponent.position)
-        .offset((page - 1) * SBOM_PAGE_SIZE)
-        .limit(SBOM_PAGE_SIZE)
-    ).all()
-    comparison = None
-    groups = []
-    if target_id := request.args.get("asset_id"):
-        if not (target := accessible_asset(target_id, current_user)):
-            raise SbomImportError("Asset not found.", 404)
-        comparison = compare_import(record, target)
-    elif not record.asset_id:
-        choices = AssetGroup.get_filter_query({"organization": current_user.organization})
-        groups = [dict(row) for row in db.session.execute(choices.with_only_columns(AssetGroup.id, AssetGroup.name)).mappings()]
-    return SbomInventory(
-        id=record.id,
-        asset_id=record.asset_id,
-        filename=record.filename,
-        sha256=record.sha256,
-        imported_at=record.serialize_datetime(record.confirmed or record.created),
-        summary=record.summary,
-        components=[{**c.inventory, "id": c.id} for c in components],
-        page=page,
-        pages=pages,
-        comparison=comparison,
-        groups=groups,
-    ).model_dump(mode="json")
-
-
 def applied_response(asset: Asset, changed: bool, status: int):
     if changed:
         invalidate_frontend_cache_on_success(status, models=("asset",), object_ids={"asset": asset.id})
@@ -69,11 +33,6 @@ def applied_response(asset: Asset, changed: bool, status: int):
 
 
 class SbomUpload(MethodView):
-    @auth_required("ASSETS_CREATE")
-    def head(self):
-        """Let ingress check the user's upload permission before accepting a large body."""
-        return "", 204
-
     @auth_required("ASSETS_CREATE")
     def post(self):
         request.max_content_length = current_app.config["SBOM_MAX_CONTENT_LENGTH"]
@@ -185,7 +144,9 @@ class SbomPreview(MethodView):
     @auth_required("ASSETS_CREATE")
     def get(self, import_id: str):
         try:
-            return inventory_response(owned_import(import_id, current_user)), 200
+            record = owned_import(import_id, current_user)
+            page = request.args.get("page", default=1, type=int)
+            return inventory_page(record, current_user, page, request.args.get("asset_id")), 200
         except SbomImportError as exc:
             db.session.rollback()
             return {"error": exc.public_message}, exc.status
@@ -208,12 +169,9 @@ class SbomPreview(MethodView):
 class AssetSbomInventory(MethodView):
     @auth_required("ASSETS_ACCESS")
     def get(self, asset_id: str):
-        if not accessible_asset(asset_id, current_user):
-            return {"error": "Asset not found."}, 404
-        if not (record := current_import(asset_id)):
-            return {"error": "This asset has no SBOM inventory."}, 404
         try:
-            return inventory_response(record), 200
+            record = asset_inventory(asset_id, current_user)
+            return inventory_page(record, current_user, request.args.get("page", default=1, type=int)), 200
         except SbomImportError as exc:
             db.session.rollback()
             return {"error": exc.public_message}, exc.status

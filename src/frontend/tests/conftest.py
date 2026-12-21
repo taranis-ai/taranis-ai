@@ -64,7 +64,9 @@ def _build_access_token_response(app, user):
     from flask import jsonify
     from flask_jwt_extended import create_access_token, set_access_cookies
 
-    with app.app_context():
+    # Browser requests to Core need both the CSRF claim and its matching cookie.
+    with app.app_context(), pytest.MonkeyPatch.context() as config:
+        config.setitem(app.config, "JWT_COOKIE_CSRF_PROTECT", True)
         access_token = create_access_token(identity=user)
         response = jsonify({"access_token": access_token})
         response.status_code = 200

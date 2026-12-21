@@ -1,12 +1,14 @@
 """Queue preparation, review the private preview, then create or update an asset."""
 
+from contextlib import suppress
+
 from flask import flash, redirect, render_template, request, url_for
 from flask_jwt_extended import current_user
 from models.sbom import SbomInventory, SbomUploadStatus
 from requests import RequestException
 
 from frontend.auth import auth_required
-from frontend.core_api import CoreApi
+from frontend.data_persistence import DataPersistenceLayer
 from frontend.log import logger
 from frontend.views.asset_views import asset_display_name
 
@@ -21,8 +23,7 @@ def _render_upload(target_id=None, error=None, status=200, read_only=False):
     ), status
 
 
-def _render_inventory(payload, preview=False, error=None, status=200):
-    inventory = SbomInventory.model_validate(payload)
+def _render_inventory(inventory: SbomInventory, preview=False, error=None, status=200):
     return render_template(
         "assets/sbom_inventory.html",
         inventory=inventory,
@@ -38,29 +39,7 @@ def _render_inventory(payload, preview=False, error=None, status=200):
 
 @auth_required("ASSETS_CREATE")
 def upload_sbom():
-    error = None
-    status = 200
-    target_id = request.args.get("asset_id", "")
-    if request.method == "POST":
-        upload = request.files.get("file")
-        if len(request.files.getlist("file")) > 1:
-            error, status = "Select a single CycloneDX JSON file.", 400
-        elif not upload or not upload.filename:
-            error, status = "Select a CycloneDX JSON file.", 400
-        else:
-            try:
-                response = CoreApi().upload_sbom(upload, asset_id=target_id or None)
-                payload = response.json()
-                if response.ok:
-                    return redirect(
-                        url_for("assets.sbom_progress", upload_id=payload["id"], asset_id=target_id or None),
-                        code=303,
-                    )
-                error, status = payload.get("error", "Unable to preview this SBOM."), response.status_code
-            except RequestException, ValueError:
-                logger.exception("SBOM upload failed")
-                error, status = "Unable to upload the SBOM. Please try again.", 502
-    return _render_upload(target_id=target_id, error=error, status=status)
+    return _render_upload(target_id=request.args.get("asset_id"))
 
 
 @auth_required("ASSETS_CREATE")
@@ -69,20 +48,17 @@ def sbom_progress(upload_id: str):
     progress = None
     error, status = None, 200
     try:
-        response = CoreApi().api_get_response(f"/assets/sbom-uploads/{upload_id}")
-        if not response.ok:
-            error, status = "SBOM processing status unavailable.", response.status_code
-        else:
-            progress = SbomUploadStatus.model_validate(response.json())
-            target_id = progress.target_asset_id
-            if progress.status == "READY" and progress.import_id:
-                target = url_for("assets.sbom_preview", import_id=progress.import_id, asset_id=target_id)
-                if request.headers.get("HX-Request"):
-                    return "", 200, {"HX-Redirect": target}
-                return redirect(target, code=303)
-    except RequestException, ValueError:
+        progress = DataPersistenceLayer().get_required_object(SbomUploadStatus, upload_id)
+        target_id = progress.target_asset_id
+        if progress.status == "READY" and progress.import_id:
+            target = url_for("assets.sbom_preview", import_id=progress.import_id, asset_id=target_id)
+            if request.headers.get("HX-Request"):
+                return "", 200, {"HX-Redirect": target}
+            return redirect(target, code=303)
+    except (RequestException, ValueError) as exc:
         logger.exception("SBOM processing status unavailable")
-        error, status = "Unable to load SBOM processing status. Please reload this page.", 502
+        status = exc.response.status_code if isinstance(exc, RequestException) and exc.response is not None else 502
+        error = "Unable to load SBOM processing status. Please reload this page."
     return render_template(
         "assets/sbom_progress.html",
         progress=progress,
@@ -102,14 +78,14 @@ def _applied_redirect(asset_id: str, message: str):
 
 @auth_required("ASSETS_CREATE")
 def preview_sbom(import_id: str):
-    api = CoreApi()
+    persistence = DataPersistenceLayer()
     target_id = request.args.get("asset_id", "")
     error = None
     status = 200
     try:
         if request.method == "POST":
             if target_id:
-                response = api.api_put(
+                response = persistence.api.api_put(
                     f"/assets/{target_id}/sbom",
                     {
                         "import_id": import_id,
@@ -117,7 +93,7 @@ def preview_sbom(import_id: str):
                     },
                 )
             else:
-                response = api.api_post(
+                response = persistence.api.api_post(
                     f"/assets/sbom-imports/{import_id}",
                     {
                         "name": request.form.get("name", ""),
@@ -130,29 +106,37 @@ def preview_sbom(import_id: str):
             if response.ok:
                 return _applied_redirect(payload["id"], payload["message"])
             error, status = payload.get("error", "Unable to apply this SBOM."), response.status_code
-        # Previews must always reflect current ownership and confirmation state.
-        response = api.api_get_response(f"/assets/sbom-imports/{import_id}", {"page": request.args.get("page", 1), "asset_id": target_id})
-        payload = response.json()
-        if not response.ok:
-            return _render_upload(target_id=target_id, error=payload.get("error", "Preview unavailable."), status=response.status_code)
-        if payload.get("asset_id") and (not target_id or target_id == payload["asset_id"]):
-            return _applied_redirect(payload["asset_id"], "This SBOM has already been applied.")
-        return _render_inventory(payload, preview=True, error=error, status=status)
-    except RequestException, ValueError:
-        logger.exception("SBOM preview failed")
-        return _render_upload(target_id=target_id, error="Unable to load the SBOM preview. Please try again.", status=502)
+        inventory = persistence.get_required_object(
+            SbomInventory, f"sbom-imports/{import_id}", {"page": request.args.get("page", 1), "asset_id": target_id}
+        )
+        if inventory.asset_id and (not target_id or target_id == inventory.asset_id):
+            return _applied_redirect(inventory.asset_id, "This SBOM has already been applied.")
+        return _render_inventory(inventory, preview=True, error=error, status=status)
+    except (RequestException, ValueError) as exc:
+        return _inventory_error(exc, target_id, read_only=False)
 
 
 @auth_required("ASSETS_ACCESS")
 def asset_inventory(asset_id: str):
     try:
-        response = CoreApi().api_get_response(f"/assets/{asset_id}/sbom", {"page": request.args.get("page", 1)})
-        payload = response.json()
-        if not response.ok:
-            return _render_upload(
-                target_id=asset_id, error=payload.get("error", "Inventory unavailable."), read_only=True, status=response.status_code
-            )
-        return _render_inventory(payload)
-    except RequestException, ValueError:
-        logger.exception("SBOM inventory failed")
-        return _render_upload(target_id=asset_id, error="Unable to load the inventory. Please try again.", read_only=True, status=502)
+        inventory = DataPersistenceLayer().get_required_object(SbomInventory, f"{asset_id}/sbom", {"page": request.args.get("page", 1)})
+        return _render_inventory(inventory)
+    except (RequestException, ValueError) as exc:
+        return _inventory_error(exc, asset_id, read_only=True)
+
+
+def _inventory_error(exc, target_id, read_only):
+    status = 502
+    message = "Unable to load the inventory. Please try again." if read_only else "Unable to load the SBOM preview. Please try again."
+    if isinstance(exc, RequestException) and exc.response is not None:
+        status = exc.response.status_code
+        if status < 500:
+            with suppress(ValueError):
+                payload = exc.response.json()
+                if isinstance(payload, dict) and payload.get("error"):
+                    message = payload["error"]
+    else:
+        logger.exception("SBOM inventory unavailable")
+    if request.headers.get("HX-Request"):
+        return render_template("notification/index.html", notification={"message": message, "error": True}, oob=False), status
+    return _render_upload(target_id=target_id, error=message, read_only=read_only, status=status)
