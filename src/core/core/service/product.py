@@ -27,28 +27,25 @@ class ProductService:
         render_result, restriction = product.get_visible_render(user)
         if restriction:
             return {"error": Product.RESTRICTED_RENDER_MESSAGE}, 403
-        product_id = product.id
-        render_error = Task.get_latest_matching(
-            exact_ids={product_id, f"presenter_task_{product_id}"},
-            prefixes=[f"presenter_task_{product_id}_"],
-            task_name="presenter_task",
-        )
-        if render_error and render_error.status == "FAILURE":
-            logger.error(f"Failed to render product {product_id}: {render_error.to_dict()}")
-            return {"error": render_error.result}, 200
-        if not render_result and render_error and render_error.status in Task.SUCCESS_STATUSES:
-            # The presenter may have stored the render after the first read.
-            render_result, restriction = product.get_visible_render(user)
-            if restriction:
-                return {"error": Product.RESTRICTED_RENDER_MESSAGE}, 403
-        if render_result:
-            return Response(
-                b64decode(render_result),
-                mimetype=product.product_type.get_mimetype(),
-                headers={"Content-Disposition": f'attachment; filename="{product.get_file_name()}"'},
-                status=200,
+        if not render_result:
+            task = Task.get_latest_matching(
+                exact_ids={product.id, f"presenter_task_{product.id}"},
+                prefixes=[f"presenter_task_{product.id}_"],
+                task_name="presenter_task",
             )
-        return {"error": "Product not found"}, 404
+            if task and task.status in Task.SUCCESS_STATUSES:
+                # The presenter may have stored the render after the first read.
+                render_result, restriction = product.get_visible_render(user)
+                if restriction:
+                    return {"error": Product.RESTRICTED_RENDER_MESSAGE}, 403
+            if not render_result:
+                return {"error": "Rendered product not found"}, 404
+        return Response(
+            b64decode(render_result),
+            mimetype=product.product_type.get_mimetype(),
+            headers={"Content-Disposition": f'attachment; filename="{product.get_file_name()}"'},
+            status=200,
+        )
 
     @classmethod
     def publish_to_taranis(cls, product_id: str):
