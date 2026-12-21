@@ -128,6 +128,9 @@ each expire one TTL after creation. Budget more than the 1.024 GB payload maximu
 for Redis allocation overhead, clients, queues and caches. Set the same limits
 on all Core replicas. Reduce the limits before rollout on smaller hosts.
 With multiple slots, one owner's uploads can occupy at most all but one.
+A busy transfer can delay other jobs on a single worker. To keep capacity
+for other `misc` jobs, set `TRANSFER_MAX_FILES` below the number of workers
+serving that queue.
 Allow 8,000,000-byte requests through the proxy, frontend and Core for large uploads.
 Roll out matching Core, worker and frontend images together. Finish transfers
 before rollback. If a connection drops during import, check Assess before

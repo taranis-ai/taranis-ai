@@ -169,7 +169,7 @@ class FileTransfer(BaseModel):
                 yield file
 
     def _save(
-        self, redis, changes: dict, part: bytes | None = None, enqueue: Callable[[Any], None] | None = None, *, drop_parts: bool = False
+        self, redis, changes: dict, part: bytes | None = None, enqueue: Callable[[Any], None] | None = None, drop_parts: bool = False
     ) -> Self:
         updated = self.model_copy(update={**changes, "revision": self.revision + 1, "updated_at": time()})
 

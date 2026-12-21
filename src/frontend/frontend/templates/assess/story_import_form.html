@@ -25,6 +25,7 @@
   </label>
   <div x-cloak x-show="busy || message || error" role="status" class="space-y-1 text-sm">
     <p x-text="error || message" :class="{ 'text-error': error }"></p>
+    <a x-show="previousTask" :href="previousTask" class="link">View earlier import</a>
     <div x-show="sending" class="flex items-center gap-2">
       <progress class="progress progress-primary flex-1" :value="progress" max="100" aria-label="Upload progress"></progress>
       <span x-text="progress + '%'"></span>

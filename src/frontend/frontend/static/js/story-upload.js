@@ -1,6 +1,7 @@
 Alpine.data("storyUpload", () => {
   let activePart;
   let storageKey;
+  let submittedFile;
   const hex = (bytes) =>
     Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   return {
@@ -10,10 +11,12 @@ Alpine.data("storyUpload", () => {
     progress: 0,
     message: "",
     error: "",
+    previousTask: "",
 
     select(file) {
       this.error = "";
       this.message = "";
+      this.previousTask = "";
       this.progress = 0;
       if (!file) return;
       storageKey =
@@ -85,6 +88,7 @@ Alpine.data("storyUpload", () => {
     forget() {
       sessionStorage.removeItem(storageKey);
       sessionStorage.removeItem(storageKey + ":reservation");
+      submittedFile = undefined;
       this.id = "";
     },
 
@@ -113,6 +117,7 @@ Alpine.data("storyUpload", () => {
       this.busy = true;
       this.message = "";
       this.error = "";
+      this.previousTask = "";
       try {
         if (file.size <= 1_000_000) {
           try {
@@ -141,6 +146,8 @@ Alpine.data("storyUpload", () => {
           : await this.reserve(file.size);
         this.id = state.id;
         sessionStorage.setItem(storageKey, this.id);
+        const tasks = new URL(this.$root.dataset.tasks, location.href);
+        tasks.searchParams.set("search", state.id);
         if (state.state === "writing") {
           const size = state.part_size;
           for (let index = 0; index * size < file.size; index++) {
@@ -165,11 +172,17 @@ Alpine.data("storyUpload", () => {
             this.sending = false;
           }
           this.message = "Queuing import…";
+          submittedFile = file;
           await this.request("POST", "/" + this.id);
+        } else if (file !== submittedFile) {
+          // A newly selected file can share the previous file's size and timestamp.
+          this.forget();
+          this.previousTask = tasks.href;
+          this.message =
+            "An earlier import was already submitted. Check it before starting a new import.";
+          return;
         }
         this.forget();
-        const tasks = new URL(this.$root.dataset.tasks, location.href);
-        tasks.searchParams.set("search", state.id);
         location.assign(tasks);
       } catch (message) {
         this.error = typeof message === "string"

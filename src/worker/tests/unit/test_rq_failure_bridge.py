@@ -139,7 +139,7 @@ def test_killed_work_horse_persists_synthetic_failure(monkeypatch):
     assert result and result.result.reason == "work_horse_killed" and result.result.retryable
     assert not list(FileTransfer.active(redis))
     assert rq_failure_bridge._has_terminal_task_result(transfer)
-    transfer.started_at += timedelta(seconds=1)
+    transfer.started_at = result.last_run.replace(tzinfo=UTC) + timedelta(seconds=1)
     assert not rq_failure_bridge._has_terminal_task_result(transfer)
 
 

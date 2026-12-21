@@ -1564,11 +1564,13 @@ class StoryView(BaseView):
                 return failure("Invalid JSON file.", 400)
             file.stream.seek(0)
         # Native forms cannot resume. Retry a failed discard before reserving another slot.
-        if not cls._discard_form_upload(api):
+        if not cls._discard_form_upload(api, size):
             return failure("Could not discard the previous upload. Try again later.", 503)
         try:
-            reservation = session.setdefault("story_upload_reservation", str(uuid.uuid4()))
-            response = api.api_post("/assess/imports", {"size": size, "reservation": reservation})
+            reservation = session.setdefault("story_upload_reservation", {"size": size, "reservation": str(uuid.uuid4())})
+            response = api.api_post("/assess/imports", reservation)
+            if response.status_code in {400, 413, 429}:
+                session.pop("story_upload_reservation")
             if response.ok:
                 file_id = (cls._response_payload(response) or {}).get("id")
                 if not file_id:
@@ -1593,10 +1595,21 @@ class StoryView(BaseView):
             cls._discard_form_upload(api)
 
     @classmethod
-    def _discard_form_upload(cls, api: CoreApi) -> bool:
-        if not (file_id := session.get("unfinished_story_upload")):
-            return True
+    def _discard_form_upload(cls, api: CoreApi, next_size: int | None = None) -> bool:
         try:
+            # A lost reservation response leaves us with the original request but no file ID.
+            previous = session.get("story_upload_reservation")
+            if previous and next_size is not None and previous["size"] != next_size:
+                response = api.api_post("/assess/imports", previous)
+                if response.status_code in {400, 413, 429}:
+                    session.pop("story_upload_reservation")
+                    return True  # The previous reservation was rejected.
+                if not response.ok or not (file_id := (cls._response_payload(response) or {}).get("id")):
+                    return False
+                session.pop("story_upload_reservation")
+                session["unfinished_story_upload"] = file_id
+            if not (file_id := session.get("unfinished_story_upload")):
+                return True
             response = api.api_delete(f"/assess/imports/{file_id}")
         except RequestException:
             return False

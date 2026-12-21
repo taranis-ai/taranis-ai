@@ -9,7 +9,7 @@ from flask import Response, abort, jsonify
 from flask_jwt_extended import current_user
 from models.admin import ExportStoriesQuery, story_membership
 from models.assess import Story as StoryPayload
-from sqlalchemy import bindparam, func
+from sqlalchemy import bindparam, func, select
 from sqlalchemy.orm import joinedload, load_only, selectinload
 from sqlalchemy.sql import Select
 from werkzeug.exceptions import BadRequest
@@ -165,8 +165,8 @@ class StoryService:
         return result
 
     @staticmethod
-    def _export_query(filters: ExportStoriesQuery) -> Select:
-        query = db.select(Story).order_by(Story.id)
+    def _export_query(filters: ExportStoriesQuery) -> Select[Story]:
+        query = select(Story).order_by(Story.id)
         if filters.timefrom is not None:
             query = query.where(Story.created >= filters.timefrom)
         if filters.timeto is not None:

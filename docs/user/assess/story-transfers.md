@@ -53,6 +53,8 @@ Do not mix Story objects and standalone News Item objects in the same array. An 
 
 Keep the tab open during upload. You can **Pause** and **Resume upload**, or **Discard upload** to release the space. After a reload, select the same unchanged file in the same tab to resume. Taranis verifies the saved parts before continuing. Once the upload finishes, a worker starts the import and **My Tasks** shows its result. You can then leave the page.
 
+If you see **View earlier import**, check that task before submitting again. Your current file stays selected in case you want to start a separate import.
+
 By default, two files can be active at once and each user can have one upload in progress. Temporary files expire after 24 hours. A Redis restart clears transfers. If storage is full, remove finished exports or discard an unfinished upload. If the result of an import is uncertain, check Assess before trying again.
 
 ### Standalone News Items
