@@ -32,18 +32,20 @@ repository.
 
 ## Preview locally
 
-Clone the website next to this repository, then run the site against your
-checkout:
+Install Git LFS, Go, Node.js with npm, and standard Hugo. See the
+[website requirements](https://github.com/taranis-ai/taranis.ai#requirements)
+for supported versions. Clone the website next to this repository and run
+the preview against your checkout.
 
 ```bash
 git clone https://github.com/taranis-ai/taranis.ai.git ../taranis.ai
 cd ../taranis.ai
-npm ci
-HUGO_MODULE_REPLACEMENTS="github.com/taranis-ai/taranis-ai -> $(realpath ../taranis-ai)" hugo server
+npm ci --ignore-scripts
+HUGO_MODULE_REPLACEMENTS="github.com/taranis-ai/taranis-ai -> $(realpath ../taranis-ai)" npm run hugo -- server
 ```
 
-Requirements: Git, Go, Node.js, and Hugo extended (see the website's README for
-versions). Edits in this directory reload the preview.
+The npm script puts the website's Dart Sass compiler on Hugo's path.
+Edits in this directory reload the preview.
 
 ## Publishing
 
