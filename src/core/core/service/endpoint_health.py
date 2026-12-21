@@ -134,7 +134,7 @@ def schedule_check(kind: str, endpoint_id: str, preserve_active: bool = False, p
             logger.exception("Failed to read endpoint health")
             state = {}
         query = db.select(Settings.settings).filter_by(singleton_key=Settings.SINGLETON_KEY)
-        settings = Settings.with_defaults(db.session.execute(query).scalar_one_or_none())
+        settings = Settings.effective_settings(db.session.execute(query).scalar_one_or_none())
         probe = probe_config(kind, endpoint_id, settings)
         if not probe:
             if raw_state:
