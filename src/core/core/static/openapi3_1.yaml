@@ -2870,6 +2870,39 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+  /worker/story-exports/{file_id}:
+    get:
+      operationId: story_transfer.export_page.get
+      tags: [worker]
+      security: [{APIKey: []}]
+      description: Read a page of complete stories after verifying the export owner's permission.
+      parameters:
+      - $ref: '#/components/parameters/TransferId'
+      - {name: after, in: query, schema: {type: string}}
+      responses:
+        '200': {description: Story items and next cursor}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '403': {description: Forbidden}
+        '404': {$ref: '#/components/responses/404NotFound'}
+        '409': {description: Finished export}
+        '503': {description: Transfers unavailable}
+  /worker/story-imports/{file_id}:
+    post:
+      operationId: story_transfer.process_import.post
+      tags: [worker]
+      security: [{APIKey: []}]
+      description: Claim and import a completed upload in one transaction. Never retry after an unknown outcome.
+      parameters:
+      - $ref: '#/components/parameters/TransferId'
+      responses:
+        '200': {description: Import complete}
+        '400': {description: Invalid or duplicate data}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '403': {description: Forbidden}
+        '404': {$ref: '#/components/responses/404NotFound'}
+        '409': {description: Incomplete or already claimed}
+        '410': {description: Missing or damaged part}
+        '503': {description: Transfers unavailable}
   /worker/stories:
     get:
       security:
@@ -6962,6 +6995,89 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+  /assess/imports:
+    post:
+      operationId: story_transfer.begin_upload.post
+      tags: [assess]
+      security: [{UserAuth: []}]
+      description: Reserve storage for a story upload. Requires ASSESS_CREATE.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [size]
+              properties:
+                size: {type: integer, minimum: 1, description: File length in bytes}
+      responses:
+        '201': {$ref: '#/components/responses/UploadStatus'}
+        '400': {description: Invalid file size}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '403': {description: Forbidden}
+        '413': {description: File too large}
+        '429': {description: All file slots are occupied}
+        '503': {description: Transfers unavailable}
+  /assess/imports/{file_id}:
+    parameters:
+    - $ref: '#/components/parameters/TransferId'
+    get:
+      operationId: story_transfer.upload.get
+      tags: [assess]
+      security: [{UserAuth: []}]
+      responses:
+        '200': {$ref: '#/components/responses/UploadStatus'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '403': {description: Forbidden}
+        '404': {$ref: '#/components/responses/404NotFound'}
+        '503': {description: Transfers unavailable}
+    delete:
+      operationId: story_transfer.upload.delete
+      tags: [assess]
+      security: [{UserAuth: []}]
+      responses:
+        '204': {description: Unfinished upload discarded}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '403': {description: Forbidden}
+        '404': {$ref: '#/components/responses/404NotFound'}
+        '409': {description: Upload changed or import already queued}
+        '503': {description: Transfers unavailable}
+  /assess/imports/{file_id}/{index}:
+    put:
+      operationId: story_transfer.upload_part.put
+      tags: [assess]
+      security: [{UserAuth: []}]
+      description: Send consecutive binary parts. Only the last part may be shorter than part_size. An identical retry is safe.
+      parameters:
+      - $ref: '#/components/parameters/TransferId'
+      - {name: index, in: path, required: true, schema: {type: integer, minimum: 0}}
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary}
+      responses:
+        '200': {$ref: '#/components/responses/UploadStatus'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '403': {description: Forbidden}
+        '404': {$ref: '#/components/responses/404NotFound'}
+        '409': {description: Conflicting or out-of-order part}
+        '413': {description: Invalid part size}
+        '503': {description: Transfers unavailable}
+  /assess/imports/{file_id}/complete:
+    post:
+      operationId: story_transfer.complete.post
+      tags: [assess]
+      security: [{UserAuth: []}]
+      parameters:
+      - $ref: '#/components/parameters/TransferId'
+      responses:
+        '202': {$ref: '#/components/responses/QueuedTransfer'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '403': {description: Forbidden}
+        '404': {$ref: '#/components/responses/404NotFound'}
+        '409': {description: Incomplete or changed upload}
+        '503': {description: Transfers unavailable}
   /assess/import:
     post:
       security:
@@ -10255,6 +10371,52 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+    post:
+      operationId: story_transfer.export.post
+      tags: [config]
+      security: [{UserAuth: []}]
+      description: Queue an instance-wide JSON export. Requires ADMIN_OPERATIONS. Check /tasks/user for download_expires before downloading.
+      parameters:
+      - {name: metadata, in: query, schema: {type: boolean, default: false}}
+      - {name: timefrom, in: query, schema: {type: string, format: date-time}}
+      - {name: timeto, in: query, schema: {type: string, format: date-time}}
+      responses:
+        '202': {$ref: '#/components/responses/QueuedTransfer'}
+        '400': {description: Invalid date bounds}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '403': {description: Forbidden}
+        '429': {description: All file slots are occupied}
+        '503': {description: Transfers unavailable}
+  /settings/export-stories/{file_id}:
+    parameters:
+    - $ref: '#/components/parameters/TransferId'
+    get:
+      operationId: story_transfer.download.get
+      tags: [config]
+      security: [{UserAuth: []}]
+      description: Download your completed temporary export.
+      parameters:
+      - {name: Range, in: header, schema: {type: string}, description: Single byte range}
+      responses:
+        '200': {description: Complete JSON file}
+        '206': {description: Requested byte range}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '403': {description: Forbidden}
+        '404': {$ref: '#/components/responses/404NotFound'}
+        '409': {description: Export still being generated}
+        '416': {description: Unsatisfiable range}
+        '503': {description: Transfers unavailable}
+    delete:
+      operationId: story_transfer.download.delete
+      tags: [config]
+      security: [{UserAuth: []}]
+      responses:
+        '204': {description: Export removed}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '403': {description: Forbidden}
+        '404': {$ref: '#/components/responses/404NotFound'}
+        '409': {description: Export still being generated}
+        '503': {description: Transfers unavailable}
   /settings/rebuild-story-search-vectors:
     post:
       security:
@@ -14049,6 +14211,10 @@ components:
           - 'null'
         result:
           $ref: '#/components/schemas/user_task_result'
+        download_expires:
+          type: [string, 'null']
+          format: date-time
+          description: For a ready story export, the expiry of GET /settings/export-stories/{id}.
         status:
           type: string
         last_run:
@@ -14165,6 +14331,11 @@ components:
       in: header
       name: X-Realtime-Proxy-Key
   parameters:
+    TransferId:
+      name: file_id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
     DashboardItemId:
       name: item_id
       in: path
@@ -14176,6 +14347,27 @@ components:
       required: false
       schema: {type: integer, minimum: 1}
   responses:
+    UploadStatus:
+      description: Upload progress. Verify the SHA-256 checksums before resuming at the next zero-based part.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              id: {type: string, format: uuid}
+              part_size: {type: integer}
+              size: {type: integer}
+              state: {type: string, enum: [writing, ready, processing]}
+              checksums: {type: array, items: {type: string}}
+    QueuedTransfer:
+      description: The file ID is also the job ID in My Tasks.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              id: {type: string, format: uuid}
+              message: {type: string}
     DashboardListing:
       description: Success
       content:

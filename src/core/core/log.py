@@ -112,7 +112,8 @@ class Logger(TaranisLogger):
         return request.full_path[: fp_len - 1] if request.full_path[fp_len - 1] == "?" else request.full_path
 
     def resolve_data(self):
-        if "application/json" not in request.headers.get("Content-Type", ""):
+        # A caller may label a file part as JSON. Never log bytes from a rejected upload.
+        if request.blueprint == "story_transfer" or "application/json" not in request.headers.get("Content-Type", ""):
             return ""
         if request.data is None:
             return ""

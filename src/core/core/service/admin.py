@@ -1,4 +1,5 @@
 import io
+import json
 from datetime import UTC, datetime
 from typing import Any
 
@@ -13,9 +14,10 @@ from core.service.story import StoryService
 
 class AdminService:
     @staticmethod
-    def _build_export_filename() -> str:
-        timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-        return f"story_export_{timestamp}.json"
+    def export_filename(completed_at: float | None = None, metadata: bool = False) -> str:
+        timestamp = datetime.fromtimestamp(completed_at, UTC) if completed_at is not None else datetime.now(UTC)
+        prefix = "story_export_metadata" if metadata else "story_export"
+        return f"{prefix}_{timestamp:%Y%m%dT%H%M%SZ}.json"
 
     @classmethod
     def export_stories(cls, request_args: MultiDict[str, str]) -> Response | tuple[dict[str, Any], int]:
@@ -26,23 +28,14 @@ class AdminService:
             return {"error": ExportStoriesQuery.format_validation_errors(exc)}, 400
 
         try:
-            export_method = StoryService.export_with_metadata if query.metadata else StoryService.export
-            data = export_method(query.timefrom, query.timeto)
+            data = json.dumps(StoryService.export_page(query)).encode()
         except Exception:
             logger.exception("Failed to export stories")
             return {"error": "Failed to export stories"}, 500
 
-        if data is None:
-            logger.error("Story export returned no data")
-            return {"error": "Unable to export"}, 400
-
-        if not isinstance(data, (bytes, bytearray)):
-            logger.error(f"Story export returned invalid payload type: {type(data)}")
-            return {"error": "Failed to export stories"}, 500
-
         return send_file(
-            io.BytesIO(bytes(data)),
-            download_name=cls._build_export_filename(),
+            io.BytesIO(data),
+            download_name=cls.export_filename(),
             mimetype="application/json",
             as_attachment=True,
         )

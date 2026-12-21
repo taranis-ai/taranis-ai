@@ -791,3 +791,124 @@ def test_cache_invalidate_scope_endpoint_rejects_unknown_scope(client, auth_head
 
     assert response.status_code == 400
     assert response.get_json()["error"] == "Unknown scope"
+
+
+def test_staged_story_import(
+    client, isolated_commits, redis_client, admin_user, auth_header, auth_header_user_permissions, api_header, monkeypatch, caplog
+):
+    from models.file_transfer import PART_SIZE
+    from rq.job import Job
+
+    from core.config import Config
+    from core.model.story import Story
+
+    monkeypatch.setattr(Config, "TRANSFER_MAX_FILES", 1)
+    story_id = str(uuid.uuid4())
+    data = json.dumps({"items": [{"id": story_id, "news_items": [{"title": f"Part {story_id}"}]}], "total_count": 1}).encode()
+    first = b"\xef\xbb\xbf" + b" " * (PART_SIZE - 6) + data[:3]
+    create = "/api/assess/imports"
+    size = {"size": len(first) + len(data) - 3}
+    response = client.post(create, json=size, headers=auth_header)
+    assert response.status_code == 201
+    file_id = response.json["id"]
+    url = f"{create}/{file_id}"
+    assert client.post(create, json=size, headers=auth_header).status_code == 429
+    assert client.get(url, headers=auth_header_user_permissions).status_code == 404
+    assert client.put(f"{url}/1", data=data[3:], headers=auth_header).status_code == 409
+    for _ in range(2):
+        assert client.put(f"{url}/0", data=first, headers=auth_header).json["size"] == PART_SIZE
+    assert client.put(f"{url}/0", data=b"conflict", headers=auth_header).status_code == 409
+    assert client.post(f"{url}/complete", headers=auth_header).status_code == 409
+    assert not Job.exists(file_id, connection=redis_client)
+    assert client.put(f"{url}/1", data=data[3:], headers=auth_header).status_code == 200
+    for _ in range(2):
+        assert client.post(f"{url}/complete", headers=auth_header).status_code == 202
+    assert redis_client.lrange("rq:queue:misc", 0, -1).count(file_id.encode()) == 1
+    job = Job.fetch(file_id, connection=redis_client)
+    assert job.args == (file_id,) and job.meta["user_id"] == admin_user.id
+    assert Story.get(story_id) is None
+    work = f"/api/worker/story-imports/{file_id}"
+    assert client.post(work, headers=auth_header, json={"content": "private-transfer-content"}).status_code == 401
+    assert "private-transfer-content" not in caplog.text
+    assert client.post(work, headers=api_header).json == {"message": "Imported 1 story successfully"}
+    assert Story.get(story_id).news_items[0].osint_source.key == "manual"
+    assert client.post(work, headers=api_header).status_code == 404
+    assert not redis_client.exists(f"taranis:transfer:{file_id}")
+    again = client.post(create, json={"size": 1}, headers=auth_header).json["id"]
+    assert client.delete(f"{create}/{again}", headers=auth_header).status_code == 204
+
+
+def test_staged_import_rolls_back_invalid_tail(client, isolated_commits, redis_client, admin_user, auth_header, api_header):
+    from core.model.news_item import NewsItem
+    from core.model.task import Task
+
+    news_id = str(uuid.uuid4())
+    data = json.dumps([{"id": news_id, "title": f"Incomplete {news_id}"}]).encode() + b" trailing"
+    create = "/api/assess/imports"
+    file_id = client.post(create, json={"size": len(data)}, headers=auth_header).json["id"]
+    assert client.put(f"{create}/{file_id}/0", data=data, headers=auth_header).status_code == 200
+    assert client.post(f"{create}/{file_id}/complete", headers=auth_header).status_code == 202
+    failure = client.post(f"/api/worker/story-imports/{file_id}", headers=api_header)
+    assert failure.status_code == 400
+    assert NewsItem.get(news_id) is None
+    result = {
+        "id": file_id,
+        "user_id": admin_user.id,
+        "task": "story_import",
+        "status": "FAILURE",
+        "result": {"message": failure.json["error"]},
+    }
+    assert client.post("/api/tasks", headers=api_header, json=result).status_code == 200
+    task = client.get("/api/tasks/user", query_string={"search": file_id}, headers=auth_header).json["items"][0]
+    assert task["status"] == "FAILURE" and not Task.get(file_id)
+    assert redis_client.ttl(f"taranis:transfer-results:{admin_user.id}") > 0
+
+
+def test_staged_export_download_and_expiry(client, isolated_commits, redis_client, admin_user, auth_header, api_header, monkeypatch):
+    from models.file_transfer import FileTransfer, TransferError
+
+    from core.config import Config
+    from core.model.task import Task
+    from tests.application.support.builders import build_news_item_payload, create_story
+
+    monkeypatch.setattr(Config, "TRANSFER_MAX_BYTES", 100)
+    story = create_story(news_items=[build_news_item_payload()])
+    create = "/api/settings/export-stories"
+    assert client.post(f"{create}?timefrom=invalid", headers=auth_header).status_code == 400
+    response = client.post(f"{create}?metadata=true", headers=auth_header)
+    assert response.status_code == 202
+    file_id = response.json["id"]
+    page = client.get(f"/api/worker/story-exports/{file_id}", headers=api_header).json
+    assert any(item["id"] == story.id and "attributes" in item for item in page["items"])
+    roles = list(admin_user.roles)
+    admin_user.roles = []
+    isolated_commits.commit()
+    assert client.get(f"/api/worker/story-exports/{file_id}", headers=api_header).status_code == 403
+    admin_user.roles = roles
+    isolated_commits.commit()
+    url = f"{create}/{file_id}"
+    assert client.get(url, headers=auth_header).status_code == 409
+    file = FileTransfer.get(redis_client, file_id, "story_export", admin_user.id)
+    assert redis_client.ttl(file.key) > 0
+    with pytest.raises(TransferError):
+        file.append(redis_client, 0, b"x" * 101)
+    ready = file.write(redis_client, [b"[", b'{"ok":true}', b"]"]).finish(redis_client)
+    task = client.get("/api/tasks/user", query_string={"search": file_id}, headers=auth_header).json["items"][0]
+    assert task["download_expires"] and not Task.get(file_id)
+    download = client.get(url, headers={**auth_header, "Range": "bytes=1-4"})
+    assert download.status_code == 206 and download.data == b'{"ok'
+    assert download.headers["Content-Range"] == "bytes 1-4/13"
+    assert client.get(url, headers={**auth_header, "Range": "bytes=99-"}).status_code == 416
+    assert client.get(url, headers=auth_header).json == [{"ok": True}]
+    admin_user.roles = []
+    isolated_commits.commit()
+    assert client.get(url, headers=auth_header).status_code == 403
+    tasks = client.get("/api/tasks/user", query_string={"search": file_id}, headers=auth_header).json["items"]
+    assert not any(task["download_expires"] for task in tasks)
+    admin_user.roles = roles
+    isolated_commits.commit()
+    redis_client.expire(ready.key, 0)
+    assert client.get(url, headers=auth_header).status_code == 404
+    with pytest.raises(TransferError):
+        file.append(redis_client, 0, b"stale")
+    assert not redis_client.exists(ready.key)

@@ -119,13 +119,24 @@ log (`appendonly no`). `/data` uses a RAM-backed `tmpfs`, replacing the old
 `redis_data` volume and preventing old snapshots from being loaded. PostgreSQL
 and `core_data` remain persistent.
 
+[Story transfers](../docs/large-file-transfers.md) share this Redis and the existing
+`misc` queue. Core defaults to two active files (`TRANSFER_MAX_FILES`) of up to
+512,000,000 bytes each (`TRANSFER_MAX_BYTES`) for 24 hours from creation
+(`TRANSFER_TTL_SECONDS=86400`). Budget more than the 1.024 GB payload maximum
+for Redis allocation overhead, clients, queues and caches. Set the same limits
+on all Core replicas. Reduce the limits before rollout on smaller hosts.
+Roll out matching Core, worker and frontend images together. Finish transfers
+before rollback. If a connection drops during import, check Assess before
+submitting the file again.
+
 Core rebuilds source, bot, and housekeeping schedules from PostgreSQL when deploying a new build or recovering missing Redis state.
 With matching Core and worker images, cron also requests a rebuild when Redis is
 empty, retries through Redis/Core outages, and resumes from the next scheduled
 run. If Redis retains its data through a connection outage, unchanged schedules
 keep their saved run times and cron can process jobs that became due. Endpoint
 checks and empty word-list downloads are refreshed. Frontend caches
-refill on demand; completed task results and token revocations remain in PostgreSQL.
+refill on demand. PostgreSQL retains token revocations and ordinary task results.
+Temporary file transfers and their results expire in Redis.
 
 After a collector stop, Resume checks that Redis confirms the stop and that active
 runs have ended. If Redis lost its data, verify all earlier collector workers have

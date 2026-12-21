@@ -3,6 +3,7 @@ from typing import Any
 
 from models.task import FAILURE_MESSAGES, TaskHistoryResponse, TaskResult, TaskRunFilter, TaskSubmission, UserTaskFilter, UserTaskList
 from models.task import Task as TaskResponseModel
+from redis.exceptions import RedisError
 
 from core.config import Config
 from core.log import logger
@@ -12,8 +13,10 @@ from core.model.osint_source import CollectorHTTPState, OSINTSource
 from core.model.product import Product
 from core.model.task import Task as TaskModel
 from core.model.token_blacklist import TokenBlacklist
+from core.model.user import User
 from core.model.word_list import WordList
 from core.service import cache_invalidation as cache_invalidation_module
+from core.service import story_transfer
 from core.service.misp_auto_update import refresh_misp_auto_update_jobs
 from core.service.misp_story_sync import handle_misp_connector_result
 from core.service.news_item_tag import NewsItemTagService
@@ -42,12 +45,20 @@ class TaskService:
         return validated.model_dump(mode="json", exclude_none=False), status
 
     @staticmethod
-    def get_user_tasks(user_id: str, filters: UserTaskFilter) -> tuple[dict[str, Any], int]:
+    def get_user_tasks(user: User, filters: UserTaskFilter) -> tuple[dict[str, Any], int]:
         from core.managers import queue_manager
 
+        user_id = user.id
         live_tasks = queue_manager.queue_manager.get_user_live_tasks(user_id)
         live_tasks_available = live_tasks is not None
         live_tasks = live_tasks or []
+        if live_tasks_available and (redis := queue_manager.queue_manager.redis) is not None:
+            try:
+                completed = story_transfer.recent_results(redis, user)
+                completed_ids = {row["job_id"] for row in completed}
+                live_tasks = completed + [row for row in live_tasks if row["job_id"] not in completed_ids]
+            except RedisError:
+                live_tasks_available = False
         if search := (filters.search or "").lower():
             live_tasks = [
                 task
@@ -126,6 +137,8 @@ class TaskService:
 
     @classmethod
     def save_task_result(cls, submission: TaskSubmission) -> tuple[dict[str, Any], int]:
+        if submission.task in {story_transfer.EXPORT, story_transfer.IMPORT}:
+            return story_transfer.save_result(submission)
         if submission.task == "collector_preview" and not OSINTSource.accepts_preview_result(submission.id, submission.worker_id):
             return {"message": "Preview superseded."}, 200
         task_kind = cls._resolve_task_kind(submission.id, submission.task)

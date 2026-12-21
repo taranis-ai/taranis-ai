@@ -47,7 +47,7 @@ class UserTasks(MethodView):
     @extract_args("search", "page", "limit", "order")
     def get(self, filter_args: dict[str, Any] | None = None):
         filters = UserTaskFilter.model_validate(filter_args or {})
-        return TaskService.get_user_tasks(current_user.id, filters)
+        return TaskService.get_user_tasks(current_user, filters)
 
 
 class CompletedRuns(MethodView):

@@ -1,14 +1,15 @@
-import json
-from collections.abc import Sequence
-from datetime import datetime, timedelta
+from collections.abc import Iterable, Iterator, Sequence
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from flask import Response, abort, jsonify
 from flask_jwt_extended import current_user
+from models.admin import ExportStoriesQuery
 from models.assess import Story as StoryPayload
-from sqlalchemy import Row, bindparam, func
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy import bindparam, func
+from sqlalchemy.orm import joinedload, load_only, selectinload
 from sqlalchemy.sql import Select
+from werkzeug.exceptions import BadRequest
 
 from core.log import logger
 from core.managers.db_manager import TRANSACTION_ERRORS, db
@@ -161,54 +162,29 @@ class StoryService:
         return result
 
     @classmethod
-    def extract_stories(cls, result: Sequence[Row]) -> list[dict]:
-        stories: dict[str, dict] = {}
-
-        for row in result:
-            data = row._mapping
-            if data.get("news_item_id") is None:
-                continue
-            story = stories.setdefault(data["id"], {"id": data["id"], "created": Story.serialize_datetime(data["created"]), "news_items": []})
-
-            story["news_items"].append(
-                {
-                    "id": data["news_item_id"],
-                    "title": data["news_item_title"],
-                    "content": data["news_item_content"],
-                }
-            )
-
-        return list(stories.values())
-
-    @classmethod
-    def export(cls, time_from: datetime | None, time_to: datetime | None) -> bytes:
-        query = db.select(
-            Story.id,
-            Story.created,
-            NewsItem.id.label("news_item_id"),
-            NewsItem.title.label("news_item_title"),
-            NewsItem.content.label("news_item_content"),
-        ).outerjoin(NewsItem, NewsItem.story_id == Story.id)
-
-        if time_from is not None:
-            query = query.where(Story.created >= time_from)
-        if time_to is not None:
-            query = query.where(Story.created <= time_to)
-
-        result = db.session.execute(query).all()
-        stories = cls.extract_stories(result)
-        return json.dumps(stories).encode("utf-8")
-
-    @classmethod
-    def export_with_metadata(cls, time_from: datetime | None, time_to: datetime | None) -> bytes:
-        query = db.select(Story).where(Story.news_items.any())
-
-        if time_from is not None:
-            query = query.where(Story.created >= time_from)
-        if time_to is not None:
-            query = query.where(Story.created <= time_to)
-        payload = [story.to_export_dict() for story in cls._load_export_stories(query)]
-        return json.dumps(payload).encode("utf-8")
+    def export_page(cls, filters: ExportStoriesQuery, after: str | None = None, limit: int | None = None) -> list[dict]:
+        # Limit the parent query so a page boundary cannot split a story's news items.
+        query = db.select(Story).where(Story.news_items.any()).order_by(Story.id).limit(limit)
+        if after:
+            query = query.where(Story.id > after)
+        if filters.timefrom is not None:
+            query = query.where(Story.created >= filters.timefrom)
+        if filters.timeto is not None:
+            query = query.where(Story.created <= filters.timeto)
+        if filters.metadata:
+            return [story.to_export_dict() for story in cls._load_export_stories(query)]
+        query = query.options(
+            load_only(Story.id, Story.created, Story.news_item_order),
+            joinedload(Story.news_items).load_only(NewsItem.id, NewsItem.title, NewsItem.content),
+        )
+        return [
+            {
+                "id": story.id,
+                "created": Story.serialize_datetime(story.created),
+                "news_items": [{"id": item.id, "title": item.title, "content": item.content} for item in story.ordered_news_items],
+            }
+            for story in db.session.scalars(query).unique()
+        ]
 
     @staticmethod
     def _load_export_stories(query: Select) -> list[Story]:
@@ -340,84 +316,56 @@ class StoryService:
         refresh_misp_auto_update_jobs([story.id])
 
     @staticmethod
-    def _import_story_list(json_data: list[dict[str, Any]], user: User) -> Response:
-        """
-        Import a list of stories from JSON data.
-        """
-        imported_stories = []
-        try:
-            for story_data in json_data:
-                story_data = {
-                    "title": next((item.get("title") for item in story_data["news_items"] if item.get("title")), ""),
-                    **story_data,
-                    "news_items": [{"osint_source_id": "manual", **item} for item in story_data["news_items"]],
-                }
-                story = Story.from_dict(story_data)
-                db.session.add(story)
-                story.record_revision(user, note="created")
-                imported_stories.append(story)
-            db.session.commit()
-            invalidate_frontend_cache_on_success(200, full=True)
-        except Exception:
-            db.session.rollback()
-            logger.exception("Failed to import stories")
-            abort(400, description="Failed to import stories")
-        return jsonify({"imported_stories": [story.to_dict() for story in imported_stories]})
-
-    @staticmethod
-    def _import_news_item_list(json_data: list[dict[str, Any]], user: User) -> Response:
-        """
-        Import a list of news items from JSON data.
-        """
-        imported_news_items = []
-        try:
-            for news_item_data in json_data:
-                news_item = NewsItem.from_dict({"osint_source_id": "manual", **news_item_data, "story_id": None})
-                story = Story(title=news_item.title, news_items=[news_item])
-                db.session.add(story)
-                story.record_revision(user, note="created")
-                imported_news_items.append(news_item)
-            db.session.commit()
-            invalidate_frontend_cache_on_success(200, full=True)
-        except Exception:
-            db.session.rollback()
-            logger.exception("Failed to import news items")
-            abort(400, description="Failed to import news items")
-        return jsonify({"imported_news_items": [news_item.to_dict() for news_item in imported_news_items]})
-
-    @staticmethod
-    def _get_import_payload_kind(item: Any) -> str | None:
-        if not isinstance(item, dict):
-            return None
-
-        has_story_fields = "news_items" in item
-        has_news_item_fields = "source" in item or "title" in item or "content" in item
-        if has_story_fields:
-            return "story"
-        return "news_item" if has_news_item_fields else None
+    def import_records(records: Iterable[dict], user: User) -> Iterator[Story | NewsItem]:
+        """Stage a homogeneous stream. The caller commits only after exhausting the input."""
+        importing_stories = None
+        for data in records:
+            if not isinstance(data, dict):
+                abort(400, description="Invalid JSON data for import.")
+            is_story = "news_items" in data
+            if not is_story and not {"source", "title", "content"}.intersection(data):
+                abort(400, description="Invalid JSON data for import.")
+            if importing_stories is not None and importing_stories != is_story:
+                abort(400, description="Cannot mix story and news item imports.")
+            importing_stories = is_story
+            if is_story:
+                story = Story.from_dict(
+                    {
+                        "title": next((item.get("title") for item in data["news_items"] if item.get("title")), ""),
+                        **data,
+                        "news_items": [{"osint_source_id": "manual", **item} for item in data["news_items"]],
+                    }
+                )
+                record = story
+            else:
+                record = NewsItem.from_dict({"osint_source_id": "manual", **data, "story_id": None})
+                story = Story(title=record.title, news_items=[record])
+            db.session.add(story)
+            story.record_revision(user, note="created")
+            yield record
+        if importing_stories is None:
+            abort(400, description="Invalid JSON data for import.")
 
     @staticmethod
     def import_stories(json_data: dict[str, Any] | list[dict[str, Any]], user: User) -> Response:
-        """
-        Import stories or news items from JSON data. Could be either a single story or a list of stories as well as a single news item or a list of news items.
-        """
         if isinstance(json_data, dict) and "items" in json_data:
             json_data = json_data["items"]
             if not isinstance(json_data, list):
                 abort(400, description="Invalid JSON data for import.")
-        if not isinstance(json_data, list):
-            json_data = [json_data]
-        if not json_data:
-            abort(400, description="Invalid JSON data for import.")
-
-        payload_kinds = {StoryService._get_import_payload_kind(item) for item in json_data}
-        if payload_kinds == {"story"}:
-            return StoryService._import_story_list(json_data=json_data, user=user)
-        if payload_kinds == {"news_item"}:
-            return StoryService._import_news_item_list(json_data=json_data, user=user)
-        if None in payload_kinds:
-            abort(400, description="Invalid JSON data for import.")
-        abort(400, description="Cannot mix story and news item imports.")
+        records = json_data if isinstance(json_data, list) else [json_data]
+        try:
+            imported = list(StoryService.import_records(records, user))
+            db.session.commit()
+        except BadRequest:
+            db.session.rollback()
+            raise
+        except Exception:
+            db.session.rollback()
+            logger.exception("Failed to import stories")
+            abort(400, description="Failed to import stories")
+        invalidate_frontend_cache_on_success(200, full=True)
+        key = "imported_stories" if isinstance(imported[0], Story) else "imported_news_items"
+        return jsonify({key: [item.to_dict() for item in imported]})
 
     @staticmethod
     def _serialize_revision(revision: StoryRevision, include_data: bool = False) -> dict[str, Any]:

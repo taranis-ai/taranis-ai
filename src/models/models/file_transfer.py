@@ -1,0 +1,166 @@
+"""Short-lived, sequential files shared by Core and RQ through their binary Redis connection."""
+
+from collections.abc import Callable, Iterable, Iterator
+from hashlib import sha256
+from time import time
+from typing import Any, Literal, Self
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+PART_SIZE = 8_000_000
+SLOTS = "taranis:transfers"
+
+
+class TransferError(Exception):
+    def __init__(self, message: str, status: int = 409):
+        self.public_message = message
+        self.status = status
+        super().__init__(message)
+
+
+class UploadSize(BaseModel):
+    size: int = Field(strict=True, gt=0)
+
+
+class FileTransfer(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    owner: str
+    purpose: str
+    expires: int
+    limit: int
+    expected: int | None = None
+    options: dict = Field(default_factory=dict)
+    state: Literal["writing", "ready", "processing"] = "writing"
+    updated_at: float = Field(default_factory=time)
+    revision: int = 0
+    size: int = 0
+    checksums: tuple[str, ...] = ()
+
+    @property
+    def key(self) -> str:
+        return f"taranis:transfer:{self.id}"
+
+    @classmethod
+    def begin(cls, redis, owner: str, purpose: str, limit: int, slots: int, ttl: int, expected: int | None = None, options=None) -> Self:
+        if expected is not None and not 0 < expected <= limit:
+            raise TransferError(f"File size must be between 1 and {limit} bytes.", 413)
+        now = int(time())
+        file = cls(id=str(uuid4()), owner=owner, purpose=purpose, expires=now + ttl, limit=limit, expected=expected, options=options or {})
+
+        def reserve(pipe):
+            if pipe.zcount(SLOTS, now + 1, "+inf") >= slots:
+                raise TransferError("Temporary file storage is full. Remove an export or try again later.", 429)
+            latest = pipe.zrevrange(SLOTS, 0, 0, withscores=True)
+            pipe.multi()
+            pipe.zremrangebyscore(SLOTS, "-inf", now)
+            pipe.zadd(SLOTS, {file.id: file.expires})
+            pipe.expireat(SLOTS, max(file.expires, int(latest[0][1])) if latest else file.expires)
+            pipe.hset(file.key, "meta", file.model_dump_json())
+            pipe.expireat(file.key, file.expires)
+
+        redis.transaction(reserve, SLOTS)
+        return file
+
+    @classmethod
+    def get(cls, redis, file_id: str, purpose: str, owner: str | None = None) -> Self:
+        raw = redis.hget(f"taranis:transfer:{file_id}", "meta")
+        file = cls.model_validate_json(raw) if raw else None
+        if not file or file.purpose != purpose or (owner is not None and file.owner != owner):
+            raise TransferError("File unavailable or expired.", 404)
+        return file
+
+    @classmethod
+    def ready_for(cls, redis, purpose: str, owner: str) -> Iterator[Self]:
+        """Only inspect metadata for the bounded set of active files."""
+        for file_id in redis.zrangebyscore(SLOTS, int(time()) + 1, "+inf"):
+            try:
+                file = cls.get(redis, file_id.decode(), purpose, owner)
+            except TransferError:
+                continue
+            if file.state == "ready":
+                yield file
+
+    def _save(self, redis, changes: dict, part: bytes | None = None, enqueue: Callable[[Any], None] | None = None) -> Self:
+        updated = self.model_copy(update={**changes, "revision": self.revision + 1, "updated_at": time()})
+
+        def save(pipe):
+            current = self.get(pipe, self.id, self.purpose, self.owner)
+            if current.revision != self.revision:
+                raise TransferError("File changed. Refresh its status and retry.")
+            pipe.multi()
+            mapping = {"meta": updated.model_dump_json().encode()}
+            if part is not None:
+                mapping[f"part:{len(self.checksums)}"] = part
+            pipe.hset(self.key, mapping=mapping)
+            if enqueue:
+                enqueue(pipe)
+
+        redis.transaction(save, self.key)
+        return updated
+
+    def append(self, redis, index: int, part: bytes) -> Self:
+        digest = sha256(part).hexdigest()
+        if 0 <= index < len(self.checksums) and self.checksums[index] == digest:
+            return self
+        if self.state != "writing" or index != len(self.checksums) or self.size != index * PART_SIZE:
+            raise TransferError("Unexpected or conflicting file part.")
+        size = self.size + len(part)
+        if not part or len(part) > PART_SIZE or size > self.limit or (self.expected and size > self.expected):
+            raise TransferError("File or part exceeds its size limit.", 413)
+        if self.expected and size < self.expected and len(part) != PART_SIZE:
+            raise TransferError("Incomplete file part.")
+        return self._save(redis, {"checksums": (*self.checksums, digest), "size": size}, part)
+
+    def write(self, redis, chunks: Iterable[bytes]) -> Self:
+        """Pack variable-sized output into fixed parts without buffering the file."""
+        file = self
+        buffer = bytearray()
+        for chunk in chunks:
+            view = memoryview(chunk)
+            while view:
+                take = min(len(view), PART_SIZE - len(buffer))
+                buffer.extend(view[:take])
+                view = view[take:]
+                if len(buffer) == PART_SIZE:
+                    file = file.append(redis, len(file.checksums), bytes(buffer))
+                    buffer.clear()
+        if buffer:
+            file = file.append(redis, len(file.checksums), bytes(buffer))
+        return file
+
+    def finish(self, redis, enqueue: Callable[[Any], None] | None = None) -> Self:
+        if self.state != "writing" or not self.size or (self.expected is not None and self.size != self.expected):
+            raise TransferError("File is incomplete or already finished.")
+        return self._save(redis, {"state": "ready"}, enqueue=enqueue)
+
+    def claim(self, redis) -> Self:
+        if self.state != "ready":
+            raise TransferError("File is incomplete or already claimed.")
+        return self._save(redis, {"state": "processing"})
+
+    def parts(self, redis, start: int = 0, stop: int | None = None) -> Iterator[bytes]:
+        if self.state == "writing":
+            raise TransferError("File is incomplete.")
+        end = self.size if stop is None else stop
+        if not 0 <= start <= end <= self.size:
+            raise TransferError("Invalid byte range.", 416)
+        for index in range(start // PART_SIZE, (end + PART_SIZE - 1) // PART_SIZE):
+            part = redis.hget(self.key, f"part:{index}")
+            if not part or sha256(part).hexdigest() != self.checksums[index]:
+                raise TransferError("File unavailable or damaged.", 410)
+            offset = index * PART_SIZE
+            yield part[max(0, start - offset) : end - offset]
+
+    def delete(self, redis) -> None:
+        def remove(pipe):
+            if self.get(pipe, self.id, self.purpose, self.owner).revision != self.revision:
+                raise TransferError("File changed. Refresh its status and retry.")
+            pipe.multi()
+            pipe.unlink(self.key)
+            pipe.zrem(SLOTS, self.id)
+
+        redis.transaction(remove, self.key)

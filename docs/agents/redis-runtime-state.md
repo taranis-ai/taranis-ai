@@ -4,7 +4,8 @@ Load for: Redis configuration, persistence, restart recovery, RQ durability, or 
 
 ## Contracts
 
-- PostgreSQL owns application data, source/bot schedules, completed task results,
+- [Temporary files](../large-file-transfers.md) and their task outcomes live only in Redis. Use `models.file_transfer.FileTransfer` with a binary connection. Transfer slots include ready downloads. Redis loss ends transfers without replay.
+- PostgreSQL owns application data, source/bot schedules, ordinary completed task results,
   and token revocations. Redis holds disposable caches, coordination leases,
   endpoint health, RQ jobs/registries/dependencies, and materialized cron state.
 - Bundled Compose Redis disables both RDB (`save ""`) and AOF (`appendonly no`)
