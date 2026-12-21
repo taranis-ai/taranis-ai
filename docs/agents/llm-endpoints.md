@@ -12,6 +12,7 @@ Read for provider settings, Chat, LLM bots and health checks.
 
 ## Access and startup
 
+- In [docker/compose.yml](../../docker/compose.yml), the `llm-inference` profile controls only the container. Core still seeds the endpoint. Disable unused internal endpoints to avoid failed probes.
 - Require `ADMIN_OPERATIONS` for changes. Lock the settings row for endpoint, assignment and bot selection changes. Block incompatible assignments, required format removal and defaults that break inherited Decisions bots. Reject deletion of referenced endpoints, including disabled bots. Unknown IDs return 404. Settings PATCH cannot replace the endpoint dictionary.
 - Return only `api_key_configured` to humans. Blank preserves a key, explicit clear removes it. Only authenticated worker configuration responses include credentials, with `Cache-Control: no-store`. Protect backups. HTTP exposes content and credentials, including automatic probes of unused providers.
 - Missing enabled flags default off in DEBUG and on in production. Disabled providers block Chat, dispatch, scheduling and dependent chains without fallback or changing bot flags. Workers reject disabled configurations. Active and checkpointed jobs keep their starting configuration. Refresh schedules on changes and probe on enable.

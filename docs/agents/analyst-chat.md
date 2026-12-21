@@ -43,6 +43,8 @@ Graph citations bind to `index_id:revision`, which identifies the input fingerpr
 
 ### Missing stores
 
+The `falkordb` profile in [docker/compose.yml](../../docker/compose.yml) runs only the graph store. The HRAG overlay enables it automatically and configures Core, frontend, pgvector and dedicated workers.
+
 Core ignores `HRAG_ENABLED` without `CHAT_ENABLED` and starts even if either store is unavailable. Restart Core after installing pgvector to create the chunk table. Missing stores pause indexing until worker maintenance resumes it. Chat needs an active graph index with reachable FalkorDB and a realtime planner, or an active vector index with pgvector and a usable embedding endpoint. Otherwise disable the mode and return 503 before inference.
 
 `dev/test_master_to_branch_migration.sh` tests startup on plain PostgreSQL from `origin/master` by default. Set `BASE_REF=<release-tag>` to test a release upgrade.

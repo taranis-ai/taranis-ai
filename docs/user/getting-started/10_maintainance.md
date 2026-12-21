@@ -12,6 +12,8 @@ Upgrade to the highest published patch of your current minor version, then to th
 
 **Experimental MISP sync.** Before upgrading to producer hashes, resolve pending reviews and compare previously imported News Item hashes with their original MISP events. Older collectors discarded the original hashes. Mismatches cannot be migrated automatically and can block future imports with HTTP 409.
 
+**Bundled inference.** To keep running the local model with the updated `compose.yml`, add `llm-inference` to `COMPOSE_PROFILES` in `docker/.env` before pulling images.
+
 Before the first Compose backup, save this override as `docker/compose.maintenance.yml`.
 
 ```yaml
