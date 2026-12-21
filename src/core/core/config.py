@@ -1,5 +1,7 @@
 import json
+import socket
 from datetime import UTC, datetime, timedelta
+from functools import cached_property
 from typing import Annotated, Any, Literal
 from urllib.parse import urlparse, urlunparse
 
@@ -174,8 +176,20 @@ class Settings(BaseSettings):
     OPENID_METADATA_URL: str = "http://keycloak/realms/master/.well-known/openid-configuration"
     PRE_SEED_PASSWORD_ADMIN: str = "admin"
     PRE_SEED_PASSWORD_USER: str = "user"
+    COMPOSE_PROFILES: str | None = None
     LLM_INFERENCE_API_KEY: SecretStr = Field(default=SecretStr(""), repr=False)
     PRE_SEED_SETTINGS: Annotated[dict[str, Any], NoDecode] = Field(default_factory=dict, repr=False)
+
+    @cached_property
+    def internal_llm_available(self) -> bool:
+        if self.COMPOSE_PROFILES is None or {"llm-inference", "*"}.intersection(self.COMPOSE_PROFILES.split(",")):
+            return True
+        # Compose doesn't export --profile. Resolve the service once without waiting for model loading.
+        try:
+            socket.getaddrinfo("llm-inference", None)
+        except socket.gaierror:
+            return False
+        return True
 
     @field_validator("PRE_SEED_SETTINGS", mode="before")
     @classmethod

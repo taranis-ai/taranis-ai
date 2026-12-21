@@ -45,7 +45,7 @@ See [Background Jobs](07_background-jobs.md) for Redis/RQ architecture, health c
 
 ### LLM bot settings
 
-Compose provides private inference at `http://llm-inference:8000/v1`. See [LLM-backed bots](08_llm-bot.md) for provider setup.
+Set `COMPOSE_PROFILES=llm-inference` in `.env` for private inference at `http://llm-inference:8000/v1`. Without bundled inference, Core disables the `internal` endpoint automatically. See [LLM-backed bots](08_llm-bot.md) for provider setup.
 
 ### Analyst Chat
 

@@ -437,6 +437,18 @@ def test_deployment_llm_default_initialization(session, monkeypatch, debug):
     assert PersistentSettings.get_llm_endpoint("clustering")["base_url"] == "https://provider.example/v1"
     assert PersistentSettings.get_llm_endpoint("chat")["base_url"] == endpoint["base_url"]
 
+    # Omitting bundled inference pauses only the managed endpoint, without changing its saved state.
+    with monkeypatch.context() as disabled:
+        disabled.setattr(Config, "internal_llm_available", False)
+        session.commit()
+        assert PersistentSettings.get_llm_endpoint("chat") is None
+        assert PersistentSettings.get_llm_endpoint("clustering")["base_url"] == "https://provider.example/v1"
+        public = PersistentSettings.get_settings_entry().to_dict()["settings"]
+        assert public["llm_endpoints"][endpoint_id]["health"]["status"] == "disabled"
+        assert PersistentSettings.get_settings_entry().settings["llm_endpoints"][endpoint_id]["enabled"]
+    session.commit()
+    assert PersistentSettings.get_llm_endpoint("chat")["model"] == "administrator-model"
+
     # The internal endpoint is repaired even when an external default is selected.
     from core.model.bot import Bot
 

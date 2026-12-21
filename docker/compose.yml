@@ -1,5 +1,6 @@
 services:
   llm-inference:
+    profiles: ["llm-inference"]
     image: "${LLM_INFERENCE_IMAGE:-ghcr.io/taranis-ai/gemma4-e4b-gguf:cpu}"
     restart: unless-stopped
     shm_size: 4gb
@@ -14,6 +15,22 @@ services:
       timeout: 10s
       retries: 5
       start_period: 5m
+
+  falkordb:
+    profiles: ["falkordb"]
+    image: docker.io/falkordb/falkordb:6.2.1
+    environment:
+      BROWSER: "0"
+      VALKEY_ARGS: "--requirepass ${HRAG_FALKORDB_PASSWORD:-} --appendonly yes --appendfsync everysec"
+      VALKEYCLI_AUTH: "${HRAG_FALKORDB_PASSWORD:-}"
+    volumes:
+      - falkordb_data:/var/lib/falkordb/data
+    healthcheck:
+      test: ["CMD-SHELL", 'test "$$(valkey-cli --raw PING)" = PONG']
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
 
   ingress:
     # This is the entrypoint for all requests
@@ -85,6 +102,7 @@ services:
 
       PRE_SEED_PASSWORD_ADMIN: "${PRE_SEED_PASSWORD_ADMIN:-admin}"
       PRE_SEED_PASSWORD_USER: "${PRE_SEED_PASSWORD_USER:-user}"
+      COMPOSE_PROFILES: "${COMPOSE_PROFILES:-}"
       LLM_INFERENCE_API_KEY: "${LLM_INFERENCE_API_KEY:-}"
       PRE_SEED_SETTINGS: "${PRE_SEED_SETTINGS:-{}}"
       TASK_HISTORY_RETENTION_DAYS: "${TASK_HISTORY_RETENTION_DAYS:-30}"
@@ -377,5 +395,6 @@ services:
 
 volumes:
   database_data:
+  falkordb_data:
   core_data:
   telemetry_data:
