@@ -88,6 +88,11 @@ class CoreApi:
             json_data = {}
         return self.session.put(url=f"{self.api_url}{endpoint}", headers=self.headers, json=json_data, timeout=self.timeout)
 
+    def api_upload_part(self, endpoint: str, data: bytes) -> requests.Response:
+        return self.session.put(
+            url=f"{self.api_url}{endpoint}", headers={"Content-Type": "application/octet-stream"}, data=data, timeout=self.timeout
+        )
+
     def api_post(self, endpoint: str, json_data=None, timeout: float | tuple[float, float] | None = None) -> requests.Response:
         if json_data is None:
             json_data = {}
@@ -123,12 +128,12 @@ class CoreApi:
             return None
         return payload if isinstance(payload, dict) else None
 
-    def api_download(self, endpoint: str, params: dict | None = None) -> requests.Response:
+    def api_download(self, endpoint: str, params: dict | None = None, headers: dict | None = None) -> requests.Response:
         url = f"{self.api_url}{endpoint}"
         # Downloads may outlive the request and therefore own a separate session.
         with ExitStack() as resources:
             session = resources.enter_context(self._new_session())
-            response = resources.enter_context(session.get(url=url, timeout=self.timeout, params=params, stream=True))
+            response = resources.enter_context(session.get(url=url, timeout=self.timeout, params=params, headers=headers, stream=True))
             request.environ.setdefault("taranis.core_downloads", {})[id(response)] = resources.pop_all()
             return response
 

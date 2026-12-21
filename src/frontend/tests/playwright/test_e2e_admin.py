@@ -10,10 +10,12 @@ import redis
 from base_e2e_test import BaseE2ETest
 from flask import render_template, url_for
 from htmx_helpers import reset_htmx_state, with_htmx_wait
+from models.file_transfer import PART_SIZE
 from models.scheduler import MAX_OBSERVED_JOBS
 from playwright.sync_api import Page, Route, expect
 from rq import Queue
 from rq.executions import Execution
+from rq.job import Job
 
 from tests.external_e2e import allow_requests_passthru, external_core_api_url
 from tests.playwright.notification_helpers import dismiss_notifications
@@ -59,6 +61,17 @@ def start_admin_onboarding_from_dashboard(page: Page):
     expect(page.locator("#onboarding-root")).to_have_count(1)
     page.get_by_role("link", name="Admin Dashboard").click()
     expect_driver_step(page, "Admin Dashboard")
+
+
+def expect_finished_transfer(page: Page, docker_services):
+    expect(page.get_by_test_id("my-tasks-page")).to_be_visible()
+    if not external_core_api_url():
+        job_id = parse_qs(urlparse(page.url).query)["search"][0]
+        with redis.Redis(host="127.0.0.1", port=docker_services.port_for("redis", 6379), socket_timeout=35) as connection:
+            assert Job.fetch(job_id, connection=connection).latest_result(timeout=30)
+        # The isolated stack has no SSE broker. Use the same refresh as a disconnected browser.
+        page.locator("#user-tasks-refresh").click()
+    expect(page.get_by_test_id("user-task-row")).to_contain_text("Success", timeout=30000)
 
 
 def remove_tz(date_time: str) -> str:
@@ -444,10 +457,8 @@ class TestEndToEndAdmin(BaseE2ETest):
         page.get_by_role("button", name="From file", exact=True).click()
         file_input = page.locator('input[type="file"]')
         file_input.set_input_files({"name": "invalid.json", "mimeType": "application/json", "buffer": b"invalid JSON"})
-        with page.expect_response(create_news_item_url) as response_info:
-            page.get_by_role("button", name="Create from file", exact=True).click()
-        assert response_info.value.status == 400
-        expect(page.locator("#notification-bar")).to_contain_text("Invalid JSON file.")
+        page.get_by_role("button", name="Create from file", exact=True).click()
+        expect(page.locator("#stories-import-form")).to_contain_text("Invalid JSON file.")
         expect(file_input).to_be_visible()
         assert file_input.evaluate("input => input.files[0].name") == "invalid.json"
         page.get_by_role("button", name="Change creation method").click()
@@ -1631,9 +1642,12 @@ class TestEndToEndAdmin(BaseE2ETest):
         publisher_presets_update()
         publisher_presets_delete()
 
+    @pytest.mark.e2e_full_stack
     @pytest.mark.parametrize("destination", ["create", "admin"])
     @pytest.mark.parametrize("export_kind", ["assess", "admin", "admin_metadata", "news_item"])
-    def test_story_file_import(self, logged_in_page, forward_console_and_page_errors, core_request_client, destination, export_kind):
+    def test_story_file_import(
+        self, logged_in_page, forward_console_and_page_errors, core_request_client, docker_services, destination, export_kind
+    ):
         page = logged_in_page
         allow_requests_passthru()
         story_id = str(uuid.uuid4())
@@ -1656,23 +1670,17 @@ class TestEndToEndAdmin(BaseE2ETest):
                 page.goto(url_for("assess.get_news_item", news_item_id="0", _external=True))
                 page.get_by_role("button", name="From file", exact=True).click()
                 form = page.locator("form").filter(has=page.get_by_role("button", name="Create from file", exact=True))
-                submit_url = url_for("assess.create_news_item", _external=True)
             else:
                 page.goto(url_for("admin_settings.settings", _external=True))
                 form = page.locator("#stories-import-form")
-                submit_url = url_for("assess.import_stories", _external=True)
             form.locator('input[type="file"]').set_input_files(
                 {"name": "export.json", "mimeType": "application/json", "buffer": json.dumps(exported).encode()}
             )
-            with page.expect_response(submit_url) as response_info:
-                form.get_by_role("button", name="Create from file" if destination == "create" else "Import Stories", exact=True).click()
-            assert response_info.value.ok
-            if destination == "create":
-                expect(page).to_have_url(url_for("assess.assess", _external=True))
-            else:
-                expect(
-                    page.get_by_text("Imported 1 news item successfully" if export_kind == "news_item" else "Imported 1 story successfully")
-                ).to_be_visible()
+            form.get_by_role("button", name="Create from file" if destination == "create" else "Import Stories", exact=True).click()
+            expect_finished_transfer(page, docker_services)
+            expect(page.get_by_test_id("user-task-row")).to_contain_text(
+                "Imported 1 news item successfully" if export_kind == "news_item" else "Imported 1 story successfully"
+            )
             page.goto(url_for("assess.assess", search=title, _external=True))
             card = page.locator("article", has=page.get_by_test_id("story-title").filter(has_text=title)).first
             expect(card).to_be_visible()
@@ -1686,7 +1694,7 @@ class TestEndToEndAdmin(BaseE2ETest):
                 core_request_client.delete(f"/assess/stories/{cleanup_id}", raise_for_status=False)
 
     @pytest.mark.e2e_full_stack
-    def test_admin_settings(self, logged_in_page, tmp_path, pre_seed_stories):
+    def test_admin_settings(self, logged_in_page, tmp_path, pre_seed_stories, docker_services):
         page = logged_in_page
         settings_update_url = url_for("admin_settings.settings_action", action="settings", _external=True)
         settings_form = page.locator("#settings-container form#admin-settings-form")
@@ -1702,7 +1710,6 @@ class TestEndToEndAdmin(BaseE2ETest):
         news_conflict_input = settings_form.get_by_test_id("settings-default-news-item-conflict-retention").first
         onboarding_switch = settings_form.locator("#settings-onboarding-enabled").first
         settings_submit = settings_form.get_by_test_id("settings-submit").first
-        stories_import_url = url_for("assess.import_stories", _external=True)
 
         def go_to_admin_settings():
             page.goto(url_for("admin_settings.settings", _external=True))
@@ -1767,8 +1774,10 @@ class TestEndToEndAdmin(BaseE2ETest):
             # export all stories
             self.highlight_element(export_btn).click()
             expect(export_dialog).to_be_visible()
+            self.highlight_element(export_all_btn).click()
+            expect_finished_transfer(page, docker_services)
             with page.expect_download() as dl_info:
-                self.highlight_element(export_all_btn).click()
+                page.get_by_role("link", name="Download", exact=True).click()
             download = dl_info.value
             assert download is not None
             export_file = tmp_path / "settings_story_export.json"
@@ -1802,9 +1811,9 @@ class TestEndToEndAdmin(BaseE2ETest):
 
             assert expected_stories == received_stories, "Exported stories do not match stories in DB"
 
-            if export_dialog.is_visible():
-                page.keyboard.press("Escape")
-            expect(export_dialog).not_to_be_visible()
+            page.get_by_role("button", name="Remove file").click()
+            expect(page.get_by_role("link", name="Download", exact=True)).not_to_be_visible()
+            page.goto(url_for("admin_settings.settings", _external=True))
             return export_file
 
         def test_export_stories_metadata_time_filter(story_list):
@@ -1822,25 +1831,21 @@ class TestEndToEndAdmin(BaseE2ETest):
             time_from_input.fill(time_from)
             time_to_input.fill(time_to)
 
-            # export stories with metdata between time_from and time_to
+            timezone = ZoneInfo(export_dialog.locator("form[data-timezone]").get_attribute("data-timezone"))
+            self.highlight_element(export_meta_btn).click()
+            expect_finished_transfer(page, docker_services)
             with page.expect_download() as dl_info:
-                self.highlight_element(export_meta_btn).click()
+                page.get_by_role("link", name="Download", exact=True).click()
 
             download = dl_info.value
             assert download is not None
             download_path = download.path()
             assert download_path is not None
 
-            # check if query params in URL
-            assert "timefrom=" in download.url
-            assert "timeto=" in download.url
-            assert "metadata=true" in download.url
-
             with open(download_path, "r", encoding="utf-8") as f:
                 exported = json.load(f)
 
             assert all("attributes" in story for story in exported)
-            timezone = ZoneInfo(export_dialog.locator("form[data-timezone]").get_attribute("data-timezone"))
             tf = datetime.fromisoformat(time_from).replace(tzinfo=timezone).astimezone(UTC).replace(tzinfo=None)
             tt = datetime.fromisoformat(time_to).replace(tzinfo=timezone).astimezone(UTC).replace(tzinfo=None)
 
@@ -1876,9 +1881,9 @@ class TestEndToEndAdmin(BaseE2ETest):
 
             assert expected == got, "Exported stories with metadata do not match fixture stories within time filter"
 
-            if export_dialog.is_visible():
-                page.keyboard.press("Escape")
-            expect(export_dialog).not_to_be_visible()
+            page.get_by_role("button", name="Remove file").click()
+            expect(page.get_by_role("link", name="Download", exact=True)).not_to_be_visible()
+            page.goto(url_for("admin_settings.settings", _external=True))
 
         def import_stories_from_json(export_file):
             with open(export_file, "r", encoding="utf-8") as f:
@@ -1898,12 +1903,20 @@ class TestEndToEndAdmin(BaseE2ETest):
                 news_item["osint_source_id"] = "manual"
                 news_item.pop("hash", None)
 
-            export_file.write_text(json.dumps([story_to_import]), encoding="utf-8")
-
-            with page.expect_response(stories_import_url) as response_info:
-                page.get_by_test_id("settings-story-import-file").set_input_files(str(export_file))
+            # Hold the second part so Pause works even on a fast local connection.
+            export_file.write_bytes(b" " * PART_SIZE + json.dumps([story_to_import]).encode())
+            page.route("**/story/import/*/1", lambda route: None, times=1)
+            picker = page.get_by_test_id("settings-story-import-file")
+            picker.set_input_files(export_file)
+            with page.expect_request("**/story/import/*/1") as interrupted:
                 page.get_by_test_id("settings-story-import-submit").click()
-            assert response_info.value.ok, f"Expected 2xx status, but got {response_info.value.status}"
+            page.get_by_role("button", name="Pause", exact=True).click()
+            expect(page.locator("#stories-import-form")).to_contain_text("Upload paused.")
+            page.reload()
+            picker.set_input_files(export_file)
+            with page.expect_request(interrupted.value.url):
+                page.get_by_role("button", name="Resume upload").click()
+            expect_finished_transfer(page, docker_services)
 
             page.goto(url_for("assess.assess", _external=True))
             expect(page.get_by_test_id("assess")).to_be_visible()

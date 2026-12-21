@@ -93,6 +93,11 @@ def test_story_transfer_partial_guards_future_export_dates(authenticated_client,
         "timeto": ["2024-07-01T10:00:00+00:00"],
         "metadata": ["true"],
     }
+    responses.post(f"{Config.TARANIS_CORE_URL}/settings/export-stories", json={"error": "Temporary file storage is full."}, status=429)
+    response = authenticated_client.post("/admin/settings/export-stories", data={"timefrom": "2024-01-01T12:00"})
+    assert response.status_code == 429
+    assert "Temporary file storage is full." in response.text
+    assert 'value="2024-01-01T12:00"' in response.text
 
 
 @pytest.mark.parametrize("method", ["patch", "post"])

@@ -1,16 +1,18 @@
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import requests
-from flask import current_app, g, redirect, render_template, request, url_for
+from flask import current_app, flash, g, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
 from models.admin import Settings
 from models.hrag import EXTRACTION_REASONING_EFFORTS, IndexAction, IndexStatus
 from models.llm import DECISIONS_FORMATS, LLM_API_FORMATS, LLM_FEATURES, OPENROUTER_DECISIONS_URL, LLMProvider, resolve_format_base_url
 from pydantic import ValidationError
 
+from frontend.auth import auth_required
 from frontend.core_api import CoreApi
 from frontend.data_persistence import DataPersistenceLayer
 from frontend.i18n import get_timezone_options, select_timezone
@@ -137,7 +139,8 @@ class SettingsView(AdminBaseView):
 
     @classmethod
     def export_stories(cls):
-        params = request.args.copy()
+        params = (request.form if request.method == "POST" else request.args).copy()
+        params.pop("csrf_token", None)
         timezone = ZoneInfo(select_timezone())
         try:
             for field in ("timefrom", "timeto"):
@@ -153,12 +156,44 @@ class SettingsView(AdminBaseView):
                         local_time = zoned_time
                     params[field] = local_time.astimezone(UTC).isoformat()
         except ValueError:
-            notification = cls.render_response_notification(
-                {"error": "Enter valid dates in your profile timezone. Avoid times skipped or repeated by daylight saving changes."}
-            )
+            flash("Enter valid dates in your profile timezone. Avoid times skipped or repeated by daylight saving changes.", "error")
             view, _ = cls.static_view()
-            return notification + view, 400
-        return cls.settings_action(f"/settings/export-stories?{urlencode(list(params.items(multi=True)))}")
+            return view, 400
+        endpoint = f"/settings/export-stories?{urlencode(list(params.items(multi=True)))}"
+        if request.method == "GET":
+            return cls.settings_action(endpoint)
+        response = CoreApi().api_post(endpoint)
+        if response.ok:
+            return cls.redirect_htmx(url_for("user.tasks", search=response.json()["id"]))
+        cls.add_flash_notification(response)
+        view, _ = cls.static_view()
+        return view, response.status_code
+
+    @staticmethod
+    @auth_required("ADMIN_OPERATIONS")
+    def story_file(file_id: UUID):
+        endpoint = f"/settings/export-stories/{file_id}"
+        api = CoreApi()
+        if request.method == "POST":
+            response = api.api_delete(endpoint)
+            if not response.ok:
+                flash("Could not remove the export. It may have expired.", "error")
+            return redirect(url_for("user.tasks"), code=303)
+        headers = {"Accept-Encoding": "identity"}
+        for name in ("Range", "If-Range"):
+            if name in request.headers:
+                headers[name] = request.headers[name]
+        response = api.api_download(endpoint, headers=headers)
+        if response.status_code == 416:
+            return "", 416, {"Content-Range": response.headers["Content-Range"]}
+        if not response.ok:
+            flash("Export unavailable or expired.", "error")
+            return redirect(url_for("user.tasks"))
+        download = CoreApi.stream_proxy(response, "stories_export.json")
+        for name in ("Accept-Ranges", "Content-Length", "Content-Range", "ETag", "Cache-Control"):
+            if name in response.headers:
+                download.headers[name] = response.headers[name]
+        return download
 
     @classmethod
     def settings_action(cls, action_url, method="download"):

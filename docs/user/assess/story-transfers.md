@@ -26,12 +26,12 @@ Export requires Assess access (`ASSESS_ACCESS`), read access to every linked sou
 
 ## Export Stories in Admin Settings
 
-Open **Settings → Export Stories** and choose:
+Open **Settings → Export Stories** and choose a format.
 
-- **All Stories**: Story IDs and creation dates, plus News Item IDs, titles, and content. Other metadata is omitted; imported Story titles are derived from their News Items.
-- **All Stories With Metadata**: Story content and metadata, including Story attributes and detailed News Items with attributes and tags.
+- **Export stories** includes Story IDs and creation dates, plus News Item IDs, titles, and content. Imported Story titles come from their News Items.
+- **Export with metadata** adds Story attributes and detailed News Items with attributes and tags.
 
-Both downloads are JSON arrays. Both can be imported through either import screen without manually removing metadata to make the format compatible.
+Taranis opens **My Tasks** while a worker prepares the export. You can leave the page and return later. If live updates are unavailable, select **Refresh**. When the file is ready, use **Download**. You can download the same file again until the displayed expiry or select **Remove file** to free space sooner. Both formats are JSON arrays accepted by either import screen.
 
 Admin export requires `ADMIN_OPERATIONS` and covers the instance without the content ACL filtering used by Assess exports. Use Assess export when you only want to share selected accessible Stories.
 
@@ -49,7 +49,11 @@ Upload the JSON file using **Create from file** in Assess or **Import Stories** 
 | Single Story object or array of Stories | Supported | Supported |
 | Single News Item object or array of News Items | Supported | Supported |
 
-Do not mix Story objects and standalone News Item objects in the same array. Successful imports from **Create from file** return you to Assess.
+Do not mix Story objects and standalone News Item objects in the same array.
+
+Keep the tab open during upload. You can **Pause** and **Resume upload**, or **Discard upload** to release the space. After a reload, select the same unchanged file in the same tab to resume. Taranis verifies the saved parts before continuing. Once the upload finishes, a worker starts the import and **My Tasks** shows its result. You can then leave the page.
+
+Temporary files expire after 24 hours by default. Storage is shared and a Redis restart clears transfers. If storage is full, remove finished exports or discard an unfinished upload. If the result of an import is uncertain, check Assess before trying again.
 
 ### Standalone News Items
 

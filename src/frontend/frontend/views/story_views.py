@@ -30,6 +30,7 @@ from models.assess import (
 from models.base import TaranisBaseModel
 from models.classification import CLASSIFICATION_CATEGORIES
 from models.cti import CTIResponse
+from models.file_transfer import PART_SIZE
 from models.report import ReportItem
 from models.revision_diff import build_story_revision_diff_payload
 from models.user import ProfileSettings
@@ -1409,7 +1410,7 @@ class StoryView(BaseView):
             return cls._create_news_item_from_url(url, form_data.get("parameters", {}))
 
         if upload_file := request.files.get("file"):
-            return cls._create_news_item_from_file(upload_file)
+            return cls._import_form(upload_file)
 
         item_data = parse_formdata(request.form)
         item_data["collected"] = datetime.datetime.now(datetime.UTC).isoformat()
@@ -1509,63 +1510,59 @@ class StoryView(BaseView):
         return render_template("assess/news_item_card_fragment.html", news_item=news_item, story=story, edit_tags=True)
 
     @classmethod
-    def _create_news_item_from_file(cls, file: FileStorage):
-        if file.filename == "":
-            return make_response(cls.render_response_notification({"error": "No file selected for upload."}), 400)
+    @auth_required("ASSESS_CREATE")
+    def import_stories(cls, file_id: uuid.UUID | None = None, index: int | None = None):
+        api = CoreApi()
+        if file_id is None:
+            if not request.is_json:
+                return cls._import_form(request.files.get("file"))
+            response = api.api_post("/assess/imports", request.get_json())
+        else:
+            endpoint = f"/assess/imports/{file_id}"
+            if request.method == "PUT":
+                request.max_content_length = min(PART_SIZE, request.max_content_length or PART_SIZE)
+                response = api.api_upload_part(f"{endpoint}/{index}", request.get_data(cache=False))
+            elif request.method == "GET":
+                response = api.api_get_response(endpoint)
+            elif request.method == "DELETE":
+                response = api.api_delete(endpoint)
+            else:
+                response = api.api_post(f"{endpoint}/complete")
+        if response.status_code == 204:
+            return "", 204
         try:
-            json_data = json.loads(file.read())
-            core_response = CoreApi().api_post("/assess/import", json_data=json_data)
-        except JSONDecodeError, UnicodeDecodeError:
-            return make_response(cls.render_response_notification({"error": "Invalid JSON file."}), 400)
-        except HTTPException:
-            raise
-        except Exception:
-            logger.exception("Failed to create news item from file.")
-            return make_response(cls.render_response_notification({"error": "Failed to create news item from file."}), 500)
-
-        if not core_response.ok:
-            return make_response(cls.get_notification_from_response(core_response), core_response.status_code)
-        flash("File imported successfully", "success")
-        return cls.redirect_htmx(url_for("assess.assess"))
+            return response.json(), response.status_code
+        except ValueError:
+            return {"error": "Could not confirm upload. Check My Tasks before retrying."}, 502
 
     @classmethod
-    @auth_required()
-    def import_stories(cls):
-        if not (upload_file := request.files.get("file")):
-            return make_response(cls.render_response_notification({"error": "No file selected for import."}), 400)
-
-        if upload_file.filename == "":
-            return make_response(cls.render_response_notification({"error": "No file selected for import."}), 400)
-
-        try:
-            json_data = json.loads(upload_file.read())
-            core_response = CoreApi().api_post("/assess/import", json_data=json_data)
-        except JSONDecodeError:
-            logger.warning("Failed to decode story import JSON payload.")
-            return make_response(cls.render_response_notification({"error": "Invalid JSON file."}), 400)
-        except HTTPException:
-            raise
-        except Exception:
-            logger.exception("Failed to import stories.")
-            return make_response(cls.render_response_notification({"error": "Failed to import stories."}), 500)
-
-        if not getattr(core_response, "ok", False):
-            status_code = getattr(core_response, "status_code", 500) or 500
+    def _import_form(cls, file: FileStorage | None):
+        """Native forms use the same staged import within the ordinary request limit."""
+        if not file:
+            return cls.render_response_notification({"error": "Select a file to import."}), 400
+        api = CoreApi()
+        size = file.stream.seek(0, 2)
+        file.stream.seek(0)
+        if size <= PART_SIZE:
             try:
-                notification_html = cls.get_notification_from_response(core_response)
-            except Exception:
-                notification_html = cls.render_response_notification({"error": "Failed to import stories."})
-            return make_response(notification_html, status_code)
-
-        result = core_response.json()
-        imported_count = len(result.get("imported_stories", result.get("imported_news_items", [])))
-        singular, plural = ("story", "stories") if "imported_stories" in result else ("news item", "news items")
-        kind = singular if imported_count == 1 else plural
-        flash(f"Imported {imported_count} {kind} successfully", "success")
-
-        response = make_response("", 204)
-        response.headers["HX-Refresh"] = "true"
-        return response
+                json.loads(file.read(PART_SIZE))
+            except JSONDecodeError, UnicodeDecodeError:
+                return cls.render_response_notification({"error": "Invalid JSON file."}), 400
+            file.stream.seek(0)
+        response = api.api_post("/assess/imports", {"size": size})
+        if response.ok:
+            file_id = response.json()["id"]
+            endpoint = f"/assess/imports/{file_id}"
+            for index in range(0, size, PART_SIZE):
+                response = api.api_upload_part(f"{endpoint}/{index // PART_SIZE}", file.read(PART_SIZE))
+                if not response.ok:
+                    api.api_delete(endpoint)
+                    break
+            else:
+                response = api.api_post(f"{endpoint}/complete")
+                if response.ok:
+                    return cls.redirect_htmx(url_for("user.tasks", search=file_id))
+        return cls.get_notification_from_response(response), response.status_code
 
     @staticmethod
     def _build_simple_web_collector_payload(url: str, parameters: dict[str, Any] | None = None) -> dict[str, Any]:

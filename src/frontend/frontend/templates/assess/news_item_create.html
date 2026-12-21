@@ -1,5 +1,9 @@
 {% extends "base.html" %}
 
+{% block head %}
+  <script src="{{ url_for('static', filename='js/story-upload.js') }}" defer></script>
+{% endblock head %}
+
 {% block content %}
   {% set title = news_item.title or '' %}
   {% set review = news_item.review or '' %}
@@ -76,26 +80,14 @@
                 x-cloak
                 @click="choose('')">{{ heroicon_outline('arrow-left', class='h-4 w-4') }} Change creation method</button>
         <div x-show="method === 'file'" x-cloak>
-          <form class="card border border-base-200 bg-base-100 shadow-sm"
-                hx-post="{{ url_for('assess.create_news_item') }}"
-                hx-status:400="target:#notification-bar"
-                hx-status:4xx="target:#notification-bar"
-                hx-status:5xx="target:#notification-bar"
-                hx-encoding="multipart/form-data"
-                enctype="multipart/form-data">
+          <div class="card border border-base-200 bg-base-100 shadow-sm">
             <div class="card-body space-y-3">
-              <div class="space-y-1">
-                <h2 class="text-lg font-semibold" tabindex="-1" x-ref="fileHeading">From file</h2>
-                {% include "assess/story_import_help.html" %}
-              </div>
-              <label class="form-control">
-                <span class="label-text font-semibold">JSON file <span class="text-error">*</span></span>
-                <input type="file" accept="application/json,.json" name="file" class="file-input file-input-bordered w-full" required>
-              </label>
-              <button type="submit" class="btn btn-outline">Create from file</button>
+              <h2 class="text-lg font-semibold" tabindex="-1" x-ref="fileHeading">From file</h2>
+              {% with import_label="Create from file" %}
+                {% include "assess/story_import_form.html" %}
+              {% endwith %}
             </div>
-          </form>
-
+          </div>
         </div>
         <div x-show="method === 'url'" x-cloak>{% include "assess/news_item_create_url.html" %}</div>
       {% endif %}

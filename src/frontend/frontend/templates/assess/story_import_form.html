@@ -1,0 +1,41 @@
+<form id="stories-import-form"
+      class="mt-1 flex flex-1 flex-col gap-3"
+      method="post"
+      action="{{ url_for('assess.import_stories') }}"
+      enctype="multipart/form-data"
+      data-owner="{{ current_user.id }}"
+      data-tasks="{{ url_for('user.tasks') }}"
+      x-data="storyUpload"
+      @submit.prevent="upload()">
+  <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
+  {% include "assess/story_import_help.html" %}
+  <label class="form-control">
+    <span class="label-text font-semibold">JSON file <span class="text-error">*</span></span>
+    <input type="file"
+           name="file"
+           accept="application/json,.json"
+           class="file-input file-input-bordered w-full"
+           data-testid="settings-story-import-file"
+           x-ref="file"
+           :disabled="busy"
+           @change="select($event.target.files[0])"
+           required>
+  </label>
+  <div x-cloak x-show="busy || message || error" role="status" class="space-y-1 text-sm">
+    <p x-text="error || message" :class="{ 'text-error': error }"></p>
+    <div x-show="sending" class="flex items-center gap-2">
+      <progress class="progress progress-primary flex-1" :value="progress" max="100" aria-label="Upload progress"></progress>
+      <span x-text="progress + '%'"></span>
+      <button type="button" class="btn btn-sm" @click="pause()">Pause</button>
+    </div>
+  </div>
+  <div class="mt-auto flex flex-wrap gap-2">
+    <button type="submit"
+            class="btn btn-outline flex-1"
+            :disabled="busy"
+            data-testid="settings-story-import-submit"
+            x-text="id && !busy ? 'Resume upload' : $el.dataset.label"
+            data-label="{{ import_label }}">{{ import_label }}</button>
+    <button type="button" class="btn btn-ghost" x-cloak x-show="id && !busy" @click="discard()">Discard upload</button>
+  </div>
+</form>

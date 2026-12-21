@@ -707,7 +707,7 @@ def test_news_item_creation_forms_route_htmx_errors_to_notification_bar(authenti
     assert response.status_code == 200
 
     tree = html.fromstring(response.text)
-    for selector in ('@id="news-item-form"', '@hx-encoding="multipart/form-data"', '@id="news-item-create-from-url-form"'):
+    for selector in ('@id="news-item-form"', '@id="news-item-create-from-url-form"'):
         forms = tree.xpath(f"//form[{selector}]")
         assert len(forms) == 1
         for status in ("400", "4xx", "5xx"):
@@ -1590,7 +1590,10 @@ def test_table_search_bar_uses_form_level_search_trigger(app):
 )
 def test_create_news_item_from_file_validates_json_content(authenticated_client, responses_mock, htmx_header, content, status):
     if status == 204:
-        responses_mock.post(f"{Config.TARANIS_CORE_URL}/assess/import", json={"message": "Imported"})
+        endpoint = f"{Config.TARANIS_CORE_URL}/assess/imports"
+        responses_mock.post(endpoint, status=201, json={"id": "test-upload"})
+        responses_mock.put(f"{endpoint}/test-upload/0", json={"size": len(content)})
+        responses_mock.post(f"{endpoint}/test-upload/complete", status=202, json={"id": "test-upload"})
 
     response = authenticated_client.post(
         url_for("assess.create_news_item"),
@@ -1600,8 +1603,8 @@ def test_create_news_item_from_file_validates_json_content(authenticated_client,
 
     assert response.status_code == status
     if status == 204:
-        assert response.headers["HX-Redirect"] == url_for("assess.assess")
-        assert json.loads(responses_mock.calls[0].request.body) == {"content": "Imported news"}
+        assert response.headers["HX-Redirect"] == url_for("user.tasks", search="test-upload")
+        assert responses_mock.calls[1].request.body == content
     else:
         assert "Invalid JSON file." in response.text
         assert not responses_mock.calls

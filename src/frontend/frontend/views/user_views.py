@@ -13,6 +13,7 @@ from werkzeug.exceptions import HTTPException
 from frontend.auth import auth_required, update_current_user_cache
 from frontend.cache_models import CacheObject
 from frontend.core_api import CoreApi
+from frontend.data_persistence import DataPersistenceLayer
 from frontend.i18n import get_supported_language_options, get_timezone_options
 from frontend.log import logger
 from frontend.utils.router_helpers import is_htmx_request
@@ -157,7 +158,14 @@ class UserTaskView(MethodView):
                 order=filters.order,
             )
             template = "user_tasks/table.html" if is_htmx_request() else "user_tasks/index.html"
-            return render_template(template, tasks=tasks, live_tasks_available=result.live_tasks_available), 200
+            queued_transfer = any(t.status == "QUEUED" and t.task in {"story_import", "story_export"} for t in result.items)
+            health = DataPersistenceLayer().get_core_health() if queued_transfer else None
+            return render_template(
+                template,
+                tasks=tasks,
+                live_tasks_available=result.live_tasks_available,
+                workers_down=health is not None and health.services.workers == "down",
+            ), 200
         except HTTPException:
             raise
         except Exception:

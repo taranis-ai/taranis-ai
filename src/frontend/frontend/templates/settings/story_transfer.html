@@ -6,7 +6,8 @@
       <div class="card-body p-6 h-full flex flex-col">
         <h2 class="font-semibold">Export Stories</h2>
         <p class="text-sm text-base-content/70">
-          Transfer stories across the instance as JSON, optionally limited by date. This is not a full database backup.
+          Prepare a temporary JSON file in the background. Download it from <a class="link"
+                                                                               href="{{ url_for('user.tasks') }}">My Tasks</a> when ready. This is not a full database backup.
         </p>
         <div class="mt-4 flex flex-1 items-end" hx-boost:inherited="false">
           <button class="btn btn-outline w-full"
@@ -21,7 +22,12 @@
               <button class="btn btn-sm btn-circle btn-ghost absolute right-2 top-2">✕</button>
             </form>
             <h3 class="font-bold text-lg mt-1 mb-4">Export Stories</h3>
-            <form method="get" action="{{ export_url }}" class="space-y-4" data-timezone="{{ export_timezone }}">
+            <form method="post"
+                  action="{{ export_url }}"
+                  class="space-y-4"
+                  data-timezone="{{ export_timezone }}"
+                  @submit="$el.elements.csrf_token.value = getCSRFToken()">
+              <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
               <p class="text-sm">Exports include stories across the instance. Assess source access restrictions do not limit this export.</p>
               <p class="text-sm">Dates use your profile timezone ({{ export_timezone }}) and filter the story's creation time.</p>
               <div class="grid grid-cols-2 gap-3">
@@ -31,7 +37,7 @@
                          type="datetime-local"
                          class="input-bordered input-xs -ml-3"
                          max="{{ export_max_datetime }}"
-                         value="{{ request.args.get('timefrom', '') }}"
+                         value="{{ request.values.get('timefrom', '') }}"
                          data-testid="story-export-time-from">
                 </label>
 
@@ -41,7 +47,7 @@
                          type="datetime-local"
                          class="input-bordered input-xs -ml-3"
                          max="{{ export_max_datetime }}"
-                         value="{{ request.args.get('timeto', '') }}"
+                         value="{{ request.values.get('timeto', '') }}"
                          data-testid="story-export-time-to">
                 </label>
               </div>
@@ -79,29 +85,9 @@
     <div class="card bg-base-100 border border-base-300 shadow-sm h-full">
       <div class="card-body p-6 h-full flex flex-col">
         <h2 class="font-semibold">Import Stories</h2>
-        <form class="mt-1 flex flex-1 flex-col gap-3"
-              id="stories-import-form"
-              method="post"
-              action="{{ url_for('assess.import_stories') }}"
-              hx-post="{{ url_for('assess.import_stories') }}"
-              hx-encoding="multipart/form-data"
-              hx-target="#notification-bar"
-              hx-swap="outerHTML"
-              enctype="multipart/form-data">
-          {% include "assess/story_import_help.html" %}
-          <label class="flex h-10 w-full items-center overflow-hidden rounded border border-base-300 focus-within:ring-2 focus-within:ring-primary">
-            <span class="flex h-full shrink-0 cursor-pointer items-center border-r border-base-300 bg-base-200 px-4 text-sm font-semibold">
-              Story JSON
-            </span>
-            <input type="file"
-                   name="file"
-                   accept="application/json,.json"
-                   class="min-w-0 flex-1 cursor-pointer px-3 text-sm file:hidden focus:outline-none"
-                   data-testid="settings-story-import-file"
-                   required>
-          </label>
-          <button type="submit" class="btn btn-outline mt-auto" data-testid="settings-story-import-submit">Import Stories</button>
-        </form>
+        {% with import_label="Import Stories" %}
+          {% include "assess/story_import_form.html" %}
+        {% endwith %}
       </div>
     </div>
   </div>
