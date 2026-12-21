@@ -1,0 +1,12 @@
+{% macro csrf() %}
+  <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
+{% endmacro %}
+{% macro pin(item, back='') %}
+  {% set action = url_for('base.library.pin', item_id=item.id, kind=request.args.get('kind'), q=request.args.get('q'), page=request.args.get('page')) %}
+  <form method="post" action="{{ action }}" {% if back %}hx-post="{{ action }}" hx-target="#assess-pins" hx-swap="outerHTML"{% endif %}>
+    {{ csrf() }}
+    <input type="hidden" name="back" value="{{ back }}">
+    {% if item.pinned %}<input type="hidden" name="remove" value="true">{% endif %}
+    <button class="btn btn-sm btn-outline">{{ 'Unpin' if item.pinned else 'Pin' }}</button>
+  </form>
+{% endmacro %}

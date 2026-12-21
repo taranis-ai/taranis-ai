@@ -1,0 +1,50 @@
+{% if standalone %}
+  {% extends "base.html" %}
+{% endif %}
+{% block content %}
+  {% if product %}
+    {% if standalone %}
+      <h1 class="text-xl font-semibold">{{ product.title }}</h1>
+      <a class="btn btn-sm" href="{{ url_for('publish.product', product_id=product.id, report_preview=report_id) }}">{{ _("Refresh") }}</a>
+      <a class="btn btn-sm" href="{{ url_for('publish.product', product_id=product.id, report_id=report_id) }}">{{ _("Open Product") }}</a>
+    {% endif %}
+    {% set report_preview = true %}
+    {% if product.report_access_warning %}
+      <p class="alert alert-warning text-sm" role="note">{{ product.report_access_warning | translate_product_message }}</p>
+    {% endif %}
+    {% if report_id and report_id not in product.report_items %}
+      <p class="alert alert-warning alert-soft text-sm" role="note">{{ _("This Product does not include this Report.") }}</p>
+    {% endif %}
+    <div class="flex flex-wrap gap-2">
+      {% if standalone %}
+        <form method="post" action="{{ url_for('publish.product_render', product_id=product.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
+          <input type="hidden" name="report_preview" value="{{ report_id }}">
+          <button type="submit"
+                  class="btn btn-sm"
+                  {% if product.report_access_warning or product.render_access_warning %}disabled{% endif %}>{{ _("Render") }}</button>
+        </form>
+      {% else %}
+        <button type="button"
+                class="btn btn-sm"
+                hx-post="{{ url_for('publish.product_render', product_id=product.id) }}"
+                hx-target="#notification-bar"
+                hx-status:4xx="target:#notification-bar"
+                hx-status:5xx="target:#notification-bar"
+                hx-disable="this"
+                {% if product.report_access_warning or product.render_access_warning %}disabled{% endif %}>
+          {{ heroicon_outline("play", class="size-4") }} {{ _("Render") }}
+        </button>
+      {% endif %}
+      {% if product.render_result and not product.render_access_warning %}
+        <a class="btn btn-sm btn-ghost"
+           href="{{ url_for('publish.product_download', product_id=product.id) }}"
+           data-testid="download-product"
+           download>{{ heroicon_outline("arrow-down-tray", class="size-4") }} {{ _("Download") }}</a>
+      {% endif %}
+    </div>
+    {% include "publish/product_preview.html" %}
+  {% else %}
+    <p class="alert alert-warning" role="alert">{{ _("Product preview unavailable. Check your access or try again.") }}</p>
+  {% endif %}
+{% endblock content %}

@@ -7,7 +7,7 @@ from worker.publishers.kafka_publisher import KafkaPublisher
 
 
 class FakeKafkaProducer:
-    def __init__(self, *, produce_error=None, delivery_error=None):
+    def __init__(self, produce_error=None, delivery_error=None):
         self.produce_calls = []
         self.flush_calls = []
         self.produce_error = produce_error

@@ -1,17 +1,35 @@
 services:
+  postgres:
+    # Full stacks index HRAG embeddings, which require pgvector.
+    profiles: ["postgres", "rq"]
+    image: pgvector/pgvector:0.8.7-pg18-trixie
+    environment:
+      POSTGRES_USER: core_test
+      POSTGRES_PASSWORD: core_test
+      POSTGRES_INITDB_ARGS: "--locale=C --encoding=UTF8"
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "core_test"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+
   core:
     image: ghcr.io/astral-sh/uv:python3.14-trixie-slim
     working_dir: /app/core
     command: >-
-      sh -lc "uv sync --frozen --python 3.14 --no-install-project &&
-      uv pip install --python /tmp/.venv/bin/python --no-deps psycopg-binary cryptography==46.0.7 &&
+      sh -lc "uv sync --frozen --group e2e --python 3.14 &&
       /tmp/.venv/bin/python -m flask run --no-reload --host 0.0.0.0 --port 8080"
     environment:
       API_KEY: test_key
       JWT_SECRET_KEY: test_key_for_tests_only_do_not_use
       FLASK_DEBUG: "1"
       DEBUG: "true"
-      SQLALCHEMY_DATABASE_URI: sqlite:////tmp/taranis_ai_test.db
+      SQLALCHEMY_DATABASE_URI: ${TARANIS_E2E_DATABASE_URI:-sqlite:////tmp/taranis_ai_test.db}
+      HRAG_ENABLED: "${TARANIS_E2E_HRAG_ENABLED:-false}"
+      HRAG_FALKORDB_URL: redis://falkordb:6379
+      HRAG_FALKORDB_PASSWORD: hrag-test-password
       REDIS_URL: redis://redis:6379/0
       REDIS_PASSWORD: ""
       PRE_SEED_PASSWORD_ADMIN: admin
@@ -20,25 +38,40 @@ services:
       PRESERVE_CONTEXT_ON_EXCEPTION: "false"
       REALTIME_ENABLED: "false"
       CHAT_ENABLED: "true"
+      RQ_DEFAULT_JOB_TIMEOUT: "1800"
       SERVER_NAME: localhost
       TARANIS_CORE_SENTRY_DSN: ""
       APPLICATION_ROOT: /
       FLASK_APP: app.py
       PYTHONPATH: /app/core:/app/models
+      # The bind mount has no Git history for setuptools-scm.
+      SETUPTOOLS_SCM_PRETEND_VERSION_FOR_TARANIS_CORE: "0.0.dev0"
       UV_PROJECT_ENVIRONMENT: /tmp/.venv
       UV_CACHE_DIR: /tmp/.cache/uv
       UV_LINK_MODE: copy
     volumes:
-      - "../../../core:/app/core:z"
+      # Keep host .env, package metadata and generated data out of the test stack.
+      - "../../../core/app.py:/app/core/app.py:ro,z"
+      - "../../../core/core:/app/core/core:ro,z"
+      - "../../../core/migrations:/app/core/migrations:ro,z"
+      - "../../../core/pyproject.toml:/app/core/pyproject.toml:ro,z"
+      - "../../../core/uv.lock:/app/core/uv.lock:ro,z"
+      - "../../../core/README.md:/app/core/README.md:ro,z"
       - "../../../models:/app/models:z"
-      - "core-uv-cache:/tmp/.cache/uv"
+      - "uv-cache:/tmp/.cache/uv"
     ports:
       - "8080"
     depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
       redis:
         condition: service_healthy
       demo-llm:
         condition: service_healthy
+      falkordb:
+        condition: service_healthy
+        required: false
     healthcheck:
       test:
         [
@@ -49,6 +82,21 @@ services:
       timeout: 3s
       retries: 30
       start_period: 5s
+
+  falkordb:
+    profiles: ["rq"]
+    image: docker.io/falkordb/falkordb:6.2.1
+    environment:
+      BROWSER: "0"
+      VALKEY_ARGS: "--requirepass hrag-test-password"
+      VALKEYCLI_AUTH: hrag-test-password
+    tmpfs:
+      - /var/lib/falkordb/data
+    healthcheck:
+      test: ["CMD-SHELL", 'test "$$(valkey-cli --raw PING)" = PONG']
+      interval: 2s
+      timeout: 3s
+      retries: 30
 
   demo-llm:
     image: ghcr.io/astral-sh/uv:python3.14-trixie-slim
@@ -73,7 +121,7 @@ services:
       API_KEY: test_key
       TARANIS_CORE_URL: http://core:8080/api
       REDIS_URL: redis://redis:6379/0
-      WORKER_TYPES: '["Collectors", "Bots", "Misc"]'
+      WORKER_TYPES: '["Collectors", "Bots", "Misc", "Embeddings", "HRAG"]'
       DEBUG: "false"
       PYTHONPATH: /app/worker:/app/models
       UV_PROJECT_ENVIRONMENT: /tmp/.venv
@@ -82,7 +130,7 @@ services:
     volumes:
       - "../../../worker:/app/worker:z"
       - "../../../models:/app/models:z"
-      - "worker-uv-cache:/tmp/.cache/uv"
+      - "uv-cache:/tmp/.cache/uv"
       - "worker-venv:/tmp/.venv"
     depends_on:
       core:
@@ -146,6 +194,7 @@ services:
       start_period: 2s
 
 volumes:
-  core-uv-cache:
-  worker-uv-cache:
+  uv-cache:
+    name: taranis-e2e-uv-cache
+    external: true
   worker-venv:

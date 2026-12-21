@@ -53,7 +53,6 @@ class ProfileSettings(TaranisBaseModel):
     show_bookmark_bar: bool = True
     show_charts: bool = False
     infinite_scroll: bool = True
-    advanced_story_options: bool = True
     language: str = "en"
     timezone: str | None = None
     hotkeys: dict[str, Any] = Field(default_factory=dict)

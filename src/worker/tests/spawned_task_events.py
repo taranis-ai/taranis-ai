@@ -22,7 +22,7 @@ class TaskNoticeHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.end_headers()
 
-    def log_message(self, *_args):
+    def log_message(self, format: str, *_args: object) -> None:
         pass
 
 

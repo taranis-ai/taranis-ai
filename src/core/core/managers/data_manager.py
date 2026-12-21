@@ -40,7 +40,7 @@ def validate_presenter_template_name(template_id: str) -> str:
     return validate_presenter_template_id(template_id, must_exist=False)
 
 
-def _resolve_presenter_template_path(presenter_template: str, *, must_exist: bool = False) -> Path:
+def _resolve_presenter_template_path(presenter_template: str, must_exist: bool = False) -> Path:
     templates_dir = os.path.realpath(_get_presenter_templates_dir())
     template_name = validate_presenter_template_name(presenter_template)
 
@@ -69,6 +69,7 @@ def sync_presenter_templates_to_data() -> None:
 
     dest.mkdir(parents=True, exist_ok=True)
 
+    updated = not hash_file_path.exists()
     for file in filter(Path.is_file, src.glob("*")):
         dest_path = dest / file.name
         current_hash = file_hash(file)
@@ -76,9 +77,11 @@ def sync_presenter_templates_to_data() -> None:
             logger.info(f"Updating {dest_path} with newer version.")
             copy(file, dest_path)
             template_hashes[file.name] = current_hash
+            updated = True
 
-    with hash_file_path.open("w", encoding="utf-8") as f:
-        json.dump(template_hashes, f, indent=4)
+    if updated:
+        with hash_file_path.open("w", encoding="utf-8") as f:
+            json.dump(template_hashes, f, indent=4)
 
 
 def get_template_content(template_id: str) -> str | bytes | None:
@@ -180,7 +183,7 @@ def is_valid_presenter_template_id(template_id: str) -> bool:
     )
 
 
-def validate_presenter_template_id(template_id: str, *, must_exist: bool = True) -> str:
+def validate_presenter_template_id(template_id: str, must_exist: bool = True) -> str:
     if not is_valid_presenter_template_id(template_id):
         raise InvalidPresenterTemplatePathError
 

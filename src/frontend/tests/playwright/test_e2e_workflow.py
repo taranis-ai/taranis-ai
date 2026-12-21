@@ -13,21 +13,38 @@ from tests.external_e2e import allow_requests_passthru, external_core_api_url, e
 
 
 @pytest.fixture
-def demo_chat_provider(core_request_client):
+def demo_chat_provider(core_request_client, with_hrag):
     if external_core_api_url() or external_frontend_base_url():
         pytest.skip("The scripted chat demo requires the isolated local E2E stack")
 
     allow_requests_passthru()
     settings = core_request_client.json_request("GET", "/settings/settings")["items"][0]["settings"]
+    model = f"hrag-demo-{uuid4().hex}"
     endpoint = core_request_client.json_request(
         "POST",
         "/settings/llm-endpoints",
-        json_data={"name": "Landing page demo", "base_url": "http://demo-llm:8080/v1", "enabled": True, "api_format": "responses"},
+        json_data={
+            "name": "Landing page demo",
+            "base_url": "http://demo-llm:8080/v1",
+            "enabled": True,
+            "api_formats": {"responses": {"model": model}, "embeddings": {"model": model}, "openai_decisions": {"model": model}},
+        },
     )
     news_item_ids = []
     story_ids = []
     try:
-        core_request_client.patch("/settings/settings", json_data={"settings": {"llm_chat_endpoint": endpoint["id"]}})
+        core_request_client.patch(
+            "/settings/settings",
+            json_data={
+                "settings": {
+                    **{
+                        f"llm_{feature}_endpoint": endpoint["id"]
+                        for feature in ("chat", "graph_planning", "extraction", "extraction_verification", "embedding")
+                    },
+                    "hrag_relationship_verification_enabled": True,
+                }
+            },
+        )
         for index, title in enumerate(
             [
                 "Ransomware campaign targets European hospitals",
@@ -42,7 +59,8 @@ def demo_chat_provider(core_request_client):
                 json_data={
                     "id": str(uuid4()),
                     "title": title,
-                    "content": "Demo intelligence for the landing-page chat walkthrough.",
+                    "content": "Demo uses Example. Demo intelligence for the landing-page chat walkthrough.\n\n"
+                    + "Additional demo ransomware evidence remains attributable to this NewsItem. " * 40,
                     "link": f"https://example.invalid/chat-demo/{index}",
                     "source": "manual",
                     "osint_source_id": "manual",
@@ -53,11 +71,40 @@ def demo_chat_provider(core_request_client):
             news_item_ids.extend(created["news_item_ids"])
             story_ids.append(created["story_id"])
             core_request_client.patch(f"/assess/stories/{created['story_id']}", json_data={"read": index == 2})
+        if with_hrag:
+            core_request_client.post("/settings/hrag", json_data={"action": "backfill"})
+            deadline = time.monotonic() + 120
+            while time.monotonic() < deadline:
+                state = core_request_client.json_request("GET", "/settings/hrag")
+                generations = [generation for generation in state["generations"] if generation["model"] == model]
+                if len(generations) == 2 and all(
+                    g["scanned"] and g["counts"].get("ready", 0) >= len(news_item_ids) and set(g["counts"]) <= {"ready"} for g in generations
+                ):
+                    break
+                time.sleep(0.5)
+            else:
+                pytest.fail("HRAG backfill did not complete")
+            checked_settings = core_request_client.json_request("GET", "/settings/settings")["items"][0]["settings"]
+            assert checked_settings["llm_endpoints"][endpoint["id"]]["health"]["embedding_dimensions"] == 3
+            for generation in generations:
+                if not generation["active"]:
+                    core_request_client.post("/settings/hrag", json_data={"action": "activate", "generation_id": generation["id"]})
         yield story_ids
     finally:
         try:
+            # Retire the demo provider before restoring the disabled development default.
+            core_request_client.post(f"/settings/llm-endpoints/{endpoint['id']}", json_data={"enabled": False})
             core_request_client.patch(
-                "/settings/settings", json_data={"settings": {"llm_chat_endpoint": settings.get("llm_chat_endpoint", "")}}
+                "/settings/settings",
+                json_data={
+                    "settings": {
+                        **{
+                            f"llm_{feature}_endpoint": settings.get(f"llm_{feature}_endpoint", "")
+                            for feature in ("chat", "graph_planning", "extraction", "extraction_verification", "embedding")
+                        },
+                        "hrag_relationship_verification_enabled": settings["hrag_relationship_verification_enabled"],
+                    }
+                },
             )
         finally:
             try:
@@ -92,6 +139,7 @@ class TestUserWorkflow(BaseE2ETest):
         expect(page.get_by_role("searchbox", name="Select sources")).to_be_visible()
 
     @pytest.mark.e2e_ci
+    @pytest.mark.e2e_fast
     def test_analyst_review_guides_triage_into_report_and_publish(
         self,
         non_admin_logged_in_page: Page,
@@ -169,7 +217,7 @@ class TestUserWorkflow(BaseE2ETest):
             expect(page.get_by_test_id("analyst-review-report-step")).to_be_visible()
             expect(page.get_by_test_id(f"story-link-{first_story_id}")).to_be_visible()
             expect(page.locator("[data-testid^='story-link-']")).to_have_count(1)
-            report_id = page.get_by_test_id("report-id").inner_text().removeprefix("ID: ").strip()
+            report_id = urlparse(page.url).path.split("/")[-1]
             page.get_by_test_id("save-report").click()
             page.wait_for_url("**/publish/0?report_id=*", wait_until="domcontentloaded")
 
@@ -184,7 +232,7 @@ class TestUserWorkflow(BaseE2ETest):
             assert (third_story["read"], third_story["important"]) == (False, True)
 
             report = core_request_client.json_request("GET", f"/analyze/report-items/{report_id}")
-            assert [story["id"] for story in report["stories"]] == [first_story_id]
+            assert report["stories"] == [first_story_id]
         finally:
             if report_id:
                 core_request_client.delete(f"/analyze/report-items/{report_id}", raise_for_status=False)
@@ -386,8 +434,13 @@ class TestUserWorkflow(BaseE2ETest):
         self.wait_for_htmx_settled(page)
 
     @pytest.mark.e2e_ci
+    @pytest.mark.parametrize(
+        "with_hrag",
+        [pytest.param(False, marks=pytest.mark.e2e_fast, id="chat"), pytest.param(True, marks=pytest.mark.e2e_full_stack, id="hrag")],
+    )
     def test_chat(
         self,
+        with_hrag: bool,
         demo_chat_provider: list[str],
         non_admin_logged_in_page: Page,
         forward_console_and_page_errors_non_admin: None,
@@ -431,6 +484,31 @@ class TestUserWorkflow(BaseE2ETest):
             expect(answer).to_have_count(2)
             expect(page.get_by_test_id("chat-message-user")).to_have_count(2)
             expect(timestamps).to_have_text(saved_timestamps)
+
+            if with_hrag:
+                page.get_by_test_id("chat-mode").select_option("hrag")
+                page.get_by_test_id("chat-input").fill("Find unread demo ransomware evidence.")
+                page.get_by_test_id("chat-send").click()
+                expect(answer).to_have_count(3)
+                expect(answer.last.locator(".chat-bubble").get_by_role("link").first).to_have_text("[1]")
+                expect(answer.last.locator(".chat-bubble")).not_to_contain_text("[V1]")
+                panels = answer.last.get_by_test_id("chat-hrag-evidence")
+                expect(panels).to_have_count(2)
+                expect(panels.first).not_to_contain_text("Manufacturing sector strengthens ransomware defenses")
+                expect(panels.last).not_to_contain_text("Manufacturing sector strengthens ransomware defenses")
+                expect(panels.first).not_to_have_attribute("open", "")
+                panels.first.locator("summary").click()
+                expect(panels.first.get_by_test_id("chat-hrag-citation").first).to_be_visible()
+                expect(panels.first).to_contain_text("Demo — USES → Example (affirmed)")
+                expect(panels.first).not_to_contain_text("OWNS")
+                page.reload()
+                expect(answer).to_have_count(3)
+                expect(answer.last.locator(".chat-bubble").get_by_role("link").first).to_have_text("[1]")
+                page.get_by_test_id("chat-mode").select_option("chat")
+                page.get_by_test_id("chat-input").fill("Which ransomware stories are unread?")
+                page.get_by_test_id("chat-send").click()
+                expect(answer).to_have_count(4)
+                expect(answer.last).to_contain_text("unread ransomware")
 
             self.highlight_element(page.get_by_test_id("chat-assess-link").last).click()
             expect(page.get_by_test_id("assess")).to_be_visible()
@@ -507,7 +585,7 @@ class TestUserWorkflow(BaseE2ETest):
             self.highlight_element(page.get_by_role("textbox", name="Title", exact=True)).fill("Test Report")
             self.highlight_element(page.get_by_test_id("report-type-select")).select_option(label="CERT Report")
             self.highlight_element(page.get_by_test_id("save-report")).click()
-            expect(page.get_by_role("button", name="Completed", exact=True)).to_be_visible()
+            expect(page.get_by_label("Report status")).to_be_visible()
             self.capture_screenshot(page, "./tests/playwright/screenshots/report_item_add.png")
 
         def report_2():
@@ -515,7 +593,7 @@ class TestUserWorkflow(BaseE2ETest):
             self.highlight_element(page.get_by_role("textbox", name="Title", exact=True)).fill("Test Disinformation Title")
             self.highlight_element(page.get_by_test_id("report-type-select")).select_option(label="Disinformation")
             self.highlight_element(page.get_by_test_id("save-report")).click()
-            expect(page.get_by_role("button", name="Completed", exact=True)).to_be_visible()
+            expect(page.get_by_label("Report status")).to_be_visible()
 
         def add_stories_to_report_1():
             page.goto(url_for("assess.assess", _external=True, limit=50))
@@ -558,40 +636,19 @@ class TestUserWorkflow(BaseE2ETest):
             self.highlight_element(page.get_by_placeholder("Handler", exact=True), scroll=False).fill("John Doe")
             self.highlight_element(page.get_by_placeholder("CO-Handler"), scroll=False).fill("Arthur Doyle")
 
-            # NEWS dropdown
-            self.highlight_element(page.get_by_role("searchbox", name="news")).click()
-            news_choices = page.locator(".choices", has=page.get_by_role("searchbox", name="news"))
-            self.highlight_element(news_choices.get_by_role("option").nth(0)).click()
-            news_choices = page.locator(".choices", has=page.get_by_role("searchbox", name="news"))
-            self.highlight_element(news_choices.get_by_role("option").nth(1)).click()
-            page.keyboard.press("Escape")
-
-            # VULNERABILITIES dropdown
-            self.highlight_element(page.get_by_role("searchbox", name="vulnerabilities")).click()
-            vuln_choices = page.locator(".choices", has=page.get_by_role("searchbox", name="vulnerabilities"))
-            self.highlight_element(vuln_choices.get_by_role("option").nth(2)).click()
-
-            self.highlight_element(page.get_by_role("searchbox", name="vulnerabilities")).click()
-            vuln_choices = page.locator(".choices", has=page.get_by_role("searchbox", name="vulnerabilities"))
-            self.highlight_element(vuln_choices.get_by_role("option").nth(3)).click()
-            page.keyboard.press("Escape")
-
-            # Save & toggle report views
+            for index, field in enumerate(["news", "news", "vulnerabilities", "vulnerabilities"]):
+                section = page.get_by_role("region", name=field)
+                self.highlight_element(section.get_by_role("button", name="Add")).click()
+                dialog = page.get_by_role("dialog")
+                dialog.get_by_role("combobox").select_option(value=selected_story_ids[index])
+                self.highlight_element(dialog.get_by_role("button", name="Add", exact=True)).click()
+                expect(dialog).not_to_be_visible()
+            page.get_by_label("Report status").select_option("true")
             self.highlight_element(page.get_by_test_id("save-report")).click()
-            self.expect_list_of_test_ids_visible(page, [f"story-link-{story_id}" for story_id in selected_story_ids])
-
-            self.highlight_element(page.get_by_role("button", name="Stacked view")).click()
-            self.expect_list_of_test_ids_visible(page, [f"story-link-{story_id}" for story_id in selected_story_ids])
-
-            self.highlight_element(page.get_by_role("button", name="Split view")).click()
-            self.expect_list_of_test_ids_visible(page, [f"story-link-{story_id}" for story_id in selected_story_ids])
-
-            self.highlight_element(page.get_by_role("button", name="Completed")).click()
-            self.expect_list_of_test_ids_visible(page, [f"story-link-{story_id}" for story_id in selected_story_ids])
-
-            # TODO: see if needed:
-            # page.get_by_test_id("save-report").click()
-            time.sleep(1)
+            expect(page.get_by_label("Report status")).to_have_value("true")
+            expect(page.locator("[data-drop] article")).to_have_count(4)
+            self.highlight_element(page.get_by_role("button", name=f"All {len(selected_story_ids)}", exact=True)).click()
+            expect(page.get_by_test_id("report-stories").get_by_role("article")).to_have_count(len(selected_story_ids))
             self.capture_screenshot(page, "./tests/playwright/screenshots/report_item_view.png")
 
         #           Run test

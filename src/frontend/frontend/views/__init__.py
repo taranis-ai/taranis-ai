@@ -12,6 +12,7 @@ from .admin_views.scheduler_views import SchedulerView
 from .admin_views.source_groups_views import SourceGroupView
 from .admin_views.source_views import SourceView
 from .admin_views.template_views import TemplateView
+from .admin_views.token_usage_views import AdminTokenUsageView
 from .admin_views.user_views import UserView
 from .admin_views.word_list_views import WordListView
 from .asset_views import AssetView
@@ -27,6 +28,7 @@ __all__ = [
     "ACLView",
     "AdminDashboardView",
     "AdminNotificationView",
+    "AdminTokenUsageView",
     "AssetView",
     "AttributeView",
     "AuthView",

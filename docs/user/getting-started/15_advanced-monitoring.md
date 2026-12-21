@@ -40,12 +40,4 @@ Set `AUDIT_LOG_ENABLED=false` only when log collection is not appropriate for th
 
 ## How to enable Sentry in Taranis AI
 
-To enable Sentry, set the `SENTRY_DSN` variables in the `.env` file before start of the application. More details about environment variables can be found [here](https://github.com/taranis-ai/taranis-ai/blob/master/docker/README.md).
-
-### GUI monitoring
-
-To gain insights about GUI, use the `TARANIS_GUI_SENTRY_DSN` variable and set it to your Sentry DSN address.
-
-### Core and database monitoring
-
-To gain insights about Core and database, use the `TARANIS_CORE_SENTRY_DSN` variable and set it to your Sentry DSN address.
+Set `TARANIS_FRONTEND_SENTRY_DSN` for the frontend and `TARANIS_CORE_SENTRY_DSN` for Core in `.env`. Recreate the affected services to apply changes. Leave a DSN empty to disable Sentry for that service. See the [Compose monitoring settings](https://github.com/taranis-ai/taranis-ai/blob/master/docker/README.md#advanced-monitoring) for log forwarding, user information and database query source options.

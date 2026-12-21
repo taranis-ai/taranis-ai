@@ -1,17 +1,31 @@
 import contextlib
 import hashlib
 import re
+import warnings
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any, Literal, Self, get_origin
+from typing import Annotated, Any, ClassVar, Literal, Self, get_origin
 from urllib.parse import quote, unquote
 
 import language_tags
-from bs4 import BeautifulSoup
-from pydantic import BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationInfo, field_validator, model_validator
+from bs4 import BeautifulSoup, MarkupResemblesLocatorWarning
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationInfo, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 from models.base import TaranisBaseModel
 from models.classification import Classification
+from models.news_image import IMAGE_MIME_TYPES, MAX_IMAGE_CANDIDATES
+from models.product import validate_linkable_url
 from models.types import CONNECTOR_TYPES, TLPLevel
+
+
+def article_link(value: str | None) -> str | None:
+    """Keep only absolute HTTP(S) links for imported and displayed articles."""
+    if not isinstance(value, str) or not value or value.startswith("/") or re.search(r"\s", value):
+        return None
+    try:
+        return validate_linkable_url(value)
+    except ValueError:
+        return None
 
 
 def validate_attribute(value: Any) -> Any:
@@ -23,6 +37,35 @@ def validate_attribute(value: Any) -> Any:
 
 
 Attribute = Annotated[dict[str, Any], BeforeValidator(validate_attribute)]
+TAG_MAX_LENGTH = 255
+
+
+class Tag(BaseModel):
+    name: str = Field(max_length=TAG_MAX_LENGTH)
+    tag_type: str = Field(max_length=TAG_MAX_LENGTH)
+
+    @classmethod
+    def parse_many(cls, tags: list | dict) -> dict[str, Self]:
+        """Accept tag lists and both name-to-type and name-to-object maps."""
+        if isinstance(tags, list):
+            by_name = {}
+            for tag in tags:
+                if isinstance(tag, str):
+                    by_name[tag] = "misc"
+                elif isinstance(tag, dict) and isinstance(tag.get("name"), str):
+                    by_name[tag["name"]] = tag
+            tags = by_name
+        parsed = {}
+        for key, value in tags.items():
+            if isinstance(value, dict):
+                name = value.get("name", key)
+                tag_type = value.get("tag_type") or "misc"
+            else:
+                name = key
+                tag_type = "misc" if value == "" else value
+            if isinstance(name, str) and (name := name.strip()):
+                parsed[name] = cls(name=name, tag_type=tag_type)
+        return parsed
 
 
 NEWS_ITEM_IMPORT_FIELDS = frozenset(
@@ -178,14 +221,30 @@ class SimpleWebCollectorFetchParameters(TaranisBaseModel):
     ADDITIONAL_HEADERS: str | None = None
 
 
+NEWS_ITEM_MISSING_TEXT = "news_item_missing_text"
+
+
+class AttachmentMetadata(BaseModel):
+    id: str
+    mime_type: str
+    filename: str | None = None
+    description: str | None = None
+
+    @property
+    def is_image(self) -> bool:
+        return self.mime_type in IMAGE_MIME_TYPES
+
+
 class NewsItem(TaranisBaseModel):
     _core_endpoint = "/assess/news-items"
     _model_name = "news_item"
     _pretty_name = "News Item"
+    _preserve_hash: ClassVar[bool] = False
 
+    attachments: list[AttachmentMetadata] | None = None
     osint_source_id: str
     id: str | None = None
-    hash: str | None = None
+    hash: str = ""
     title: str | None = None
     author: str | None = None
     review: str | None = None
@@ -211,7 +270,8 @@ class NewsItem(TaranisBaseModel):
 
         normalized = dict(data)
         normalized.pop("updated", None)
-        normalized.pop("hash", None)
+        if not cls._preserve_hash:
+            normalized.pop("hash", None)
         if normalized.get("language") in ("", None):
             normalized.pop("language", None)
         return normalized
@@ -221,6 +281,8 @@ class NewsItem(TaranisBaseModel):
         """Untrusted input: run validators + sanitizers."""
         item = cls.model_validate(data)
         TypeAdapter(list[str | Attribute]).validate_python(item.attributes or [])
+        if item.tags:
+            Tag.parse_many(item.tags)
         return item
 
     @classmethod
@@ -235,7 +297,7 @@ class NewsItem(TaranisBaseModel):
     @model_validator(mode="after")
     def check_required_fields(self) -> Self:
         if not self.title and not self.content:
-            raise ValueError("Either title or content must be provided.")
+            raise PydanticCustomError(NEWS_ITEM_MISSING_TEXT, "Either title or content must be provided.")
         return self
 
     @field_validator("title", "content", mode="before")
@@ -244,7 +306,10 @@ class NewsItem(TaranisBaseModel):
         if not value:
             return ""
         html = re.sub(r"(?i)(&nbsp;|\xa0)", " ", value)
-        return BeautifulSoup(html, "lxml").text
+        # A collected title or body may legitimately be a bare URL or filename.
+        with warnings.catch_warnings(action="ignore", category=MarkupResemblesLocatorWarning):
+            text = BeautifulSoup(html, "lxml").text
+        return text if text.strip() else ""
 
     @field_validator("link", mode="before")
     @classmethod
@@ -267,6 +332,29 @@ class NewsItem(TaranisBaseModel):
 
     def to_core_dict(self) -> dict[str, Any]:
         return _dump_core_fields(self, NEWS_ITEM_IMPORT_FIELDS)
+
+
+MANUAL_NEWS_ITEM_TITLE_REQUIRED = "A title is required for a manual news item."
+
+
+class ManualNewsItem(NewsItem):
+    @model_validator(mode="after")
+    def check_required_fields(self) -> Self:
+        if not self.title:
+            raise PydanticCustomError("manual_title_required", MANUAL_NEWS_ITEM_TITLE_REQUIRED)
+        return self
+
+
+class CollectedNewsItem(NewsItem):
+    # Individual image failures must not discard the rest of an article.
+    captured_images: list[Any] = Field(default_factory=list, max_length=MAX_IMAGE_CANDIDATES, exclude=True, repr=False)
+
+
+class MispNewsItem(NewsItem):
+    """The producer's article identity survives edits and round trips through MISP."""
+
+    _preserve_hash = True
+    hash: str = Field(pattern=r"^(content:)?[0-9a-f]{64}$")
 
 
 class StoryTag(TaranisBaseModel):
@@ -305,6 +393,7 @@ class Story(TaranisBaseModel):
     summary: str | None = None
     relevance: int | None = None
     relevance_override: int | None = None
+    image_count: int = 0
     in_reports_count: int | None = None
     bookmarked: bool = False
     tags: list[dict[str, Any]] | None = None
@@ -426,16 +515,50 @@ class StoryBookmark(StoryBookmarkBase):
     stories: list[Story] = Field(default_factory=list)
 
 
+class ReviewedStory(TaranisBaseModel):
+    id: str = Field(min_length=1)
+    revision: int = Field(ge=0, strict=True)
+
+
+class StorySelection[T: ReviewedStory](TaranisBaseModel):
+    stories: list[T] = Field(min_length=1)
+
+    @field_validator("stories")
+    @classmethod
+    def distinct_stories(cls, stories: list[T]) -> list[T]:
+        if len({story.id for story in stories}) != len(stories):
+            raise ValueError("Select each story once.")
+        return stories
+
+    @property
+    def revisions(self) -> dict[str, int]:
+        return {story.id: story.revision for story in self.stories}
+
+
+class StoryToGroup(ReviewedStory):
+    revision_id: str = Field(min_length=1)
+
+
+class StoryGroupPayload(StorySelection[StoryToGroup]):
+    stories: list[StoryToGroup] = Field(min_length=2)
+
+
+class NewsItemUngroupPayload(StorySelection):
+    expected_owners: dict[str, str] = Field(min_length=1)
+
+
 class StoryNewsItemOrderPayload(TaranisBaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     news_item_ids: list[str]
     expected_news_item_ids: list[str]
+    revision: int = Field(ge=0)
 
 
 class StoryUpdatePayload(TaranisBaseModel):
     model_config = ConfigDict(extra="ignore")
 
+    revision: int | None = Field(default=None, ge=0, strict=True)
     vote: Literal["like", "dislike", ""] | None = None
     important: bool | None = None
     read: bool | None = None
@@ -452,6 +575,8 @@ class StoryUpdatePayload(TaranisBaseModel):
     def validate_update_fields(cls, value: Any) -> Any:
         if not isinstance(value, dict):
             return value
+        if "revision" in value and value["revision"] is None:
+            raise ValueError("Revision must be a non-negative integer.")
         if "comments" in value:
             raise ValueError("To add a Story comment, POST to /api/discussions/story/{story_id} with a body field.")
         normalized = dict(value)

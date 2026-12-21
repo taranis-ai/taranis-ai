@@ -19,7 +19,6 @@ class RealtimePublisher:
         channel: str | list[str],
         event_type: str,
         change: str,
-        *,
         resource: dict[str, str] | None = None,
         data: dict[str, Any] | None = None,
     ) -> bool:

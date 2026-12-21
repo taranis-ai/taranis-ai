@@ -1,12 +1,19 @@
+from time import time
+
 from flask import Blueprint, Flask, jsonify, request, url_for
 from flask.views import MethodView
+from flask_jwt_extended import current_user
 from models.llm import LLM_API_FORMATS
 from models.llm_catalog import LLMModelCatalogQuery
+from models.queue_suspension import QueueState
 from pydantic import ValidationError
+from sqlalchemy.exc import NoResultFound
 
 from core.config import Config
 from core.managers import queue_manager
 from core.managers.auth_manager import auth_required
+from core.managers.db_manager import db
+from core.managers.realtime_publisher import realtime_publisher
 from core.model.settings import Settings
 from core.service.admin import AdminService
 from core.service.cache_invalidation import cache_invalidation_service, invalidate_frontend_cache_on_success
@@ -41,6 +48,67 @@ class ResetDatabase(MethodView):
     @auth_required("ADMIN_OPERATIONS")
     def post(self):
         return {"error": "TODO IMPLEMENT"}, 501
+
+
+class CollectorControl(MethodView):
+    @auth_required()
+    def get(self):
+        try:
+            state = Settings.get_collector_state()
+        except NoResultFound:
+            return {"error": "Collector status unavailable."}, 503
+        response = state.model_dump()
+        if state.stopped and request.args.get("progress") == "true":
+            response["job_count"] = queue_manager.queue_manager.active_collector_count()
+        return response, 200
+
+    @auth_required("ADMIN_OPERATIONS")
+    def post(self, action: str):
+        entry = Settings.get_settings_entry(for_update=True)
+        if entry is None:
+            return {"error": "Collector status unavailable."}, 503
+        state = Settings.get_collector_state()
+        stop = action == "stop"
+        manager = queue_manager.queue_manager
+        if action == "confirm-interruption":
+            if not state.stopped or manager.active_collector_count(confirm_workers=True) != 0:
+                return {"error": "Confirmation requires a reachable, stopped queue with no registered active jobs."}, 409
+            db.session.commit()
+            realtime_publisher.publish("global:events", "collectors.changed", "updated")
+            return self._stop_response(0)
+        changed = state.stopped != stop
+        if changed:
+            if not stop and manager.active_collector_count() != 0:
+                return {"error": "Resume after the collector queue is reachable and interruptions are confirmed."}, 409
+            state = QueueState(stopped=stop, resumed_at=state.resumed_at if stop else time())
+            # A missing key closes admission until Core restores the committed state, even after a crash.
+            if not manager.set_queue_state("collectors", None) and not stop:
+                return {"error": "Collector queue unavailable. Retry Resume collectors."}, 503
+            entry.settings = {**entry.settings, "collector_state": state.model_dump()}
+            db.session.commit()
+            state = Settings.get_collector_state(for_update=True)
+
+        # Repeated actions also repair a broker write interrupted after the database commit.
+        synced = manager.set_queue_state("collectors", state)
+        if state.stopped:
+            response = self._stop_response(manager.interrupt_collector_jobs() if synced else None)
+        elif synced:
+            response = {"message": "Collection is enabled."}, 200
+        else:
+            response = {"message": "Resume saved. Collection will resume when the collector queue recovers."}, 202
+        db.session.commit()
+        if changed:
+            realtime_publisher.publish("global:events", "collectors.changed", "updated")
+        return response
+
+    @staticmethod
+    def _stop_response(remaining: int | None):
+        duration = "Collection stays stopped until an administrator selects Resume collectors."
+        if remaining is None:
+            return {"message": f"{duration} Queue stop unconfirmed. Retry interruption."}, 202
+        if remaining:
+            return {"message": f"{duration} Waiting for active jobs to stop."}, 202
+        return {"message": f"{duration} No collectors are running."}, 200
 
 
 class ClearQueues(MethodView):
@@ -111,31 +179,14 @@ class SettingsView(MethodView):
     def put(self):
         if data := request.json:
             response, status = Settings.update(data)
-            invalidate_frontend_cache_on_success(
-                status, models=("settings", "bot", "core_health", "dashboard", "admin_menu_badges"), user_profiles=("*",)
-            )
+            if status == 200 or response.get("saved"):
+                invalidate_frontend_cache_on_success(
+                    200, models=("settings", "bot", "core_health", "dashboard", "admin_menu_badges"), user_profiles=("*",)
+                )
             return response, status
         return {"error": "No data provided"}, 400
 
-    @auth_required("ADMIN_OPERATIONS")
-    def post(self):
-        if data := request.json:
-            response, status = Settings.update(data)
-            invalidate_frontend_cache_on_success(
-                status, models=("settings", "bot", "core_health", "dashboard", "admin_menu_badges"), user_profiles=("*",)
-            )
-            return response, status
-        return {"error": "No data provided"}, 400
-
-    @auth_required("ADMIN_OPERATIONS")
-    def patch(self):
-        if data := request.json:
-            response, status = Settings.update(data)
-            invalidate_frontend_cache_on_success(
-                status, models=("settings", "bot", "core_health", "dashboard", "admin_menu_badges"), user_profiles=("*",)
-            )
-            return response, status
-        return {"error": "No data provided"}, 400
+    post = patch = put
 
 
 class LLMEndpoints(MethodView):
@@ -170,13 +221,56 @@ class DeleteLLMEndpoint(MethodView):
         return jsonify(response), status
 
 
+class HragIndex(MethodView):
+    @auth_required("ADMIN_OPERATIONS")
+    def get(self):
+        from core.service.hrag.indexing import index_status
+
+        return index_status(request.args.getlist("news_item_id")[:500]), 200
+
+    @auth_required("ADMIN_OPERATIONS")
+    def post(self):
+        from models.hrag import IndexAction
+
+        from core.log import logger
+        from core.service.hrag.indexing import activate, queue_reconciliation, reprocess, retry_failed
+
+        try:
+            data = IndexAction.model_validate(request.get_json(silent=True))
+        except ValidationError:
+            return {"error": "Invalid HRAG index action"}, 400
+        if not Config.HRAG_ENABLED:
+            return {"error": "HRAG is disabled"}, 503
+        try:
+            if data.action in {"reconcile", "backfill"}:
+                job = queue_reconciliation(current_user.id)
+                return ({"message": "HRAG reconciliation queued"}, 202) if job else ({"error": "Queue unavailable"}, 503)
+            if data.action == "activate":
+                result, status = activate(data.generation_id)
+            elif data.action == "retry":
+                result, status = retry_failed(data.generation_id, current_user.id)
+            else:
+                result, status = reprocess(data.generation_id, current_user.id)
+            if status >= 400:
+                db.session.rollback()
+            return result, status
+        except Exception:
+            db.session.rollback()
+            logger.exception("HRAG index action failed")
+            return {"error": "HRAG index action failed"}, 503
+
+
 def initialize(app: Flask):
     settings_bp = Blueprint("settings", __name__, url_prefix=f"{Config.APPLICATION_ROOT}api/settings")
 
+    settings_bp.add_url_rule("/hrag", view_func=HragIndex.as_view("hrag"))
     settings_bp.add_url_rule("/delete-tags", view_func=DeleteTags.as_view("delete_tags"))
     settings_bp.add_url_rule("/delete-stories", view_func=DeleteStories.as_view("delete_stories"))
     settings_bp.add_url_rule("/ungroup-stories", view_func=UngroupStories.as_view("ungroup_all_stories"))
     settings_bp.add_url_rule("/reset-database", view_func=ResetDatabase.as_view("reset_database"))
+    control = CollectorControl.as_view("collector_control")
+    settings_bp.add_url_rule("/collectors", view_func=control, methods=["GET"])
+    settings_bp.add_url_rule("/collectors/<any(stop,resume,'confirm-interruption'):action>", view_func=control, methods=["POST"])
     settings_bp.add_url_rule("/clear-queues", view_func=ClearQueues.as_view("clear_queue"))
     settings_bp.add_url_rule(
         "/rebuild-story-search-vectors",

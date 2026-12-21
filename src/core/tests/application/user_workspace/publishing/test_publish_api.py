@@ -99,6 +99,7 @@ class TestPublishApi(BaseTest):
         full = self.assert_get_ok(client, f"products/{product_id}", auth_header).get_json()
         metadata = self.assert_get_ok(client, f"product-metadata/{product_id}", auth_header).get_json()
         assert full.pop("render_result") == base64.b64encode(b"Old product render").decode()
+        assert full.pop("render_access_warning") is None
         assert metadata == full
 
     def test_product_type_choices_filter_by_all_selected_reports(self, client, session, auth_header):
@@ -178,7 +179,7 @@ class TestPublishApi(BaseTest):
         with app.app_context():
             db.session.remove()
             product = Product.get(cleanup_product["id"])
-            assert "render_result" in inspect(product).unloaded
+            assert product is not None
             assert "render_result" not in product.to_dict()
             assert "render_result" in inspect(product).unloaded
             assert "render_result" in product.to_detail_dict()
@@ -293,11 +294,17 @@ class TestPublishApi(BaseTest):
                     RoleBasedAccess.delete(acl_id)
 
     def test_rendered_product_download_returns_attachment(self, app, client, auth_header, pdf_product):
+        from core.model.task import Task
+
         file_bytes = b"This is a pdf"
         pdf_product.update_render(base64.b64encode(file_bytes).decode())
         expected_filename = f"Test Product_{datetime.now(UTC).strftime('%d-%m-%Y_%H-%M')}.pdf"
 
-        response = client.get(self.concat_url(f"products/{pdf_product.id}/render"), headers=auth_header)
+        task = Task.add({"id": f"presenter_task_{pdf_product.id}", "task": "presenter_task", "status": "FAILURE", "result": {}})
+        try:
+            response = client.get(self.concat_url(f"products/{pdf_product.id}/render"), headers=auth_header)
+        finally:
+            Task.delete(task.id)
         assert response.status_code == 200
         assert response.data == file_bytes
         assert response.mimetype == "application/pdf"

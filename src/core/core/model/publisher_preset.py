@@ -54,7 +54,7 @@ class PublisherPreset(BaseModel):
         return "name_asc"
 
     @classmethod
-    def update(cls, preset_id, data, *, patch: bool = False):
+    def update(cls, preset_id, data, patch: bool = False):
         preset = cls.get(preset_id)
         if not preset:
             logger.error(f"Could not find preset with id {preset_id}")

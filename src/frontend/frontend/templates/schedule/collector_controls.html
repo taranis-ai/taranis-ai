@@ -1,0 +1,16 @@
+{% if not partial %}
+  {% extends "base.html" %}
+{% endif %}
+{% from "macros/collector_controls.html" import collector_actions, collector_notice, collector_refresh_events with context %}
+{% block content %}
+  <section id="scheduler-collector-controls"
+           class="p-4"
+           hx-get="{{ url_for('admin.scheduler') }}"
+           hx-trigger="{{ collector_refresh_events(collector_status) }}"
+           hx-sync="this:queue last"
+           hx-swap="outerHTML">
+    <h1 class="text-3xl font-bold mb-4">Scheduler Dashboard</h1>
+    <div class="flex flex-wrap gap-2 mb-4">{{ collector_actions(collector_status, compact=true) }}</div>
+    {{ collector_notice(collector_status) }}
+  </section>
+{% endblock content %}

@@ -14,7 +14,11 @@ from frontend.log import logger
 from frontend.utils.router_helpers import is_htmx_request
 
 
-LABELS: dict[DiscussionKind, tuple[str, str]] = {"story": ("Story", "Stories"), "report": ("Report", "Reports"), "product": ("Product", "Products")}
+LABELS: dict[DiscussionKind, tuple[str, str]] = {
+    "story": ("Story", "Stories"),
+    "report": ("Report", "Reports"),
+    "product": ("Product", "Products"),
+}
 PERMISSIONS = list(DISCUSSION_PERMISSIONS.values())
 
 
@@ -59,21 +63,22 @@ def _detail_url(kind: str, parent_id: str) -> str:
     return url_for("publish.product", product_id=parent_id)
 
 
-def _section(kind: str, parent_id: str, *, preview: bool, page: int, scope: str | None) -> tuple[dict[str, Any], int]:
+def _section(kind: str, parent_id: str, preview: bool, page: int, scope: str | None) -> tuple[dict[str, Any], int]:
     params = {"preview": "true"} if preview else {"page": page}
     endpoint = _endpoint(kind, parent_id)
     discussion, status = _load(endpoint, params)
     if not preview and status == 200 and page > 1 and not discussion["items"]:
         page = max(1, (discussion["total_count"] + 19) // 20)
         discussion, status = _load(endpoint, {"page": page})
-    thread_args = {"kind": kind, "parent_id": parent_id, "scope": scope}
     return {
         "discussion": discussion,
         "discussion_preview": preview,
         "load_error": status != 200,
         "comment_max_length": COMMENT_MAX_LENGTH,
-        "discussion_thread_url": url_for("discussion.thread", **thread_args),
-        "retry_url": url_for("discussion.thread", **thread_args, preview=1 if preview else None, page=page if page > 1 else None),
+        "discussion_thread_url": url_for("discussion.thread", kind=kind, parent_id=parent_id, scope=scope),
+        "retry_url": url_for(
+            "discussion.thread", kind=kind, parent_id=parent_id, scope=scope, preview=1 if preview else None, page=page if page > 1 else None
+        ),
         "comment_action": url_for("discussion.post_comment", kind=kind, parent_id=parent_id),
         "discussion_page": page,
         "discussion_scope": scope,

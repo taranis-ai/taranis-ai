@@ -2,9 +2,11 @@ from flask import Blueprint, Flask, request
 from flask.views import MethodView
 from flask_jwt_extended import current_user
 
+from core.api.dashboard_library import library
 from core.config import Config
 from core.managers.auth_manager import auth_required
 from core.model.news_item_tag import NewsItemTag
+from core.service.cache_invalidation import SCOPE_TRENDING_CLUSTERS, invalidate_frontend_cache_on_success
 from core.service.dashboard import DashboardService
 from core.service.news_item_tag import NewsItemTagService
 from core.service.pizzint import get_pizzint_status
@@ -71,6 +73,7 @@ class DeleteTag(MethodView):
     @auth_required("ADMIN_OPERATIONS")
     def delete(self, tag_name: str):
         NewsItemTagService.delete_tags_by_name(tag_name)
+        invalidate_frontend_cache_on_success(200, scopes=(SCOPE_TRENDING_CLUSTERS,))
         return {"message": "Cluster deleted"}, 200
 
 
@@ -95,4 +98,5 @@ def initialize(app: Flask):
     dashboard_bp.add_url_rule("/build-info", view_func=BuildInfo.as_view("build-info"))
     dashboard_bp.add_url_rule("/delete-tag/<string:tag_name>", view_func=DeleteTag.as_view("delete-tag"))
 
+    dashboard_bp.register_blueprint(library)
     app.register_blueprint(dashboard_bp)

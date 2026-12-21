@@ -1,7 +1,8 @@
 import ast
 from typing import Any, cast
 
-from models.assess import NewsItem
+from models.assess import MispNewsItem, NewsItem
+from pydantic import ValidationError
 from pymisp import PyMISP
 
 from worker.collectors.base_collector import BaseCollector
@@ -69,71 +70,20 @@ class MispCollector(BaseCollector):
             return True
         return False
 
-    def create_news_item(self, event: dict, source: dict) -> NewsItem:
-        author = ""
-        title = ""
-        content = ""
-        link = ""
-        news_item_id = ""
-        orig_source = "manual"
-        story_id = ""
-        hash_value = ""
-        language = ""
-        review = ""
-        news_items_properties = event.pop("Attribute", [])
-        for item in news_items_properties:
-            match item.get("object_relation", ""):
-                case "title":
-                    title = item.get("value", "")
-                case "content":
-                    content = item.get("value", "")
-                case "author":
-                    author = item.get("value", "")
-                case "link":
-                    link = item.get("value", "")
-                case "id":
-                    news_item_id = item.get("value", "")
-                case "hash":
-                    hash_value = item.get("value", "")
-                case "source":
-                    orig_source = item.get("value", "")
-                case "story_id":
-                    story_id = item.get("value", "")
-                case "language":
-                    language = item.get("value", "")
-                case "review":
-                    review = item.get("value")
-
-        logger.debug(f"Creating news item from MISP event with UUID: {news_item_id} story_id: {story_id}")
-        return NewsItem(
-            source=orig_source,
-            id=news_item_id,
-            hash=hash_value,
-            author=author,
-            title=title,
-            content=content,
-            link=link,
-            story_id=story_id,
-            language=language,
-            review=review,
-            osint_source_id=str(source.get("id", "")),
-        )
-
-    def get_internal_osint_source_id(self, osint_source_id: str) -> str:
-        osint_source = self.core_api.get_osint_source(osint_source_id)
-        if osint_source is not None and osint_source.get("id", ""):
-            return osint_source_id
-        return ""
+    def create_news_item(self, event: dict, source: dict) -> MispNewsItem:
+        fields = {"id", "hash", "title", "content", "author", "link", "source", "story_id", "language", "review"}
+        data = {
+            attr["object_relation"]: attr.get("value", "") for attr in event.get("Attribute", []) if attr.get("object_relation") in fields
+        }
+        data.setdefault("source", "manual")
+        return MispNewsItem.from_input({**data, "osint_source_id": str(source["id"])})
 
     @staticmethod
     def remove_duplicate_news_items(news_items: list[NewsItem]) -> list[NewsItem]:
-        hash_list = []
-        unique_news_item_list = []
-        for news_item in news_items:
-            if news_item.hash not in hash_list:
-                unique_news_item_list.append(news_item)
-                hash_list.append(news_item.hash)
-        return unique_news_item_list
+        unique = {}
+        for item in news_items:
+            unique.setdefault(item.hash, item)
+        return list(unique.values())
 
     @staticmethod
     def to_story_dict(story_properties: dict, news_items_list: list[NewsItem]) -> dict:
@@ -321,7 +271,15 @@ class MispCollector(BaseCollector):
         return not self.sharing_group_id or event_sg_id == self.sharing_group_id
 
     def get_taranis_story_dicts(self, misp, events: list[dict], source) -> list[dict]:
-        return [story for event in events if (story := self.get_story(misp, event, source)) is not None]
+        stories = []
+        for event in events:
+            try:
+                if story := self.get_story(misp, event, source):
+                    stories.append(story)
+            except ValidationError:
+                # A partial list would remove the omitted articles from the destination.
+                logger.warning("Skipping MISP event with invalid articles")
+        return stories
 
     def set_story_proposal_status(self, misp, story_dicts: list[dict]) -> None:
         for story in story_dicts:

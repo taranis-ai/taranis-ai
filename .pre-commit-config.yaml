@@ -2,7 +2,7 @@ exclude: ^src/frontend/frontend/static/.*$
 
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.5
+    rev: v0.17.7
     hooks:
       - id: ruff-check
         files: ^(src/core|src/worker|src/frontend|src/models)
@@ -27,10 +27,27 @@ repos:
         pass_filenames: false
         entry: uv run --directory src/frontend --frozen --all-extras djlint --profile=jinja --reformat frontend/templates
         types_or: [jinja, html]
-      - id: pyrefly-changed-python
-        name: pyrefly changed python
+      - id: ty-models
+        name: ty models
         language: system
-        files: ^src/(core|frontend|models|worker)/.*\.py$
+        files: ^src/models/(.*\.pyi?|pyproject\.toml|uv\.lock)$
         pass_filenames: false
-        entry: dev/check_pyrefly.sh --staged
-        types: [python]
+        entry: uv run --directory src/models --frozen --all-extras ty check
+      - id: ty-core
+        name: ty core
+        language: system
+        files: ^src/(core|models)/(.*\.pyi?|pyproject\.toml|uv\.lock)$
+        pass_filenames: false
+        entry: uv run --directory src/core --frozen --all-extras ty check
+      - id: ty-frontend
+        name: ty frontend
+        language: system
+        files: ^src/(frontend|models)/(.*\.pyi?|pyproject\.toml|uv\.lock)$
+        pass_filenames: false
+        entry: uv run --directory src/frontend --frozen --all-extras ty check
+      - id: ty-worker
+        name: ty worker
+        language: system
+        files: ^src/(worker|models)/(.*\.pyi?|pyproject\.toml|uv\.lock)$
+        pass_filenames: false
+        entry: uv run --directory src/worker --frozen --all-extras ty check

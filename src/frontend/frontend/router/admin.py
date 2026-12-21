@@ -6,6 +6,7 @@ from frontend.views import (
     ACLView,
     AdminDashboardView,
     AdminNotificationView,
+    AdminTokenUsageView,
     AttributeView,
     BotView,
     ConnectorView,
@@ -146,6 +147,7 @@ def init(app: Flask):
 
     admin_bp.add_url_rule("/", view_func=AdminDashboardView.as_view("dashboard"))
     admin_bp.add_url_rule("/notifications", view_func=AdminNotificationView.as_view("notifications"))
+    admin_bp.add_url_rule("/token-usage", view_func=AdminTokenUsageView.as_view("token_usage"))
 
     admin_bp.add_url_rule("/attributes", view_func=AttributeView.as_view("attributes"))
     admin_bp.add_url_rule("/attributes/<string:attribute_id>", view_func=AttributeView.as_view("edit_attribute"))
@@ -184,6 +186,9 @@ def init(app: Flask):
     admin_bp.add_url_rule("/source_groups/<string:osint_source_group_id>", view_func=SourceGroupView.as_view("edit_osint_source_group"))
 
     admin_bp.add_url_rule("/sources", view_func=SourceView.as_view("osint_sources"))
+    admin_bp.add_url_rule(
+        "/sources/collectors/<any(stop,resume,'confirm-interruption'):action>", view_func=SourceView.change_collector_state, methods=["POST"]
+    )
     admin_bp.add_url_rule("/sources/bulk", view_func=BulkCreateOSINTSources.as_view("bulk_create_osint_sources"))
     admin_bp.add_url_rule("/sources/<string:osint_source_id>", view_func=SourceView.as_view("edit_osint_source"))
     admin_bp.add_url_rule("/source_parameters/<string:osint_source_id>", view_func=OSINTSourceParameterAPI.as_view("osint_source_parameters"))

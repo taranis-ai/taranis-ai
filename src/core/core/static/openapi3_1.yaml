@@ -57,6 +57,231 @@ security:
 - APIKey: []
 - UserAuth: []
 paths:
+  /taranis-connector/settings:
+    get:
+      tags: [config]
+      operationId: taranis_connector.settings.get
+      summary: Read connector mode and synchronization status
+      security:
+      - UserAuth: []
+      responses:
+        '200':
+          description: Current settings, eligible groups and publishing warnings.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorStatus'}
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Admin Operations permission required.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
+  /taranis-connector/subscribers:
+    post:
+      tags: [config]
+      operationId: taranis_connector.subscribers.post
+      summary: Issue a credential for the provider’s publishing group
+      security:
+      - UserAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 160}
+      responses:
+        '201':
+          description: One-time subscriber credential.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token]
+                properties:
+                  token: {type: string, minLength: 1}
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '400':
+          description: Supply a nonblank subscriber name of at most 160 characters.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
+        '403':
+          description: Admin Operations and Config connector update permissions required.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
+        '409':
+          description: Enable Provider mode and choose a publishing group first.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
+        '413':
+          description: Request exceeds the configured body limit.
+          content:
+            text/html:
+              schema: {type: string}
+  /taranis-connector/subscribers/{key_id}:
+    delete:
+      tags: [config]
+      operationId: taranis_connector.subscribers.delete
+      summary: Revoke a subscriber credential
+      security:
+      - UserAuth: []
+      parameters:
+      - in: path
+        name: key_id
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Credential revoked.
+          content:
+            application/json:
+              schema: {type: object}
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Admin Operations and Config connector update permissions required.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
+  /taranis-connector/v1/feed:
+    get:
+      tags: [config]
+      operationId: taranis_connector.feed.get
+      summary: Read an ordered page of provider content
+      security:
+      - SubscriberCredential: []
+      parameters:
+      - in: query
+        name: days
+        description: Initial lookback in days. Omit for all history. Zero starts at the first pull.
+        schema: {type: integer, minimum: 0, maximum: 365000}
+      - in: query
+        name: position
+        description: JSON-encoded position returned by the preceding page.
+        schema: {type: string}
+      - in: query
+        name: limit
+        description: Maximum publications per page. Retry the same position with a smaller limit after HTTP 413.
+        schema: {type: integer, minimum: 1, maximum: 50, default: 50}
+      responses:
+        '200':
+          description: Continue with the returned position until caught_up is true, even for empty pages.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorFeedPage'}
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '400':
+          description: Check the cursor, page limit and lookback.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
+        '409':
+          description: A concurrent update interrupted publication. Retry from the same position.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
+  /taranis-connector/worker:
+    get:
+      tags: [config]
+      operationId: taranis_connector.worker.get
+      summary: Read private subscriber job configuration
+      security:
+      - APIKey: []
+      responses:
+        '200':
+          description: Disabled state or private job settings including the maximum page size in bytes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled]
+                properties:
+                  enabled: {type: boolean}
+                  generation: {type: string, format: uuid}
+                  url: {type: string, format: uri}
+                  token: {type: string}
+                  max_bytes: {type: integer, minimum: 1}
+                  days: {type: [integer, "null"]}
+                  position:
+                    anyOf:
+                    - {$ref: '#/components/schemas/ConnectorPosition'}
+                    - {type: "null"}
+                if:
+                  properties:
+                    enabled: {const: true}
+                then:
+                  required: [generation, url, token, max_bytes, days, position]
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '409':
+          description: Approve the provider destination and configure a subscriber credential.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
+    post:
+      tags: [config]
+      operationId: taranis_connector.worker.post
+      summary: Apply a provider page and advance the local cursor atomically
+      security:
+      - APIKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [generation, previous]
+              additionalProperties: false
+              properties:
+                generation: {type: string, format: uuid}
+                previous:
+                  description: Exact committed cursor, or null before the first page.
+                  anyOf:
+                  - {$ref: '#/components/schemas/ConnectorPosition'}
+                  - {type: "null"}
+                page: {$ref: '#/components/schemas/ConnectorFeedPage'}
+                failed: {enum: [true, too_large, import, database_busy]}
+              oneOf:
+              - required: [page]
+              - required: [failed]
+      responses:
+        '200':
+          description: A page returns the committed position and completion flag. Stories with missing sources, duplicate IDs or duplicate article hashes are skipped. A failure report returns an empty object.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - type: object
+                  required: [caught_up, position]
+                  properties:
+                    caught_up: {type: boolean}
+                    position: {$ref: '#/components/schemas/ConnectorPosition'}
+                - {type: object, maxProperties: 0}
+        '400':
+          description: Supply the generation, previous position and exactly one valid page or failure report.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '409':
+          description: Reload a stale generation or cursor, or resolve the local import conflict. Retry database_busy on the next pull.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorError'}
+        '413':
+          description: Retry the same position with a smaller page. Increase the request limit if a single record is too large.
+          content:
+            text/html:
+              schema: {type: string}
   /auth/login:
     post:
       tags:
@@ -154,6 +379,36 @@ paths:
                     type: boolean
                     examples:
                     - true
+  /ready:
+    get:
+      tags:
+      - health
+      operationId: readiness.get
+      description: Check that Core can read its built-in manual source and reach its configured queue broker.
+      security: []
+      responses:
+        '200':
+          description: Core is ready to accept requests
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ready]
+                properties:
+                  ready:
+                    type: boolean
+                    const: true
+        '503':
+          description: Core dependencies are unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ready]
+                properties:
+                  ready:
+                    type: boolean
+                    const: false
   /health:
     get:
       tags:
@@ -476,14 +731,34 @@ paths:
       tags:
       - analyze
       operationId: analyze.report_editor.get
-      description: Read the report form with linked Story summaries. Requires ANALYZE_ACCESS and report ACL/TLP access. Full Story content remains available from the report-items detail endpoint.
+      description: Read the report form. Requires ANALYZE_ACCESS and report ACL/TLP access. stories lists all linked IDs. story_context contains card metadata only for Stories readable under Assess source ACL and TLP checks.
       responses:
         '200':
-          description: Report form fields, grouped_attributes, used_story_ids, revision_count, and stories containing only id, title, summary, important, and links.
+          description: Report details with readable Story cards keyed by Story ID.
           content:
             application/json:
               schema:
-                type: object
+                allOf:
+                - $ref: '#/components/schemas/report_item'
+                - type: object
+                  properties:
+                    story_context:
+                      type: object
+                      additionalProperties:
+                        type: object
+                        properties:
+                          id:
+                            type: string
+                          title:
+                            type: string
+                          summary:
+                            type: [string, 'null']
+                          important:
+                            type: boolean
+                          links:
+                            type: array
+                            items:
+                              type: string
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -580,7 +855,9 @@ paths:
       - UserAuth: []
       tags:
       - analyze
-      description: update report items
+      description: >-
+        Update a report item. Linked autopublish Products are then scheduled best-effort; the response includes a
+        `warning` when a visible Product could not be queued, including when the editor lacks access to linked content.
       operationId: analyze.report_items.put
       requestBody:
         required: true
@@ -909,14 +1186,19 @@ paths:
       - UserAuth: []
       tags:
       - analyze
-      description: modify a specific report item
+      description: Modify a Report. Send the revision from the editor to reject a stale save.
       operationId: analyze.report_item.put
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/modify_item'
+              type: object
+              properties:
+                revision:
+                  type: integer
+                  minimum: 0
+                  description: Optional expected Report revision. The editor sends this on every save.
       responses:
         '200':
           description: the updated report item
@@ -930,6 +1212,8 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: The submitted revision is stale or a concurrent write conflicts with this edit.
     delete:
       security:
       - UserAuth: []
@@ -950,6 +1234,8 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: The Report is used in a Product or a concurrent write conflicts with deletion.
   /analyze/report-items/{report_item_id}/cti:
     parameters:
     - name: report_item_id
@@ -1177,11 +1463,11 @@ paths:
         '403':
           description: assess permission required
         '409':
-          description: another new-conversation turn is already running for this user
+          description: another new-conversation turn is running for this user or the turn ID was reused for a different request (code turn_id_reused)
         '502':
           description: configured provider returned an invalid or unsuccessful response
         '503':
-          description: chat is disabled, not configured, or cannot acquire its Redis coordination lease
+          description: chat is disabled or not configured, HRAG mode has no available evidence store, or the Redis coordination lease is unavailable
         '504':
           description: configured provider timed out
   /chat/conversations/{conversation_id}:
@@ -1269,11 +1555,11 @@ paths:
         '404':
           $ref: '#/components/responses/404NotFound'
         '409':
-          description: another turn is already running for this conversation
+          description: another turn is running for this conversation or the turn ID was reused for a different request (code turn_id_reused)
         '502':
           description: configured provider returned an invalid or unsuccessful response
         '503':
-          description: chat is disabled, not configured, or cannot acquire its Redis coordination lease
+          description: chat is disabled or not configured, HRAG mode has no available evidence store, or the Redis coordination lease is unavailable
         '504':
           description: configured provider timed out
   /assess/osint-source-group-list:
@@ -1324,6 +1610,34 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
         '404':
           $ref: '#/components/responses/404NotFound'
+  /assess/attachments/{attachment_id}:
+    parameters:
+      - name: attachment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      security:
+        - UserAuth: []
+      tags: [assess]
+      description: Retrieve a news item attachment. Supported images display inline. Other files download as attachments.
+      operationId: assess.attachment_content.get
+      responses:
+        "200":
+          description: Stored attachment
+          content:
+            image/png: {}
+            image/jpeg: {}
+            image/webp: {}
+            "*/*": {}
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          description: Access denied
+        "404":
+          $ref: "#/components/responses/404NotFound"
   /assess/news-items:
     post:
       security:
@@ -2249,93 +2563,86 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: Group News Items to an Story
+      description: Merge the selected stories into the first story in the submitted order.
       operationId: assess.group_action.put
       requestBody:
+        required: true
         content:
           application/json:
             schema:
-              type: array
-              minItems: 2
-              items:
-                type: string
+              $ref: '#/components/schemas/StoryGrouping'
       responses:
         '200':
-          description: successfully grouped news items to an story
-          content:
-            application/json:
-              schema:
-                items:
-                  type: string
+          description: Stories grouped
         '400':
-          description: no newsitem_ids provided
+          description: Invalid selection
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Write access required for all selected stories
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: A reviewed story changed or disappeared
     post:
       security:
       - UserAuth: []
       tags:
       - assess
-      description: handle stories group
+      description: Merge the selected stories into the first story in the submitted order.
       operationId: assess.group_action.post
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
+              $ref: '#/components/schemas/StoryGrouping'
       responses:
         '200':
-          description: success
-          content:
-            application/json:
-              schema:
-                type: object
-        '201':
-          description: created
-          content:
-            application/json:
-              schema:
-                type: object
+          description: Stories grouped
         '400':
-          description: invalid request
+          description: Invalid selection
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
-          description: forbidden
+          description: Write access required for all selected stories
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: A reviewed story changed or disappeared
   /assess/stories/ungroup:
     put:
       security:
       - UserAuth: []
       tags:
       - assess
-      description: Remove News Items from an story
+      description: Split the reviewed stories into individual articles in one transaction.
       operationId: assess.ungroup_stories.put
       requestBody:
+        required: true
         content:
           application/json:
             schema:
-              type: array
-              items:
-                type: integer
+              $ref: '#/components/schemas/StorySelection'
       responses:
         '200':
-          description: successfully removed news items from an story
+          description: Stories ungrouped
+        '400':
+          description: Invalid selection or story assigned to a report
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Write access required for all selected stories, including restrictions on RT-managed stories
           content:
             application/json:
               schema:
-                items:
-                  type: string
-        '400':
-          description: no newsitem_ids provided
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
-        '404':
-          $ref: '#/components/responses/404NotFound'
+                type: object
+                required: [error]
+                properties:
+                  error:
+                    type: string
+        '409':
+          description: A reviewed story changed or disappeared
   /asset-groups:
     get:
       security:
@@ -2565,9 +2872,15 @@ paths:
     get:
       security:
       - APIKey: []
-      description: Get stories
+      description: Get stories with image metadata in each news item's images list. Other attachments are omitted.
       operationId: worker.stories_worker.get
       parameters:
+      - name: image_max_tlp
+        in: query
+        description: Limit Image2Text selection to stories within the provider's allowed classification.
+        schema:
+          type: string
+          enum: [clear, green, amber, amber+strict, red]
       - name: story_ids
         in: query
         description: Filter to one or more story IDs. Repeat the query parameter for multiple stories.
@@ -2585,7 +2898,7 @@ paths:
     post:
       security:
       - APIKey: []
-      description: create stories
+      description: Create or update one story atomically. An optional revision guards updates.
       operationId: worker.stories_worker.post
       requestBody:
         required: true
@@ -2606,6 +2919,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          description: The story or conflict changed. Reload before retrying.
         '400':
           description: invalid request
         '401':
@@ -2630,11 +2945,34 @@ paths:
               properties:
                 filters:
                   type: object
+                  minProperties: 1
                   additionalProperties:
                     type: object
       responses:
         '200':
-          description: Selected stories, per-bot story IDs, and story revisions
+          description: Selected stories, per-bot story IDs and story revisions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stories, selected, revisions]
+                properties:
+                  stories:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, news_items]
+                      properties:
+                        id: {type: string}
+                        news_items: {type: array, items: {type: object}}
+                  selected:
+                    type: object
+                    description: Story IDs keyed by bot ID.
+                    additionalProperties: {type: array, items: {type: string}}
+                  revisions:
+                    type: object
+                    description: Revision numbers keyed by story ID.
+                    additionalProperties: {type: integer, minimum: 0}
         '400':
           description: Invalid filters
         '401':
@@ -2733,11 +3071,17 @@ paths:
               $ref: '#/components/schemas/task_submission'
       responses:
         '200':
-          description: task result saved
+          description: Task result saved, or superseded source preview acknowledged
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/task'
+                oneOf:
+                - $ref: '#/components/schemas/task'
+                - type: object
+                  required: [message]
+                  properties:
+                    message:
+                      const: Preview superseded.
         '400':
           description: invalid payload
         '409':
@@ -2748,7 +3092,7 @@ paths:
       tags:
       - config
       operationId: tasks.tasks.get
-      description: list task history and statistics
+      description: List task history and statistics. Results omit product renders and image captions.
       security:
       - APIKey: []
       - UserAuth: []
@@ -2829,7 +3173,7 @@ paths:
       tags:
       - config
       operationId: tasks.task.get
-      description: get a single task result
+      description: Get a single task result. Read product renders through Product endpoints and image captions through Assess.
       security:
       - APIKey: []
       - UserAuth: []
@@ -3418,8 +3762,12 @@ paths:
             schema:
               $ref: '#/components/schemas/product_type'
       responses:
-        '200':
-          description: success
+        '201':
+          description: created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/product_type.save_response'
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '404':
@@ -3446,6 +3794,10 @@ paths:
       responses:
         '200':
           description: success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/product_type.save_response'
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '404':
@@ -3466,6 +3818,10 @@ paths:
       responses:
         '200':
           description: updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/product_type.save_response'
         '400':
           description: invalid configuration
         '401':
@@ -4279,6 +4635,8 @@ paths:
                     type: string
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '409':
+          description: The previous download has left the waiting queue. Retry after it finishes.
         '500':
           description: could not connect to Redis
           content:
@@ -4491,6 +4849,12 @@ paths:
                     RUN_AFTER_BOTS:
                       type: string
                       description: comma-separated bot instance IDs
+                    LLM_ENDPOINT:
+                      type: string
+                      description: selected endpoint ID or an empty string to inherit
+                    CAPTIONING_API:
+                      type: string
+                      enum: [llm_bot, media_miner]
       security:
       - UserAuth: []
       responses:
@@ -4736,7 +5100,7 @@ paths:
     delete:
       tags:
       - config
-      description: delete multiple OSINT sources
+      description: Delete the selected OSINT sources and pending reviews containing articles from any of them.
       operationId: config.config_osint_sources.delete
       parameters:
       - name: ids
@@ -4765,7 +5129,7 @@ paths:
         '404':
           $ref: '#/components/responses/404NotFound'
         '409':
-          description: related news items prevent deletion without force
+          $ref: '#/components/responses/SourceDeletionConflict'
         '500':
           description: deletion failed
   /config/osint-sources/{osint_source_id}:
@@ -4794,10 +5158,12 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          $ref: '#/components/responses/SourceEditConflict'
     delete:
       tags:
       - config
-      description: delete OSINT source
+      description: Delete the OSINT source and pending reviews containing articles from it.
       operationId: config.config_osint_source.delete
       parameters:
       - name: force
@@ -4817,7 +5183,7 @@ paths:
         '404':
           $ref: '#/components/responses/404NotFound'
         '409':
-          description: related news items prevent deletion without force
+          $ref: '#/components/responses/SourceDeletionConflict'
         '500':
           description: deletion failed
     get:
@@ -4881,6 +5247,8 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          $ref: '#/components/responses/SourceEditConflict'
   /config/osint-sources/{osint_source_id}/collect:
     parameters:
     - name: osint_source_id
@@ -4912,6 +5280,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          $ref: '#/components/responses/SourceCollectionConflict'
         '401':
           $ref: '#/components/responses/401Unauthorized'
   /config/osint-sources/collect:
@@ -4939,6 +5309,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          description: Collection is stopped
         '401':
           $ref: '#/components/responses/401Unauthorized'
   /config/curated-osint-source-lists:
@@ -5243,8 +5615,17 @@ paths:
       security:
       - UserAuth: []
       responses:
-        '200':
-          description: success
+        '201':
+          description: Updated group and any MISP or Request Tracker warning when publishing its members
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, message]
+                properties:
+                  id: {type: string, format: uuid}
+                  message: {type: string}
+                  warning: {type: string}
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '404':
@@ -5263,6 +5644,11 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: Mirrored groups remain protected from deletion even when the subscription is off.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SourceConflict'}
     get:
       security:
       - UserAuth: []
@@ -5657,6 +6043,199 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
         '500':
           description: Internal server error
+  /dashboard/library/navigation:
+    get:
+      operationId: dashboard.dashboard_library.navigation.get
+      tags: [dashboard]
+      summary: List personal dashboards and live pins.
+      security: [{UserAuth: []}]
+      responses:
+        '200': {$ref: '#/components/responses/DashboardListing'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+  /dashboard/library/directory:
+    parameters:
+    - name: q
+      in: query
+      required: false
+      schema: {type: string}
+    - name: kind
+      in: query
+      required: false
+      schema: {type: string, enum: [search, bookmark, dashboard]}
+    - $ref: '#/components/parameters/DashboardPage'
+    get:
+      operationId: dashboard.dashboard_library.directory.get
+      tags: [dashboard]
+      summary: Search discoverable items by name or owner.
+      security: [{UserAuth: []}]
+      responses:
+        '200': {$ref: '#/components/responses/DashboardListing'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+  /dashboard/library/options:
+    get:
+      operationId: dashboard.dashboard_library.options.get
+      tags: [dashboard]
+      summary: List the card keys available to this dashboard editor.
+      security: [{UserAuth: []}]
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardCardOptions'
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+  /dashboard/library/items:
+    post:
+      operationId: dashboard.dashboard_library.write_dashboard.post
+      tags: [dashboard]
+      summary: Create a personal dashboard.
+      security: [{UserAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DashboardLayoutInput'}
+      responses:
+        '201': {$ref: '#/components/responses/DashboardSaved'}
+        '400': {$ref: '#/components/responses/InvalidDashboardLayout'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '409': {$ref: '#/components/responses/DashboardConflict'}
+  /dashboard/library/items/{item_id}:
+    parameters:
+    - $ref: '#/components/parameters/DashboardItemId'
+    - $ref: '#/components/parameters/DashboardPage'
+    get:
+      operationId: dashboard.dashboard_library.open_item.get
+      parameters:
+      - name: history
+        in: query
+        description: Include previous layouts for the dashboard owner.
+        schema: {type: integer, enum: [1]}
+      tags: [dashboard]
+      summary: Read a dashboard, saved search, or visible page of a bookmark collection.
+      security: [{UserAuth: []}]
+      responses:
+        '200': {$ref: '#/components/responses/DashboardDetail'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '404': {$ref: '#/components/responses/404NotFound'}
+    put:
+      operationId: dashboard.dashboard_library.write_dashboard.put
+      tags: [dashboard]
+      summary: Replace the owned dashboard layout and sharing setting.
+      security: [{UserAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DashboardLayoutInput'
+              required: [revision]
+      responses:
+        '200': {$ref: '#/components/responses/DashboardSaved'}
+        '400': {$ref: '#/components/responses/InvalidDashboardLayout'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '404': {$ref: '#/components/responses/404NotFound'}
+        '409': {$ref: '#/components/responses/DashboardConflict'}
+    delete:
+      operationId: dashboard.dashboard_library.delete_dashboard.delete
+      parameters:
+      - name: revision
+        in: query
+        required: true
+        schema: {type: integer, minimum: 1}
+      tags: [dashboard]
+      summary: Delete the owned dashboard and its pins.
+      security: [{UserAuth: []}]
+      responses:
+        '200': {$ref: '#/components/responses/DashboardEmpty'}
+        '400': {$ref: '#/components/responses/InvalidDashboardLayout'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '404': {$ref: '#/components/responses/404NotFound'}
+        '409': {$ref: '#/components/responses/DashboardConflict'}
+  /dashboard/library/items/{item_id}/card:
+    parameters:
+    - $ref: '#/components/parameters/DashboardItemId'
+    - name: key
+      in: query
+      required: true
+      schema: {type: string}
+    - $ref: '#/components/parameters/DashboardPage'
+    get:
+      operationId: dashboard.dashboard_library.open_card.get
+      tags: [dashboard]
+      summary: Open a referenced Assess item through a readable dashboard.
+      security: [{UserAuth: []}]
+      responses:
+        '200': {$ref: '#/components/responses/DashboardDetail'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '403': {$ref: '#/components/responses/AssessAccessRequired'}
+        '404': {$ref: '#/components/responses/404NotFound'}
+  /dashboard/library/items/{item_id}/pin:
+    parameters:
+    - $ref: '#/components/parameters/DashboardItemId'
+    put:
+      operationId: dashboard.dashboard_library.pin_item.put
+      tags: [dashboard]
+      summary: Pin this shared item for the current user.
+      security: [{UserAuth: []}]
+      responses:
+        '200': {$ref: '#/components/responses/DashboardEmpty'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '404': {$ref: '#/components/responses/404NotFound'}
+        '409': {$ref: '#/components/responses/DashboardConflict'}
+    delete:
+      operationId: dashboard.dashboard_library.pin_item.delete
+      tags: [dashboard]
+      summary: Remove the current user’s pin.
+      security: [{UserAuth: []}]
+      responses:
+        '200': {$ref: '#/components/responses/DashboardEmpty'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '404': {$ref: '#/components/responses/404NotFound'}
+        '409': {$ref: '#/components/responses/DashboardConflict'}
+  /dashboard/library/sources/{kind}/{source_id}:
+    parameters:
+    - name: kind
+      in: path
+      required: true
+      schema: {type: string, enum: [search, bookmark]}
+    - name: source_id
+      in: path
+      required: true
+      schema: {type: string}
+    get:
+      operationId: dashboard.dashboard_library.share_source.get
+      tags: [dashboard]
+      summary: Read sharing status for an owned Assess item.
+      security: [{UserAuth: []}]
+      responses:
+        '200': {$ref: '#/components/responses/DashboardSharing'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '403': {$ref: '#/components/responses/AssessAccessRequired'}
+        '404': {$ref: '#/components/responses/404NotFound'}
+    put:
+      operationId: dashboard.dashboard_library.share_source.put
+      tags: [dashboard]
+      summary: List the owned item in the shared directory.
+      security: [{UserAuth: []}]
+      responses:
+        '200': {$ref: '#/components/responses/DashboardSharing'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '403': {$ref: '#/components/responses/AssessAccessRequired'}
+        '404': {$ref: '#/components/responses/404NotFound'}
+        '409': {$ref: '#/components/responses/DashboardConflict'}
+    delete:
+      operationId: dashboard.dashboard_library.share_source.delete
+      tags: [dashboard]
+      summary: Withdraw standalone sharing and remove dependent pins.
+      security: [{UserAuth: []}]
+      responses:
+        '200': {$ref: '#/components/responses/DashboardSharing'}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '403': {$ref: '#/components/responses/AssessAccessRequired'}
+        '404': {$ref: '#/components/responses/404NotFound'}
+        '409': {$ref: '#/components/responses/DashboardConflict'}
   /dashboard/trending-clusters:
     get:
       operationId: dashboard.trending-clusters.get
@@ -5803,7 +6382,8 @@ paths:
       - UserAuth: []
       tags:
       - publish
-      description: handle products
+      description: >-
+        Create a Product from Reports and Stories the user can read. The initial render also requires access to all linked content.
       operationId: publish.products.post
       requestBody:
         required: true
@@ -5909,6 +6489,8 @@ paths:
           description: the product data as a download
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Product Type access denied, or a linked report or story is restricted for the user
         '404':
           $ref: '#/components/responses/404NotFound'
     post:
@@ -6048,7 +6630,7 @@ paths:
       - UserAuth: []
       tags:
       - analyze
-      description: get report items revisions
+      description: Read a report revision. Linked Stories are represented by their historical IDs.
       operationId: analyze.report_item_revision_data.get
       responses:
         '200':
@@ -6075,7 +6657,7 @@ paths:
       - UserAuth: []
       tags:
       - analyze
-      description: get report items stories
+      description: List the IDs of all Stories linked to the report, including Stories the user cannot read. Requires report ACL/TLP access.
       operationId: analyze.report_stories.get
       responses:
         '200':
@@ -6124,6 +6706,8 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: A concurrent write conflicts with the membership change.
     put:
       security:
       - UserAuth: []
@@ -6152,6 +6736,8 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: A concurrent write conflicts with the membership change.
   /analyze/report/{report_item_id}:
     parameters:
     - name: report_item_id
@@ -6415,7 +7001,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: handle news items fetch
+      description: Queue a URL import for the authenticated user
       operationId: assess.news_item_fetch.post
       requestBody:
         required: true
@@ -6424,33 +7010,92 @@ paths:
             schema:
               type: object
       responses:
-        '200':
-          description: success
+        '202':
+          description: Queued URL import
           content:
             application/json:
               schema:
                 type: object
-        '201':
-          description: created
-          content:
-            application/json:
-              schema:
-                type: object
+                required: [id]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
         '400':
-          description: invalid request
+          description: Invalid URL
+        '409':
+          description: Collection is stopped
+        '503':
+          description: Collector queue unavailable
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
-          description: forbidden
+          description: Forbidden
+  /assess/news-items/fetch/{fetch_id}:
+    get:
+      security:
+      - UserAuth: []
+      tags:
+      - assess
+      description: Read progress and saved story IDs for your URL import
+      operationId: assess.news_item_fetch_status.get
+      parameters:
+      - name: fetch_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Import completed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  story_ids:
+                    type: array
+                    items:
+                      type: string
+                  news_item_ids:
+                    type: array
+                    items:
+                      type: string
+                  warning:
+                    type: [string, 'null']
+        '202':
+          description: Queued or running
+        '400':
+          description: Import failed
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: Import interrupted
+        '502':
+          description: The worker returned an invalid import result
+        '503':
+          description: Collector queue unavailable. A finished import skipped by the worker returns skipped=true.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: {type: string}
+                  skipped: {type: boolean}
   /assess/news-items/ungroup:
     put:
       security:
       - UserAuth: []
       tags:
       - assess
-      description: update news items ungroup
+      description: Ungroup selected articles from their reviewed parent stories.
       operationId: assess.ungroup_news_items.put
       parameters:
       - name: confirm
@@ -6464,7 +7109,17 @@ paths:
         content:
           application/json:
             schema:
-              type: object
+              allOf:
+              - $ref: '#/components/schemas/StorySelection'
+              - type: object
+                required: [expected_owners]
+                properties:
+                  expected_owners:
+                    type: object
+                    minProperties: 1
+                    description: Selected news item IDs mapped to their reviewed parent story IDs.
+                    additionalProperties:
+                      type: string
       responses:
         '200':
           description: success
@@ -6481,14 +7136,13 @@ paths:
         '404':
           $ref: '#/components/responses/404NotFound'
         '409':
-          description: the request would empty stories assigned to reports; repeat with confirm=true to remove them from these reports
+          description: The request needs confirmation to detach emptied Stories from Reports, or the selected News Items moved to other Stories and the selection must be reloaded.
           content:
             application/json:
               schema:
                 type: object
                 required:
                 - error
-                - reports
                 properties:
                   error:
                     type: string
@@ -6700,6 +7354,12 @@ paths:
             application/json:
               schema:
                 type: object
+                properties:
+                  revision:
+                    type: integer
+                  revision_id:
+                    type: [string, 'null']
+                    description: ID of the current revision snapshot. Required when grouping stories.
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -6719,6 +7379,11 @@ paths:
           application/json:
             schema:
               type: object
+              properties:
+                revision:
+                  type: integer
+                  minimum: 0
+                  description: Revision shown when the editor opened.
       responses:
         '200':
           description: success
@@ -6728,6 +7393,8 @@ paths:
                 type: object
         '400':
           description: invalid request
+        '409':
+          description: Story changed while editing. Reload before reapplying the draft.
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -6747,6 +7414,11 @@ paths:
           application/json:
             schema:
               type: object
+              properties:
+                revision:
+                  type: integer
+                  minimum: 0
+                  description: Revision shown when the editor opened.
       responses:
         '200':
           description: success
@@ -6756,6 +7428,8 @@ paths:
                 type: object
         '400':
           description: invalid request
+        '409':
+          description: Story changed while editing. Reload before reapplying the draft.
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -6803,8 +7477,12 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [news_item_ids, expected_news_item_ids]
+              required: [revision, news_item_ids, expected_news_item_ids]
               properties:
+                revision:
+                  type: integer
+                  minimum: 0
+                  description: Story revision shown when editing began.
                 news_item_ids:
                   type: array
                   uniqueItems: true
@@ -6819,6 +7497,17 @@ paths:
       responses:
         '200':
           description: Order saved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, revision]
+                properties:
+                  message:
+                    type: string
+                  revision:
+                    type: integer
+                    description: Committed story revision. Saving the current order leaves it unchanged.
         '400':
           description: Invalid payload or incomplete or duplicate item IDs
         '401':
@@ -6828,7 +7517,7 @@ paths:
         '404':
           $ref: '#/components/responses/404NotFound'
         '409':
-          description: Item membership or order changed; reload before saving
+          description: Story revision, membership or order changed. Reload before saving.
   /assess/stories/{story_id}/cti:
     parameters:
     - name: story_id
@@ -7681,27 +8370,31 @@ paths:
       - UserAuth: []
       tags:
       - config
-      description: handle connectors
+      description: Create a MISP or Taranis AI connector. Only one Taranis AI connector is allowed per instance.
       operationId: config.config_connectors.post
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
+              $ref: '#/components/schemas/ConnectorWrite'
+              required: [name, type]
+              if: {$ref: '#/components/schemas/IsTaranisConnector'}
+              then:
+                required: [parameters]
+                properties:
+                  parameters:
+                    $ref: '#/components/schemas/TaranisConnectorSettings'
+                    if:
+                      properties: {MODE: {const: subscriber}}
+                    then:
+                      required: [TOKEN]
+                      properties: {TOKEN: {minLength: 1}}
       responses:
-        '200':
-          description: success
-          content:
-            application/json:
-              schema:
-                type: object
+        '409':
+          $ref: '#/components/responses/ConnectorConflict'
         '201':
-          description: created
-          content:
-            application/json:
-              schema:
-                type: object
+          $ref: '#/components/responses/ConnectorSaved'
         '400':
           description: invalid request
         '401':
@@ -7742,21 +8435,23 @@ paths:
       - UserAuth: []
       tags:
       - config
-      description: update connectors
+      description: Replace connector settings.
       operationId: config.config_connector.put
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
+              $ref: '#/components/schemas/ConnectorEdit'
+              if: {$ref: '#/components/schemas/IsTaranisConnector'}
+              then:
+                properties:
+                  parameters: {$ref: '#/components/schemas/TaranisConnectorSettings'}
       responses:
+        '409':
+          $ref: '#/components/responses/ConnectorConflict'
         '200':
-          description: success
-          content:
-            application/json:
-              schema:
-                type: object
+          $ref: '#/components/responses/ConnectorSaved'
         '400':
           description: invalid request
         '401':
@@ -7770,21 +8465,18 @@ paths:
       - UserAuth: []
       tags:
       - config
-      description: update connectors
+      description: Merge supplied connector settings.
       operationId: config.config_connector.patch
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              type: object
+            schema: {$ref: '#/components/schemas/ConnectorEdit'}
       responses:
+        '409':
+          $ref: '#/components/responses/ConnectorConflict'
         '200':
-          description: success
-          content:
-            application/json:
-              schema:
-                type: object
+          $ref: '#/components/responses/ConnectorSaved'
         '400':
           description: invalid request
         '401':
@@ -7798,9 +8490,11 @@ paths:
       - UserAuth: []
       tags:
       - config
-      description: delete connectors
+      description: Switch Taranis AI off before deletion. Deletion revokes credentials and retains publication and sync history.
       operationId: config.config_connector.delete
       responses:
+        '409':
+          description: Switch the Taranis AI connector off before deletion.
         '200':
           description: success
           content:
@@ -7825,15 +8519,15 @@ paths:
       - UserAuth: []
       tags:
       - config
-      description: handle connectors pull
+      description: Queue a pull from a connector. Taranis AI requires Subscriber mode and Admin Operations.
       operationId: config.config_connector_collect.post
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
       responses:
+        '202':
+          description: Taranis AI pull queued.
+        '409':
+          description: Subscriber mode required.
+        '503':
+          description: Connector queue unavailable.
         '200':
           description: success
           content:
@@ -7968,6 +8662,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          $ref: '#/components/responses/SourceCollectionConflict'
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -8002,6 +8698,8 @@ paths:
                 type: object
         '400':
           description: invalid request
+        '409':
+          $ref: '#/components/responses/SourceCollectionConflict'
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -8443,7 +9141,7 @@ paths:
       - UserAuth: []
       tags:
       - config
-      description: handle word lists gather
+      description: Queue downloads for all eligible word lists in order, skipping downloads already in progress.
       operationId: config.config_word_list_gather_all.post
       requestBody:
         required: true
@@ -8458,6 +9156,11 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [message, accepted, skipped]
+                properties:
+                  message: {type: string}
+                  accepted: {type: integer, minimum: 0}
+                  skipped: {type: integer, minimum: 0}
         '201':
           description: created
           content:
@@ -8466,6 +9169,21 @@ paths:
                 type: object
         '400':
           description: invalid request
+        '500':
+          description: Queue unavailable or a submission failed. A partial batch includes accepted, skipped, and unattempted counts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BulkGatherError'
+        '503':
+          description: The worker queue is disabled.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: {type: string}
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -8694,6 +9412,45 @@ paths:
           description: forbidden
         "404":
           $ref: "#/components/responses/404NotFound"
+  /config/token-usage:
+    get:
+      security:
+        - UserAuth: []
+      tags: [config]
+      description: Daily LLM token usage sums for UTC days, grouped by feature, endpoint, or model. Sums are null when no call reported the value.
+      operationId: config.config_token_usage.get
+      parameters:
+        - name: from
+          in: query
+          description: First UTC day, inclusive. Defaults to 29 days before `to`.
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          description: Last UTC day, inclusive. Defaults to today.
+          schema:
+            type: string
+            format: date
+        - name: group_by
+          in: query
+          schema:
+            type: string
+            enum: [feature, endpoint, model]
+            default: feature
+      responses:
+        "200":
+          description: success
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: invalid filter
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          description: forbidden
   /config/workers/tasks:
     get:
       security:
@@ -8756,7 +9513,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: get conflicts news items
+      description: One review per incoming story, including reviews with no remaining local matches.
       operationId: connectors.news_item_conflicts.get
       responses:
         '200':
@@ -8765,6 +9522,36 @@ paths:
             application/json:
               schema:
                 type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [incoming_story_id, version, incoming_story, matches, local_story_ids, unique_count]
+                      properties:
+                        incoming_story_id:
+                          type: string
+                        version:
+                          type: string
+                        incoming_story:
+                          type: object
+                        matches:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              incoming_index:
+                                type: integer
+                              news_item_id:
+                                type: string
+                              existing_story_id:
+                                type: string
+                        local_story_ids:
+                          type: array
+                          items:
+                            type: string
+                        unique_count:
+                          type: integer
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
@@ -8776,7 +9563,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: handle conflicts news items
+      description: Keep local stories and add unique articles, or discard the incoming story without importing anything.
       operationId: connectors.news_item_conflicts.post
       requestBody:
         required: true
@@ -8784,6 +9571,16 @@ paths:
           application/json:
             schema:
               type: object
+              required: [incoming_story_id, version]
+              properties:
+                incoming_story_id:
+                  type: string
+                version:
+                  type: string
+                action:
+                  type: string
+                  enum: [add_unique, discard]
+                  default: add_unique
       responses:
         '200':
           description: success
@@ -8797,6 +9594,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          description: The story or conflict changed. Reload before retrying.
         '400':
           description: invalid request
         '401':
@@ -8810,7 +9609,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: update conflicts news items
+      description: Replace reviewed stories using incoming_story_id and version from the conflict list.
       operationId: connectors.news_item_conflicts.put
       requestBody:
         required: true
@@ -8818,6 +9617,12 @@ paths:
           application/json:
             schema:
               type: object
+              required: [incoming_story_id, version]
+              properties:
+                incoming_story_id:
+                  type: string
+                version:
+                  type: string
       responses:
         '200':
           description: success
@@ -8825,6 +9630,8 @@ paths:
             application/json:
               schema:
                 type: object
+        '409':
+          description: The story or conflict changed. Reload before retrying.
         '400':
           description: invalid request
         '401':
@@ -8914,7 +9721,7 @@ paths:
       - UserAuth: []
       tags:
       - assess
-      description: update conflicts stories
+      description: Submit resolution and version from the reviewed conflict.
       operationId: connectors.story_conflict.put
       requestBody:
         required: true
@@ -8929,6 +9736,19 @@ paths:
             application/json:
               schema:
                 type: object
+        '202':
+          description: Resolution saved. Continue with the pending news item review.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  incoming_story_id:
+                    type: string
+                  message:
+                    type: string
+        '409':
+          description: The story or conflict changed. Reload before retrying.
         '400':
           description: invalid request
         '401':
@@ -9153,7 +9973,7 @@ paths:
       parameters:
       - name: report_ids
         in: query
-        description: Selected Report IDs, repeated for multiple reports. Omit for all visible types. All selected reports must exist and pass Report Type ACL and TLP checks.
+        description: Selected Report IDs, repeated for multiple reports. Omit for all visible types. All selected reports and their linked stories must be readable by the user.
         schema:
           type: array
           items:
@@ -9181,7 +10001,7 @@ paths:
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
-          description: Publishing access denied
+          description: Publishing access denied or a selected report contains an unreadable story.
         '404':
           description: One or more selected reports do not exist or are not accessible. No partial catalog is returned.
   /publish/product-types:
@@ -9217,21 +10037,82 @@ paths:
       - UserAuth: []
       tags:
       - publish
-      description: auto render products
+      description: Schedule rendering and publishing for each linked product configured for autopublish. Products without a default publisher are skipped. Products with restricted content are skipped for this run. Other products can still be queued. Return the first scheduling error.
       operationId: publish.auto_render_products.get
       responses:
         '200':
-          description: success
+          description: All eligible products were scheduled
           content:
             application/json:
               schema:
                 type: object
+        '400':
+          description: Invalid autopublish configuration
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
-          description: forbidden
+          description: The caller lacks access to a linked product or its content
         '404':
           $ref: '#/components/responses/404NotFound'
+        '500':
+          description: A job could not be scheduled
+        '503':
+          description: Queue unavailable
+  /settings/collectors:
+    get:
+      tags: [config]
+      security:
+      - UserAuth: []
+      operationId: settings.collector_control.get
+      description: Read the instance-wide collector stop.
+      parameters:
+      - name: progress
+        in: query
+        schema:
+          type: boolean
+        description: Include the number of active collector executions while stopped.
+      responses:
+        '200':
+          description: Current collector state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CollectorState'
+                properties:
+                  job_count:
+                    type: [integer, 'null']
+                    description: Active collector executions, or null if Redis cannot confirm the stop.
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '503':
+          description: The collector settings row is unavailable
+  /settings/collectors/{action}:
+    parameters:
+    - name: action
+      in: path
+      required: true
+      schema:
+        type: string
+        enum: [stop, resume, confirm-interruption]
+    post:
+      tags: [config]
+      security:
+      - UserAuth: []
+      operationId: settings.collector_control.post
+      description: Stop or resume collection. After Redis data loss, confirm-interruption attests that all earlier collector workers have finished or restarted. Requires ADMIN_OPERATIONS.
+      responses:
+        '200':
+          description: Requested state confirmed
+        '202':
+          description: The requested change was saved and queue synchronization or interruption is pending
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Administrator operations permission required
+        '409':
+          description: Resume requires a confirmed suspension and zero active collector executions
+        '503':
+          description: The requested change could not be saved or Resume could not close admission
   /settings/clear-queues:
     post:
       security:
@@ -9440,6 +10321,193 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
         '403':
           description: forbidden
+  /settings/hrag:
+    get:
+      security:
+      - UserAuth: []
+      tags: [config]
+      operationId: settings.hrag.get
+      description: Inspect durable HRAG generations and work counts. Requires ADMIN_OPERATIONS.
+      parameters:
+      - name: news_item_id
+        in: query
+        description: Optional repeated NewsItem IDs to scope work counts (up to 500).
+        schema:
+          type: array
+          items:
+            type: string
+      responses:
+        '200':
+          description: Enabled state and generations with pipeline, model, activation, scan state, status counts and whether they still index
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: ADMIN_OPERATIONS required
+    post:
+      security:
+      - UserAuth: []
+      tags: [config]
+      operationId: settings.hrag.post
+      description: Queue reconciliation/backfill, activate a completed generation, retry its failed items, or invalidate a generation for reprocessing. Requires ADMIN_OPERATIONS.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              additionalProperties: false
+              properties:
+                action:
+                  type: string
+                  enum: [backfill, reconcile, activate, reprocess, retry]
+                generation_id:
+                  type: string
+                  maxLength: 64
+                  description: Required for activate, reprocess and retry
+      responses:
+        '200':
+          description: Generation activated, failed items queued for retry, or reprocessing scheduled
+        '202':
+          description: Reconciliation queued
+        '400':
+          description: Invalid action
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: ADMIN_OPERATIONS required
+        '404':
+          description: Generation not found
+        '409':
+          description: Generation unavailable, incomplete, entirely failed or unable to replace searchable passages
+        '503':
+          description: HRAG disabled, queue unavailable (retried items stay pending for worker maintenance), or index action failed
+  /worker/hrag/reconcile:
+    post:
+      security:
+      - APIKey: []
+      tags: [bots]
+      operationId: worker.hrag_reconcile.post
+      parameters:
+      - name: X-Task-User-Id
+        in: header
+        description: Owner of a manually queued reconciliation. Ignored for scheduled and maintenance runs.
+        schema: {type: string}
+      description: An empty body starts reconciliation. Only reconcile accepts generation options. Scheduled passes respect manual mode. Resume only dispatches unfinished scans and due items.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [reconcile, scheduled, resume]
+                generation_id:
+                  type: string
+                  maxLength: 64
+                reset:
+                  type: boolean
+                  description: Reprocess the specified generation
+                cursor:
+                  type: [string, "null"]
+                  maxLength: 64
+      responses:
+        '200':
+          description: Number of queued jobs; zero when HRAG is disabled
+        '400':
+          description: Invalid reconciliation request
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '413':
+          description: Request body too large
+        '503':
+          description: Reconciliation or dispatch failed. Worker maintenance retries saved work.
+  /worker/hrag/index/{index_id}:
+    parameters:
+    - name: index_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    post:
+      security:
+      - APIKey: []
+      tags: [bots]
+      operationId: worker.hrag_index.post
+      description: Claim an index lease. Returns skip or bounded content, pipeline, token, fingerprint, dimensions, embedding chunk source offsets, endpoint credentials and optional cached extraction. Responses use Cache-Control no-store.
+      responses:
+        '200':
+          description: Claimed index record or skip
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '503':
+          description: Index unavailable
+    put:
+      security:
+      - APIKey: []
+      tags: [bots]
+      operationId: worker.hrag_index.put
+      description: Submit a validated extraction or chunk embeddings, or report failure. Repeated accepted submissions are idempotent; obsolete tokens and fingerprints are rejected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, fingerprint]
+              additionalProperties: false
+              properties:
+                token:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                fingerprint:
+                  type: string
+                  minLength: 64
+                  maxLength: 64
+                failure:
+                  type: [string, 'null']
+                  enum: [retryable, budget_exceeded, null]
+                  description: Exceeding the total extraction and verification budget fails the item without retrying.
+                extraction:
+                  type: [object, 'null']
+                  description: Entity and relation lists using the versioned HRAG vocabulary and exact content evidence spans
+                chunks:
+                  type: [array, 'null']
+                  maxItems: 2000
+                  description: One vector per claimed chunk in order, with exact source offsets and configured dimensions
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [start, end, embedding]
+                    properties:
+                      start: {type: integer, minimum: 0}
+                      end: {type: integer, minimum: 1}
+                      embedding:
+                        type: array
+                        minItems: 1
+                        maxItems: 16000
+                        items: {type: number}
+      responses:
+        '200':
+          description: Result accepted, already accepted, or retry scheduled
+        '400':
+          description: Invalid submission, evidence passages, or vector dimensions
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '404':
+          description: HRAG index unavailable
+        '409':
+          description: Stale HRAG result
+        '413':
+          description: Request body too large
+        '503':
+          description: Submission unavailable
   /settings/llm-model-suggestions:
     get:
       security:
@@ -9497,8 +10565,9 @@ paths:
       - config
       description: >-
         Create an LLM endpoint (ADMIN_OPERATIONS required). Fields are name,
-        base_url, enabled, model, api_format (responses or chat_completions), api_key,
-        and timeout (positive seconds, default 120). Name and base_url are required.
+        base_url, enabled, api_formats (responses, chat_completions, systemone,
+        openai_decisions, or embeddings, each with a model and optional base_url),
+        api_key, and timeout (positive seconds, default 120). Name and base_url are required.
         Enabled defaults to false in development (DEBUG=true), true otherwise.
         Disabled endpoints skip probes, Chat, and bot scheduling.
         API keys are never included in the response or human settings reads.
@@ -9512,7 +10581,7 @@ paths:
               required: [name, base_url]
       responses:
         '200':
-          description: Endpoint saved; returns its id and a message
+          $ref: '#/components/responses/LLMEndpointSaved'
         '400':
           description: Invalid endpoint or duplicate name
         '401':
@@ -9546,7 +10615,7 @@ paths:
               type: object
       responses:
         '200':
-          description: Endpoint saved; returns its id and a message
+          $ref: '#/components/responses/LLMEndpointSaved'
         '400':
           description: Invalid endpoint or duplicate name
         '401':
@@ -9646,7 +10715,9 @@ paths:
         Get settings including llm_endpoints (API keys omitted, api_key_configured
         indicates whether a key is stored). Assignments use llm_default_endpoint,
         llm_chat_endpoint, llm_clustering_endpoint, llm_summarization_endpoint,
-        llm_ner_endpoint, llm_sentiment_endpoint, and llm_classification_endpoint.
+        llm_ner_endpoint, llm_image2text_endpoint, llm_sentiment_endpoint,
+        llm_classification_endpoint, llm_embedding_endpoint, llm_extraction_endpoint,
+        llm_extraction_verification_endpoint, and llm_graph_planning_endpoint.
         Empty feature assignments inherit the default; an empty default leaves
         unassigned features unconfigured. Change assignments through settings
         PATCH and manage endpoint definitions through the llm-endpoints routes.
@@ -9694,6 +10765,8 @@ paths:
           description: invalid request
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '503':
+          description: Settings saved but the HRAG schedule could not be applied. Retry saving the interval.
         '403':
           description: forbidden
         '404':
@@ -9722,6 +10795,8 @@ paths:
           description: invalid request
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '503':
+          description: Settings saved but the HRAG schedule could not be applied. Retry saving the interval.
         '403':
           description: forbidden
         '404':
@@ -9731,7 +10806,13 @@ paths:
       - UserAuth: []
       tags:
       - config
-      description: update settings
+      description: >-
+        Update supplied settings only. HRAG semantic options are hrag_chunking_enabled,
+        hrag_chunk_size (500-20000 characters), hrag_chunk_overlap (less than half
+        the size), and hrag_embedding_limit (1-200000 characters per NewsItem).
+        Indexing options create a separate generation through reconciliation;
+        activate a ready generation with /settings/hrag. Retrieval caps
+        hrag_vector_limit and hrag_chunks_per_item (each 1-100) apply immediately.
       operationId: settings.settings.patch
       requestBody:
         required: true
@@ -9750,6 +10831,8 @@ paths:
           description: invalid request
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '503':
+          description: Settings saved but the HRAG schedule could not be applied. Retry saving the interval.
         '403':
           description: forbidden
         '404':
@@ -10024,14 +11107,32 @@ paths:
     post:
       security:
       - APIKey: []
-      description: handle misp stories
+      description: Import MISP stories. Each article must carry its original SHA-256 hash. An explicit article list replaces story membership. Batch responses include committed story IDs in details.story_ids even when another event fails.
       operationId: worker.misp_stories_worker.post
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
+              type: array
+              items:
+                type: object
+                required: [id]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  news_items:
+                    type: array
+                    items:
+                      type: object
+                      required: [osint_source_id, hash]
+                      properties:
+                        osint_source_id:
+                          type: string
+                        hash:
+                          type: string
+                          pattern: '^(content:)?[0-9a-f]{64}$'
       responses:
         '200':
           description: success
@@ -10053,6 +11154,8 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: One or more events conflicted. Other events may have committed.
     put:
       security:
       - APIKey: []
@@ -10079,6 +11182,41 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+  /worker/images/{image_id}:
+    parameters:
+      - name: image_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      security:
+        - APIKey: []
+      tags: [worker]
+      description: Retrieve the stored bytes of a news-item image.
+      operationId: worker.image_worker.get
+      parameters:
+        - name: image_max_tlp
+          in: query
+          description: The maximum story classification configured on the captioning bot. Images outside the limit return 404.
+          schema:
+            type: string
+            enum: [clear, green, amber, amber+strict, red]
+            default: green
+      responses:
+        "200":
+          description: Stored image
+          content:
+            image/png: {}
+            image/jpeg: {}
+            image/webp: {}
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          description: Access denied
+        "404":
+          $ref: "#/components/responses/404NotFound"
   /worker/news-items:
     post:
       security:
@@ -10090,7 +11228,20 @@ paths:
         content:
           application/json:
             schema:
-              type: object
+              type: array
+              items:
+                type: object
+                properties:
+                  captured_images:
+                    type: array
+                    maxItems: 8
+                    items:
+                      type: object
+                      required: [source_url, data]
+                      properties:
+                        source_url: {type: string, format: uri}
+                        alt_text: {type: [string, "null"], description: Source alt text used as the initial image description.}
+                        data: {type: string, contentEncoding: base64}
       responses:
         '200':
           description: success
@@ -10098,6 +11249,9 @@ paths:
             application/json:
               schema:
                 type: object
+                properties:
+                  images_at_capacity: {type: integer, description: Number of images skipped because the item reached its retention limit.}
+                  images_on_duplicates: {type: integer, description: Number of distinct captures discarded with duplicate manual articles.}
         '201':
           description: created
           content:
@@ -10112,6 +11266,28 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+  /worker/news-items/prepare:
+    post:
+      security:
+      - APIKey: []
+      description: Check articles before image discovery. Finish unchanged or stale items and request full submissions for new or changed articles.
+      operationId: worker.prepare_news_items_worker.post
+      requestBody:
+        $ref: '#/paths/~1worker~1news-items/post/requestBody'
+      responses:
+        '200':
+          description: Collection counts and zero-based indexes of articles to submit to /worker/news-items after image capture.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  needs_images: {type: array, items: {type: integer, minimum: 0}}
+                  counts: {type: object, additionalProperties: {type: integer}}
+        '400':
+          description: Invalid news item
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
   /worker/osint-sources:
     get:
       security:
@@ -10447,6 +11623,622 @@ paths:
           $ref: '#/components/responses/404NotFound'
 components:
   schemas:
+    DashboardLibraryListing:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, kind, name, owner, owned, pinned]
+            properties:
+              id: {type: string, format: uuid}
+              kind: {type: string, enum: [dashboard, search, bookmark]}
+              name: {type: string}
+              owner: {type: string, description: Owner username}
+              owned: {type: boolean}
+              pinned: {type: boolean}
+        page: {type: integer, description: Current directory page}
+        more: {type: boolean, description: Whether another directory page exists}
+    DashboardCardOptions:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [key, name]
+            properties:
+              key: {type: string, description: Opaque card key for layout writes}
+              name: {type: string}
+              private: {type: boolean, description: Owned Assess item visible through a shared dashboard}
+    DashboardLibraryDetail:
+      type: object
+      required: [kind, name]
+      properties:
+        revision: {type: integer, minimum: 1, description: Current dashboard revision}
+        history:
+          type: array
+          description: Previous layouts in revision order, available only to the owner.
+          items: {$ref: '#/components/schemas/DashboardLayoutInput'}
+        kind: {type: string, enum: [dashboard, search, bookmark]}
+        name: {type: string}
+        id: {type: string, format: uuid}
+        owned: {type: boolean}
+        shared: {type: boolean}
+        cards:
+          type: array
+          description: Ordered dashboard cards visible to this viewer
+          items:
+            type: object
+            required: [key, name, kind]
+            properties:
+              key: {type: string}
+              name: {type: string}
+              kind: {type: string}
+              count: {type: integer, description: Visible stories in a bookmark collection}
+              cluster: {type: [object, 'null']}
+        filters: {type: object, description: Saved Assess criteria}
+        stories:
+          type: array
+          description: Page of visible stories in a bookmark collection
+          items:
+            type: object
+            required: [id, title]
+            properties:
+              id: {type: string}
+              title: {type: string}
+        page: {type: integer}
+        more: {type: boolean}
+    DashboardSourceSharing:
+      type: object
+      required: [name, shared]
+      properties:
+        name: {type: string}
+        shared: {type: boolean}
+    DashboardLayoutInput:
+      type: object
+      required: [name, cards]
+      properties:
+        revision: {type: integer, minimum: 1, description: Required when editing an existing dashboard}
+        name: {type: string, minLength: 1, maxLength: 120, pattern: '\S'}
+        shared: {type: boolean, default: false}
+        cards:
+          type: array
+          description: Ordered keys from the library options endpoint.
+          uniqueItems: true
+          maxItems: 100
+          items: {type: string}
+    ConnectorWrite:
+      type: object
+      minProperties: 1
+      description: Taranis AI requires Admin Operations in addition to the connector permissions.
+      properties:
+        name: {type: string}
+        description: {type: string}
+        type: {type: string, enum: [misp_connector, taranis_connector]}
+        parameters:
+          type: object
+          description: Type-specific worker parameters. For taranis_connector use TaranisConnectorParameters.
+    IsTaranisConnector:
+      description: Edits may omit the connector type and supply only Taranis AI parameters.
+      properties:
+        type: {const: taranis_connector}
+      anyOf:
+      - required: [type]
+      - required: [parameters]
+        properties:
+          parameters:
+            minProperties: 1
+            propertyNames:
+              enum: [MODE, GENERATION, SOURCE_GROUP_ID, PROVIDER_URL, TOKEN, LOOKBACK_DAYS, INTERVAL_MINUTES]
+    ConnectorEdit:
+      $ref: '#/components/schemas/ConnectorWrite'
+      if: {$ref: '#/components/schemas/IsTaranisConnector'}
+      then:
+        required: [parameters]
+        properties:
+          parameters:
+            $ref: '#/components/schemas/TaranisConnectorParameters'
+            required: [GENERATION]
+    TaranisConnectorSettings:
+      $ref: '#/components/schemas/TaranisConnectorParameters'
+      required: [MODE]
+      oneOf:
+      - properties: {MODE: {const: "off"}}
+      - required: [SOURCE_GROUP_ID]
+        properties:
+          MODE: {const: provider}
+          SOURCE_GROUP_ID: {type: string}
+      - required: [PROVIDER_URL]
+        properties:
+          MODE: {const: subscriber}
+          PROVIDER_URL: {minLength: 1}
+    TaranisConnectorParameters:
+      type: object
+      additionalProperties: false
+      description: Set MODE on creation and replacement. Echo the current GENERATION from connector details on every edit.
+      properties:
+        MODE: {type: string, enum: ["off", provider, subscriber]}
+        GENERATION: {type: string, format: uuid}
+        SOURCE_GROUP_ID: {type: [string, "null"], format: uuid, description: Non-default group required for provider mode.}
+        PROVIDER_URL:
+          type: string
+          pattern: '^([Hh][Tt][Tt][Pp][Ss]?://[^/?#@\s]+(/[^?#\s]*)?)?$'
+          description: HTTP or HTTPS base URL without credentials, query or fragment. Fixed after the first pull.
+        TOKEN: {type: string, writeOnly: true, description: Required on first subscriber setup or a URL change.}
+        LOOKBACK_DAYS: {type: [integer, "null"], minimum: 0, maximum: 365000}
+        INTERVAL_MINUTES: {type: integer, minimum: 1, maximum: 525600, default: 5}
+    ConnectorStatus:
+      type: object
+      required: [mode, source_groups, interval_minutes]
+      properties:
+        mode: {type: string, enum: ["off", provider, subscriber]}
+        generation: {type: string, format: uuid, description: Current settings revision. Absent before first save.}
+        provider_url: {type: string}
+        source_group_id: {type: [string, "null"], format: uuid}
+        source_groups:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: string, format: uuid}
+              name: {type: string}
+              has_integrations: {type: boolean}
+        interval_minutes: {type: integer}
+        lookback_days: {type: [integer, "null"]}
+        initialized: {type: boolean}
+        warning: {type: [string, "null"]}
+        provider_id: {type: [string, "null"], format: uuid}
+        last_success: {type: [string, "null"]}
+        sync_error: {type: [string, "null"]}
+        subscribers:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: string, format: uuid}
+              name: {type: string}
+    ConnectorArticle:
+      properties:
+        id:
+          format: uuid
+          type: string
+        hash:
+          type: string
+        title:
+          anyOf:
+          - type: string
+          - type: 'null'
+        review:
+          anyOf:
+          - type: string
+          - type: 'null'
+        author:
+          anyOf:
+          - type: string
+          - type: 'null'
+        link:
+          anyOf:
+          - type: string
+            pattern: '^([Hh][Tt][Tt][Pp][Ss]?://[^/?#\s]\S*)?$'
+          - type: 'null'
+        language:
+          anyOf:
+          - type: string
+          - type: 'null'
+        content:
+          anyOf:
+          - type: string
+          - type: 'null'
+        published:
+          format: date-time
+          type: string
+        collected:
+          format: date-time
+          type: string
+        updated:
+          format: date-time
+          type: string
+        osint_source_id:
+          anyOf:
+          - format: uuid
+            type: string
+          - type: 'null'
+        tlp_level:
+          $ref: '#/components/schemas/ConnectorTLPLevel'
+        attributes:
+          items:
+            $ref: '#/components/schemas/ConnectorAttribute'
+          type: array
+        tags:
+          items:
+            $ref: '#/components/schemas/ConnectorTag'
+          type: array
+        last_change:
+          anyOf:
+          - type: string
+          - type: 'null'
+      required:
+      - id
+      - hash
+      - title
+      - review
+      - author
+      - link
+      - language
+      - content
+      - published
+      - collected
+      - updated
+      - osint_source_id
+      - tlp_level
+      - attributes
+      - tags
+      - last_change
+      type: object
+    ConnectorAttribute:
+      properties:
+        key:
+          type: string
+        value:
+          type: string
+        created:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+        binary_mime_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+        binary_value:
+          anyOf:
+          - type: string
+          - type: 'null'
+      required:
+      - key
+      - value
+      type: object
+    ConnectorCOLLECTOR_TYPES:
+      enum:
+      - rss_collector
+      - mastodon_collector
+      - simple_web_collector
+      - rt_collector
+      - misp_collector
+      - manual_collector
+      - ppn_collector
+      type: string
+    ConnectorCTIEnrichment:
+      additionalProperties: true
+      properties:
+        ioc_type:
+          enum:
+          - cve
+          - email
+          - ip
+          - domain
+          - url
+          - hash
+          type: string
+        value:
+          type: string
+          maxLength: 2048
+        status:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+        analyzers:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+        errors:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+        submitted_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+        completed_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+        updated_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+      required:
+      - ioc_type
+      - value
+      type: object
+    ConnectorGroup:
+      properties:
+        kind:
+          const: group
+          type: string
+        id:
+          format: uuid
+          type: string
+        name:
+          type: string
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+        key:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+        default:
+          type: boolean
+        sources:
+          items:
+            format: uuid
+            type: string
+          type: array
+      required:
+      - kind
+      - id
+      - name
+      - description
+      - default
+      - sources
+      type: object
+    ConnectorPosition:
+      properties:
+        after:
+          minimum: 0
+          type: integer
+        scope:
+          type: string
+        cutoff:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+        history_until:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+        provider:
+          format: uuid
+          type: string
+      required:
+      - provider
+      type: object
+    ConnectorPublishedStory:
+      properties:
+        kind:
+          const: story
+          type: string
+        id:
+          format: uuid
+          type: string
+        title:
+          anyOf:
+          - type: string
+          - type: 'null'
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+        summary:
+          anyOf:
+          - type: string
+          - type: 'null'
+        last_change:
+          anyOf:
+          - type: string
+          - type: 'null'
+        created:
+          format: date-time
+          type: string
+        updated:
+          format: date-time
+          type: string
+        relevance_override:
+          type: integer
+        attributes:
+          items:
+            $ref: '#/components/schemas/ConnectorAttribute'
+          type: array
+        articles:
+          items:
+            $ref: '#/components/schemas/ConnectorArticle'
+          type: array
+        enrichments:
+          items:
+            $ref: '#/components/schemas/ConnectorCTIEnrichment'
+          type: array
+      required:
+      - kind
+      - id
+      - title
+      - description
+      - summary
+      - last_change
+      - created
+      - updated
+      - relevance_override
+      - attributes
+      - articles
+      - enrichments
+      type: object
+    ConnectorSource:
+      properties:
+        kind:
+          const: source
+          type: string
+        id:
+          format: uuid
+          type: string
+        key:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+        groups:
+          items:
+            format: uuid
+            type: string
+          type: array
+        manual:
+          type: boolean
+        name:
+          type: string
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+        rank:
+          type: integer
+          minimum: 0
+          maximum: 5
+        type:
+          $ref: '#/components/schemas/ConnectorCOLLECTOR_TYPES'
+        tlp:
+          $ref: '#/components/schemas/ConnectorTLPLevel'
+        icon:
+          anyOf:
+          - type: string
+          - type: 'null'
+      required:
+      - kind
+      - id
+      - name
+      - description
+      - rank
+      - type
+      - tlp
+      - icon
+      type: object
+    ConnectorTLPLevel:
+      enum:
+      - clear
+      - green
+      - amber+strict
+      - amber
+      - red
+      type: string
+    ConnectorTag:
+      properties:
+        name:
+          maxLength: 255
+          type: string
+        tag_type:
+          maxLength: 255
+          type: string
+      required:
+      - name
+      - tag_type
+      type: object
+    ConnectorFeedPage:
+      properties:
+        version:
+          const: 1
+          type: integer
+        records:
+          items:
+            discriminator:
+              mapping:
+                group: '#/components/schemas/ConnectorGroup'
+                source: '#/components/schemas/ConnectorSource'
+                story: '#/components/schemas/ConnectorPublishedStory'
+              propertyName: kind
+            oneOf:
+            - $ref: '#/components/schemas/ConnectorSource'
+            - $ref: '#/components/schemas/ConnectorGroup'
+            - $ref: '#/components/schemas/ConnectorPublishedStory'
+          maxItems: 50
+          type: array
+        position:
+          $ref: '#/components/schemas/ConnectorPosition'
+        caught_up:
+          type: boolean
+      required:
+      - version
+      - records
+      - position
+      - caught_up
+      type: object
+    ConnectorError:
+      type: object
+      required:
+      - error
+      properties:
+        error:
+          type: string
+        code:
+          enum: [database_busy, subscription_changed]
+    ReviewedStory:
+      type: object
+      required: [id, revision]
+      properties:
+        id:
+          type: string
+          minLength: 1
+        revision:
+          type: integer
+          minimum: 0
+    StoryGrouping:
+      type: object
+      required: [stories]
+      properties:
+        stories:
+          type: array
+          minItems: 2
+          items:
+            allOf:
+            - $ref: '#/components/schemas/ReviewedStory'
+            - type: object
+              required: [revision_id]
+              properties:
+                revision_id:
+                  type: string
+                  minLength: 1
+                  description: Snapshot ID returned by the story detail endpoint.
+    StorySelection:
+      type: object
+      required: [stories]
+      properties:
+        stories:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ReviewedStory'
+    BulkGatherError:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+        accepted: {type: integer, minimum: 0}
+        skipped: {type: integer, minimum: 0}
+        not_attempted: {type: integer, minimum: 0}
+      dependentRequired:
+        accepted: [skipped, not_attempted]
+        skipped: [accepted, not_attempted]
+        not_attempted: [accepted, skipped]
+    CollectorState:
+      type: object
+      required: [stopped, resumed_at]
+      properties:
+        stopped:
+          type: boolean
+        resumed_at:
+          type: number
+          description: Unix timestamp of the last explicit resume, or zero before the first resume.
     discussion_kind:
       type: string
       enum: [story, report, product]
@@ -10460,6 +12252,11 @@ components:
       type: object
       additionalProperties: false
       properties:
+        mode:
+          type: string
+          enum: [chat, hrag]
+          default: chat
+          description: Select retrieval for this turn; hrag requires HRAG_ENABLED
         content:
           type: string
           minLength: 1
@@ -10503,6 +12300,25 @@ components:
         created:
           type: string
           format: date-time
+        mode:
+          type: string
+          enum: [chat, hrag]
+          default: chat
+        hrag_result:
+          type: [object, 'null']
+          description: Evidence is reauthorized against current permissions and content before display
+          properties:
+            evidence:
+              type: array
+              items:
+                type: object
+                description: Citation, branch, work/content fingerprint, supporting path IDs, NewsItem/story IDs, title, quote, assertion, description and truncation flag
+            notices:
+              type: array
+              items:
+                type: string
+            filters:
+              type: object
         search_result:
           oneOf:
           - $ref: '#/components/schemas/chat_search_result'
@@ -10549,8 +12365,12 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/chat_conversation_summary'
+        hrag_available:
+          type: boolean
+          description: HRAG has an active graph index in reachable FalkorDB or an active pgvector index with a usable embedding endpoint
       required:
       - items
+      - hrag_available
     chat_turn_response:
       type: object
       properties:
@@ -10865,6 +12685,18 @@ components:
           type: object
           additionalProperties:
             type: string
+    product_type.save_response:
+      type: object
+      properties:
+        message:
+          type: string
+        id:
+          type: string
+        warnings:
+          type: array
+          description: Report types the configured template cannot render. Saving is not blocked.
+          items:
+            type: string
     publisher_preset.base:
       type: object
       properties:
@@ -11021,10 +12853,14 @@ components:
       - $ref: '#/components/schemas/report_item.base'
       - type: object
         properties:
+          revision:
+            type: integer
+            minimum: 0
           stories:
             type: array
+            description: IDs of all linked Stories, including those the user cannot read.
             items:
-              $ref: '#/components/schemas/story'
+              type: string
           attributes:
             type: array
             items:
@@ -11042,6 +12878,9 @@ components:
       properties:
         message:
           type: string
+        warning:
+          type: string
+          description: The report was saved, but automatic publishing could not be scheduled for a product visible to the caller.
         id:
           type: string
         report:
@@ -11154,10 +12993,15 @@ components:
         stories:
           type: array
           items:
-            $ref: '#/components/schemas/story'
+            type: string
     product_supported_report.workflow:
       type: object
+      description: A compatible Report the caller can read. The editor counts all linked Story IDs, including unreadable Stories.
       properties:
+        stories:
+          type: array
+          items:
+            type: string
         id:
           type: string
         title:
@@ -11342,6 +13186,16 @@ components:
       type: object
       additionalProperties: false
       properties:
+        attachments:
+          type: array
+          readOnly: true
+          items:
+            type: object
+            properties:
+              id: {type: string, format: uuid}
+              mime_type: {type: string}
+              filename: {type: [string, "null"]}
+              description: {type: [string, "null"]}
         tlp_level:
           type: string
           readOnly: true
@@ -11403,6 +13257,7 @@ components:
           type: string
         title:
           type: string
+          minLength: 1
         review:
           type: string
         source:
@@ -11427,11 +13282,8 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/news_item_tag"
-      anyOf:
-      - required:
-        - title
-      - required:
-        - content
+      required:
+      - title
     news_item_update:
       type: object
       additionalProperties: false
@@ -11440,6 +13292,7 @@ components:
           type: string
         title:
           type: string
+          minLength: 1
         review:
           type: string
         link:
@@ -11457,19 +13310,24 @@ components:
           type: string
         name:
           type: string
+          maxLength: 255
         tag_type:
           type: string
+          maxLength: 255
     news_item_tags_update:
       oneOf:
         - type: array
           items:
             oneOf:
               - type: string
+                maxLength: 255
               - $ref: "#/components/schemas/news_item_tag"
         - type: object
+          propertyNames: {maxLength: 255}
           additionalProperties:
             oneOf:
               - type: string
+                maxLength: 255
               - $ref: "#/components/schemas/news_item_tag"
     story:
       type: object
@@ -11627,11 +13485,20 @@ components:
           type: string
         id:
           type: string
+    SourceConflict:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
     osint_source:
       type: object
       properties:
         id:
           type: string
+        connector_managed:
+          type: boolean
+          readOnly: true
+          description: True for sources managed by the Taranis AI connector. Local edits, collection, preview and deletion are unavailable for these sources.
         name:
           type: string
         description:
@@ -11818,10 +13685,16 @@ components:
           type: [string, 'null']
           readOnly: true
           description: >-
-            Present when linked reports are restricted by Report Type ACL or TLP.
+            Present when linked reports are restricted by Report Type ACL or TLP, or contain stories the user cannot read.
             Only title and description may be changed; report links, type, and publishing
             settings are preserved. Copying, rendering, and publishing are unavailable.
             Metadata saves do not queue rendering or change the existing render/publication.
+        render_access_warning:
+          type: [string, 'null']
+          readOnly: true
+          description: >-
+            Present whenever report_access_warning is set. The render is then omitted
+            from the detail response and cannot be downloaded.
         id:
           type: string
         title:
@@ -12281,11 +14154,107 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    SubscriberCredential:
+      type: http
+      scheme: bearer
+      description: Revocable read access to stories and sources in the publishing group
     RealtimeProxyKey:
       type: apiKey
       in: header
       name: X-Realtime-Proxy-Key
+  parameters:
+    DashboardItemId:
+      name: item_id
+      in: path
+      required: true
+      schema: {type: string}
+    DashboardPage:
+      name: page
+      in: query
+      required: false
+      schema: {type: integer, minimum: 1}
   responses:
+    DashboardListing:
+      description: Success
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/DashboardLibraryListing'
+    DashboardDetail:
+      description: Success
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/DashboardLibraryDetail'
+    DashboardSharing:
+      description: Success
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/DashboardSourceSharing'
+    DashboardSaved:
+      description: Success
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [id, revision]
+            properties:
+              id: {type: string, format: uuid}
+              revision: {type: integer, minimum: 1}
+    DashboardEmpty:
+      description: Success
+      content:
+        application/json:
+          schema:
+            type: object
+    InvalidDashboardLayout:
+      description: Missing or invalid revision, layout or card reference.
+    DashboardConflict:
+      description: Concurrent edit. Reload the item before retrying.
+    AssessAccessRequired:
+      description: Assess access is required.
+    SourceEditConflict:
+      description: Connector-managed sources are read-only. Edit them on the provider.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/SourceConflict'}
+    SourceDeletionConflict:
+      description: Exclude connector-managed sources even when the subscription is off. For other sources with related news items, use force=true to delete both.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/SourceConflict'}
+    SourceCollectionConflict:
+      description: Collect or preview connector-managed sources on the provider. If an administrator stopped collection, retry after it resumes. Preview GET can still return a saved preview during a stop.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/SourceConflict'}
+    ConnectorConflict:
+      description: Duplicate connector, stale generation or change to a fixed subscription setting.
+    ConnectorSaved:
+      description: Connector saved. Taranis AI returns the new generation even if scheduling fails.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [id, message]
+            properties:
+              id: {type: string}
+              message: {type: string}
+              generation: {type: string, format: uuid}
+              warning: {type: string}
+              schedule_warning: {type: string, description: How to retry scheduling.}
+    LLMEndpointSaved:
+      description: Endpoint saved. A failed health-check submission sets probe_queued to false.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [id, message]
+            properties:
+              id: {type: string}
+              message: {type: string}
+              probe_queued: {type: boolean, const: false}
     404NotFound:
       description: Not found response
     401Unauthorized:

@@ -26,7 +26,41 @@ Copy env.sample to .env
 cp env.sample .env
 ```
 
-Open file `.env` and defaults if needed
+Edit `.env` and replace the default credentials.
+
+### Optional services
+
+The default `compose.yml` starts neither FalkorDB nor bundled inference. Set `COMPOSE_PROFILES` in your private `.env` to include either service in pulls and restarts. For example, use `COMPOSE_PROFILES=falkordb,llm-inference` for both. For a single invocation, pass `--profile falkordb` or `--profile llm-inference` before `up`.
+
+The `falkordb` profile requires `HRAG_FALKORDB_PASSWORD` (generate with `openssl rand -hex 32`). It starts a private graph database with persistent storage. For Chat indexing, use the HRAG overlay below.
+
+### Hybrid retrieval (HRAG)
+
+The overlay requires the `falkordb` profile, adds dedicated indexing workers and switches to PostgreSQL 18 with pgvector. Core needs permission to install `vector`.
+
+The overlay's PostgreSQL image is Debian-based, while the default `postgres:18-alpine` image is not. Alpine and Debian sort text differently, so never start the overlay on an existing Alpine `database_data` volume: PostgreSQL starts without error, but text indexes stop matching their rows. Move the data with a logical dump instead:
+
+1. Run `database/backup.sh` and keep the printed backup directory.
+2. Run `docker compose down` and `docker volume rm <project>_database_data`.
+3. Complete the `.env` settings below and add `COMPOSE_FILE=compose.yml:compose.hrag.yml`. Run `database/restore.sh --database <backup_dir>`; it initializes the fresh volume with the overlay's image. Keep the backup until the restored data is verified.
+
+The same steps move data from an older PostgreSQL major version.
+
+Add `falkordb` to `COMPOSE_PROFILES` in the private Compose `.env`. Set `CHAT_ENABLED=true` and `HRAG_FALKORDB_PASSWORD` (`openssl rand -hex 32`), then run
+
+```bash
+docker compose -f compose.yml -f compose.hrag.yml up -d
+```
+
+1. In **Admin Settings → LLM Endpoints**, assign Chat, embeddings, graph planning and extraction. Optional relationship verification needs realtime Decisions.
+2. In **Admin Settings → Chat**, set chunking, retrieval limits and the indexing interval (60 minutes by default, 0 for manual). Run topic classification first for topic-specific extraction. Select **Start indexing**. If scheduling fails, save the interval again.
+3. Check failures before activating a replacement. An all-failed generation cannot activate. A generation with no stored passages cannot replace a searchable embedding index. Verify graph and passage citations in Chat.
+
+**Start indexing** also rebuilds an empty FalkorDB from saved extractions. **My Tasks** shows when Core processes the manual request. Check progress in **Admin Settings → Chat**. Keep a worker on the `misc` queue. Its maintenance pass resumes unfinished work even in manual mode.
+
+Graph extraction, repair and all verification batches share 600 seconds per item. If they exceed that budget, the worker discards partial results and marks the item failed. Reprocess the generation after addressing the delay. Run matching Core and Worker versions.
+
+Core skips inference and marks an item failed if its vectors could exceed `MAX_CONTENT_LENGTH` (50 MiB by default) or its embedding requests could exceed 600 seconds. Each batch of up to 32 chunks counts as one full endpoint timeout, leaving 120 seconds for the worker to claim the item and submit results. Increase chunk size or lower the indexed content limit, then start indexing again. If you only change the endpoint timeout, reprocess the generation.
 
 ### Settings preseeding
 
@@ -44,15 +78,17 @@ Onboarding defaults to enabled. Set `PRE_SEED_SETTINGS='{"onboarding_enabled":fa
 
 ### Bundled LLM inference
 
-Compose includes private inference at `http://llm-inference:8000/v1` using Chat Completions. The CPU image `ghcr.io/taranis-ai/gemma4-e4b-gguf:cpu` includes the model and supports amd64 and arm64. Allow several minutes for startup and enough RAM for the model and 8192-token context; Kubernetes requests 6 GiB and limits usage to 12 GiB.
+To keep bundled inference, add `llm-inference` to `COMPOSE_PROFILES` before upgrading. To retire it, run `docker compose stop llm-inference` before removing the profile. `--remove-orphans` leaves the container running.
 
-Core registers internal inference on every startup and selects it when no shared default is set. Existing endpoint settings and feature/bot selections are preserved. Set `LLM_INFERENCE_IMAGE` to use another image; leave the endpoint model blank to use that image's default model.
+The `llm-inference` profile provides private inference at `http://llm-inference:8000/v1` using Chat Completions. The CPU image `ghcr.io/taranis-ai/gemma4-e4b-gguf:cpu` includes the model and supports amd64 and arm64. Allow several minutes for startup and enough RAM for the model and 8192-token context. Kubernetes requests 6 GiB and limits usage to 12 GiB.
+
+Core disables `internal` when the profile is absent and the service name does not resolve. It preserves saved settings and assignments. Restart Core after switching profiles with CLI flags so it checks the service name again. Set `LLM_INFERENCE_IMAGE` to use another image and leave the endpoint model blank to use that image's default model.
 
 Set `LLM_INFERENCE_API_KEY` in the private `.env`; Core and inference share it. Restart both after rotation. Blank disables authentication and clears the stored internal key.
 
-Configure providers in **Admin Settings > LLM Endpoints** for Chat, clustering, summarization/titles, NER, sentiment, and topic classification. A provider can enable multiple API formats with separate models. Topic classification uses its realtime Decisions format; see the [upgrade instructions](../deploy/README.md#topic-classification-upgrade). Bot selection overrides its feature assignment, then the shared default. Workers must reach the selected providers.
+In **Admin Settings → LLM Endpoints**, assign providers for [Chat](../docs/user/admin/chat.md) and [bots](../docs/user/getting-started/08_llm-bot.md). Before upgrading, review [topic classification](../deploy/README.md#topic-classification-upgrade) and [sentiment](../deploy/README.md#sentiment-decisions-upgrade).
 
-Endpoint checks contact every saved provider, including unassigned ones. HTTP sends credentials and request content without encryption; use HTTPS across untrusted networks. Keys are stored in the database, so protect access and backups.
+Health checks contact every enabled provider, including unassigned ones. HTTP sends credentials and request content without encryption. Use HTTPS across untrusted networks. Keys are stored in the database, so protect access and backups.
 
 When updating, remove retired bot containers and verify a job for each configured LLM feature:
 
@@ -66,6 +102,16 @@ Keep a database backup and previous images/configuration for rollback. See [depl
 
 ## Startup & Usage
 
+### Scaling Core
+
+Run `docker compose up -d --wait --scale core=2` to serve frontend and worker traffic through the same `core` service. When scaling a running stack, use `docker compose exec ingress nginx -s reload` to refresh Nginx's Core addresses. In Compose, use a trailing slash in `TARANIS_BASE_PATH` for subpath deployments (for example, `/q/`). The raw Kubernetes frontend and workers derive their Core URL from the normalized base path and `TARANIS_CORE_HOST`. For a subpath, also set the Centrifugo connect proxy endpoint to the corresponding Core API path.
+
+Run matching Core images and configuration against the same writable PostgreSQL database and Redis. Core takes a transaction-scoped PostgreSQL advisory lock during startup. The first replica initializes or upgrades the database and records the installed build. Later starts of that build skip migrations, including after a full stop. An empty Redis triggers schedule recovery and startup preserves queued jobs. For an incompatible schema upgrade, drain workers and stop old replicas before starting the new build.
+
+Core uses its installed package version as the build identifier. Give each changed custom image a distinct version and deploy the same image to every replica. The build script derives the version from the Git tag or commit. For uncommitted changes, set it explicitly, for example `BUILD_VERSION=1.5.4.dev1 ./docker/build_container.sh core`.
+
+All replicas still need the same published reports and editable presenter templates in `core_data`. The default Kubernetes ReadWriteOnce volume restricts the pods to one node. For multiple nodes, use storage writable from each node. Allow PostgreSQL connections for concurrent starters and for the migration and seed connections in addition to the serving pools. See [PostgreSQL tuning](#postgresql-tuning).
+
 ### Redis without persistence
 
 All bundled Redis services disable RDB snapshots (`save ""`) and the append-only
@@ -73,15 +119,23 @@ log (`appendonly no`). `/data` uses a RAM-backed `tmpfs`, replacing the old
 `redis_data` volume and preventing old snapshots from being loaded. PostgreSQL
 and `core_data` remain persistent.
 
-Core rebuilds source, bot, and housekeeping schedules from PostgreSQL at startup.
+Core rebuilds source, bot, and housekeeping schedules from PostgreSQL when deploying a new build or recovering missing Redis state.
 With matching Core and worker images, cron also requests a rebuild when Redis is
 empty, retries through Redis/Core outages, and resumes from the next scheduled
-run. Endpoint checks and empty word-list downloads are refreshed. Frontend caches
+run. If Redis retains its data through a connection outage, unchanged schedules
+keep their saved run times and cron can process jobs that became due. Endpoint
+checks and empty word-list downloads are refreshed. Frontend caches
 refill on demand; completed task results and token revocations remain in PostgreSQL.
+
+After a collector stop, Resume checks that Redis confirms the stop and that active
+runs have ended. If Redis lost its data, verify all earlier collector workers have
+finished or restarted, then select **Confirm interruption** before Resume. Waiting jobs may stay queued and will skip collection. See the
+[collector controls](../docs/user/admin/osint-sources.md#stop-or-resume-collection).
 
 Pending one-off jobs, delayed MISP pushes, retries, and unfinished bot chains are
 disposable and lost when Redis restarts. Let important work finish before an
-upgrade; rerun interrupted actions afterward. Missed cron runs are not replayed.
+upgrade and rerun interrupted actions afterward. After an empty Redis restart,
+cron resumes at the next scheduled occurrence.
 
 Apply the updated Compose file and matching published Core/worker images:
 
@@ -107,7 +161,7 @@ For an existing PostgreSQL 14–17 installation, follow the [database upgrade pr
 docker compose up -d
 ```
 
-The `core` healthcheck runs every 5 minutes because it performs non-trivial service checks. Worker-related services (`collector`, `workers`, `cron`) use the packaged `taranis-worker-healthcheck` command for container health probes.
+The `core` healthcheck uses `/api/ready` to verify the built-in manual source and the configured queue broker. Compose starts collectors, workers, and cron after Core is healthy. Use `/api/health` for seed, worker, and endpoint diagnostics. Worker-related services use the packaged `taranis-worker-healthcheck` command for container health probes. Helm collector and worker readiness uses `--mode local-worker` to check the pod’s RQ registration for its configured queues.
 
 **Note:** If you have development environment variables set (e.g., from sourcing `dev/env.dev`), unset `TARANIS_CORE_URL` for the Docker command to avoid configuration conflicts:
 
@@ -115,11 +169,7 @@ The `core` healthcheck runs every 5 minutes because it performs non-trivial serv
 env -u TARANIS_CORE_URL docker compose up -d
 ```
 
-Use the application
-
-```
-http://<url>:<TARANIS_PORT>/login
-```
+Open `/frontend/` on the ingress host and port. For example, with `TARANIS_BASE_PATH=/q/`, open `/q/frontend/`.
 
 ### Upgrade the bundled PostgreSQL database to 18
 
@@ -216,6 +266,12 @@ Open `http://<url>:<TARANIS_PORT>/config/sources` and click [Import] to import j
 Taranis AI supports Sentry monitoring in `core` and `frontend`, plus OpenTelemetry monitoring in `core`, `frontend`, and RQ workers. It uses
 [OpenTelemetry Flask instrumentation](https://opentelemetry-python-contrib.readthedocs.io/en/latest/instrumentation/flask/flask.html) for the web services.
 Set `OTEL_EXPORTER_OTLP_ENDPOINT` to one OTLP/HTTP base URL. Taranis sends traces to `/v1/traces` and metrics to `/v1/metrics`; leaving the base endpoint unset disables OpenTelemetry.
+
+Set `TARANIS_CORE_SENTRY_DSN` and `TARANIS_FRONTEND_SENTRY_DSN` independently to enable Sentry errors, tracing and trace-based profiling. An empty DSN disables Sentry for that service. The default Compose file supports three optional flags, all disabled by default.
+
+- `SENTRY_ENABLE_LOGS` forwards Python logs at INFO and above. Review log content for sensitive data before enabling it.
+- `SENTRY_SEND_DEFAULT_PII` enables automatic user information collection. Request bodies, cookies, headers, query parameters, SQL parameters and stack frame variables remain excluded from automatic collection.
+- `SENTRY_ENABLE_DB_QUERY_SOURCE` adds source locations to eligible Core database spans.
 
 Every Compose configuration includes an optional [Grafana OpenTelemetry LGTM](https://grafana.com/docs/opentelemetry/docker-lgtm/) service. Start the application and the bundled telemetry stack with:
 
@@ -340,6 +396,7 @@ Taranis Python clients use redis-py's default RESP3 protocol with maintenance no
 | `TARANIS_BASE_PATH`           | Path under which Taranis AI is reachable   | `/`           |
 | `GRANIAN_WORKERS_MAX_RSS`     | Per-worker Granian RSS recycle limit in MiB| `4096`        |
 | `CHAT_ENABLED`                | Enable the optional analyst Chat API; configure the provider in Admin Settings > LLM Endpoints | `false` |
+| `HRAG_ENABLED`                | Enable hybrid retrieval in Chat (`compose.hrag.yml` sets it); ignored with a warning unless `CHAT_ENABLED` is true | `false` |
 
 The supplied Centrifugo configuration enables presence only for `global:events`, which every authenticated browser already receives. Core uses the server API to provide the `ADMIN_OPERATIONS`-protected connected-client snapshot on the Admin Notifications page; browsers are not granted presence access, and organization/user channel presence remains disabled.
 
@@ -360,7 +417,7 @@ All other Centrifugo server behavior is configured through native `CENTRIFUGO_*`
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP/HTTP base URL for job traces and metrics | `''`                  |
 | `OTEL_EXPORTER_OTLP_HEADERS` | Optional OTLP exporter headers           | `''`                        |
 | `OTEL_METRIC_EXPORT_INTERVAL` | Metric export interval in milliseconds   | `60000`                     |
-| `DISABLE_HTTP3`         | Disable HTTP/3 for web-based collectors    | `False`                     |
+| `DISABLE_HTTP3`         | Disable HTTP/3 for web-based collectors. With HTTP/3 enabled, an external GET that encounters a “Message too long” socket error retries once over TCP. | `False` |
 | `DEBUG`                 | Debug logging                              | `False`                     |
 
 

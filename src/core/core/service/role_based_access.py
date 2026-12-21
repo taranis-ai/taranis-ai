@@ -87,25 +87,20 @@ class RoleBasedAccessService:
 
     @classmethod
     def filter_query_with_tlp(cls, query: Select, user: User) -> Select:
-        from core.model.news_item_attribute import NewsItemAttribute
         from core.model.story import Story
 
-        accessible_tlps = user.get_highest_tlp().get_accessible_levels()
-        return query.where(Story.attributes.any(db.and_(NewsItemAttribute.key == "TLP", NewsItemAttribute.value.in_(accessible_tlps))))
+        return query.where(Story.within_tlp_limit(user.get_highest_tlp()))
 
     @classmethod
-    def filter_story_query_with_acl(cls, query: Select, user: User) -> Select:
+    def filter_story_query_with_acl(cls, query: Select, user: User, require_write_access: bool = False) -> Select:
         from core.model.news_item import NewsItem
         from core.model.osint_source import OSINTSource
         from core.model.story import Story
 
-        rbac = RBACQuery(user=user, resource_type=ItemType.OSINT_SOURCE)
-        if cls._user_bypasses_acl(user) or not cls._is_enabled_for_resource_type(rbac.resource_type):
+        if cls._user_bypasses_acl(user) or not cls._is_enabled_for_resource_type(ItemType.OSINT_SOURCE):
             return query
-        readable_sources = cls.filter_query_with_acl(select(OSINTSource.id), rbac)
-        return query.where(
-            ~Story.news_items.any(db.or_(NewsItem.osint_source_id.is_(None), NewsItem.osint_source_id.not_in(readable_sources)))
-        )
+        sources = cls._filter_osint_source_query_with_acl(select(OSINTSource.id), user.get_roles(), require_write_access)
+        return query.where(~Story.news_items.any(db.or_(NewsItem.osint_source_id.is_(None), NewsItem.osint_source_id.not_in(sources))))
 
     @classmethod
     def filter_report_query_with_tlp(cls, query: Select, user: User) -> Select:
@@ -141,11 +136,11 @@ class RoleBasedAccessService:
             return query
 
         if item_type in {ItemType.REPORT_ITEM_TYPE, ItemType.PRODUCT_TYPE, ItemType.WORD_LIST}:
-            id_field = cast(model_class.id, String)  # type: ignore
+            id_field = cast(model_class.id, String)
         else:
             id_field = model_class.id
 
-        return query.where(id_field.in_(access_check_query))  # type: ignore
+        return query.where(id_field.in_(access_check_query))
 
     @classmethod
     def _filter_osint_source_query_with_acl(cls, query: Select, role_ids: list[str], require_write_access: bool) -> Select:

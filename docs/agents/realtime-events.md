@@ -4,7 +4,7 @@ Load for: Centrifugo/SSE, `/sse`, connect proxy, `REALTIME_ENABLED`, reconnects,
 
 ## Transport and Security
 
-- Centrifugo uses rolling `v6.9` images across Compose/Kubernetes/Helm and existing Redis with prefix `taranis:realtime`. `REALTIME_ENABLED=false` disables publication/EventSource without affecting REST. Generic Docker samples default off until credentials are supplied; core has no usable default secrets.
+- Centrifugo uses rolling `v6.10` images across Compose/Kubernetes/Helm and existing Redis with prefix `taranis:realtime`. `REALTIME_ENABLED=false` disables publication/EventSource without affecting REST. Generic Docker samples default off until credentials are supplied; core has no usable default secrets.
 - Public same-origin `${TARANIS_BASE_PATH}sse` proxies only to `/connection/uni_sse`, forwarding cookie/origin with buffering/cache disabled. Client transport stays deployment-internal; API/health/metrics use a separate internal port. Never proxy admin/debug/Swagger/WebSocket or management endpoints publicly.
 - Exact space-separated origin allowlists are enforced by Centrifugo before the core connect proxy. `POST ${TARANIS_BASE_PATH}api/realtime/connect` requires its dedicated secret plus a valid access cookie (type, expiry, revocation, current user) and returns global/organization/user channels. Authentication failure is terminal.
 - EventSource cannot add custom headers. Keep proxy authentication separate from browser CSRF and use distinct API, JWT, Centrifugo API, and proxy secrets. Never put credentials in SSE URLs.
@@ -36,11 +36,13 @@ The views coalesce these events and `realtime:resync` into authoritative HTMX fr
 
 Live table and queue-card refreshes route 5xx notifications to `#notification-bar`, preserving the current table/cards. Browser Back/Forward fetches a fresh full page through HTMX core; the optional HTMX history-cache extension is not bundled.
 
+The open Report preview refreshes only on a matching `product.rendered` resource ID. Refresh remains available without realtime. The general Report refresh notice uses native navigation so the unsaved draft guard runs.
+
 ## Story Editor AI Results
 
 Successful staged bot runs publish user-scoped `story.bot.finished` after commit and frontend cache invalidation, in one publication per saved result, regardless of story/stage count. Its `data.stories` maps story IDs to deduplicated bot types, without result content; rejected, failed, duplicate, and unattributed background runs do not publish these completion events. The Assess invalidation remains separate.
 
-One form-free controller per story editor queues completion events and fetches the authenticated edit route once per matching event with supported bot types. OOB swaps update only affected summary/title, sentiment, classification, or tag displays. HTMX 4 trigger filters stop at the first `]`; use `Reflect.get` for story-map lookups.
+Each story editor queues matching events and fetches the authenticated edit route once per event without submitting the form. OOB swaps update affected titles, summaries, sentiment, classification, tags, or image figures. Keep open image disclosures expanded. Use `Reflect.get` for story maps because HTMX 4 trigger filters stop at the first `]`.
 
 Local events update saved tag baselines and merge completed bots’ generated attributes/markers. Preserve open tag editors, custom/unrelated drafts, comments, and item ordering. A completed field replaces a draft in that same field. Missed/disabled realtime requires reload; persisted results remain authoritative.
 

@@ -2,7 +2,9 @@ import json
 import re
 import uuid
 from base64 import b64encode
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -13,6 +15,7 @@ from playwright.sync_api import Error, Page, expect
 
 from tests.external_e2e import allow_requests_passthru
 from tests.playwright.notification_helpers import dismiss_notifications
+from tests.playwright.story_seed_payloads import reviewed_stories
 
 
 ASSESS_STORY_PAGE_SIZE = 20
@@ -66,6 +69,7 @@ class TestEndToEndUser(BaseE2ETest):
         assert match, f"Unable to parse assess story selection count from: {count_text!r}"
         return int(match.group(1))
 
+    @pytest.mark.e2e_fast
     def test_login(self, taranis_frontend: Page):
         page = taranis_frontend
         page.context.clear_cookies()
@@ -151,6 +155,99 @@ class TestEndToEndUser(BaseE2ETest):
                 expect(stale_editor.get_by_role("textbox", name="Unsent comment")).to_have_value("Keep this unsent edit")
         finally:
             core_request_client.delete(f"/assess/stories/{story_id}")
+
+    def _capture_dashboard(self, page: Page, filename: str):
+        if not self.ci_run:
+            page.screenshot(path=f"./tests/playwright/screenshots/{filename}", animations="disabled")
+
+    def test_shared_dashboard(self, browser, non_admin_logged_in_page: Page, authenticated_page_factory, completed_admin_user):
+        # The login factory switches cookies in its context. Give the reader an independent session.
+        with browser.new_context(
+            storage_state=non_admin_logged_in_page.context.storage_state(), viewport={"width": 1500, "height": 840}
+        ) as reader_context:
+            reader = reader_context.new_page()
+            owner = authenticated_page_factory("admin")
+            owner.goto(url_for("base.dashboard", _external=True))
+            owner.get_by_role("link", name="New dashboard").click()
+            owner.get_by_label("Name", exact=True).fill("Morning watch")
+            for card in ("assess", "analyze"):
+                owner.get_by_label("Available cards").select_option(card)
+                owner.get_by_role("button", name="Add card", exact=True).click()
+            owner.get_by_role("button", name="Move up Analyze").click()
+            owner.get_by_label("Share this dashboard").check()
+            owner.get_by_role("button", name="Save dashboard").click()
+            expect(owner.get_by_role("heading", name="Morning watch")).to_be_visible()
+            reader.goto(url_for("base.library.browse", _external=True))
+            reader.get_by_label("Search by name or owner").fill("Morning watch")
+            reader.get_by_role("button", name="Search", exact=True).click()
+            reader.get_by_role("button", name="Pin", exact=True).click()
+            reader.locator("#sidebar").get_by_role("link", name="Morning watch").click()
+            expect(reader.locator("main [data-testid$='-card']").first).to_have_attribute("data-testid", "dashboard-analyze-card")
+            expect(reader.get_by_role("link", name="Edit dashboard")).to_have_count(0)
+            self._capture_dashboard(reader, "docs_dashboard-pinned.png")
+            owner.get_by_role("link", name="Edit dashboard").click()
+            owner.get_by_label("Share this dashboard").uncheck()
+            owner.get_by_role("button", name="Save dashboard").click()
+            expect(owner.get_by_role("heading", name="Morning watch")).to_be_visible()
+            reader.goto(url_for("base.dashboard", _external=True))
+            expect(reader.locator("#sidebar").get_by_role("link", name="Morning watch")).to_have_count(0)
+            owner.get_by_role("link", name="Edit dashboard").click()
+            owner.get_by_text("Delete dashboard", exact=True).click()
+            owner.get_by_role("button", name="Confirm deletion").click()
+            expect(owner.locator("#sidebar").get_by_role("link", name="Morning watch")).to_have_count(0)
+
+    def test_pinned_assess_items(
+        self, browser, non_admin_logged_in_page: Page, authenticated_page_factory, completed_admin_user, core_request_client
+    ):
+        with browser.new_context(
+            storage_state=non_admin_logged_in_page.context.storage_state(), viewport={"width": 1500, "height": 840}
+        ) as reader_context:
+            reader = reader_context.new_page()
+            owner = authenticated_page_factory("admin")
+            owner.goto(url_for("assess.assess", search="morning-watch", _external=True))
+            owner.get_by_test_id("assess-saved-filters-button").click()
+            dialog = owner.get_by_test_id("assess-saved-filters-dialog")
+            dialog.get_by_test_id("saved-filter-name-input").fill("Morning search")
+            dialog.get_by_role("button", name="Save current search").click()
+            dialog.get_by_test_id("saved-filters-list").locator(":scope > div").filter(has_text="Morning search").get_by_role(
+                "link", name="Sharing"
+            ).click()
+            search_id = urlparse(owner.url).path.split("/")[-1]
+            owner.get_by_label("Share this saved search").check()
+            owner.get_by_role("button", name="Save sharing").click()
+            expect(owner.get_by_label("Share this saved search")).to_be_checked()
+
+            owner.goto(url_for("assess.bookmarks", _external=True))
+            owner.get_by_label("New collection name").fill("Morning collection")
+            owner.get_by_test_id("create-bookmark-button").click()
+            owner.locator("[data-bookmark-card]").filter(has_text="Morning collection").get_by_role("link", name="Sharing").click()
+            collection_id = urlparse(owner.url).path.split("/")[-1]
+            owner.get_by_label("Share this bookmark collection").check()
+            owner.get_by_role("button", name="Save sharing").click()
+            expect(owner.get_by_label("Share this bookmark collection")).to_be_checked()
+
+            reader.goto(url_for("base.library.browse", q="Morning", _external=True))
+            for name in ("Morning search", "Morning collection"):
+                row = reader.locator("main li").filter(has_text=name)
+                row.get_by_role("button", name="Pin", exact=True).click()
+                expect(reader.locator("#sidebar").get_by_role("link", name=name)).to_be_visible()
+
+            self._capture_dashboard(reader, "docs_dashboard-directory.png")
+            reader.locator("#sidebar").get_by_role("link", name="Morning search").click()
+            expect(reader.get_by_role("searchbox", name="Search stories")).to_have_value("morning-watch")
+            reader.get_by_test_id("assess-saved-filters-button").click()
+            search_pins = reader.locator("#assess-pins")
+            expect(search_pins.get_by_role("link", name="Morning search")).to_be_visible()
+            search_pins.get_by_role("button", name="Unpin").click()
+            expect(search_pins.get_by_role("link", name="Morning search")).to_have_count(0)
+            reader.goto(url_for("assess.bookmarks", _external=True))
+            reader.locator("#assess-pins").get_by_role("link", name="Morning collection").click()
+            expect(reader.get_by_text("No visible stories in this collection.")).to_be_visible()
+            expect(reader.locator("#sidebar").get_by_role("link", name="Morning search")).to_have_count(0)
+            allow_requests_passthru(core_request_client.base_url)
+            core_request_client.delete(f"/assess/bookmarks/{collection_id}")
+            searches = core_request_client.get("/users/profile").json()["assess_saved_filters"]
+            core_request_client.put("/users/profile", json_data={"assess_saved_filters": [s for s in searches if s["id"] != search_id]})
 
     def test_user_dashboard(self, non_admin_logged_in_page: Page, forward_console_and_page_errors_non_admin, stories_function_wrapper):
         page = non_admin_logged_in_page
@@ -292,6 +389,7 @@ class TestEndToEndUser(BaseE2ETest):
         test_dashboard_edit_settings(page)
         test_dashboard_entity_location_pagination(page)
 
+    @pytest.mark.e2e_fast
     def test_non_admin_direct_admin_attributes_shows_denied_state(
         self,
         non_admin_logged_in_page: Page,
@@ -320,7 +418,6 @@ class TestEndToEndUser(BaseE2ETest):
             expect(page.locator("#user-settings-form")).to_contain_text("Infinite scroll")
             expect(page.locator("#user-settings-form")).to_contain_text("Compact view")
             expect(page.locator("#user-settings-form")).to_contain_text("Dark theme")
-            expect(page.locator("#user-settings-form")).to_contain_text("Advanced story edit options")
             expect(page.locator("#user-settings-form")).to_contain_text("Language")
             expect(page.locator("#user-settings-form")).to_contain_text("End of shift")
             page.locator(".collapse > input").check()
@@ -618,7 +715,17 @@ class TestEndToEndUser(BaseE2ETest):
             news_item_card.get_by_role("button", name="Add tag").click()
             news_item_card.get_by_test_id("news-item-tag-name-input").nth(1).fill("tag 2")
             news_item_card.get_by_test_id("news-item-tag-value-input").nth(1).fill("value2")
-            page.get_by_role("button", name="Save tags").click()
+            with_htmx_wait(page, page.get_by_role("button", name="Save tags").click)
+            # Saving tags advanced the Story revision while the main form had unsaved text.
+            with page.expect_response(lambda response: response.status == 409 and f"/story/{story_id}/edit" in response.url):
+                page.get_by_role("button", name="Save changes", exact=True).click()
+            expect(page.get_by_role("link", name="Open latest Story in a new tab")).to_be_visible()
+            expect(page.get_by_role("textbox", name="Title")).to_have_value(edited_title)
+            expect(page.get_by_role("textbox", name="Summary")).to_have_value("Test summary")
+            page.reload()
+            expect(page.get_by_role("textbox", name="Title")).to_have_value(title)
+            page.get_by_role("textbox", name="Title").fill(edited_title)
+            page.get_by_role("textbox", name="Summary").fill("Test summary")
             page.get_by_role("button", name="Add attribute").click()
             attribute_key = page.get_by_test_id("attribute-key-input").nth(1)
             for reserved_key in ("TLP", "tlp_override"):
@@ -635,8 +742,8 @@ class TestEndToEndUser(BaseE2ETest):
             bot_attribute.fill("preserved bot marker")
             page.get_by_role("heading", name="Attributes", exact=True).click()
             expect(bot_attribute).not_to_be_visible()
-            page.get_by_role("button", name="Save changes").click()
-            page.get_by_role("link", name="Advanced").click()
+            with_htmx_wait(page, lambda: page.get_by_role("button", name="Save changes").click())
+            expect(page.get_by_role("heading", name=edited_title, exact=True)).to_be_visible()
             bot_attribute = page.get_by_test_id("attribute-value-input").last
             expect(bot_attribute).not_to_be_visible()
             page.get_by_role("checkbox", name="Show bot attributes").check()
@@ -707,7 +814,7 @@ class TestEndToEndUser(BaseE2ETest):
                 expect(page.locator(selector)).not_to_have_attribute("data-before-completion", "true")
                 wait_for_htmx_settled(page)
                 assert len(refresh_requests) == 1
-                assert parse_qs(urlparse(refresh_requests[0]).query) == {"layout": ["advanced"], "bot_types": [bot_type]}
+                assert parse_qs(urlparse(refresh_requests[0]).query) == {"bot_types": [bot_type]}
                 expect(page.get_by_role("textbox", name="Comment text")).to_have_value("Unsaved analyst comment")
                 expect(page.get_by_test_id("attribute-value-input").nth(1)).to_have_value("Unsaved custom attribute")
                 if bot_type != "SUMMARY_BOT":
@@ -726,7 +833,7 @@ class TestEndToEndUser(BaseE2ETest):
                     .find(input => input.value === 'classification');
                 return key?.parentElement.querySelector('[data-testid="attribute-value-input"]').value === 'vulnerability';
             }""")
-            page.get_by_role("link", name="Return to story").click()
+            page.get_by_role("link", name="View story", exact=True).click()
             expect(page.get_by_test_id("story-title")).to_contain_text(edited_title)
             comments = page.locator("#comments")
             expect(comments).to_contain_text("Updated analyst comment")
@@ -948,31 +1055,40 @@ class TestEndToEndUser(BaseE2ETest):
             expect(page.get_by_test_id(f"story-card-{primary_id}")).to_have_attribute("aria-selected", "true")
             expect(page.get_by_test_id(f"story-card-{secondary_id}")).to_have_count(0)
 
+    @pytest.mark.e2e_fast
     def test_collected_article_updates_and_grouping(
         self, non_admin_logged_in_page, forward_console_and_page_errors_non_admin, core_request_client, api_header, fake_source
     ):
         page = non_admin_logged_in_page
         allow_requests_passthru()
+        core = core_request_client
         marker = uuid.uuid4().hex
         body = (Path(__file__).parents[3] / "core/tests/test_data/fuzzy_article.txt").read_text()
+        caption = f"Diagram {marker}"
+        png = (Path(__file__).parent / "testdata/icon.png").read_bytes()
+        image = {"source_url": "https://example.invalid/image.png", "data": b64encode(png).decode(), "alt_text": "Original caption"}
+
+        def collect(payload):
+            return core.json_request("POST", "/worker/news-items", json_data=[payload], headers=api_header, authenticated=False)
+
         article = {
+            "captured_images": [image],
             "osint_source_id": fake_source,
             "title": f"Collection update {marker}",
             "link": f"https://example.invalid/{marker}",
             "content": body,
         }
-        result = core_request_client.json_request("POST", "/worker/news-items", json_data=[article], headers=api_header, authenticated=False)
+        result = collect(article)
         story_id = result["story_ids"][0]
         item_id = result["news_item_ids"][0]
+        bot_id = None
         try:
-            core_request_client.patch(f"/assess/stories/{story_id}", json_data={"read": True})
+            core.patch(f"/assess/stories/{story_id}", json_data={"read": True})
             corrected = article | {"content": body + " Correction: 100 affected systems."}
-            result = core_request_client.json_request(
-                "POST", "/worker/news-items", json_data=[corrected], headers=api_header, authenticated=False
-            )
+            result = collect(corrected)
             assert result["counts"]["updated"] == 1
             assert result["news_item_ids"] == [item_id]
-            story = core_request_client.json_request("GET", f"/assess/stories/{story_id}")
+            story = core.json_request("GET", f"/assess/stories/{story_id}")
             assert story["read"] is False
             assert len(story["news_items"]) == 1
             revision = story["revision_count"]
@@ -980,21 +1096,136 @@ class TestEndToEndUser(BaseE2ETest):
             expect(page.get_by_text(f"News item {item_id}: Content", exact=True)).to_be_visible()
             expect(page.locator("body")).to_contain_text("100 affected systems")
 
-            result = core_request_client.json_request(
-                "POST", "/worker/news-items", json_data=[corrected], headers=api_header, authenticated=False
-            )
+            result = collect(corrected)
             assert result["counts"]["unchanged"] == 1
-            assert core_request_client.json_request("GET", f"/assess/stories/{story_id}")["revision_count"] == revision
+            assert core.json_request("GET", f"/assess/stories/{story_id}")["revision_count"] == revision
             related = corrected | {"title": "Related coverage", "link": article["link"] + "/related"}
-            result = core_request_client.json_request(
-                "POST", "/worker/news-items", json_data=[related], headers=api_header, authenticated=False
-            )
+            related["captured_images"] = [image | {"alt_text": "Second caption"}]
+            result = collect(related)
             assert result["counts"]["grouped"] == 1
             assert result["story_ids"] == [story_id]
+            story = core.json_request("GET", f"/assess/stories/{story_id}")
+            image_id = story["news_items"][0]["attachments"][0]["id"]
+            page.goto(url_for("assess.story", story_id=story_id, _external=True))
+            page.get_by_text("Open image 1", exact=True).first.click()
+            expect(page.get_by_alt_text("Original caption")).to_have_js_property("naturalWidth", 16)
+            page.get_by_role("button", name="Open all images").click()
+            expect(page.get_by_alt_text("Second caption")).to_be_visible()
+            page.get_by_role("button", name="Close all images").click()
+            expect(page.get_by_alt_text("Original caption")).to_be_hidden()
+            expect(page.get_by_alt_text("Second caption")).to_be_hidden()
             page.goto(url_for("assess.story_edit", story_id=story_id, _external=True))
+            page.get_by_role("button", name="Open all images").click()
             expect(page.locator("#news-item-order [data-order-item]")).to_have_count(2)
+            expect(page.get_by_text("Original caption", exact=True)).to_be_visible()
+            expect(page.get_by_text("Second caption", exact=True)).to_be_visible()
+            page.get_by_role("textbox", name="Summary").fill("Unsaved draft")
+            expect(page.get_by_role("button", name="Regenerate image descriptions")).to_be_enabled()
+            bot_id = core.json_request(
+                "POST",
+                "/config/bots",
+                json_data={
+                    "name": f"Image caption test {uuid.uuid4()}",
+                    "type": "image2text_bot",
+                    "enabled": False,
+                },
+            )["id"]
+            stage = {
+                "bot_id": bot_id,
+                "bot_type": "IMAGE2TEXT_BOT",
+                "story_ids": [story_id],
+                "result": {"changes": {"image_descriptions": {image_id: caption}}},
+            }
+            core.json_request(
+                "POST",
+                "/tasks",
+                headers=api_header,
+                authenticated=False,
+                json_data={
+                    "id": str(uuid.uuid4()),
+                    "task": f"bot_{bot_id}",
+                    "worker_type": "IMAGE2TEXT_BOT",
+                    "worker_id": bot_id,
+                    "status": "SUCCESS",
+                    "result": {
+                        "message": "Described one image",
+                        "data": {
+                            "story_revisions": {story_id: story["revision"]},
+                            "bot_stages": [stage],
+                            "filter": {"story_id": story_id, "missing_image_description": False},
+                            "trigger_dependents": False,
+                        },
+                    },
+                },
+            )
+            page.evaluate(
+                """id => document.dispatchEvent(new CustomEvent('realtime:story.bot.finished', {
+                    detail: {data: {stories: {[id]: ['IMAGE2TEXT_BOT']}}}
+                }))""",
+                story_id,
+            )
+            expect(page.get_by_text(caption, exact=True)).to_be_visible()
+            expect(page.get_by_alt_text(caption)).to_be_visible()
+            expect(page.get_by_role("textbox", name="Summary")).to_have_value("Unsaved draft")
+            page.goto(url_for("assess.assess", search=caption, _external=True))
+            card = page.get_by_test_id(f"story-card-{story_id}")
+            expect(card.get_by_text("Images: 2", exact=True)).to_be_visible()
+            card.get_by_test_id("toggle-summary").click()
+            expect(card.get_by_test_id(f"news-item-title-{story['news_items'][0]['id']}")).to_be_visible()
+            expect(card.get_by_role("region", name="Images")).to_have_count(0)
+            page.goto(url_for("assess.story_edit", story_id=story_id, _external=True))
+            page.get_by_text("Open image 1", exact=True).first.click()
+            expect(page.get_by_alt_text(caption)).to_have_js_property("naturalWidth", 16)
         finally:
-            core_request_client.delete(f"/assess/stories/{story_id}", raise_for_status=False)
+            if bot_id:
+                core.delete(f"/config/bots/{bot_id}", raise_for_status=False)
+            core.delete(f"/assess/stories/{story_id}", raise_for_status=False)
+
+    def test_concurrent_grouping(self, core_request_client):
+        allow_requests_passthru()
+        client = core_request_client
+        stories = []
+        term = uuid.uuid4().hex
+        try:
+            for index in range(3):
+                result = client.json_request(
+                    "POST",
+                    "/assess/news-items",
+                    json_data={
+                        "title": f"Concurrent grouping {index} {uuid.uuid4()}",
+                        "content": term if index == 2 else uuid.uuid4().hex,
+                        "source": "manual",
+                        "osint_source_id": "manual",
+                        "link": f"https://example.invalid/{uuid.uuid4()}",
+                    },
+                )
+                stories.append(client.json_request("GET", f"/assess/stories/{result['story_id']}"))
+            source = stories[2]
+            start = Barrier(2)
+
+            def group(target):
+                selection = [{key: s[key] for key in ("id", "revision", "revision_id")} for s in (target, source)]
+                start.wait(timeout=10)
+                return client.post("/assess/stories/group", json_data={"stories": selection}, raise_for_status=False).status_code
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                statuses = list(pool.map(group, stories[:2]))
+            assert sorted(statuses) == [200, 409]
+            winner = stories[statuses.index(200)]
+            for target in stories[:2]:
+                path = f"/assess/stories/{target['id']}"
+                current = client.json_request("GET", path)
+                expected = target["news_items"] + (source["news_items"] if target is winner else [])
+                assert [item["id"] for item in current["news_items"]] == [item["id"] for item in expected]
+                assert current["revision"] == target["revision"] + int(target is winner)
+            snapshot = client.json_request("GET", f"/assess/stories/{winner['id']}/revisions/{winner['revision'] + 1}")
+            assert snapshot["note"] == "group_stories"
+            results = client.json_request("GET", "/assess/stories", params={"search": term})
+            assert [story["id"] for story in results["items"]] == [winner["id"]]
+        finally:
+            for story in stories:
+                for item in story["news_items"]:
+                    client.delete(f"/assess/news-items/{item['id']}", raise_for_status=False)
 
     def test_news_item_order(self, non_admin_logged_in_page, forward_console_and_page_errors_non_admin, core_request_client):
         page = non_admin_logged_in_page
@@ -1015,19 +1246,34 @@ class TestEndToEndUser(BaseE2ETest):
                     },
                 )
                 created_ids.append(result["story_id"])
-            core_request_client.post("/assess/stories/group", json_data=created_ids)
             story_id = created_ids[0]
+            page.goto(url_for("assess.cluster_story", story_ids=created_ids, _external=True))
+            core_request_client.patch(f"/assess/stories/{created_ids[1]}", json_data={"title": "Changed before grouping"})
+            cluster = page.get_by_test_id("dialog-story-cluster-open")
+            cluster.click()
+            expect(page.locator("#notification-bar")).to_contain_text("Selected stories changed")
+            expect(page.get_by_test_id("story-to-merge").last).to_contain_text("Changed before grouping")
+            cluster.click()
+            expect(page).to_have_url(url_for("assess.story", story_id=story_id, _external=True))
             page.goto(url_for("assess.story_edit", story_id=story_id, _external=True))
             order_panel = page.locator("#news-item-order")
             rows = order_panel.locator("[data-order-item]")
             expect(rows).to_have_count(2)
             original_order = rows.evaluate_all("rows => rows.map(row => row.dataset.orderItem)")
+            revision = page.locator("#story-edit-form [name=revision]")
+            initial_revision = int(revision.input_value())
             page.get_by_role("textbox", name="Summary").fill("Unsaved analyst draft")
             rows.nth(1).locator("[data-order-handle]").drag_to(rows.nth(0).locator("[data-order-handle]"))
             expect(rows.first).to_have_attribute("data-order-item", original_order[1])
+            rows.first.get_by_test_id("edit-newsitem-tags").click()
+            rows.first.get_by_test_id("news-item-tag-name-input").fill("ordering")
+            with_htmx_wait(page, rows.first.get_by_role("button", name="Save tags").click)
+            expect(rows.first.get_by_test_id("news-item-tags")).to_contain_text("ordering")
             order_panel.get_by_test_id("save-news-item-order").click()
             expect(page.locator("#news-item-order-status")).to_have_text("News item order saved")
             expect(page.get_by_role("textbox", name="Summary")).to_have_value("Unsaved analyst draft")
+            # Saving tags advanced only the panel. Keep the older story draft on its original revision.
+            expect(revision).to_have_value(str(initial_revision))
             page.reload()
             expect(rows.first).to_have_attribute("data-order-item", original_order[1])
 
@@ -1040,7 +1286,11 @@ class TestEndToEndUser(BaseE2ETest):
             allow_requests_passthru()
             core_request_client.put(
                 f"/assess/stories/{story_id}/news-item-order",
-                json_data={"news_item_ids": list(reversed(original_order)), "expected_news_item_ids": original_order},
+                json_data={
+                    "news_item_ids": list(reversed(original_order)),
+                    "expected_news_item_ids": original_order,
+                    "revision": core_request_client.json_request("GET", f"/assess/stories/{story_id}")["revision"],
+                },
             )
             rows.first.get_by_role("button", name="down", exact=False).click()
             with page.expect_response(lambda response: response.url.endswith("/news-item-order") and response.status == 409):
@@ -1053,6 +1303,8 @@ class TestEndToEndUser(BaseE2ETest):
             expect(order_panel.get_by_test_id("save-news-item-order")).to_be_disabled()
             expect(rows.first).to_have_attribute("data-order-item", original_order[1])
 
+            expect(revision).to_have_value(str(initial_revision + 3))
+            page.reload()
             tlp_override = page.locator('[data-test-id="tlp-select"]')
             expect(tlp_override).to_have_value("")
             for value in ("clear", ""):
@@ -1101,7 +1353,7 @@ class TestEndToEndUser(BaseE2ETest):
                     },
                 )
                 story_ids.append(result["story_id"])
-            core_request_client.post("/assess/stories/group", json_data=story_ids)
+            core_request_client.post("/assess/stories/group", json_data={"stories": reviewed_stories(core_request_client, story_ids)})
             story_id = story_ids[0]
             news_item_ids = [item["id"] for item in core_request_client.json_request("GET", f"/assess/stories/{story_id}")["news_items"]]
             report_title = f"Ungroup report {marker}"
@@ -1114,8 +1366,17 @@ class TestEndToEndUser(BaseE2ETest):
 
             page.goto(url_for("assess.story", story_id=story_id, _external=True))
             expect(page.get_by_test_id(f"ungroup-newsitem-{news_item_ids[1]}")).to_be_visible()
-            # Another session ungroups the first item, so this page still offers ungrouping the story's last item.
-            core_request_client.put("/assess/news-items/ungroup", json_data=[news_item_ids[0]])
+            selection = reviewed_stories(core_request_client, [story_id])
+            core_request_client.put(
+                "/assess/news-items/ungroup", json_data={"stories": selection, "expected_owners": {news_item_ids[0]: story_id}}
+            )
+            with page.expect_response(lambda response: "/ungroup/" in response.url and response.status == 409):
+                page.get_by_test_id(f"ungroup-newsitem-{news_item_ids[1]}").click()
+            with pytest.raises(AssertionError, match=r"HTMX response error .* returned 409"):
+                wait_for_htmx_settled(page)
+            reset_htmx_state(page)
+            expect(page.locator("#ungroup_confirm_dialog")).to_have_count(0)
+            page.reload()
 
             ungroup_posts = []
             page.on(
@@ -1137,7 +1398,7 @@ class TestEndToEndUser(BaseE2ETest):
                     dialog.locator('[data-test-id="ungroup-cancel"]').click()
                     expect(dialog).to_have_count(0)
                     report = core_request_client.json_request("GET", f"/analyze/report-items/{report_id}")
-                    assert [story["id"] for story in report["stories"]] == [story_id]
+                    assert report["stories"] == [story_id]
             ungroup_url = url_for("assess.ungroup", story_id=story_id, _external=True)
             page.route(
                 ungroup_url,
@@ -1157,7 +1418,7 @@ class TestEndToEndUser(BaseE2ETest):
             expect(dialog).to_be_visible()
             expect(confirm_button).to_be_enabled()
             report = core_request_client.json_request("GET", f"/analyze/report-items/{report_id}")
-            assert [story["id"] for story in report["stories"]] == [story_id]
+            assert report["stories"] == [story_id]
             ungroup_posts.clear()
             with page.expect_navigation(url=re.compile(r"/assess(\?|$)")):
                 dialog.locator('[data-test-id="ungroup-confirm"]').dblclick()
@@ -1196,7 +1457,7 @@ class TestEndToEndUser(BaseE2ETest):
                 )["story_id"]
                 for index in range(2)
             ]
-            core_request_client.post("/assess/stories/group", json_data=story_ids)
+            core_request_client.post("/assess/stories/group", json_data={"stories": reviewed_stories(core_request_client, story_ids)})
             story_id = story_ids[0]
             news_item_ids = [item["id"] for item in core_request_client.json_request("GET", f"/assess/stories/{story_id}")["news_items"]]
             page.goto(url_for("assess.story", story_id=story_id, _external=True))
@@ -1243,6 +1504,7 @@ class TestEndToEndUser(BaseE2ETest):
             for news_item_id in news_item_ids:
                 core_request_client.delete(f"/assess/news-items/{news_item_id}", raise_for_status=False)
 
+    @pytest.mark.e2e_fast
     def test_story_export(
         self,
         non_admin_logged_in_page: Page,
@@ -1352,51 +1614,40 @@ class TestEndToEndUser(BaseE2ETest):
             assert report_type.evaluate("select => select.validity.valueMissing")
             expect(page.get_by_role("heading", name="Create Report")).to_be_visible()
 
-        def check_report_view_layout_changes():
+        def check_report_panels():
             page.get_by_test_id("new-report-button").click()
             expect(page.get_by_role("heading", name="Create Report")).to_be_visible()
-
             page.get_by_role("textbox", name="Title").fill("test title")
             check_report_type_required()
             page.get_by_test_id("report-type-select").select_option(label=self.CERT_REPORT_TYPE_LABEL)
-            page.get_by_role("button", name="Stacked view").click()
-            expect(page).to_have_url(re.compile(r"layout=stacked"))
-            expect(page.get_by_role("textbox", name="Title")).to_have_value("test title")
-            expect(page.get_by_test_id("report-type-select")).not_to_have_value("")
-            page.get_by_role("button", name="Split view").click()
-            expect(page).to_have_url(re.compile(r"layout=split"))
-            expect(page.get_by_role("textbox", name="Title")).to_have_value("test title")
-            expect(page.get_by_test_id("report-type-select")).not_to_have_value("")
             page.get_by_test_id("save-report").click()
-            expect(page.get_by_role("button", name="Completed")).to_be_visible()
-            expect(page.get_by_role("button", name="Incomplete")).to_be_visible()
-            expect(page.get_by_test_id("report-new-product")).to_be_visible()
-            expect(page.get_by_placeholder("Date")).to_be_visible()
-            expect(page.get_by_placeholder("Timeframe")).to_be_visible()
-            expect(page.get_by_placeholder("Handler", exact=True)).to_be_visible()
-            expect(page.get_by_placeholder("CO-Handler")).to_be_visible()
-            expect(page.get_by_role("searchbox", name="news")).to_be_visible()
-            expect(page.get_by_role("searchbox", name="vulnerabilities")).to_be_visible()
+            expect(page.get_by_label("Report status")).to_have_value("false")
+            expect(page.get_by_role("region", name="news")).to_be_visible()
+            expect(page.get_by_role("region", name="vulnerabilities")).to_be_visible()
             page.get_by_placeholder("Date").fill("today")
             page.get_by_placeholder("Timeframe").fill("last week")
             page.get_by_placeholder("Handler", exact=True).fill("me")
             page.get_by_placeholder("CO-Handler").fill("you")
             page.get_by_test_id("save-report").click()
-            page.get_by_test_id("report-id").inner_text().split("ID: ")[1]
             dismiss_notifications(page)
+            revision = page.locator('#report_form [name="revision"]').input_value()
             page.get_by_placeholder("Date").fill("yesterday")
-            page.get_by_role("button", name="Stacked view").click()
-            expect(page).to_have_url(re.compile(r"layout=stacked"))
+            page.get_by_label("Report status").select_option("true")
+            page.get_by_role("button", name="Stories", exact=True).click()
+            page.get_by_role("button", name="Product & Preview", exact=True).click()
+            expect(page.get_by_role("complementary", name="Product preview")).to_be_visible()
+            page.get_by_role("button", name="Close preview").click()
             expect(page.get_by_placeholder("Date")).to_have_value("yesterday")
-            page.get_by_role("button", name="Split view").click()
-            expect(page).to_have_url(re.compile(r"layout=split"))
-            expect(page.get_by_placeholder("Date")).to_have_value("yesterday")
-            expect(page.get_by_role("button", name="Completed")).to_be_visible()
-            expect(page.get_by_role("button", name="Incomplete")).to_be_visible()
-            expect(page.get_by_test_id("report-new-product")).to_be_visible()
+            expect(page.get_by_label("Report status")).to_have_value("true")
+            expect(page.locator('#report_form [name="revision"]')).to_have_value(revision)
+            expect(page.get_by_text("Unsaved changes", exact=True)).to_be_visible()
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.reload()
+            expect(page.get_by_placeholder("Date")).to_have_value("today")
+            expect(page.get_by_label("Report status")).to_have_value("false")
 
         def delete_test_report():
-            page.get_by_role("link", name="Analyze").click()
+            page.get_by_role("link", name="Analyze", exact=True).click()
             item_id = self.get_table_row_id_by_link_text(page, "report-table", "test title")
             delete_button_test_id = f"action-delete-{item_id}"
             self.delete_table_row(page, delete_button_test_id)
@@ -1413,12 +1664,21 @@ class TestEndToEndUser(BaseE2ETest):
             expect(page.get_by_role("textbox", name="Title")).to_have_value("Unsaved report from Assess")
             assert selected_stories.evaluate_all("inputs => inputs.map(input => input.value)") == story_ids
             page.get_by_test_id("report-type-select").select_option(label=self.CERT_REPORT_TYPE_LABEL)
-            page.get_by_role("button", name="Stacked view").click()
+            page.get_by_role("button", name="Close stories").click()
             assert selected_stories.evaluate_all("inputs => inputs.map(input => input.value)") == story_ids
             page.get_by_test_id("save-report").click()
-            expect(page.get_by_role("button", name="Completed")).to_be_visible()
+            expect(page.get_by_label("Report status")).to_be_visible()
             page.reload()
             assert set(selected_stories.evaluate_all("inputs => inputs.map(input => input.value)")) == set(story_ids)
+            page.get_by_test_id("remove-all-stories").click()
+            expect(selected_stories).to_have_count(2)
+            page.get_by_role("dialog").get_by_role("button", name="Remove all").click()
+            expect(selected_stories).to_have_count(1)
+            expect(selected_stories).to_have_value("")
+            expect(page.get_by_text("Unsaved changes", exact=True)).to_be_visible()
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.reload()
+            expect(selected_stories).to_have_count(2)
             page.get_by_role("link", name="Analyze", exact=True).click()
             item_id = self.get_table_row_id_by_link_text(page, "report-table", "Unsaved report from Assess")
             self.delete_table_row(page, f"action-delete-{item_id}")
@@ -1428,16 +1688,15 @@ class TestEndToEndUser(BaseE2ETest):
             page.get_by_role("textbox", name="Title").fill("Test report")
             page.get_by_test_id("report-type-select").select_option(label=self.CERT_REPORT_TYPE_LABEL)
             expect(page.locator("#report_form")).to_contain_text("Attributes will be generated after the report item has been created.")
-            expect(page.get_by_test_id("analyze").locator("section")).to_contain_text("No stories assigned to this report.")
             page.get_by_test_id("save-report").click()
-            page.get_by_test_id("report-id").inner_text().split("ID: ")[1]
+            expect(page.get_by_label("Report status")).to_be_visible()
             dismiss_notifications(page)
             page.get_by_placeholder("Date").fill("1.1.2000")
             page.get_by_placeholder("Timeframe").fill("January")
             page.get_by_placeholder("Handler", exact=True).fill("Kluger")
             page.get_by_placeholder("CO-Handler").fill("Mensch")
             page.get_by_test_id("save-report").click()
-            report_uuid = page.get_by_test_id("report-id").inner_text().split("ID: ")[1]
+            report_uuid = urlparse(page.url).path.split("/")[-1]
             dismiss_notifications(page)
             return report_uuid
 
@@ -1451,14 +1710,14 @@ class TestEndToEndUser(BaseE2ETest):
                 self.delete_table_row(page, f"action-delete-{item_id}")
                 dismiss_notifications(page)
 
-                page.get_by_role("link", name="Analyze").click()
+                page.get_by_role("link", name="Analyze", exact=True).click()
                 refreshed_search = page.get_by_test_id("report-search-input")
                 refreshed_search.fill(filter_prefix)
                 expect(page).to_have_url(re.compile(rf"search={filter_prefix}"))
                 expect(page.get_by_test_id("report-table").get_by_role("link", name=title, exact=True)).not_to_be_visible()
 
             def create_filter_report(title: str, report_type_label: str, completed: bool = False):
-                page.get_by_role("link", name="Analyze").click()
+                page.get_by_role("link", name="Analyze", exact=True).click()
                 page.get_by_test_id("new-report-button").click()
                 expect(page.get_by_role("heading", name="Create Report")).to_be_visible()
                 page.get_by_role("textbox", name="Title").fill(title)
@@ -1466,15 +1725,15 @@ class TestEndToEndUser(BaseE2ETest):
                 page.get_by_test_id("save-report").click()
                 dismiss_notifications(page)
                 if completed:
-                    page.get_by_role("button", name="Completed").click()
-                    completed_class = page.get_by_role("button", name="Completed").get_attribute("class") or ""
-                    assert "btn-active" in completed_class, f"Expected Completed button to be active, got {completed_class!r}"
+                    page.get_by_label("Report status").select_option("true")
+                    page.get_by_test_id("save-report").click()
+                    expect(page.get_by_label("Report status")).to_have_value("true")
                     dismiss_notifications(page)
 
             create_filter_report(completed_title, self.CERT_REPORT_TYPE_LABEL, completed=True)
             create_filter_report(incomplete_title, self.ALL_ATTRIBUTE_REPORT_TYPE_LABEL)
 
-            page.get_by_role("link", name="Analyze").click()
+            page.get_by_role("link", name="Analyze", exact=True).click()
             search_input = page.get_by_test_id("report-search-input")
             completed_filter = page.get_by_test_id("report-completed-filter")
             report_type_filter = page.get_by_test_id("report-type-filter")
@@ -1532,23 +1791,59 @@ class TestEndToEndUser(BaseE2ETest):
         def add_stories_to_report():
             select_report_stories_from_assess(story_search_term)
             page.get_by_role("button", name="Add to Report").click()
-            popup = page.get_by_label("Add Stories to report")
-            popup.click()
-            popup.get_by_text("Test report").click()
+            search = page.get_by_role("searchbox", name="Search reports")
+            search.fill("no matching report")
+            expect(page.get_by_text("No reports found.")).to_be_visible()
+            search.fill("Test report")
+            picker = page.get_by_test_id("select-report-input")
+            expect(picker).to_have_value("")
+            picker.select_option(value=report_uuid)
             page.locator("#share_story_to_report_dialog").get_by_role("button", name="Add to report").click()
             expect(page.get_by_text("In Reports").nth(1)).to_be_visible()
             expect(page.get_by_text("In Reports").nth(2)).to_be_visible()
 
         def verify_report_actions(report_uuid: str):
             def test_report_item_view():
-                page.get_by_role("link", name="Analyze").click()
+                page.get_by_role("link", name="Analyze", exact=True).click()
                 page.get_by_role("link", name="Test report").click()
                 expect(page.get_by_test_id("report-stories").get_by_text("test summary", exact=True)).to_be_visible()
 
-            def test_remove_story_from_report():
-                page.get_by_role("link", name="Analyze").click()
-                page.get_by_role("link", name="Test report").click()
-                page.get_by_test_id(f"remove-story-{report_story_one['id']}").click()
+            def organize_stories():
+                news = page.get_by_role("region", name="news")
+                vulns = page.get_by_role("region", name="vulnerabilities")
+                first, second = report_story_one["title"], report_story_two["title"]
+                actions = page.get_by_role("dialog")
+                pool = page.get_by_test_id("report-stories")
+                revision = page.locator('#report_form [name="revision"]').input_value()
+                pool.get_by_role("article").filter(has_text=first).locator("[data-handle]").drag_to(news.locator("[data-drop]"))
+                expect(news.get_by_role("link", name=first)).to_be_visible()
+                news.get_by_role("button", name="Add").click()
+                actions.get_by_role("button", name="Add", exact=True).click()
+                news.get_by_role("button", name=f"Actions for {second}").click()
+                actions.get_by_role("button", name="Move up").click()
+                expect(news.locator("[data-title]")).to_have_text([second, first])
+                news.get_by_role("button", name=f"Actions for {first}").click()
+                actions.get_by_role("button", name="Move to field").click()
+                expect(news.get_by_role("article")).to_have_count(1)
+                vulns.get_by_role("button", name=f"Actions for {first}").click()
+                actions.get_by_role("button", name="Also add to…").click()
+                expect(news.locator("[data-title]")).to_have_text([second, first])
+                expect(news.get_by_role("button", name="Add")).to_be_disabled()
+                expect(page.locator('#report_form [name="revision"]')).to_have_value(revision)
+                page.get_by_test_id("save-report").click()
+                page.reload()
+                expect(news.locator("[data-title]")).to_have_text([second, first])
+                expect(vulns.locator("[data-title]")).to_have_text([first])
+                news.get_by_role("button", name=f"Actions for {second}").click()
+                actions.get_by_role("button", name="Remove from field").click()
+                expect(news.locator("[data-title]")).to_have_text([first])
+                expect(pool.get_by_role("link", name=second)).to_be_visible()
+                news.get_by_role("button", name=f"Actions for {first}").click()
+                actions.get_by_role("button", name="Remove from report").click()
+                expect(page.locator("[data-drop] article")).to_have_count(0)
+                expect(page.get_by_text("Unsaved changes", exact=True)).to_be_visible()
+                page.get_by_test_id("save-report").click()
+                expect(page.locator("[data-drop] article")).to_have_count(0)
 
             def test_story_in_report_assess_view():
                 page.get_by_role("link", name="Assess").click()
@@ -1557,16 +1852,16 @@ class TestEndToEndUser(BaseE2ETest):
                 expect(page.get_by_test_id("assess").get_by_text("In Reports")).to_be_visible()  # only one should be in a report now
 
             def test_create_product_from_report():
-                page.get_by_role("link", name="Analyze").click()
+                page.get_by_role("link", name="Analyze", exact=True).click()
                 page.get_by_test_id(f"action-edit-{report_uuid}").click()
                 page.get_by_test_id("report-publish-button").click()
-                expect(page.get_by_test_id("report-publish-dialog")).to_be_visible()
+                expect(page.get_by_role("complementary", name="Product preview")).to_be_visible()
                 page.get_by_test_id("report-new-product-button").click()
                 expect(page.get_by_role("heading", name="Create Product")).to_be_visible()
                 expect(page.get_by_text("Create Product").first).to_be_visible()
 
             def test_clone_and_delete_report():
-                page.get_by_role("link", name="Analyze").click()
+                page.get_by_role("link", name="Analyze", exact=True).click()
                 report_links = page.get_by_test_id("report-table").get_by_role("link", name=re.compile(r"^Test report"))
                 existing_report_count = report_links.count()
                 existing_report_hrefs = {
@@ -1592,11 +1887,11 @@ class TestEndToEndUser(BaseE2ETest):
                 page.get_by_role("link", name="Test report").click()
                 expect(page.get_by_test_id("report-stories").get_by_role("link", name=report_story_two["title"])).to_be_visible()
                 expect(page.get_by_test_id(f"story-link-{report_story_two['id']}")).to_contain_text(report_story_two_primary_link)
-                report_uuid_2 = page.get_by_test_id("report-id").inner_text().split("ID: ")[1]
+                report_uuid_2 = urlparse(page.url).path.split("/")[-1]
                 return report_uuid_2
 
             def cleanup_reports(report_uuid_2: str):
-                page.get_by_role("link", name="Analyze").click()
+                page.get_by_role("link", name="Analyze", exact=True).click()
                 report_row = (
                     page.get_by_test_id("report-table")
                     .locator("tbody tr")
@@ -1610,7 +1905,7 @@ class TestEndToEndUser(BaseE2ETest):
                 expect(page.locator("#report-table-container")).to_have_count(1)
 
             test_report_item_view()
-            test_remove_story_from_report()
+            organize_stories()
             test_story_in_report_assess_view()
             test_create_product_from_report()
             report_uuid_2 = test_clone_and_delete_report()
@@ -1623,10 +1918,10 @@ class TestEndToEndUser(BaseE2ETest):
                 page.get_by_role("textbox", name="Title").fill("all attr report")
                 page.get_by_test_id("report-type-select").select_option(label=self.ALL_ATTRIBUTE_REPORT_TYPE_LABEL)
                 page.get_by_test_id("save-report").click()
-                page.get_by_test_id("report-id").inner_text().split("ID: ")[1]
+                expect(page.get_by_label("Report status")).to_be_visible()
                 dismiss_notifications(page)
 
-                expect(page.get_by_role("searchbox", name="Related Story")).to_be_visible()
+                expect(page.get_by_role("region", name="Related Story")).to_be_visible()
                 expect(page.get_by_placeholder("STRING field")).to_be_visible()
                 expect(page.get_by_placeholder("NUMBER field")).to_be_visible()
                 expect(page.get_by_role("group", name="Boolean")).to_be_visible()
@@ -1655,23 +1950,21 @@ class TestEndToEndUser(BaseE2ETest):
             def add_stories_to_new_report():
                 select_report_stories_from_assess(story_search_term)
                 page.get_by_role("button", name="Add to Report").click()
-                popup = page.get_by_label("Add Stories to report")
-                popup.click()
-                popup.get_by_text("all attr report").click()
+                page.get_by_test_id("select-report-input").select_option(label=f"all attr report — {self.ALL_ATTRIBUTE_REPORT_TYPE_LABEL}")
                 page.locator("#share_story_to_report_dialog").get_by_role("button", name="Add to report").click()
 
             def set_report_fields():
                 boolean_attribute = page.get_by_test_id("report-boolean-attribute-checkbox")
-                page.get_by_role("link", name="Analyze").click()
+                page.get_by_role("link", name="Analyze", exact=True).click()
                 expect(page.get_by_role("row", name="all attr report")).to_be_visible()
 
                 page.get_by_role("link", name="all attr report").click()
-                page.locator(".choices__inner").click()
-                page.get_by_role("option", name="Report Story 1 Add Story").click()
-                expect(page.get_by_role("option", name="Report Story 1 Remove item:")).to_be_visible()
-                page.locator(".choices__inner").click()
-                page.get_by_role("option", name="Report Story 2 Add Story").click()
-                page.keyboard.press("Escape")  # press esc  key to close the dropdown
+                related = page.get_by_role("region", name="Related Story")
+                for story in pre_seed_report_stories:
+                    related.get_by_role("button", name="Add").click()
+                    page.get_by_role("dialog").get_by_role("combobox").select_option(value=story["id"])
+                    page.get_by_role("dialog").get_by_role("button", name="Add", exact=True).click()
+                    expect(related.get_by_role("link", name=story["title"], exact=True)).to_be_visible()
 
                 page.get_by_placeholder("STRING field").click()
                 page.get_by_placeholder("STRING field").fill("string")
@@ -1689,18 +1982,17 @@ class TestEndToEndUser(BaseE2ETest):
                 page.get_by_role("textbox", name="Time", exact=True).fill("11:11")
                 page.get_by_role("textbox", name="Date Time").fill("2026-02-05T11:11")
                 # page.get_by_label("TLP Level").select_option("red")
-                page.locator("div").filter(has_text="Stories Remove all Report").nth(4).click()
                 page.get_by_placeholder("CVE field").fill("CVE-2026-24888")
                 page.get_by_placeholder("CVSS field").fill("1")
                 page.get_by_test_id("save-report").click()
-                expect(page.get_by_text("Used in attributes").nth(0)).to_be_visible()
-                expect(page.get_by_text("Used in attributes").nth(1)).to_be_visible()
+                expect(related.get_by_role("article")).to_have_count(2)
                 dismiss_notifications(page)
 
             def empty_report_fields():
                 boolean_attribute = page.get_by_test_id("report-boolean-attribute-checkbox")
-                page.get_by_role("option", name="Report Story 1 Remove item:").get_by_role("button").click()
-                page.get_by_role("option", name="Report Story 2 Remove item:").get_by_role("button").click()
+                for story in pre_seed_report_stories:
+                    page.get_by_role("region", name="Related Story").get_by_role("button", name=f"Actions for {story['title']}").click()
+                    page.get_by_role("button", name="Remove from field").click()
                 page.get_by_placeholder("STRING field").fill("")
                 page.get_by_placeholder("NUMBER field").fill("")
                 expect(boolean_attribute).to_be_visible()
@@ -1721,12 +2013,12 @@ class TestEndToEndUser(BaseE2ETest):
 
             def check_report_fields():
                 boolean_attribute = page.get_by_test_id("report-boolean-attribute-checkbox")
-                page.get_by_role("link", name="Analyze").click()
+                page.get_by_role("link", name="Analyze", exact=True).click()
                 expect(page.get_by_role("row", name="all attr report")).to_be_visible()
 
                 page.get_by_role("link", name="all attr report").click()
                 expect(page.get_by_role("textbox", name="Title")).to_have_value("all attr report")
-                expect(page.get_by_role("option", name="Report Story 1 Remove item:")).not_to_be_visible()
+                expect(page.get_by_role("region", name="Related Story").get_by_role("article")).to_have_count(0)
                 expect(page.get_by_placeholder("STRING field")).to_be_empty()
                 expect(page.get_by_placeholder("NUMBER field")).to_be_empty()
                 expect(boolean_attribute).not_to_be_checked()
@@ -1759,9 +2051,10 @@ class TestEndToEndUser(BaseE2ETest):
                 page.get_by_test_id("save-report").click()
                 expect(page.get_by_text("Report item updated")).not_to_be_visible()
                 page.get_by_placeholder("CVSS field").fill("")
+                page.once("dialog", lambda dialog: dialog.accept())
 
             def delete_new_report():
-                page.get_by_role("link", name="Analyze").click()
+                page.get_by_role("link", name="Analyze", exact=True).click()
                 item_id = self.get_table_row_id_by_link_text(page, "report-table", "all attr report")
                 delete_button_test_id = f"action-delete-{item_id}"
                 self.delete_table_row(page, delete_button_test_id)
@@ -1773,9 +2066,9 @@ class TestEndToEndUser(BaseE2ETest):
                 page.get_by_role("textbox", name="Title").fill("all attr report REQUIRED")
                 page.get_by_test_id("report-type-select").select_option(label=self.ALL_ATTRIBUTE_REQUIRED_REPORT_TYPE_LABEL)
                 page.get_by_test_id("save-report").click()
-                page.get_by_test_id("report-id").inner_text().split("ID: ")[1]
+                expect(page.get_by_label("Report status")).to_be_visible()
                 dismiss_notifications(page)
-                expect(page.get_by_role("searchbox", name="Related Story")).to_be_visible()
+                expect(page.get_by_role("region", name="Related Story")).to_be_visible()
                 expect(page.get_by_placeholder("STRING field*")).to_be_visible()
                 expect(page.get_by_placeholder("NUMBER field*")).to_be_visible()
                 expect(page.get_by_text("Boolean *")).to_be_visible()
@@ -1799,21 +2092,21 @@ class TestEndToEndUser(BaseE2ETest):
             def add_stories_to_new_report_required():
                 select_report_stories_from_assess(story_search_term)
                 page.get_by_role("button", name="Add to Report").click()
-                popup = page.get_by_label("Add Stories to report")
-                popup.click()
-                popup.get_by_text("all attr report REQUIRED").click()
+                page.get_by_test_id("select-report-input").select_option(
+                    label=f"all attr report REQUIRED — {self.ALL_ATTRIBUTE_REQUIRED_REPORT_TYPE_LABEL}"
+                )
                 page.locator("#share_story_to_report_dialog").get_by_role("button", name="Add to report").click()
 
             def set_report_fields_required():
                 boolean_attribute = page.get_by_test_id("report-boolean-attribute-checkbox")
-                page.get_by_role("link", name="Analyze").click()
+                page.get_by_role("link", name="Analyze", exact=True).click()
                 expect(page.get_by_role("row", name="all attr report REQUIRED")).to_be_visible()
 
                 page.get_by_role("link", name="all attr report REQUIRED").click()
-                page.locator(".choices__inner").click()
-                page.get_by_role("option", name="Report Story 1 Add Story").click()
-                expect(page.get_by_role("option", name="Report Story 1 Remove item:")).to_be_visible()
-                page.keyboard.press("Escape")  # press esc  key to close the dropdown
+                related = page.get_by_role("region", name="Related Story")
+                related.get_by_role("button", name="Add").click()
+                page.get_by_role("dialog").get_by_role("combobox").select_option(value=report_story_one["id"])
+                page.get_by_role("dialog").get_by_role("button", name="Add", exact=True).click()
 
                 page.get_by_placeholder("STRING field*").click()
                 page.get_by_placeholder("STRING field*").fill("string")
@@ -1829,7 +2122,6 @@ class TestEndToEndUser(BaseE2ETest):
                 page.get_by_role("textbox", name="Time *", exact=True).fill("11:11")
                 page.get_by_role("textbox", name="Date Time *").fill("2026-02-05T11:11")
                 page.get_by_label("TLP Level").select_option("clear")
-                page.locator("div").filter(has_text="Stories Remove all Report").nth(4).click()
                 page.get_by_placeholder("CVE field*").fill("CVE-2026-24888")
                 page.get_by_placeholder("CVSS field*").fill("1")
                 dismiss_notifications(page)
@@ -1850,9 +2142,10 @@ class TestEndToEndUser(BaseE2ETest):
                 page.get_by_test_id("save-report").click()
                 expect(page.get_by_text("Report item updated")).not_to_be_visible()
                 page.get_by_placeholder("CVSS field*").fill("")
+                page.once("dialog", lambda dialog: dialog.accept())
 
             def delete_new_report_required():
-                page.get_by_role("link", name="Analyze").click()
+                page.get_by_role("link", name="Analyze", exact=True).click()
                 item_id = self.get_table_row_id_by_link_text(page, "report-table", "all attr report REQUIRED")
                 delete_button_test_id = f"action-delete-{item_id}"
                 self.delete_table_row(page, delete_button_test_id)
@@ -1873,7 +2166,7 @@ class TestEndToEndUser(BaseE2ETest):
             delete_new_report_required()
 
         go_to_analyze()
-        check_report_view_layout_changes()
+        check_report_panels()
         delete_test_report()
         go_to_analyze()
         report_uuid = create_report()
@@ -2064,7 +2357,44 @@ class TestEndToEndUser(BaseE2ETest):
         expect(page.get_by_role("heading", name=f"Update Product - {product_title} reviewed")).to_be_visible()
         expect(page.get_by_test_id("last-published-product-empty")).to_be_visible()
         assert page.url != source_url
+        copy_id = urlparse(page.url).path.split("/")[-1]
         page.reload()
         expect(page.get_by_placeholder("Title")).to_have_value(f"{product_title} reviewed")
         page.goto(source_url)
         expect(page.get_by_placeholder("Title")).to_have_value(product_title)
+
+        report_id, _, _ = create_report_with_stories()
+        try:
+            page.goto(url_for("analyze.report", report_id=report_id, _external=True))
+            page.locator("#report-title").fill("Unsaved report title")
+            page.get_by_role("button", name="Product & Preview", exact=True).click()
+            chooser = page.get_by_label("Existing Product")
+            render_requests.clear()
+            with_htmx_wait(page, lambda: chooser.select_option(value=copy_id))
+            expect(page.get_by_text("No Report selected")).to_be_visible()
+            with_htmx_wait(page, lambda: chooser.select_option(value=product_id))
+            expect(page.get_by_text("This Product does not include this Report.")).to_be_visible()
+            expect(page.get_by_text("Unsaved edits are not included.", exact=False)).to_be_visible()
+            expect(page.get_by_role("link", name="Open Product")).to_have_attribute("href", f"/publish/{product_id}?report_id={report_id}")
+            expect(preview).to_have_count(0)
+            page.get_by_test_id("load-product-preview").click()
+            expect(preview).to_have_attribute("sandbox", "")
+            expect(preview).to_have_attribute("src", f"data:text/html;charset=utf-8;base64,{rendered_html}")
+            assert not render_requests
+            with_htmx_wait(page, lambda: page.get_by_role("button", name="Render", exact=True).click())
+            assert len(render_requests) == 1 and render_requests[0].endswith(f"/product/{product_id}/render")
+            rendered_html = b64encode(b"<p>Refreshed preview</p>").decode()
+            complete_render()
+            product_event = "id => document.dispatchEvent(new CustomEvent('realtime:product.rendered', {detail: {resource: {id}}}))"
+            page.evaluate(product_event, copy_id)
+            expect(preview).to_be_visible()
+            with_htmx_wait(page, lambda: page.evaluate(product_event, product_id))
+            page.get_by_test_id("load-product-preview").click()
+            expect(preview).to_have_attribute("src", f"data:text/html;charset=utf-8;base64,{rendered_html}")
+            expect(page.locator("#report-title")).to_have_value("Unsaved report title")
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.reload()
+            expect(chooser).to_have_value(product_id)
+            expect(page.get_by_test_id("load-product-preview")).to_be_visible()
+        finally:
+            core_request_client.delete(f"/analyze/report-items/{report_id}")

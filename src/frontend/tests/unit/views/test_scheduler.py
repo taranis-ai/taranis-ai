@@ -93,6 +93,9 @@ def test_source_filters_preserve_each_other_and_table_query(authenticated_client
 
     search_form = tree.xpath('//*[@id="osint_source-table-container-search"]/ancestor::form')[0]
     assert search_form.xpath('.//input[@type="hidden"][@name="state"][@value="failure"]')
+    toolbar = tree.get_element_by_id("osint-source-toolbar")
+    refreshed_ids = [selector.removeprefix("#") for selector in (toolbar.get("hx-select") + "," + toolbar.get("hx-select-oob")).split(",")]
+    assert all(tree.get_element_by_id(element_id) not in search_form.iterancestors() for element_id in refreshed_ids)
     order_link = tree.xpath('//a[contains(@href, "order=")]')[0]
     limit_select = tree.xpath('//select[@name="limit"]')[0]
     assert parse_qs(urlparse(order_link.get("href")).query)["state"] == ["failure"]
@@ -121,7 +124,10 @@ def test_bot_table_query_preserves_failure_filter(authenticated_client, mock_cor
     assert limit_select.xpath('ancestor::form//input[@type="hidden"][@name="state"][@value="failure"]')
 
 
-def test_scheduler_dashboard_refreshes_from_events_with_manual_fallback(authenticated_client, mock_core_get_endpoints):
+def test_scheduler_dashboard_refreshes_from_events_with_manual_fallback(
+    authenticated_client, auth_user, responses_mock, mock_core_get_endpoints
+):
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}/settings/collectors", json={"stopped": True, "job_count": 0})
     with authenticated_client.application.app_context():
         url = url_for("admin.scheduler")
 
@@ -130,12 +136,32 @@ def test_scheduler_dashboard_refreshes_from_events_with_manual_fallback(authenti
     assert response.status_code == 200
     html = response.get_data(as_text=True)
     tree = lxml_html.fromstring(html)
-    assert tree.xpath('//*[@id="scheduler-refresh"]')[0].text_content().strip() == "Refresh"
+    assert tree.xpath('//*[@id="scheduler-refresh"]')[0].text_content().strip() == "Refresh scheduler"
+    assert tree.xpath('//*[@id="queue-cards"]//button[normalize-space(.)="Resume collectors"]')
     for target in ("scheduler-dashboard", "queue-cards"):
         assert "realtime:scheduler.changed from:document" in tree.xpath(f'//*[@id="{target}"]')[0].get("hx-trigger")
         assert "realtime:resync from:document" in tree.xpath(f'//*[@id="{target}"]')[0].get("hx-trigger")
     assert "setInterval" not in html
     assert 'hx-trigger="every ' not in html
+
+    add_user_to_cache(auth_user.model_copy(update={"permissions": ["ADMIN_OPERATIONS"]}).model_dump(mode="json"))
+    calls_before = len(responses_mock.calls)
+    with authenticated_client.application.app_context():
+        limited = authenticated_client.get(url)
+        assert limited.status_code == 200
+        controls = lxml_html.fromstring(limited.text).get_element_by_id("scheduler-collector-controls")
+        assert controls.xpath('.//button[normalize-space(.)="Resume collectors"]')
+        assert not {"/config/admin-menu-badges", "/config/schedule", "/config/workers/stats"} & set(
+            _requested_core_paths(responses_mock)[calls_before:]
+        )
+
+        responses_mock.post(f"{Config.TARANIS_CORE_URL}/settings/collectors/resume", json={"error": "Queue unavailable"}, status=503)
+        failed = authenticated_client.post(controls.xpath(".//button/@hx-post")[0])
+        assert failed.status_code == 503
+        assert "realtime:collectors.changed" in json.loads(failed.headers["HX-Trigger"])
+        refreshed = authenticated_client.get(controls.get("hx-get"), headers={"HX-Request": "true"})
+        assert refreshed.status_code == 200
+        assert lxml_html.fromstring(refreshed.text).get("id") == "scheduler-collector-controls"
 
 
 @pytest.mark.parametrize(
@@ -207,7 +233,7 @@ def test_scheduler_dashboard_renders_only_selected_table(authenticated_client, m
     ("endpoint", "expected_paths", "expected_text"),
     [
         ("admin.scheduler_jobs_table", ["/config/schedule"], "Items per page:"),
-        ("admin.scheduler_queue_cards", ["/config/workers/tasks", "/config/workers/stats"], "Collectors"),
+        ("admin.scheduler_queue_cards", ["/config/workers/tasks", "/config/workers/stats", "/settings/collectors"], "Collectors"),
         ("admin.scheduler_active_jobs", ["/config/workers/active"], "Running Bot"),
         ("admin.scheduler_failed_jobs", ["/config/workers/failed"], "Failed Connector"),
         ("admin.scheduler_history", ["/tasks"], "Success Rate"),

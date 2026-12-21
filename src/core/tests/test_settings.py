@@ -114,6 +114,11 @@ def test_realtime_secrets_have_no_usable_defaults():
         )
 
 
+def test_hrag_requires_chat():
+    assert Settings(CHAT_ENABLED=False, HRAG_ENABLED=True).HRAG_ENABLED is False
+    assert Settings(CHAT_ENABLED=True, HRAG_ENABLED=True).HRAG_ENABLED is True
+
+
 def test_core_sentry_dsn_is_read_from_settings():
     settings = Settings(TARANIS_CORE_SENTRY_DSN="https://core@example.invalid/2")
 
@@ -290,6 +295,7 @@ def test_pre_seed_settings_initialization(session, admin_user, monkeypatch):
         "default_collector_proxy": "http://proxy:8080",
         "chat_llm_base_url": "https://provider.example/v1",
         "chat_llm_api_key": "legacy-test-key",
+        "hrag_vector_limit": "3",
     }
     monkeypatch.setattr(Config, "DEBUG", False)
     monkeypatch.setenv("PRE_SEED_SETTINGS", json.dumps(seed))
@@ -305,12 +311,14 @@ def test_pre_seed_settings_initialization(session, admin_user, monkeypatch):
     initialized = PersistentSettings.get_settings()
     expected["llm_endpoints"] = initialized["llm_endpoints"]
     expected["llm_default_endpoint"] = initialized["llm_default_endpoint"]
-    assert PersistentSettings.get_settings() == expected
+    expected["internal_llm_endpoint_id"] = initialized["llm_default_endpoint"]
+    assert initialized == expected
+    assert PersistentSettings.get_settings_entry().settings["hrag_vector_limit"] == 3
     assert admin_user.profile["onboarding_enabled"] is False
     assert config.PRE_SEED_SETTINGS == seed
     assert PersistentSettings.get_llm_endpoint("chat")["api_key"] == "legacy-test-key"
     assert PersistentSettings.get_llm_endpoint("clustering")["base_url"] == "http://llm-inference:8000/v1"
-    assert "chat_llm_api_key" not in PersistentSettings.get_settings()
+    assert "chat_llm_api_key" not in initialized
 
     _, status = PersistentSettings.update({"settings": {"rss_collector_max_entries": 25}})
     assert status == 200
@@ -365,8 +373,10 @@ def test_persistent_settings_cache(session):
 
 @pytest.mark.parametrize("debug", [False, True])
 def test_deployment_llm_default_initialization(session, monkeypatch, debug):
+    from sqlalchemy.orm.attributes import flag_modified
+
     from core.managers.db_manager import db
-    from core.managers.db_seed_manager import pre_seed_assets, pre_seed_update
+    from core.managers.db_seed_manager import pre_seed_assets, pre_seed_update, refresh_internal_llm_endpoint
     from core.model.settings import Config
     from core.model.settings import Settings as PersistentSettings
 
@@ -405,9 +415,16 @@ def test_deployment_llm_default_initialization(session, monkeypatch, debug):
     assert PersistentSettings.get_llm_endpoint("chat")["model"] == "administrator-model"
     assert PersistentSettings.get_llm_endpoint("chat")["api_key"] == "inference-test-key"
 
-    # An existing database with no default reuses the saved local endpoint.
+    entry = PersistentSettings.get_settings_entry()
+    entry.settings = {key: value for key, value in entry.settings.items() if key != "internal_llm_endpoint_id"}
+    session.commit()
+    assert refresh_internal_llm_endpoint()
+    assert PersistentSettings.get_settings()["internal_llm_endpoint_id"] == endpoint_id
+    assert PersistentSettings.update({"settings": {"internal_llm_endpoint_id": "custom"}})[1] == 400
+
+    # A same-build restart with no default reuses the saved local endpoint.
     PersistentSettings.update({"settings": {"llm_default_endpoint": ""}})
-    pre_seed_update(db.engine)
+    assert refresh_internal_llm_endpoint()
     assert PersistentSettings.get_settings()["llm_default_endpoint"] == endpoint_id
     assert len(PersistentSettings.get_settings()["llm_endpoints"]) == 1
     assert PersistentSettings.get_llm_endpoint("clustering")["model"] == "administrator-model"
@@ -420,11 +437,24 @@ def test_deployment_llm_default_initialization(session, monkeypatch, debug):
     assert PersistentSettings.get_llm_endpoint("clustering")["base_url"] == "https://provider.example/v1"
     assert PersistentSettings.get_llm_endpoint("chat")["base_url"] == endpoint["base_url"]
 
+    # Omitting bundled inference pauses only the managed endpoint, without changing its saved state.
+    with monkeypatch.context() as disabled:
+        disabled.setattr(Config, "internal_llm_available", False)
+        session.commit()
+        assert PersistentSettings.get_llm_endpoint("chat") is None
+        assert PersistentSettings.get_llm_endpoint("clustering")["base_url"] == "https://provider.example/v1"
+        public = PersistentSettings.get_settings_entry().to_dict()["settings"]
+        assert public["llm_endpoints"][endpoint_id]["health"]["status"] == "disabled"
+        assert PersistentSettings.get_settings_entry().settings["llm_endpoints"][endpoint_id]["enabled"]
+    session.commit()
+    assert PersistentSettings.get_llm_endpoint("chat")["model"] == "administrator-model"
+
     # The internal endpoint is repaired even when an external default is selected.
     from core.model.bot import Bot
 
     internal_bot = next(bot for bot in session.query(Bot) if bot.type.value == "nlp_bot")
     internal_bot.parameters = {**internal_bot.parameters, "BOT_ENDPOINT": "http://old-bot/ner", "BOT_API_KEY": "old-key"}
+    assert not {"BOT_ENDPOINT", "BOT_API_KEY"}.intersection(internal_bot.to_dict()["parameters"])
     values = PersistentSettings.get_settings()
     values["llm_chat_endpoint"] = ""
     del values["llm_endpoints"][endpoint_id]
@@ -446,6 +476,22 @@ def test_deployment_llm_default_initialization(session, monkeypatch, debug):
     saved = PersistentSettings.get_settings()
     assert saved["llm_endpoints"][saved["llm_default_endpoint"]]["api_key"] == ""
 
+    # A second provider may use the same URL with the new key before the managed provider rotates.
+    second, status = PersistentSettings.save_llm_endpoint(
+        {"name": "Second internal", "base_url": endpoint["base_url"], "api_key": "next-key"}
+    )
+    assert status == 200
+    entry = PersistentSettings.get_settings_entry()
+    values = PersistentSettings.get_settings()
+    values["llm_endpoints"] = {second["id"]: values["llm_endpoints"][second["id"]], **values["llm_endpoints"]}
+    entry.settings = values
+    flag_modified(entry, "settings")  # JSON object equality ignores key order.
+    session.commit()
+    monkeypatch.setattr(Config, "LLM_INFERENCE_API_KEY", SecretStr("next-key"))
+    assert refresh_internal_llm_endpoint()
+    assert PersistentSettings.get_settings()["llm_endpoints"][saved["llm_default_endpoint"]]["api_key"] == "next-key"
+    assert not refresh_internal_llm_endpoint()
+
     # A saved, unassigned provider may already use the bundled display name.
     entry = PersistentSettings.get_settings_entry()
     values = PersistentSettings.get_settings()
@@ -465,3 +511,18 @@ def test_deployment_llm_default_initialization(session, monkeypatch, debug):
     saved = PersistentSettings.get_settings()
     assert saved["llm_endpoints"][saved["llm_default_endpoint"]]["enabled"] is False
     assert PersistentSettings.get_llm_endpoint("clustering") is None
+
+    # A Decisions-only default could serve classification before Image2Text existed.
+    saved["llm_endpoints"]["topics"] = {"name": "Topics", "base_url": "https://topics.example/v1", "api_format": "systemone", "enabled": True}
+    saved["llm_default_endpoint"] = "topics"
+    for feature in ("chat", "clustering", "summarization", "ner", "sentiment"):
+        saved[f"llm_{feature}_endpoint"] = "custom"
+    del saved["llm_image2text_endpoint"]
+    entry.settings = saved
+    session.commit()
+    pre_seed_update(db.engine)
+    assert PersistentSettings.get_llm_endpoint("classification")["api_format"] == "systemone"
+    assert PersistentSettings.get_llm_endpoint("image2text") is None
+    assert PersistentSettings.update({"settings": {"llm_image2text_endpoint": "topics"}})[1] == 400
+    assert PersistentSettings.update({"settings": {"llm_image2text_endpoint": "custom"}})[1] == 200
+    assert PersistentSettings.get_llm_endpoint("image2text")["base_url"] == "https://custom.example/v1"

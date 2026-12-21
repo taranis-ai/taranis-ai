@@ -114,3 +114,56 @@ def test_postgres_single_source_pages_follow_publication_dates():
             stories, counts = Story.get_by_filter({"source": [source.id], "sort": "date_desc", "limit": 2, "offset": offset}, user)
             assert [story["id"] for story in stories] == expected
             assert counts is not None and counts["total_count"] == 3
+
+
+def test_postgres_stop_preserves_concurrent_settings_update(redis_client):
+    from concurrent.futures import Future, ThreadPoolExecutor
+    from time import monotonic, sleep
+
+    from models.queue_suspension import read_queue_state
+    from sqlalchemy import text
+
+    from core.api.settings import CollectorControl
+    from core.model.settings import Settings
+
+    if not (uri := os.getenv("TARANIS_MIGRATION_TEST_DB_URI")):
+        pytest.skip("Requires the migration harness's disposable PostgreSQL database")
+
+    pg = Flask(__name__)
+    pg.config["SQLALCHEMY_DATABASE_URI"] = uri
+    db.init_app(pg)
+    backend = Future()
+
+    def stop():
+        with pg.app_context():
+            backend.set_result(db.session.scalar(text("select pg_backend_pid()")))
+            return CollectorControl.post.__wrapped__(CollectorControl(), "stop")
+
+    with pg.app_context():
+        assert db.engine.dialect.name == "postgresql"
+        entry = Settings.get_settings_entry(for_update=True)
+        original = entry.settings
+        entry.settings = {key: value for key, value in original.items() if key != "collector_state"}
+        db.session.commit()
+        try:
+            assert Settings.get_collector_state().model_dump() == {"stopped": False, "resumed_at": 0}
+            with ThreadPoolExecutor(1) as pool:
+                Settings.get_settings_entry(for_update=True)
+                stopped = pool.submit(stop)
+                try:
+                    pid = backend.result(timeout=5)
+                    deadline = monotonic() + 5
+                    while not db.session.scalar(text("select cardinality(pg_blocking_pids(:pid))"), {"pid": pid}):
+                        assert monotonic() < deadline, "Stop did not wait for the settings row"
+                        sleep(0.01)
+                    assert Settings.update({"settings": {"collection_group_threshold": 42}})[1] == 200
+                finally:
+                    db.session.rollback()
+                assert stopped.result(timeout=5)[1] in (200, 202)
+            db.session.remove()
+            assert Settings.get_settings_entry().settings["collection_group_threshold"] == 42
+            assert Settings.get_collector_state().stopped
+            assert read_queue_state(redis_client, "collectors").stopped
+        finally:
+            Settings.get_settings_entry(for_update=True).settings = original
+            db.session.commit()

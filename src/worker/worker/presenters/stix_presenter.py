@@ -71,7 +71,7 @@ class STIXPresenter(BasePresenter):
             return self._create_stix_bundle([])
 
         stix_objects = self._collect_stix_objects(report_items)
-        stix_objects = self._deduplicate_identity_objects(stix_objects)
+        stix_objects = self._deduplicate_shared_objects(stix_objects)
 
         report_refs = [obj["id"] for obj in stix_objects if obj.get("type") == "report" and isinstance(obj.get("id"), str)]
         if product_grouping := self._create_product_grouping_object(product, report_refs):
@@ -86,12 +86,12 @@ class STIXPresenter(BasePresenter):
             logger.debug(f"Converted report to STIX: {report_item.get('id')}")
         return stix_objects
 
-    def _deduplicate_identity_objects(self, stix_objects: list[dict]) -> list[dict]:
+    def _deduplicate_shared_objects(self, stix_objects: list[dict]) -> list[dict]:
         deduplicated_objects = []
-        seen_identity_ids = set()
+        seen_ids = set()
 
         for stix_object in stix_objects:
-            if stix_object.get("type") != "identity":
+            if stix_object.get("type") not in {"identity", "extension-definition"}:
                 deduplicated_objects.append(stix_object)
                 continue
 
@@ -100,10 +100,10 @@ class STIXPresenter(BasePresenter):
                 deduplicated_objects.append(stix_object)
                 continue
 
-            if object_id in seen_identity_ids:
+            if object_id in seen_ids:
                 continue
 
-            seen_identity_ids.add(object_id)
+            seen_ids.add(object_id)
             deduplicated_objects.append(stix_object)
 
         return deduplicated_objects

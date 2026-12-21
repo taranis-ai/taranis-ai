@@ -1,13 +1,14 @@
 import hashlib
+import json
 import unicodedata
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
 import fuzzbite
+from models.assess import ManualNewsItem, validate_bcp47
 from models.assess import NewsItem as AssessNewsItem
 from models.assess import Story as AssessStory
-from models.assess import validate_bcp47
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -16,8 +17,9 @@ from sqlalchemy.orm import Mapped, relationship
 from sqlalchemy.sql import Select
 
 from core.log import logger
-from core.managers.db_manager import db
+from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
+from core.model.news_item_attachment import NewsItemAttachment
 from core.model.news_item_attribute import NewsItemAttribute
 from core.model.news_item_tag import NewsItemTag
 from core.model.osint_source import OSINTSource
@@ -66,6 +68,9 @@ class NewsItem(BaseModel):
     )
     attributes: Mapped[list["NewsItemAttribute"]] = relationship(
         "NewsItemAttribute", secondary="news_item_news_item_attribute", cascade="all, delete"
+    )
+    attachments: Mapped[list[NewsItemAttachment]] = relationship(
+        cascade="all, delete-orphan", order_by=(NewsItemAttachment.created, NewsItemAttachment.id)
     )
     tags: Mapped[list["NewsItemTag"]] = relationship("NewsItemTag", back_populates="news_item", cascade="all, delete")
 
@@ -182,35 +187,35 @@ class NewsItem(BaseModel):
         return fuzzbite.hash(body) if len(body) >= 256 else None
 
     @classmethod
-    def find_collection_match(cls, payload: AssessNewsItem) -> tuple[str, str, int] | None:
-        if not (fingerprint := cls.get_fuzzy_hash(payload.content)):
-            return None
+    def find_collection_match(cls, source_id: str, fingerprint: str) -> tuple[str, int] | None:
+        from core.model.story import Story
 
         now = cls.utcnow()
         settings = Settings.get_settings()
         threshold = settings["collection_group_threshold"]
-        query = select(cls.id, cls.story_id, cls.fuzzy_hash).where(
-            cls.osint_source_id == payload.osint_source_id,
-            cls.collected >= now - timedelta(days=settings["collection_lookback_days"]),
-            cls.collected <= now,
-            cls.fuzzy_hash.is_not(None),
-            cls.story_id.is_not(None),
+        query = (
+            select(Story.id, Story.revision, cls.fuzzy_hash)
+            .join(cls.story)
+            .where(
+                cls.osint_source_id == source_id,
+                cls.collected >= now - timedelta(days=settings["collection_lookback_days"]),
+                cls.collected <= now,
+                cls.fuzzy_hash.is_not(None),
+            )
         )
         best = None
+        best_score = threshold - 1
         ambiguous = False
         with db.session.execute(query.execution_options(yield_per=500)) as candidates:
             for batch in candidates.partitions():
-                for item_id, story_id, candidate_hash in batch:
+                for story_id, revision, candidate_hash in batch:
                     score = fuzzbite.compare(fingerprint, cast(str, candidate_hash))
-                    if score < threshold:
-                        continue
-                    if best is None or score > best[2]:
-                        best = (item_id, story_id, score)
+                    if score > best_score:
+                        best_score = score
+                        best = (story_id, revision)
                         ambiguous = False
-                    elif score == best[2]:
-                        ambiguous |= story_id != best[1]
-                        if item_id < best[0]:
-                            best = (item_id, story_id, score)
+                    elif score == best_score and best and story_id != best[0]:
+                        ambiguous = True
         return None if ambiguous else best
 
     @classmethod
@@ -225,9 +230,11 @@ class NewsItem(BaseModel):
 
     @classmethod
     def get_by_payload_identity(cls, payload: AssessNewsItem) -> "NewsItem | None":
-        # Collection hashes are source/URL scoped; explicit imports retain title/URL identity.
-        query = db.select(cls).where(cls.title == (payload.title or ""), cls.link == (payload.link or ""))
-        if not payload.title and not payload.link:
+        # Collection hashes are source-scoped, so explicit submissions also match by fields.
+        query = db.select(cls).where(cls.link == (payload.link or ""))
+        if payload.title:
+            query = query.where(cls.title == payload.title)
+        elif not payload.link:
             query = query.where(cls.content == (payload.content or ""))
         return cls.get_by_hash(payload.hash) or cls.get_first(query)
 
@@ -277,21 +284,31 @@ class NewsItem(BaseModel):
     def get_for_api(cls, item_id: str, user: User | None = None) -> tuple[dict[str, Any], int]:
         logger.debug(f"Getting {cls.__name__} {item_id}")
         if item := cls.get(item_id):
-            if user and (
-                not item.allowed_with_acl(user, require_write_access=False)
-                or item.tlp_level.value not in user.get_highest_tlp().get_accessible_levels()
-                or (item.story and not item.story.allowed_to_read(user))
-            ):
+            if user and not item.allowed_to_read(user):
                 return {"error": "User does not have access to this news item"}, 403
-            return item.to_detail_dict(), 200
+            return item.to_detail_dict(include_attachments=item.story_id is not None), 200
         return {"error": f"{cls.__name__} not found"}, 404
 
-    def to_detail_dict(self) -> dict[str, Any]:
+    def allowed_to_read(self, user: User) -> bool:
+        return (
+            self.allowed_with_acl(user, require_write_access=False)
+            and self.tlp_level.value in user.get_highest_tlp().get_accessible_levels()
+            and (self.story is None or self.story.allowed_to_read(user))
+        )
+
+    def to_detail_dict(self, include_attachments: bool = True) -> dict[str, Any]:
         data = self.to_dict()
+        if include_attachments:
+            data["attachments"] = [attachment.to_metadata() for attachment in self.attachments]
         if self.osint_source and self.osint_source.key:
             data["osint_source_key"] = self.osint_source.key
         if attributes := self.attributes:
             data["attributes"] = [attribute.to_small_dict() for attribute in attributes]
+        return data
+
+    def to_worker_dict(self) -> dict[str, Any]:
+        data = self.to_dict()
+        data["images"] = [attachment.to_metadata() for attachment in self.attachments if attachment.is_image]
         return data
 
     def to_dict(self) -> dict[str, Any]:
@@ -388,13 +405,20 @@ class NewsItem(BaseModel):
         if attributes is None:
             return {"error": "Invalid attributes"}, 400
 
-        for attribute in attributes:
-            news_item.upsert_attribute(attribute)
-        news_item._update_status(actor or "internal")
+        news_item.apply_attributes(attributes, actor or "internal")
         if story := news_item.story:
             story.record_revision(note="update_news_item_attributes")
         db.session.commit()
         return {"message": "News item attributes updated"}, 200
+
+    def apply_attributes(self, attributes: list[NewsItemAttribute], actor: str) -> None:
+        for attribute in attributes:
+            self.upsert_attribute(attribute)
+        # Enrichment belongs to the story revision. Keep the article's last collector or analyst edit.
+        if actor == "bot" and self.story:
+            self.story.update_status(change=actor)
+        else:
+            self._update_status(actor)
 
     def add_attribute(self, attribute: NewsItemAttribute) -> None:
         if not self.has_attribute(attribute.key):
@@ -432,6 +456,8 @@ class NewsItem(BaseModel):
                 update_story=update_story,
                 commit=commit,
             )
+        except TRANSACTION_ERRORS:
+            raise
         except Exception:
             logger.exception("Update News Item Tags Failed")
             db.session.rollback()
@@ -468,18 +494,20 @@ class NewsItem(BaseModel):
             if replace:
                 self.remove_tags(self.get_tags_to_remove(parsed_tags))
 
+        result: dict[str, Any] = {"message": "News item tags updated"}
         if update_story and (story := self.story):
             from core.model.story import Story
 
             actor = Story.resolve_actor(user=user, actor=actor)
             story.update_status(change=actor)
             story.record_revision(user or Story.user_for_actor(actor), note="set_news_item_tags")
+            result["revision"] = story.revision
 
         db.session.flush()
         self.refresh_tag_summaries(summary_keys)
         if commit:
             db.session.commit()
-        return {"message": "News item tags updated"}, 200
+        return result, 200
 
     def get_tag_summary_keys(self) -> set[tuple[str, str]]:
         summary_keys = set()
@@ -519,15 +547,23 @@ class NewsItem(BaseModel):
             if self.osint_source
             else TLPLevel(Settings.get_settings().get("default_tlp_level", TLPLevel.CLEAR.value))
         )
+        return self.tlp_with_source(source_tlp)
+
+    def tlp_with_source(self, source_tlp: TLPLevel) -> TLPLevel:
         overrides = [attr.tlp_level for attr in self.attributes if attr.key == "TLP" and attr.value]
         return TLPLevel.get_most_restrictive_tlp(overrides) if overrides else source_tlp
+
+    @staticmethod
+    def collection_hash(source_id: str, link: str | None, title: str | None, content: str | None) -> str:
+        identity = [source_id, link] if link else [source_id, title, content]
+        return hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
 
     def update_item(self, data, actor: str | None = None) -> tuple[dict, int]:
         if not self.osint_source or self.osint_source.key != "manual":
             return {"error": "Only manual news items can be updated"}, 400
 
         try:
-            payload = AssessNewsItem.from_input(self.to_detail_dict() | data | {"osint_source_id": self.osint_source_id})
+            payload = ManualNewsItem.from_input(self.to_detail_dict() | data | {"osint_source_id": self.osint_source_id})
         except ValidationError as exc:
             return AssessNewsItem.validation_error_response(exc, prefix="Invalid news item data"), 400
 

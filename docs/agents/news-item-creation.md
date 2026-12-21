@@ -6,11 +6,13 @@ Load for: Assess news-item creation, method selection, manual entry, URL collect
 
 The new-item route starts with a three-way chooser (From file, From URL, Manually), with no method selected. Switching methods preserves independent drafts, URL parameters, and selected files until navigation/reload. Keyboard selection moves focus to the chosen form heading. Existing-item editing has no chooser.
 
-Manual entry requires either title or content. Blank Published defaults to current UTC time. Identity and duplicate rules belong in [Fuzzy Deduplication](fuzzy-deduplication.md).
+Manual entries require a title on create and edit. Blank Published defaults to now (UTC). For untitled URL results, [check identity](fuzzy-deduplication.md) before deriving the title from content.
 
-URL collection defaults to a single article with automatic extraction and direct requests. Linked-article mode requires a container XPath and a positive item limit; the limit is submitted only in that mode. The frontend normalizes parameters through [Worker Parameters](worker-parameters.md) before contacting Core; the single-article worker path independently expands effective values. Explicit TLP applies to every returned item. Request headers are omitted from task descriptions.
+**From URL** requires confirmed collector availability. A [collector stop](osint-source-management.md#emergency-collector-stop) rejects stale forms with 409. Default to direct automatic extraction of one article. Only linked mode submits a required container XPath and positive limit. Normalize [parameters](worker-parameters.md) in the frontend and expand single-article defaults in the worker. Apply explicit TLP to every item and omit headers from task descriptions.
 
-Validation failures target notifications without replacing the editor or clearing inputs. File uploads are validated by parsing JSON regardless of MIME type; invalid JSON/encoding returns 400, unexpected local failures return 500, and Core failures preserve its status. Successful imports return to Assess. See [Story Export](story-export.md) for formats and import semantics.
+On 202, track the owner-scoped import ID. Read task history or retained RQ results on load, realtime events or **Check status**. Show partial warnings, open the first saved story and retain the draft if none saved. See [image capture](news-item-images.md).
+
+Parse [file imports](story-export.md) as JSON regardless of MIME type. Return 400 for invalid encoding or JSON, 500 for local failures and Core’s status otherwise. Send errors to notifications without replacing the editor. Return to Assess on success.
 
 ## Code and Tests
 

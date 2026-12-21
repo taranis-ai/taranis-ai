@@ -8,7 +8,7 @@ data:
   DEBUG: {{ .Values.config.debug | quote }}
   GRANIAN_HOST: {{ .Values.config.granianHost | quote }}
   GRANIAN_PORT: {{ .Values.config.granianPort | quote }}
-  TARANIS_BASE_PATH: {{ .Values.config.taranisBasePath | quote }}
+  TARANIS_BASE_PATH: {{ include "taranis.basePath" . | quote }}
   JWT_COOKIE_SUFFIX: {{ .Values.config.jwtCookieSuffix | quote }}
   REALTIME_ENABLED: {{ .Values.config.realtimeEnabled | quote }}
   CENTRIFUGO_API_URL: {{ .Values.config.centrifugoApiUrl | quote }}
@@ -36,7 +36,7 @@ data:
   CENTRIFUGO_ENGINE_TYPE: redis
   CENTRIFUGO_ENGINE_REDIS_PREFIX: taranis:realtime
   CENTRIFUGO_CLIENT_PROXY_CONNECT_ENABLED: "true"
-  CENTRIFUGO_CLIENT_PROXY_CONNECT_ENDPOINT: "http://core:8080{{ .Values.config.taranisBasePath }}api/realtime/connect"
+  CENTRIFUGO_CLIENT_PROXY_CONNECT_ENDPOINT: "http://core:8080{{ include "taranis.basePath" . }}api/realtime/connect"
   CENTRIFUGO_CLIENT_PROXY_CONNECT_HTTP_HEADERS: Cookie
   CENTRIFUGO_CHANNEL_PUBLICATION_DATA_FORMAT: json_object
   CENTRIFUGO_CHANNEL_NAMESPACES: '[{"name":"global","presence":true},{"name":"org"},{"name":"user","allow_user_limited_channels":true}]'
