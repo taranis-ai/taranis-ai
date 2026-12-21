@@ -1,5 +1,9 @@
 name: docs
 
+defaults:
+  run:
+    shell: bash
+
 on:
   pull_request:
     paths:
@@ -26,8 +30,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      HUGO_VERSION: 0.151.0
+      # Keep the version and checksum in sync with taranis-ai/taranis.ai's gh_pages.yaml.
+      HUGO_VERSION: 0.172.4
+      HUGO_SHA256: 2a3a7b59981575b740f3356a4a3e1977a93d17bdd992420da37b4334b745a00c
       HTMLTEST_VERSION: 0.17.0
+      HTMLTEST_SHA256: 775c597ee74899d6002cd2d93076f897f4ba68686bceabe2e5d72e84c57bc0fb
     steps:
       - uses: actions/checkout@v7
         with:
@@ -39,23 +46,31 @@ jobs:
           path: taranis.ai
           lfs: true
           persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: taranis.ai/go.mod
+          cache-dependency-path: taranis.ai/go.sum
       - uses: actions/setup-node@v7
         with:
           node-version-file: taranis.ai/.nvmrc
           cache: npm
-          cache-dependency-path: taranis.ai/package.json
+          cache-dependency-path: taranis.ai/package-lock.json
       - name: Install Hugo and htmltest
         run: |
-          wget -qO "$RUNNER_TEMP/hugo.deb" "https://github.com/gohugoio/hugo/releases/download/v${HUGO_VERSION}/hugo_extended_${HUGO_VERSION}_linux-amd64.deb"
-          sudo dpkg -i "$RUNNER_TEMP/hugo.deb"
-          wget -qO- "https://github.com/wjdp/htmltest/releases/download/v${HTMLTEST_VERSION}/htmltest_${HTMLTEST_VERSION}_linux_amd64.tar.gz" | sudo tar xz -C /usr/local/bin htmltest
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o hugo.deb "https://github.com/gohugoio/hugo/releases/download/v${HUGO_VERSION}/hugo_${HUGO_VERSION}_linux-amd64.deb"
+          echo "$HUGO_SHA256  hugo.deb" | sha256sum --check
+          sudo dpkg -i hugo.deb
+          curl -fsSL --retry 3 -o htmltest.tar.gz "https://github.com/wjdp/htmltest/releases/download/v${HTMLTEST_VERSION}/htmltest_${HTMLTEST_VERSION}_linux_amd64.tar.gz"
+          echo "$HTMLTEST_SHA256  htmltest.tar.gz" | sha256sum --check
+          sudo tar xzf htmltest.tar.gz -C /usr/local/bin htmltest
       - name: Build website and check links
         working-directory: taranis.ai
         env:
           # Use this checkout instead of the module version pinned in the website config.
           HUGO_MODULE_REPLACEMENTS: "github.com/taranis-ai/taranis-ai -> ${{ github.workspace }}/taranis-ai"
         run: |
-          npm ci
+          npm ci --ignore-scripts
           ./htmltest.sh
           test -f public/docs/index.html || { echo "::error::Docs were not rendered"; exit 1; }
 
