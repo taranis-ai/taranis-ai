@@ -160,7 +160,7 @@ class SettingsView(AdminBaseView):
             view, _ = cls.static_view()
             return view, 400
         endpoint = f"/settings/export-stories?{urlencode(list(params.items(multi=True)))}"
-        if request.method == "GET":
+        if request.method != "POST":
             return cls.settings_action(endpoint)
         response = CoreApi().api_post(endpoint)
         if response.ok:

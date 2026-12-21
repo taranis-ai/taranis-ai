@@ -3,7 +3,7 @@ from uuid import UUID
 from flask import Blueprint, Flask, Response, request
 from flask_jwt_extended import current_user
 from models.admin import ExportStoriesQuery
-from models.file_transfer import PART_SIZE, FileTransfer, TransferError, UploadSize
+from models.file_transfer import PART_SIZE, FileTransfer, TransferError, UploadSize, transfer_result
 from pydantic import ValidationError
 from redis.exceptions import RedisError
 
@@ -35,18 +35,31 @@ def upload_status(file: FileTransfer) -> dict:
 @bp.post("/assess/imports")
 @auth_required("ASSESS_CREATE")
 def begin_upload():
-    size = UploadSize.checked(request.get_json(silent=True), Config.MAX_CONTENT_LENGTH)
-    return upload_status(transfers.begin(current_user.id, transfers.IMPORT, expected=size)), 201
+    upload = UploadSize.checked(request.get_json(silent=True), Config.MAX_CONTENT_LENGTH)
+    options = {"reservation": str(upload.reservation)} if upload.reservation else {}
+    return upload_status(transfers.begin(current_user.id, transfers.IMPORT, expected=upload.size, options=options)), 201
 
 
 @bp.route("/assess/imports/<uuid:file_id>", methods=["GET", "DELETE"])
+@bp.post("/assess/imports/<uuid:file_id>/complete", endpoint="complete")
 @auth_required("ASSESS_CREATE")
 def upload(file_id: UUID):
     redis = transfers.connection()
-    file = FileTransfer.get(redis, str(file_id), transfers.IMPORT, current_user.id)
+    try:
+        file = FileTransfer.get(redis, str(file_id), transfers.IMPORT, current_user.id)
+    except TransferError:
+        # Completion may have succeeded and released the bytes before the browser got its response.
+        result = transfer_result(redis, current_user.id, str(file_id))
+        if request.method != "DELETE" and result and result.task == transfers.IMPORT:
+            return {"id": result.id, "state": "finished", "status": result.status}
+        raise
+    if request.method == "POST":
+        if file.state == "writing":
+            transfers.finish_upload(file)
+        return {"id": file.id, "message": "Story import queued."}, 202
     if request.method == "DELETE":
         if file.state != "writing":
-            raise TransferError("Import already queued.")
+            return {"error": "Import already queued.", "state": file.state}, 409
         file.delete(redis)
         return "", 204
     return upload_status(file)
@@ -59,15 +72,6 @@ def upload_part(file_id: UUID, index: int):
     file = FileTransfer.get(redis, str(file_id), transfers.IMPORT, current_user.id)
     request.max_content_length = min(PART_SIZE, Config.MAX_CONTENT_LENGTH)
     return upload_status(file.append(redis, index, request.get_data(cache=False)))
-
-
-@bp.post("/assess/imports/<uuid:file_id>/complete")
-@auth_required("ASSESS_CREATE")
-def complete(file_id: UUID):
-    file = FileTransfer.get(transfers.connection(), str(file_id), transfers.IMPORT, current_user.id)
-    if file.state == "writing":
-        transfers.finish_upload(file)
-    return {"id": file.id, "message": "Story import queued."}, 202
 
 
 @bp.post("/settings/export-stories")

@@ -12,7 +12,7 @@ Manual entries require a title on create and edit. Blank Published defaults to n
 
 On 202, track the owner-scoped import ID. Read task history or retained RQ results on load, realtime events or **Check status**. Show partial warnings, open the first saved story and retain the draft if none saved. See [image capture](news-item-images.md).
 
-[File imports](story-export.md) use the shared Settings upload form. Keep the file selected on errors, verify earlier parts on resume and open My Tasks after queueing. Small invalid JSON files are rejected in the form regardless of MIME type. The worker reports validation and duplicate failures for the whole import.
+[File imports](story-export.md) use the shared Settings upload form. Keep the reservation on interruption, verify earlier parts on resume and open My Tasks after queueing. The form validates small UTF-8 files regardless of MIME type. Core streams and validates all supported JSON encodings before committing.
 
 ## Code and Tests
 

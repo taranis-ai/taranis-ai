@@ -1517,21 +1517,21 @@ class StoryView(BaseView):
             if not request.is_json:
                 return cls._import_form(request.files.get("file"))
             try:
-                size = UploadSize.checked(request.get_json(silent=True), request.max_content_length)
+                upload = UploadSize.checked(request.get_json(silent=True), request.max_content_length)
             except TransferError as error:
                 return {"error": error.public_message}, error.status
-            response = api.api_post("/assess/imports", {"size": size})
+            response = api.api_post("/assess/imports", upload.model_dump(mode="json", exclude_none=True))
         else:
             endpoint = f"/assess/imports/{file_id}"
             if request.method == "PUT":
                 request.max_content_length = min(PART_SIZE, request.max_content_length or PART_SIZE)
                 response = api.api_upload_part(f"{endpoint}/{index}", request.get_data(cache=False))
-            elif request.method == "GET":
-                response = api.api_get_response(endpoint)
+            elif request.method == "POST":
+                response = api.api_post(f"{endpoint}/complete")
             elif request.method == "DELETE":
                 response = api.api_delete(endpoint)
             else:
-                response = api.api_post(f"{endpoint}/complete")
+                response = api.api_get_response(endpoint)
         if response.status_code == 204:
             return "", 204
         try:
@@ -1565,9 +1565,13 @@ class StoryView(BaseView):
         if not cls._discard_form_upload(api):
             return failure("Could not discard the previous upload. Try again later.", 503)
         try:
-            response = api.api_post("/assess/imports", {"size": size})
+            reservation = session.setdefault("story_upload_reservation", str(uuid.uuid4()))
+            response = api.api_post("/assess/imports", {"size": size, "reservation": reservation})
             if response.ok:
-                file_id = response.json()["id"]
+                file_id = (cls._response_payload(response) or {}).get("id")
+                if not file_id:
+                    return failure("Could not confirm upload. Retry with the same file.", 502)
+                session.pop("story_upload_reservation")
                 endpoint = f"/assess/imports/{file_id}"
                 session["unfinished_story_upload"] = file_id
                 for index in range(0, size, PART_SIZE):
@@ -1586,8 +1590,8 @@ class StoryView(BaseView):
         finally:
             cls._discard_form_upload(api)
 
-    @staticmethod
-    def _discard_form_upload(api: CoreApi) -> bool:
+    @classmethod
+    def _discard_form_upload(cls, api: CoreApi) -> bool:
         if not (file_id := session.get("unfinished_story_upload")):
             return True
         try:
@@ -1595,7 +1599,8 @@ class StoryView(BaseView):
         except RequestException:
             return False
         # Core only deletes writing uploads. A lost completion response may already have queued the job.
-        if response.ok or response.status_code in {404, 409}:
+        queued = response.status_code == 409 and (cls._response_payload(response) or {}).get("state") in {"ready", "processing"}
+        if response.ok or response.status_code == 404 or queued:
             session.pop("unfinished_story_upload")
             return True
         return False

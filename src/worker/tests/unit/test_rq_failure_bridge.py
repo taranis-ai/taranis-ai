@@ -5,7 +5,7 @@ from typing import cast
 
 import pytest
 from fakeredis import FakeRedis
-from models.file_transfer import transfer_result
+from models.file_transfer import FileTransfer, transfer_result
 from models.task import TaskResult
 from rq.job import Job
 from rq.timeouts import JobTimeoutException
@@ -128,12 +128,16 @@ def test_killed_work_horse_persists_synthetic_failure(monkeypatch):
         "data": {"retpid": 111, "ret_val": 9},
     }
 
-    transfer = Job(connection=FakeRedis())
+    redis = FakeRedis()
+    upload = FileTransfer.begin(redis, "user-1", "story_import", 1024, 2, 60, expected=2)
+    upload.append(redis, 0, b"[]").finish(redis)
+    transfer = Job(id=upload.id, connection=redis)
     transfer.meta = {"task": "story_import", "name": "Import stories", "user_id": "user-1", "transfer_ttl": 60}
     transfer.started_at = datetime.now(UTC)
     rq_failure_bridge.rq_work_horse_killed_handler(transfer, 111, 9, None)
     result = transfer_result(transfer.connection, "user-1", transfer.id)
     assert result and result.result.reason == "work_horse_killed" and result.result.retryable
+    assert not list(FileTransfer.active(redis))
     assert rq_failure_bridge._has_terminal_task_result(transfer)
     transfer.started_at += timedelta(seconds=1)
     assert not rq_failure_bridge._has_terminal_task_result(transfer)

@@ -6,6 +6,7 @@
       data-owner="{{ current_user.id }}"
       data-tasks="{{ url_for('user.tasks') }}"
       x-data="storyUpload"
+      x-effect="$dispatch('story-upload-busy', busy)"
       @submit.prevent="upload()">
   <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
   <input type="hidden" name="origin" value="{{ request.blueprint }}">

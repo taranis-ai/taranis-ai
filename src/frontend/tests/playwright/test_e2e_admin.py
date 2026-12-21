@@ -1,5 +1,6 @@
 import json
 import os
+import time
 import uuid
 from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlparse
@@ -15,7 +16,6 @@ from models.scheduler import MAX_OBSERVED_JOBS
 from playwright.sync_api import Page, Route, expect
 from rq import Queue
 from rq.executions import Execution
-from rq.job import Job
 
 from tests.external_e2e import allow_requests_passthru, external_core_api_url
 from tests.playwright.notification_helpers import dismiss_notifications
@@ -63,16 +63,19 @@ def start_admin_onboarding_from_dashboard(page: Page):
     expect_driver_step(page, "Admin Dashboard")
 
 
-def expect_finished_transfer(page: Page, request: pytest.FixtureRequest):
+def expect_finished_transfer(page: Page):
     expect(page.get_by_test_id("my-tasks-page")).to_be_visible()
-    if not external_core_api_url():
-        docker_services = request.getfixturevalue("docker_services")
-        job_id = parse_qs(urlparse(page.url).query)["search"][0]
-        with redis.Redis(host="127.0.0.1", port=docker_services.port_for("redis", 6379), socket_timeout=35) as connection:
-            assert Job.fetch(job_id, connection=connection).latest_result(timeout=30)
-        # The isolated stack has no SSE broker. Use the same refresh as a disconnected browser.
-        page.locator("#user-tasks-refresh").click()
-    expect(page.get_by_test_id("user-task-row")).to_contain_text("Success", timeout=30000)
+    refresh = page.locator("#user-tasks-refresh")
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            expect(page.get_by_test_id("user-task-row")).to_contain_text("Success", timeout=1000)
+            return
+        except AssertionError:
+            if time.monotonic() >= deadline:
+                raise
+        if refresh.is_visible():
+            refresh.click()
 
 
 def remove_tz(date_time: str) -> str:
@@ -1646,7 +1649,7 @@ class TestEndToEndAdmin(BaseE2ETest):
     @pytest.mark.e2e_full_stack
     @pytest.mark.parametrize("destination", ["create", "admin"])
     @pytest.mark.parametrize("export_kind", ["assess", "admin", "admin_metadata", "news_item"])
-    def test_story_file_import(self, logged_in_page, forward_console_and_page_errors, core_request_client, request, destination, export_kind):
+    def test_story_file_import(self, logged_in_page, forward_console_and_page_errors, core_request_client, destination, export_kind):
         page = logged_in_page
         allow_requests_passthru()
         story_id = str(uuid.uuid4())
@@ -1668,15 +1671,24 @@ class TestEndToEndAdmin(BaseE2ETest):
             if destination == "create":
                 page.goto(url_for("assess.get_news_item", news_item_id="0", _external=True))
                 page.get_by_role("button", name="From file", exact=True).click()
-                form = page.locator("form").filter(has=page.get_by_role("button", name="Create from file", exact=True))
             else:
                 page.goto(url_for("admin_settings.settings", _external=True))
-                form = page.locator("#stories-import-form")
+            form = page.locator("#stories-import-form")
+            encoding = "utf-16" if export_kind == "news_item" else "utf-8"
             form.locator('input[type="file"]').set_input_files(
-                {"name": "export.json", "mimeType": "application/json", "buffer": json.dumps(exported).encode()}
+                {"name": "export.json", "mimeType": "application/json", "buffer": json.dumps(exported).encode(encoding)}
             )
-            form.get_by_role("button", name="Create from file" if destination == "create" else "Import Stories", exact=True).click()
-            expect_finished_transfer(page, request)
+            submit = form.get_by_test_id("settings-story-import-submit")
+            if destination == "create" and export_kind == "assess":
+                change_method = page.get_by_role("button", name="Change creation method")
+                page.route("**/story/import/*/0", lambda route: None, times=1)
+                with page.expect_request("**/story/import/*/0"):
+                    submit.click()
+                expect(change_method).to_be_disabled()
+                form.get_by_role("button", name="Pause", exact=True).click()
+                expect(change_method).to_be_enabled()
+            submit.click()
+            expect_finished_transfer(page)
             expect(page.get_by_test_id("user-task-row")).to_contain_text(
                 "Imported 1 news item successfully" if export_kind == "news_item" else "Imported 1 story successfully"
             )
@@ -1693,7 +1705,7 @@ class TestEndToEndAdmin(BaseE2ETest):
                 core_request_client.delete(f"/assess/stories/{cleanup_id}", raise_for_status=False)
 
     @pytest.mark.e2e_full_stack
-    def test_admin_settings(self, logged_in_page, tmp_path, pre_seed_stories, request):
+    def test_admin_settings(self, logged_in_page, tmp_path, pre_seed_stories):
         page = logged_in_page
         settings_update_url = url_for("admin_settings.settings_action", action="settings", _external=True)
         settings_form = page.locator("#settings-container form#admin-settings-form")
@@ -1774,7 +1786,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             self.highlight_element(export_btn).click()
             expect(export_dialog).to_be_visible()
             self.highlight_element(export_all_btn).click()
-            expect_finished_transfer(page, request)
+            expect_finished_transfer(page)
             with page.expect_download() as dl_info:
                 page.get_by_role("link", name="Download", exact=True).click()
             download = dl_info.value
@@ -1836,7 +1848,7 @@ class TestEndToEndAdmin(BaseE2ETest):
 
             timezone = ZoneInfo(export_dialog.locator("form[data-timezone]").get_attribute("data-timezone"))
             self.highlight_element(export_meta_btn).click()
-            expect_finished_transfer(page, request)
+            expect_finished_transfer(page)
             with page.expect_download() as dl_info:
                 page.get_by_role("link", name="Download", exact=True).click()
 
@@ -1919,7 +1931,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             picker.set_input_files(export_file)
             with page.expect_request(interrupted.value.url):
                 page.get_by_role("button", name="Resume upload").click()
-            expect_finished_transfer(page, request)
+            expect_finished_transfer(page)
 
             page.goto(url_for("assess.assess", _external=True))
             expect(page.get_by_test_id("assess")).to_be_visible()

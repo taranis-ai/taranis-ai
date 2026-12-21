@@ -1,6 +1,8 @@
 Alpine.data("storyUpload", () => {
   let activePart;
   let storageKey;
+  const hex = (bytes) =>
+    Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   return {
     id: "",
     busy: false,
@@ -29,6 +31,14 @@ Alpine.data("storyUpload", () => {
         const xhr = new XMLHttpRequest();
         xhr.open(method, this.$root.action + path);
         xhr.responseType = "json";
+        // Allow slow connections an hour per part. Control requests carry no file data.
+        xhr.timeout = method === "PUT" ? 60 * 60_000 : 60_000;
+        xhr.ontimeout = () =>
+          reject(
+            method === "POST" && path
+              ? "Could not confirm upload. Check My Tasks before retrying."
+              : "Transfer timed out. Retry to continue.",
+          );
         xhr.setRequestHeader("X-CSRF-TOKEN", getCSRFToken());
         if (method === "PUT") {
           activePart = xhr;
@@ -63,8 +73,18 @@ Alpine.data("storyUpload", () => {
       });
     },
 
+    reserve(size) {
+      // Remember the request before sending it. A lost response must not consume another slot.
+      const key = storageKey + ":reservation";
+      const reservation = sessionStorage.getItem(key) ||
+        hex(crypto.getRandomValues(new Uint8Array(16)));
+      sessionStorage.setItem(key, reservation);
+      return this.request("POST", "", JSON.stringify({ size, reservation }));
+    },
+
     forget() {
       sessionStorage.removeItem(storageKey);
+      sessionStorage.removeItem(storageKey + ":reservation");
       this.id = "";
     },
 
@@ -96,11 +116,13 @@ Alpine.data("storyUpload", () => {
       try {
         if (file.size <= 1_000_000) {
           try {
-            JSON.parse(
-              new TextDecoder("utf-8", { fatal: true }).decode(
-                await file.arrayBuffer(),
-              ),
-            );
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            // UTF-16 and UTF-32 JSON start with a zero byte in the first four. Core decodes those.
+            if (!bytes.subarray(0, 4).includes(0)) {
+              JSON.parse(
+                new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+              );
+            }
           } catch {
             this.error = "Invalid JSON file.";
             return;
@@ -108,7 +130,7 @@ Alpine.data("storyUpload", () => {
         }
         const state = this.id
           ? await this.request("GET", "/" + this.id)
-          : await this.request("POST", "", JSON.stringify({ size: file.size }));
+          : await this.reserve(file.size);
         this.id = state.id;
         sessionStorage.setItem(storageKey, this.id);
         if (state.state === "writing") {
@@ -123,11 +145,7 @@ Alpine.data("storyUpload", () => {
                 "SHA-256",
                 await part.arrayBuffer(),
               );
-              const hex = Array.from(
-                new Uint8Array(digest),
-                (b) => b.toString(16).padStart(2, "0"),
-              ).join("");
-              if (hex !== state.checksums[index]) {
+              if (hex(new Uint8Array(digest)) !== state.checksums[index]) {
                 this.error =
                   "This file differs from the previous upload. Select the original or discard it.";
                 return;

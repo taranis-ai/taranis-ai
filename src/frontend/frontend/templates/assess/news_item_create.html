@@ -23,7 +23,8 @@
 
   <section id="news-item-editor"
            class="px-4 py-4"
-           x-data="{ method: '{{ 'manual' if is_edit else '' }}', choose(value) { this.method = value; $nextTick(() => $refs[value ? value + 'Heading' : 'fileChoice'].focus()); } }">
+           x-data="{ method: '{{ 'manual' if is_edit else '' }}', uploading: false, choose(value) { this.method = value; $nextTick(() => $refs[value ? value + 'Heading' : 'fileChoice'].focus()); } }"
+           @story-upload-busy="uploading = $event.detail">
     <div class="mx-auto flex max-w-5xl flex-col gap-6">
       <header class="space-y-3">
         <p class="text-xs uppercase tracking-wide text-base-content/60">News item · {{ item_id if is_edit else 'new' }}</p>
@@ -77,6 +78,7 @@
         <button type="button"
                 class="btn btn-ghost self-start"
                 x-show="method"
+                :disabled="uploading"
                 x-cloak
                 @click="choose('')">{{ heroicon_outline('arrow-left', class='h-4 w-4') }} Change creation method</button>
         <div x-show="method === 'file'" x-cloak>

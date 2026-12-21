@@ -61,6 +61,9 @@ services:
       APPLICATION_ROOT: "${TARANIS_BASE_PATH:-/}"
 
       REDIS_URL: "redis://redis:6379/0"
+      TRANSFER_MAX_BYTES: "${TRANSFER_MAX_BYTES:-512000000}"
+      TRANSFER_MAX_FILES: "${TRANSFER_MAX_FILES:-2}"
+      TRANSFER_TTL_SECONDS: "${TRANSFER_TTL_SECONDS:-86400}"
       REDIS_PASSWORD: "${REDIS_PASSWORD:-}"
 
       GRANIAN_PORT: "${TARANIS_CORE_LISTEN_PORT:-8080}"
@@ -203,7 +206,7 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-}"
       OTEL_EXPORTER_OTLP_HEADERS: "${OTEL_EXPORTER_OTLP_HEADERS:-}"
       OTEL_METRIC_EXPORT_INTERVAL: "${OTEL_METRIC_EXPORT_INTERVAL:-60000}"
-      WORKER_TYPES: '["Presenters", "Publishers", "Bots", "Connectors"]'
+      WORKER_TYPES: '["Presenters", "Publishers", "Bots", "Connectors", "Misc"]'
       DEBUG: "${DEBUG:-False}"
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import redis; r = redis.Redis(host='redis', port=6379, decode_responses=True); r.ping()\""]

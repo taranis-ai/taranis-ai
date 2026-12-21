@@ -1,9 +1,10 @@
 """Coordinate temporary story files. SQL access, including import commits, stays in Core."""
 
-from codecs import BOM_UTF8
+import json
+from codecs import BOM_UTF8, iterdecode
 from collections.abc import Iterator
 from datetime import UTC, datetime
-from itertools import chain
+from itertools import chain, takewhile
 from time import time
 
 import ijson
@@ -11,6 +12,7 @@ from models.admin import ExportStoriesQuery
 from models.file_transfer import FileTransfer, TransferError, save_transfer_result, transfer_results
 from models.task import TaskResult, TaskSubmission, UserTask, UserTaskResult
 from redis.exceptions import RedisError
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from werkzeug.exceptions import BadRequest
 
@@ -39,8 +41,18 @@ def connection():
 
 
 def begin(owner: str, purpose: str, expected: int | None = None, options=None) -> FileTransfer:
+    redis = connection()
+    recover_transfers(redis)
     return FileTransfer.begin(
-        connection(), owner, purpose, Config.TRANSFER_MAX_BYTES, Config.TRANSFER_MAX_FILES, Config.TRANSFER_TTL_SECONDS, expected, options
+        redis,
+        owner,
+        purpose,
+        Config.TRANSFER_MAX_BYTES,
+        Config.TRANSFER_MAX_FILES,
+        Config.TRANSFER_TTL_SECONDS,
+        expected,
+        options,
+        enqueue=enqueue if purpose == EXPORT else None,
     )
 
 
@@ -70,11 +82,7 @@ def enqueue(file: FileTransfer, pipeline=None) -> None:
 
 def start_export(owner: str, filters: ExportStoriesQuery) -> FileTransfer:
     file = begin(owner, EXPORT, options=filters.model_dump(mode="json"))
-    try:
-        enqueue(file)
-    except TransferError:
-        file.delete(connection())
-        raise
+    notify_task_change([owner])
     return file
 
 
@@ -99,10 +107,21 @@ def export_page(file_id: str, after: str | None) -> dict:
     return {"items": items, "after": items[-1]["id"] if len(items) == PAGE_SIZE else None}
 
 
+def utf8_parts(parts: Iterator[bytes]) -> Iterator[bytes]:
+    """Accept the same byte encodings as json.loads without decoding a whole file."""
+    first = next(parts, b"")
+    encoding = json.detect_encoding(first)
+    if encoding in {"utf-8", "utf-8-sig"}:
+        yield first.removeprefix(BOM_UTF8)
+        yield from parts
+    else:
+        for text in iterdecode(chain([first], parts), encoding):
+            yield text.encode()
+
+
 def import_items(parts: Iterator[bytes]) -> Iterator[dict]:
     """Accept an array, an Assess envelope, or a single object, regardless of key order."""
-    first = next(parts, b"").removeprefix(BOM_UTF8)
-    events = ijson.parse(ijson.from_iter(chain([first], parts)), use_float=True)
+    events = ijson.parse(ijson.from_iter(utf8_parts(parts)), use_float=True)
     single = ijson.ObjectBuilder()
     for prefix, event, value in events:
         if prefix == "" and event == "start_array":
@@ -111,7 +130,11 @@ def import_items(parts: Iterator[bytes]) -> Iterator[dict]:
         if prefix == "" and event == "map_key" and value == "items":
             if next(events)[1] != "start_array":
                 raise ValueError("Invalid items")
-            yield from ijson.items(events, "items.item")
+            # A later key named "items.item" has the same ijson prefix as an array element.
+            array = takewhile(lambda event: event[:2] != ("items", "end_array"), events)
+            yield from ijson.items(array, "items.item")
+            for _ in events:  # Validate the remaining JSON before committing.
+                pass
             return
         single.event(event, value)
     if not isinstance(single.value, dict):
@@ -121,7 +144,27 @@ def import_items(parts: Iterator[bytes]) -> Iterator[dict]:
 
 def process_import(file_id: str) -> dict:
     redis = connection()
-    file = FileTransfer.get(redis, file_id, IMPORT).claim(redis)
+    file = FileTransfer.get(redis, file_id, IMPORT)
+    # Redis alone holds the transaction ID. PostgreSQL can tell us the outcome after a lost connection.
+    xid = db.session.scalar(text("SELECT pg_current_xact_id()::text")) if db.engine.dialect.name == "postgresql" else None
+    file = file.claim(redis, {"xid": xid})
+    try:
+        message = commit_import(redis, file)
+    except TransferError as error:
+        if error.status < 500 or not xid:
+            finish_result(redis, file, "FAILURE", error.public_message)
+        raise
+
+    saved = finish_result(redis, file, "SUCCESS", message)
+    try:
+        invalidate_frontend_cache_on_success(200, full=True)
+    except RedisError:
+        logger.exception("Could not invalidate cache after story import")
+    realtime_publisher.assess_changed()
+    return {"message": message, "result_saved": saved}
+
+
+def commit_import(redis, file: FileTransfer) -> str:
     try:
         user = authorized_owner(file, "ASSESS_CREATE")
         count = 0
@@ -133,7 +176,7 @@ def process_import(file_id: str) -> dict:
         # Do not commit after the file expired or access changed during a long import.
         db.session.flush()
         db.session.expire_all()
-        authorized_owner(FileTransfer.get(redis, file_id, IMPORT, file.owner), "ASSESS_CREATE")
+        authorized_owner(FileTransfer.get(redis, file.id, IMPORT, file.owner), "ASSESS_CREATE")
         db.session.commit()
     except (TransferError, RedisError):
         db.session.rollback()
@@ -148,44 +191,51 @@ def process_import(file_id: str) -> dict:
         db.session.rollback()
         logger.exception("Story file import failed")
         raise TransferError("Could not confirm story import. Check Assess before retrying.", 500) from None
-    else:
-        kind = ("story" if count == 1 else "stories") if isinstance(record, Story) else ("news item" if count == 1 else "news items")
-        message = f"Imported {count} {kind} successfully"
-        # Record the commit before returning to the worker, even if its HTTP connection has dropped.
-        _, result_status = save_result(
-            TaskSubmission(
-                id=file.id, user_id=file.owner, task=IMPORT, name=task_name(file), status="SUCCESS", result=TaskResult(message=message)
-            )
-        )
-    finally:
-        try:
-            file.delete(redis)
-        except (TransferError, RedisError):
-            logger.warning("Could not release story upload %s", file_id)
+    kind = ("story" if count == 1 else "stories") if isinstance(record, Story) else ("news item" if count == 1 else "news items")
+    return f"Imported {count} {kind} successfully"
 
+
+def finish_result(redis, file: FileTransfer, status: str, message: str) -> bool:
+    """Keep the upload and its transaction ID until the outcome has been saved."""
+    submission = TaskSubmission(
+        id=file.id, user_id=file.owner, task=file.purpose, name=task_name(file), status=status, result=TaskResult(message=message)
+    )
     try:
-        invalidate_frontend_cache_on_success(200, full=True)
+        save_transfer_result(redis, submission, Config.TRANSFER_TTL_SECONDS, release=file)
+    except TransferError:
+        # Another request already claimed or released this revision.
+        return False
     except RedisError:
-        logger.exception("Could not invalidate cache after story import")
-    realtime_publisher.assess_changed()
-    return {"message": message, "result_saved": result_status == 200}
+        logger.exception("Could not finish temporary transfer %s", file.id)
+        return False
+    notify_task_change([file.owner])
+    return True
 
 
-def save_result(submission: TaskSubmission) -> tuple[dict, int]:
-    """Keep transfer outcomes out of the permanent task table, including RQ failure reports."""
-    try:
-        save_transfer_result(connection(), submission, Config.TRANSFER_TTL_SECONDS)
-    except (TransferError, RedisError):
-        logger.exception("Could not save temporary transfer result")
-        return {"error": "Temporary file storage is unavailable."}, 503
-    notify_task_change([submission.user_id] if submission.user_id else None)
-    return {"message": "Transfer result saved."}, 200
+def recover_transfers(redis, owner: str | None = None) -> None:
+    """Check only the bounded set of active files. Never replay a job to recover its result."""
+    for file in FileTransfer.active(redis, owner):
+        if file.purpose not in {IMPORT, EXPORT} or not (file.pending_work or file.state == "processing"):
+            continue
+        if queue_manager.active_job_status(redis, file.id):
+            continue
+        if file.state == "processing":
+            if not (xid := file.options.get("xid")):
+                continue
+            outcome = db.session.scalar(text("SELECT pg_xact_status(CAST(:xid AS xid8))"), {"xid": xid})
+            if outcome == "committed":
+                finish_result(redis, file, "SUCCESS", "Story import committed successfully.")
+                continue
+            if outcome != "aborted":
+                continue
+        finish_result(redis, file, "FAILURE", "Story transfer stopped before completion.")
 
 
 def recent_results(redis, user: User) -> list[dict]:
+    recover_transfers(redis, user.id)
     tasks = {task.id: task for task in transfer_results(redis, user.id)}
     if "ADMIN_OPERATIONS" in user.get_permissions():
-        for file in FileTransfer.active_for(redis, user.id):
+        for file in FileTransfer.active(redis, user.id):
             if file.purpose != EXPORT or file.state != "ready":
                 continue
             tasks[file.id] = UserTask(

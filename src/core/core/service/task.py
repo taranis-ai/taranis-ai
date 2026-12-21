@@ -138,7 +138,7 @@ class TaskService:
     @classmethod
     def save_task_result(cls, submission: TaskSubmission) -> tuple[dict[str, Any], int]:
         if submission.task in {story_transfer.EXPORT, story_transfer.IMPORT}:
-            return story_transfer.save_result(submission)
+            return {"error": "Story transfer results cannot be submitted through the task API."}, 403
         if submission.task == "collector_preview" and not OSINTSource.accepts_preview_result(submission.id, submission.worker_id):
             return {"message": "Preview superseded."}, 200
         task_kind = cls._resolve_task_kind(submission.id, submission.task)

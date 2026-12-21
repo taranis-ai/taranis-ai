@@ -120,7 +120,8 @@ log (`appendonly no`). `/data` uses a RAM-backed `tmpfs`, replacing the old
 and `core_data` remain persistent.
 
 [Story transfers](../docs/large-file-transfers.md) share this Redis and the existing
-`misc` queue. Core defaults to two active files (`TRANSFER_MAX_FILES`) of up to
+`misc` queue. Keep `Misc` in at least one worker's `WORKER_TYPES` when customizing Compose.
+Core defaults to two active files (`TRANSFER_MAX_FILES`) of up to
 512,000,000 bytes each (`TRANSFER_MAX_BYTES`) for 24 hours from creation
 (`TRANSFER_TTL_SECONDS=86400`). Budget more than the 1.024 GB payload maximum
 for Redis allocation overhead, clients, queues and caches. Set the same limits

@@ -6,7 +6,6 @@ from collections.abc import Iterator
 import niquests
 from models.file_transfer import FileTransfer, TransferError, save_transfer_result
 from models.task import TaskResult, TaskSubmission
-from redis.exceptions import RedisError
 from rq import get_current_job
 from rq.job import Job
 from rq.timeouts import JobTimeoutException
@@ -22,6 +21,18 @@ def save_result(job: Job, status: str, result: TaskResult) -> None:
     submission = TaskSubmission(
         id=job.id, task=job.meta["task"], user_id=job.meta["user_id"], name=job.meta["name"], status=status, result=result
     )
+    if status == "FAILURE":
+        try:
+            file = FileTransfer.get(job.connection, job.id, job.meta["task"], job.meta["user_id"])
+            if file.pending_work:
+                save_transfer_result(job.connection, submission, job.meta["transfer_ttl"], release=file)
+                return
+            if file.purpose == "story_export" and file.state == "ready":
+                return
+        except TransferError as error:
+            if error.status == 409:
+                # Another request advanced this file while we were handling the failure.
+                return
     save_transfer_result(job.connection, submission, job.meta["transfer_ttl"])
 
 
@@ -63,12 +74,6 @@ def export_stories(file_id: str):
         raise
     except Exception as error:
         logger.exception("Story export failed")
-        try:
-            file = FileTransfer.get(job.connection, file_id, "story_export", job.meta["user_id"])
-            if file.state == "writing":
-                file.delete(job.connection)
-        except (TransferError, RedisError):
-            logger.warning(f"Could not release story export {file_id}")
         message = error.public_message if isinstance(error, TransferError) else "Story export failed."
         save_result(job, "FAILURE", build_task_result(message))
 

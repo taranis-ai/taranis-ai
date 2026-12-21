@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from time import time
 from typing import Any, Literal, Self
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -16,7 +16,7 @@ PART_SIZE = 8_000_000
 SLOTS = "taranis:transfers"
 
 
-def save_transfer_result(redis, submission: TaskSubmission, ttl: int) -> None:
+def save_transfer_result(redis, submission: TaskSubmission, ttl: int, release: "FileTransfer | None" = None) -> None:
     """Keep one public receipt per transfer. A late failure cannot replace a committed import."""
     index = f"taranis:transfer-results:{submission.user_id}"
     key = f"{index}:{submission.id}"
@@ -29,11 +29,19 @@ def save_transfer_result(redis, submission: TaskSubmission, ttl: int) -> None:
         last_run=datetime.now(UTC).replace(tzinfo=None),
         result=UserTaskResult.model_validate(submission.result, from_attributes=True),
     )
-    with redis.pipeline() as pipe:
+
+    def record(pipe):
         pipe.set(key, task.model_dump_json(), ex=ttl, nx=task.status != "SUCCESS")
         pipe.zadd(index, {key: time() + ttl})
         pipe.zremrangebyscore(index, "-inf", time())
         pipe.expire(index, ttl)
+
+    if release:
+        # A stale cleanup must not publish a failure for a file that has since finished.
+        release.delete(redis, record)
+        return
+    with redis.pipeline() as pipe:
+        record(pipe)
         pipe.execute()
 
 
@@ -59,16 +67,17 @@ class TransferError(Exception):
 
 class UploadSize(BaseModel):
     size: int = Field(strict=True, gt=0)
+    reservation: UUID | None = None
 
     @classmethod
-    def checked(cls, payload: object, request_limit: int | None) -> int:
+    def checked(cls, payload: object, request_limit: int | None) -> Self:
         try:
-            size = cls.model_validate(payload).size
+            upload = cls.model_validate(payload)
         except ValidationError:
-            raise TransferError("Select a nonempty file.", 400) from None
-        if request_limit is not None and min(size, PART_SIZE) > request_limit:
+            raise TransferError("Invalid upload request. Select a nonempty file.", 400) from None
+        if request_limit is not None and min(upload.size, PART_SIZE) > request_limit:
             raise TransferError("The server request limit is too small for this upload.", 413)
-        return size
+        return upload
 
 
 class FileTransfer(BaseModel):
@@ -92,31 +101,39 @@ class FileTransfer(BaseModel):
         return f"taranis:transfer:{self.id}"
 
     @classmethod
-    def begin(cls, redis, owner: str, purpose: str, limit: int, slots: int, ttl: int, expected: int | None = None, options=None) -> Self:
+    def begin(
+        cls, redis, owner: str, purpose: str, limit: int, slots: int, ttl: int, expected: int | None = None, options=None, enqueue=None
+    ) -> Self:
         if expected is not None and not 0 < expected <= limit:
             raise TransferError(f"File size must be between 1 and {limit} bytes.", 413)
         now = int(time())
         file = cls(id=str(uuid4()), owner=owner, purpose=purpose, expires=now + ttl, limit=limit, expected=expected, options=options or {})
 
         def reserve(pipe):
-            used = pipe.zcount(SLOTS, now + 1, "+inf")
-            if used >= slots:
-                raise TransferError("Temporary file storage is full. Remove an export or try again later.", 429)
-            if expected is not None and slots > 1 and used == slots - 1:
-                # Leave room for another owner or an export, even before the first part arrives.
-                uploads = sum(1 for active in cls.active_for(pipe, owner) if active.expected is not None)
-                if uploads == used:
+            active = list(cls.active(pipe))
+            if expected is not None:
+                uploads = [f for f in active if f.owner == owner and f.expected is not None]
+                if reservation := file.options.get("reservation"):
+                    for other in uploads:
+                        if other.purpose == purpose and other.options.get("reservation") == reservation:
+                            if other.expected != expected:
+                                raise TransferError("Upload size changed.")
+                            return other
+                if len(uploads) >= max(1, slots - 1):
                     raise TransferError("Finish or discard an existing upload before starting another.", 429)
-            latest = pipe.zrevrange(SLOTS, 0, 0, withscores=True)
+            if len(active) >= slots:
+                raise TransferError("Temporary file storage is full. Remove an export or try again later.", 429)
             pipe.multi()
             pipe.zremrangebyscore(SLOTS, "-inf", now)
             pipe.zadd(SLOTS, {file.id: file.expires})
-            pipe.expireat(SLOTS, max(file.expires, int(latest[0][1])) if latest else file.expires)
+            pipe.expireat(SLOTS, max(f.expires for f in [file, *active]))
             pipe.hset(file.key, "meta", file.model_dump_json())
             pipe.expireat(file.key, file.expires)
+            if enqueue:
+                enqueue(file, pipe)
+            return file
 
-        redis.transaction(reserve, SLOTS)
-        return file
+        return redis.transaction(reserve, SLOTS, value_from_callable=True)
 
     @classmethod
     def get(cls, redis, file_id: str, purpose: str, owner: str | None = None) -> Self:
@@ -127,11 +144,12 @@ class FileTransfer(BaseModel):
         return file
 
     @classmethod
-    def active_for(cls, redis, owner: str) -> Iterator[Self]:
+    def active(cls, redis, owner: str | None = None) -> Iterator[Self]:
         """Only inspect metadata for the bounded set of active files."""
         for file_id in redis.zrangebyscore(SLOTS, int(time()) + 1, "+inf"):
             raw = redis.hget(f"taranis:transfer:{file_id.decode()}", "meta")
-            if raw and (file := cls.model_validate_json(raw)).owner == owner:
+            file = cls.model_validate_json(raw) if raw else None
+            if file and (owner is None or file.owner == owner):
                 yield file
 
     def _save(self, redis, changes: dict, part: bytes | None = None, enqueue: Callable[[Any], None] | None = None) -> Self:
@@ -187,10 +205,14 @@ class FileTransfer(BaseModel):
             raise TransferError("File is incomplete or already finished.")
         return self._save(redis, {"state": "ready"}, enqueue=enqueue)
 
-    def claim(self, redis) -> Self:
+    def claim(self, redis, options: dict | None = None) -> Self:
         if self.state != "ready":
             raise TransferError("File is incomplete or already claimed.")
-        return self._save(redis, {"state": "processing"})
+        return self._save(redis, {"state": "processing", "options": self.options | (options or {})})
+
+    @property
+    def pending_work(self) -> bool:
+        return self.state == ("ready" if self.expected is not None else "writing")
 
     def parts(self, redis, start: int = 0, stop: int | None = None) -> Iterator[bytes]:
         if self.state == "writing":
@@ -205,11 +227,13 @@ class FileTransfer(BaseModel):
             offset = index * PART_SIZE
             yield part[max(0, start - offset) : end - offset]
 
-    def delete(self, redis) -> None:
+    def delete(self, redis, finalize: Callable[[Any], None] | None = None) -> None:
         def remove(pipe):
             if self.get(pipe, self.id, self.purpose, self.owner).revision != self.revision:
                 raise TransferError("File changed. Refresh its status and retry.")
             pipe.multi()
+            if finalize:
+                finalize(pipe)
             pipe.unlink(self.key)
             pipe.zrem(SLOTS, self.id)
 

@@ -2895,7 +2895,16 @@ paths:
       parameters:
       - $ref: '#/components/parameters/TransferId'
       responses:
-        '200': {description: Import complete}
+        '200':
+          description: Import complete
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, result_saved]
+                properties:
+                  message: {type: string}
+                  result_saved: {type: boolean, description: Whether Core saved the result in Redis}
         '400': {description: Invalid or duplicate data}
         '401': {$ref: '#/components/responses/401Unauthorized'}
         '403': {description: Forbidden}
@@ -3119,6 +3128,8 @@ paths:
                       const: Preview superseded.
         '400':
           description: invalid payload
+        '403':
+          description: Story transfer results are managed internally
         '409':
           description: Story revisions changed before a bot run could commit
         '401':
@@ -7010,13 +7021,15 @@ paths:
               required: [size]
               properties:
                 size: {type: integer, minimum: 1, description: File length in bytes}
+                reservation: {type: string, format: uuid, description: Reuse this value to retry an active reservation for the same file.}
       responses:
         '201': {$ref: '#/components/responses/UploadStatus'}
-        '400': {description: Invalid file size}
+        '400': {description: Invalid file size or reservation}
         '401': {$ref: '#/components/responses/401Unauthorized'}
         '403': {description: Forbidden}
+        '409': {description: Reservation size changed}
         '413': {description: File too large}
-        '429': {description: All file slots are occupied}
+        '429': {description: Owner or instance transfer limit reached}
         '503': {description: Transfers unavailable}
   /assess/imports/{file_id}:
     parameters:
@@ -7072,6 +7085,7 @@ paths:
       parameters:
       - $ref: '#/components/parameters/TransferId'
       responses:
+        '200': {$ref: '#/components/responses/UploadStatus'}
         '202': {$ref: '#/components/responses/QueuedTransfer'}
         '401': {$ref: '#/components/responses/401Unauthorized'}
         '403': {description: Forbidden}
@@ -14348,7 +14362,7 @@ components:
       schema: {type: integer, minimum: 1}
   responses:
     UploadStatus:
-      description: Upload progress. Verify the SHA-256 checksums before resuming at the next zero-based part.
+      description: Upload progress or the finished task after the file is released. Verify checksums before resuming at the next zero-based part.
       content:
         application/json:
           schema:
@@ -14357,7 +14371,8 @@ components:
               id: {type: string, format: uuid}
               part_size: {type: integer}
               size: {type: integer}
-              state: {type: string, enum: [writing, ready, processing]}
+              state: {type: string, enum: [writing, ready, processing, finished]}
+              status: {type: string, description: Result of a finished import in My Tasks.}
               checksums: {type: array, items: {type: string}}
     QueuedTransfer:
       description: The file ID is also the job ID in My Tasks.
