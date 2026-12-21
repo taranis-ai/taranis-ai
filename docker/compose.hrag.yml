@@ -1,10 +1,7 @@
-# Opt-in overlay: docker compose -f docker/compose.yml -f docker/compose.hrag.yml up -d
+# Opt-in overlay: docker compose -f docker/compose.yml -f docker/compose.hrag.yml --profile falkordb up -d
 services:
   database:
     image: pgvector/pgvector:0.8.7-pg18-trixie
-  falkordb:
-    # Selecting the HRAG overlay already opts in to FalkorDB.
-    profiles: !reset []
   core:
     environment:
       HRAG_ENABLED: "true"

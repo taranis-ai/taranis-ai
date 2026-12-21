@@ -21,17 +21,8 @@ services:
     image: docker.io/falkordb/falkordb:6.2.1
     environment:
       BROWSER: "0"
+      VALKEY_ARGS: "--requirepass ${HRAG_FALKORDB_PASSWORD:-} --appendonly yes --appendfsync everysec"
       VALKEYCLI_AUTH: "${HRAG_FALKORDB_PASSWORD:-}"
-    # Compose interpolates even inactive profiles. Require the password at startup.
-    entrypoint:
-      - /bin/sh
-      - -ec
-      - |
-        case "$$VALKEYCLI_AUTH" in
-          ''|*[[:space:]]*) echo "Set HRAG_FALKORDB_PASSWORD without whitespace" >&2; exit 1 ;;
-        esac
-        export VALKEY_ARGS="--requirepass $$VALKEYCLI_AUTH --appendonly yes --appendfsync everysec"
-        exec "$$FALKORDB_BIN_PATH/run.sh"
     volumes:
       - falkordb_data:/var/lib/falkordb/data
     healthcheck:
@@ -111,6 +102,7 @@ services:
 
       PRE_SEED_PASSWORD_ADMIN: "${PRE_SEED_PASSWORD_ADMIN:-admin}"
       PRE_SEED_PASSWORD_USER: "${PRE_SEED_PASSWORD_USER:-user}"
+      COMPOSE_PROFILES: "${COMPOSE_PROFILES:-}"
       LLM_INFERENCE_API_KEY: "${LLM_INFERENCE_API_KEY:-}"
       PRE_SEED_SETTINGS: "${PRE_SEED_SETTINGS:-{}}"
       TASK_HISTORY_RETENTION_DAYS: "${TASK_HISTORY_RETENTION_DAYS:-30}"

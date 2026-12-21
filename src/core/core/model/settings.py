@@ -14,6 +14,7 @@ from sqlalchemy.orm import Mapped, Session
 from core.config import Config
 from core.log import logger
 from core.managers.db_manager import db
+from core.managers.db_seed_manager import INTERNAL_LLM_URL
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
 from core.model.role import TLPLevel
 
@@ -92,9 +93,17 @@ class Settings(BaseModel):
         merged.update(EmbeddingSettings.model_validate(merged).model_dump())
         return merged
 
+    @classmethod
+    def effective_settings(cls, settings: Mapping[str, Any] | None) -> dict[str, Any]:
+        values = cls.with_defaults(settings)
+        internal = values["llm_endpoints"].get(values.get("internal_llm_endpoint_id"))
+        if internal and internal["base_url"] == INTERNAL_LLM_URL and not Config.internal_llm_available:
+            internal["enabled"] = False
+        return values
+
     def to_dict(self) -> dict[str, Any]:
         data = super().to_dict()
-        public_settings = deepcopy(self.with_defaults(self.settings))
+        public_settings = deepcopy(self.effective_settings(self.settings))
         public_settings.pop("collector_state", None)
         public_settings.pop("internal_llm_endpoint_id", None)
         from core.service.endpoint_health import get_status
@@ -484,7 +493,7 @@ class Settings(BaseModel):
         if settings is None:
             logger.debug("No Settings entry found")
             return {}
-        snapshot = deepcopy(cls.with_defaults(settings.settings))
+        snapshot = deepcopy(cls.effective_settings(settings.settings))
         session.info[_SETTINGS_CACHE_KEY] = snapshot
         return deepcopy(snapshot)
 

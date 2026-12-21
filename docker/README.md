@@ -36,7 +36,7 @@ The `falkordb` profile requires `HRAG_FALKORDB_PASSWORD` (generate with `openssl
 
 ### Hybrid retrieval (HRAG)
 
-The overlay starts FalkorDB automatically, adds dedicated indexing workers and switches to PostgreSQL 18 with pgvector. Core needs permission to install `vector`.
+The overlay requires the `falkordb` profile, adds dedicated indexing workers and switches to PostgreSQL 18 with pgvector. Core needs permission to install `vector`.
 
 The overlay's PostgreSQL image is Debian-based, while the default `postgres:18-alpine` image is not. Alpine and Debian sort text differently, so never start the overlay on an existing Alpine `database_data` volume: PostgreSQL starts without error, but text indexes stop matching their rows. Move the data with a logical dump instead:
 
@@ -46,7 +46,7 @@ The overlay's PostgreSQL image is Debian-based, while the default `postgres:18-a
 
 The same steps move data from an older PostgreSQL major version.
 
-Set `CHAT_ENABLED=true` and `HRAG_FALKORDB_PASSWORD` (`openssl rand -hex 32`) in the private Compose `.env`, then run
+Add `falkordb` to `COMPOSE_PROFILES` in the private Compose `.env`. Set `CHAT_ENABLED=true` and `HRAG_FALKORDB_PASSWORD` (`openssl rand -hex 32`), then run
 
 ```bash
 docker compose -f compose.yml -f compose.hrag.yml up -d
@@ -78,17 +78,17 @@ Onboarding defaults to enabled. Set `PRE_SEED_SETTINGS='{"onboarding_enabled":fa
 
 ### Bundled LLM inference
 
-**Upgrading with bundled inference?** Add `llm-inference` to `COMPOSE_PROFILES` before pulling or restarting. To retire a running model, run `docker compose --profile llm-inference stop llm-inference` before removing the profile.
+To keep bundled inference, add `llm-inference` to `COMPOSE_PROFILES` before upgrading. To retire it, run `docker compose stop llm-inference` before removing the profile. `--remove-orphans` leaves the container running.
 
 The `llm-inference` profile provides private inference at `http://llm-inference:8000/v1` using Chat Completions. The CPU image `ghcr.io/taranis-ai/gemma4-e4b-gguf:cpu` includes the model and supports amd64 and arm64. Allow several minutes for startup and enough RAM for the model and 8192-token context. Kubernetes requests 6 GiB and limits usage to 12 GiB.
 
-Core registers internal inference on every startup and selects it when no shared default is set. Existing endpoint settings and feature/bot selections are preserved. Set `LLM_INFERENCE_IMAGE` to use another image; leave the endpoint model blank to use that image's default model.
+Core disables `internal` when the profile is absent and the service name does not resolve. It preserves saved settings and assignments. Restart Core after switching profiles with CLI flags so it checks the service name again. Set `LLM_INFERENCE_IMAGE` to use another image and leave the endpoint model blank to use that image's default model.
 
 Set `LLM_INFERENCE_API_KEY` in the private `.env`; Core and inference share it. Restart both after rotation. Blank disables authentication and clears the stored internal key.
 
 In **Admin Settings → LLM Endpoints**, assign providers for [Chat](../docs/user/admin/chat.md) and [bots](../docs/user/getting-started/08_llm-bot.md). Before upgrading, review [topic classification](../deploy/README.md#topic-classification-upgrade) and [sentiment](../deploy/README.md#sentiment-decisions-upgrade).
 
-Without the profile, disable the `internal` endpoint in **Admin Settings → LLM Endpoints** and reassign any features that use it. Health checks contact every enabled provider, including unassigned ones. HTTP sends credentials and request content without encryption. Use HTTPS across untrusted networks. Keys are stored in the database, so protect access and backups.
+Health checks contact every enabled provider, including unassigned ones. HTTP sends credentials and request content without encryption. Use HTTPS across untrusted networks. Keys are stored in the database, so protect access and backups.
 
 When updating, remove retired bot containers and verify a job for each configured LLM feature:
 
