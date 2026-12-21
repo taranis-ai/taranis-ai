@@ -5,16 +5,18 @@ import uuid
 from datetime import datetime
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
-from core.managers.db_manager import db
+from core.managers.db_manager import db, handle_database_error
 from core.model.news_item import NewsItem
 from core.model.osint_source import OSINTSource
 from core.model.report_item import ReportItem
 from core.model.revision import ReportRevision, StoryRevision
-from core.model.story import Story
+from core.model.story import ReportItemStory, Story
 from core.service.news_item import NewsItemService
 from core.service.news_item_tag import NewsItemTagService
+from core.service.story import StoryService
 
 
 def _news_item_payload(source: str = "unit-test") -> dict:
@@ -418,6 +420,75 @@ def test_report_add_stories_creates_created_and_update_revisions(sample_report_t
     revisions = _fetch_report_revisions(report_item.id)
     assert report_item.revision == 2
     assert [revision.note for revision in revisions] == ["created", "add_stories"]
+
+
+@pytest.mark.usefixtures("session")
+def test_story_attach_and_delete_race_on_the_story_revision(sample_report_type, admin_user):
+    report_item, _ = ReportItem.add(
+        {"title": "Race report", "completed": False, "report_item_type_id": sample_report_type.id, "stories": []}, admin_user
+    )
+    assert isinstance(report_item, ReportItem)
+    attached, deleted = _create_story(), _create_story()
+    attached_revision = attached.revision
+
+    assert ReportItem.add_stories(report_item.id, [attached.id], admin_user)[1] == 200
+    db.session.refresh(attached)
+    assert attached.revision == attached_revision + 1
+    with pytest.raises(IntegrityError), db.session.begin_nested():
+        db.session.execute(db.delete(Story).where(Story.id == attached.id))
+    assert ReportItemStory.is_assigned(attached.id)
+
+    db.session.connection().execute(db.update(Story).where(Story.id == deleted.id).values(revision=deleted.revision + 1))
+    with pytest.raises(StaleDataError) as stale, db.session.begin_nested():
+        Story.delete_by_id(deleted.id, admin_user)
+    assert handle_database_error(stale.value)[1] == 409
+
+
+@pytest.mark.usefixtures("session")
+def test_story_delete_fails_when_an_attach_commits_after_the_report_check(sample_report_type, admin_user, monkeypatch):
+    report_item, _ = ReportItem.add(
+        {"title": "Late attach report", "completed": False, "report_item_type_id": sample_report_type.id, "stories": []}, admin_user
+    )
+    assert isinstance(report_item, ReportItem)
+    story = _create_story()
+    story_id = story.id
+    # The delete checked membership before a concurrent attach committed the link and the next story revision.
+    monkeypatch.setattr(Story, "is_assigned_to_report", classmethod(lambda cls, story_ids: False))
+    connection = db.session.connection()
+    connection.execute(db.insert(ReportItemStory).values(report_item_id=report_item.id, story_id=story_id))
+    connection.execute(db.update(Story).where(Story.id == story_id).values(revision=story.revision + 1))
+
+    with pytest.raises(StaleDataError) as stale, db.session.begin_nested():
+        Story.delete_by_id(story_id, admin_user)
+
+    db.session.expire_all()
+    assert ReportItemStory.is_assigned(story_id)
+    assert Story.get(story_id) is not None
+    assert handle_database_error(stale.value)[1] == 409
+
+
+@pytest.mark.usefixtures("session")
+def test_empty_story_cleanup_fails_when_an_attach_commits_after_loading(sample_report_type, admin_user):
+    linked, late = _create_story(), _create_story()
+    report_item, _ = ReportItem.add(
+        {"title": "Cleanup report", "completed": False, "report_item_type_id": sample_report_type.id, "stories": [linked.id]},
+        admin_user,
+    )
+    assert isinstance(report_item, ReportItem)
+    db.session.execute(db.update(NewsItem).where(NewsItem.story_id.in_([linked.id, late.id])).values(story_id=None))
+    db.session.commit()
+    late_id, late_revision = late.id, late.revision
+    # The cleanup has loaded the empty stories when a concurrent attach of the second one to the same report commits.
+    connection = db.session.connection()
+    connection.execute(db.insert(ReportItemStory).values(report_item_id=report_item.id, story_id=late_id))
+    connection.execute(db.update(Story).where(Story.id == late_id).values(revision=late_revision + 1))
+
+    with pytest.raises(StaleDataError), db.session.begin_nested():
+        StoryService.delete_stories_with_no_items()
+
+    db.session.expire_all()
+    assert ReportItemStory.is_assigned(late_id)
+    assert Story.get(late_id) is not None
 
 
 @pytest.mark.usefixtures("session")
