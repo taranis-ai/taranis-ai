@@ -242,8 +242,12 @@ def test_summary_bot_uses_library(stories, requests_mock, multiple_items):
         "timeout": 42,
     }
     with patch.object(LLMClient, "create_response", autospec=True) as provider:
-        provider.side_effect = [{"output_text": '{"summary": "Concise summary"}'}, {"output_text": '{"title": "Generated title"}'}]
-        result = bots.SummaryBot().execute({"llm_endpoint": endpoint})
+        provider.side_effect = [
+            {"output_text": '{"summary": "Concise summary"}', "usage": {"total_tokens": 1}},
+            {"output_text": '{"title": "Generated title"}', "usage": {"total_tokens": 2}},
+        ]
+        parameters = {"llm_endpoint": endpoint, "_llm_batch_state": {}}
+        result = bots.SummaryBot().execute(parameters)
         assert result["message"] == "Summarized 1 stories"
         assert provider.await_count == (2 if multiple_items else 1)
         client = provider.call_args.args[0]
@@ -259,6 +263,11 @@ def test_summary_bot_uses_library(stories, requests_mock, multiple_items):
         assert result["changes"] == {
             "story_updates": {story["id"]: expected},
         }
+        usage = [{"total_tokens": 1}, {"total_tokens": 2}][: provider.await_count]
+        assert parameters["_llm_batch_state"]["usage"] == usage
+        # A resumed run reuses the saved responses and adds no usage.
+        assert bots.SummaryBot().execute(parameters)["changes"] == result["changes"]
+        assert parameters["_llm_batch_state"]["usage"] == usage
 
 
 DECISIONS_USAGE = {"input_tokens": 80, "output_tokens": 1}

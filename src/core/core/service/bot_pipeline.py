@@ -197,15 +197,16 @@ class BotPipelineService:
     @staticmethod
     def _record_token_usage(bot: Bot, token_usage: Any) -> None:
         """Add one row per provider call of a successful stage; the run's commit makes this exactly once."""
-        feature = bot.llm_feature
         if (
-            not feature
-            or not isinstance(token_usage, dict)
+            not isinstance(token_usage, dict)
             or not isinstance(token_usage.get("llm_endpoint_id"), str | None)
             or any(not isinstance(token_usage.get(key), str) for key in ("endpoint_name", "model", "api_format"))
             or not isinstance(token_usage.get("calls"), list)
         ):
             raise InvalidBotRun
+        # The bot may have lost its LLM feature during the run, e.g. Image2Text switched to Media Miner.
+        if not (feature := bot.llm_feature):
+            return
         for usage in token_usage["calls"]:
             TokenUsage.record(
                 feature,

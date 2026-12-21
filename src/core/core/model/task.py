@@ -144,13 +144,16 @@ class Task(BaseModel):
 
     @staticmethod
     def _history_result(result: dict[str, Any]) -> dict[str, Any]:
-        """Task readers may lack access to the Product render or the Story's image captions."""
+        """Task readers may lack access to the Product render, the Story's image captions or LLM token usage."""
         data = result.get("data")
         if not isinstance(data, dict):
             return result
 
-        def without_captions(entry: Any) -> Any:
-            if not isinstance(entry, dict) or not isinstance(output := entry.get("result"), dict):
+        def without_restricted(entry: Any) -> Any:
+            if not isinstance(entry, dict):
+                return entry
+            entry = {key: value for key, value in entry.items() if key != "token_usage"}
+            if not isinstance(output := entry.get("result"), dict):
                 return entry
             changes = output.get("changes")
             if not isinstance(changes, dict) or "image_descriptions" not in changes:
@@ -162,9 +165,9 @@ class Task(BaseModel):
         data = data.copy()
         data.pop("render_result", None)
         if isinstance(stages := data.get("bot_stages"), list):
-            data["bot_stages"] = [without_captions(stage) for stage in stages]
+            data["bot_stages"] = [without_restricted(stage) for stage in stages]
         # Standalone bots also include their output alongside the stages.
-        return {**result, "data": without_captions(data)}
+        return {**result, "data": without_restricted(data)}
 
     @classmethod
     def get_failed(cls, task_id: str) -> "Task | None":

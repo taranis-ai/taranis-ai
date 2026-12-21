@@ -114,7 +114,14 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
                     "calls": [{"prompt_tokens": 120, "completion_tokens": 30}, None],
                 },
             },
-            {"bot_id": bot_ids["IOC_BOT"], "bot_type": "IOC_BOT", "story_ids": [first.id], "result": {}},
+            {
+                "bot_id": bot_ids["IOC_BOT"],
+                "bot_type": "IOC_BOT",
+                "story_ids": [first.id],
+                "result": {},
+                # A bot without an LLM feature in Core ignores well-formed usage.
+                "token_usage": {"llm_endpoint_id": None, "endpoint_name": "Provider", "model": "m", "api_format": "responses", "calls": [{}]},
+            },
             {
                 "bot_id": caption_bot.id,
                 "bot_type": caption_bot.type.name,
@@ -201,6 +208,8 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
             ("summarization", "endpoint-1", "summary-model", 120, 30),
             ("summarization", "endpoint-1", "summary-model", None, None),
         }
+        summary_job_id = f"{payload['id']}:bot:{bot_ids['SUMMARY_BOT']}"
+        assert all("token_usage" not in Task.get_by_job_id(job_id).result for job_id in (payload["id"], summary_job_id))
         revision = merged.revision
         assert client.post("/api/tasks", json=payload, headers=api_header).status_code == 200
         assert len(isolated_commits.execute(select(TokenUsage)).scalars().all()) == 2
