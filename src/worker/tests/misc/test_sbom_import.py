@@ -8,8 +8,12 @@ from worker.misc.sbom_import import sbom_import_task
 FIXTURE = Path(__file__).resolve().parents[3] / "core/tests/test_data/sbom/software.cdx.json"
 
 
-def test_worker_prepares_inventory_in_bounded_batches(requests_mock):
+def test_worker_prepares_inventory_in_bounded_batches(requests_mock, monkeypatch):
+    limit = 32 * 1024
+    monkeypatch.setattr("worker.misc.sbom_import.MAX_CALLBACK_BYTES", limit)
     document = json.loads(FIXTURE.read_bytes())
+    location = "é" * limit
+    document["components"][0]["evidence"] = {"occurrences": [{"location": location}]}
     document["components"].extend({"type": "library", "name": f"package-{i}"} for i in range(150))
     endpoint = f"{Config.TARANIS_CORE_URL}/worker/sbom-uploads/upload-id"
     requests_mock.get(endpoint, content=json.dumps(document).encode())
@@ -20,8 +24,13 @@ def test_worker_prepares_inventory_in_bounded_batches(requests_mock):
     assert result == {"status": "READY", "import_id": "preview-id"}
     assert begin.last_request.json()["component_count"] == 153
     assert begin.last_request.json()["excluded_files"] == 1
-    assert [r.json()["offset"] for r in components.request_history] == [0, 100]
-    assert [len(r.json()["items"]) for r in components.request_history] == [100, 53]
+    *chunks, last = components.request_history
+    assert all(len(r.body) <= limit for r in components.request_history)
+    assert all("Content-Range" in r.headers for r in chunks)
+    first = json.loads(b"".join(r.body for r in chunks))
+    assert first["offset"] == 0 and len(first["items"]) == 100
+    assert any(location in occ["locations"] for item in first["items"] for occ in item["occurrences"])
+    assert last.json()["offset"] == 100 and len(last.json()["items"]) == 53
 
 
 def test_worker_reports_curated_invalid_sbom_error(requests_mock):

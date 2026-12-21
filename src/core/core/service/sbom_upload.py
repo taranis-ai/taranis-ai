@@ -39,6 +39,7 @@ def fail_upload(upload: AssetSbomUpload, message: str = PREPARATION_FAILED) -> N
     if upload.status in TERMINAL_STATUSES:
         return
     upload.status, upload.error, upload.source = "FAILED", message, None
+    upload.partial_payload = None
     if upload.import_id and (record := db.session.get(AssetSbomImport, upload.import_id)):
         upload.import_id = None
         db.session.delete(record)
@@ -147,6 +148,7 @@ def finish_preview(upload: AssetSbomUpload) -> None:
     if not record or upload.status != "PROCESSING" or upload.components_received != record.summary["component_count"]:
         raise SbomImportError("The prepared SBOM is incomplete.", 409)
     upload.status, upload.source = "READY", None
+    upload.partial_payload = None
 
 
 def expire_uploads() -> None:

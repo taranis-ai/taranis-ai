@@ -11,10 +11,22 @@ from worker.log import logger
 from worker.telemetry import instrument_job
 
 
-def submit_prepared(endpoint: str, payload: dict) -> dict:
-    result = CoreApi().api_post(endpoint, payload)
-    if not result or result.get("status") == "FAILED":
-        raise RuntimeError("SBOM preparation was not accepted")
+MAX_CALLBACK_BYTES = 50 * 1024 * 1024
+
+
+def submit_prepared(api: CoreApi, endpoint: str, body: bytes = b"{}") -> dict:
+    url = f"{api.api_url}{endpoint}"
+    headers = api.get_request_headers()
+    result = {}
+    for start in range(0, len(body), MAX_CALLBACK_BYTES):
+        chunk = body[start : start + MAX_CALLBACK_BYTES]
+        if len(body) > MAX_CALLBACK_BYTES:
+            headers["Content-type"] = "application/octet-stream"
+            headers["Content-Range"] = f"bytes {start}-{start + len(chunk) - 1}/{len(body)}"
+        with http_request("POST", url=url, headers=headers, data=chunk, verify=api.verify, timeout=api.timeout) as response:
+            result = api.check_response(response, url)
+        if not result or result.get("status") == "FAILED":
+            raise RuntimeError("SBOM preparation was not accepted")
     return result
 
 
@@ -30,11 +42,11 @@ def sbom_import_task(upload_id: str):
         ) as response:
             response.raise_for_status()
             parsed = parse_sbom(response.content or b"")
-        submit_prepared(f"{endpoint}/begin", parsed.summary.model_dump())
+        submit_prepared(api, f"{endpoint}/begin", parsed.summary.model_dump_json().encode())
         for offset in range(0, len(parsed.components), SBOM_BATCH_SIZE):
             batch = SbomComponentBatch(offset=offset, items=parsed.components[offset : offset + SBOM_BATCH_SIZE])
-            submit_prepared(f"{endpoint}/components", batch.model_dump(mode="json"))
-        result = submit_prepared(f"{endpoint}/complete", {})
+            submit_prepared(api, f"{endpoint}/components", batch.model_dump_json().encode())
+        result = submit_prepared(api, f"{endpoint}/complete")
     except JobTimeoutException:
         raise
     except Exception as exc:

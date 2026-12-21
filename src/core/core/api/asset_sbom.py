@@ -7,12 +7,13 @@ from flask.views import MethodView
 from flask_jwt_extended import current_user
 from models.sbom import SBOM_PAGE_SIZE, SbomComponentBatch, SbomCreateAsset, SbomInventory, SbomReplaceAsset, SbomSummary
 from pydantic import ValidationError
+from werkzeug.http import parse_content_range_header
 from werkzeug.utils import secure_filename
 
 from core.managers.auth_manager import api_key_required, auth_required
 from core.managers.db_manager import db
 from core.model.asset import Asset
-from core.model.asset_sbom import AssetSbomComponent, AssetSbomImport
+from core.model.asset_sbom import AssetSbomComponent, AssetSbomImport, AssetSbomUpload
 from core.service.asset_sbom import SbomImportError, accessible_asset, apply_import, compare_import, current_import, owned_import
 from core.service.cache_invalidation import invalidate_frontend_cache_on_success
 from core.service.sbom_upload import (
@@ -101,6 +102,30 @@ class SbomUploadProgress(MethodView):
             return {"error": exc.public_message}, exc.status
 
 
+def prepared_body(upload: AssetSbomUpload, chunk: bytes) -> bytes | None:
+    if "Content-Range" not in request.headers:
+        if not request.is_json:
+            raise SbomImportError("Invalid prepared SBOM data.", 400)
+        return chunk
+    span = parse_content_range_header(request.headers["Content-Range"])
+    if not span or span.units != "bytes" or span.start is None or span.stop is None or not span.length or span.stop > span.length:
+        raise SbomImportError("Invalid SBOM byte range.", 400)
+    if upload.status != "PROCESSING":
+        raise SbomImportError("This SBOM is not accepting prepared inventory.", 409)
+    # A worker retry starts the same JSON payload again at byte zero.
+    prefix = (upload.partial_payload or b"") if span.start else b""
+    if span.start != len(prefix):
+        raise SbomImportError("SBOM chunks must arrive in order.", 409)
+    body = prefix + chunk
+    if len(body) != span.stop:
+        raise SbomImportError("Invalid SBOM byte range.", 400)
+    if span.stop < span.length:
+        upload.partial_payload = body
+        return None
+    upload.partial_payload = None
+    return body
+
+
 class WorkerSbomUpload(MethodView):
     @api_key_required
     def get(self, upload_id: str):
@@ -120,15 +145,19 @@ class WorkerSbomUpload(MethodView):
     def post(self, upload_id: str, action: str):
         try:
             upload = accessible_upload(upload_id)
-            data = request.get_json(silent=True)
-            if action == "begin":
-                begin_preview(upload, SbomSummary.model_validate(data))
-            elif action == "components":
-                persist_batch(upload, SbomComponentBatch.model_validate(data))
+            chunk = request.get_data()
+            if action in ("begin", "components"):
+                body = prepared_body(upload, chunk)
+                if body is not None:
+                    if action == "begin":
+                        begin_preview(upload, SbomSummary.model_validate_json(body))
+                    else:
+                        persist_batch(upload, SbomComponentBatch.model_validate_json(body))
             elif action == "complete":
                 finish_preview(upload)
             elif action == "failure":
                 # Only a worker's explicitly curated validation message is displayable.
+                data = request.get_json(silent=True)
                 message = data.get("public_message") if isinstance(data, dict) else None
                 if isinstance(message, str) and len(message) <= 500:
                     fail_upload(upload, message)

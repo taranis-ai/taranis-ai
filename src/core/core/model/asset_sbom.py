@@ -65,6 +65,7 @@ class AssetSbomUpload(BaseModel):
     filename: Mapped[str] = db.Column(db.String(255), nullable=False)
     sha256: Mapped[str] = db.Column(db.String(64), nullable=False, index=True)
     source: Mapped[bytes | None] = deferred(db.Column(db.LargeBinary))
+    partial_payload: Mapped[bytes | None] = deferred(db.Column(db.LargeBinary))
     status: Mapped[str] = db.Column(db.String(20), nullable=False, default="QUEUED")
     error: Mapped[str] = db.Column(db.Text, nullable=False, default="")
     components_received: Mapped[int] = db.Column(db.Integer, nullable=False, default=0)

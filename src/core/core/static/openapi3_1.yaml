@@ -7764,7 +7764,8 @@ paths:
       tags:
       - worker
       operationId: worker_sbom_upload.post
-      description: Send a summary, then ordered batches of up to 100 components. Complete only after all components arrive.
+      description: Send a summary, then ordered batches of up to 100 components. For JSON over 50 MiB, send consecutive
+        byte ranges of up to 50 MiB to the same action. Complete only after all components arrive.
         Failure discards the partial preview.
       parameters:
       - name: upload_id
@@ -7782,9 +7783,18 @@ paths:
           - components
           - complete
           - failure
+      - name: Content-Range
+        in: header
+        description: Byte range within a single UTF-8 JSON summary or component batch, e.g. bytes 0-52428799/56000189.
+        schema:
+          type: string
       requestBody:
         required: true
         content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
           application/json:
             schema:
               anyOf:

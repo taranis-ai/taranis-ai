@@ -297,7 +297,15 @@ def test_sbom_preparation_is_private_and_requires_complete_worker_batches(
     assert client.post(preview_url, headers=auth_header, json={"name": "Partial", "asset_group_id": "default"}).status_code == 409
     assert client.post(worker_url + "/complete", headers=api_header, json={}).status_code == 409
     batch = {"offset": 0, "items": [c.model_dump() for c in parsed.components]}
-    assert client.post(worker_url + "/components", headers=api_header, json=batch).status_code == 200
+    body = json.dumps(batch).encode()
+    split = len(body) // 2
+    first = {**api_header, "Content-Range": f"bytes 0-{split - 1}/{len(body)}"}
+    last = {**api_header, "Content-Range": f"bytes {split}-{len(body) - 1}/{len(body)}"}
+    assert client.post(worker_url + "/components", headers=last, data=body[split:]).status_code == 409
+    partial = client.post(worker_url + "/components", headers=first, data=body[:split])
+    assert partial.status_code == 200 and partial.json["components_received"] == 0
+    assert client.post(worker_url + "/complete", headers=api_header, json={}).status_code == 409
+    assert client.post(worker_url + "/components", headers=last, data=body[split:]).status_code == 200
     assert client.post(worker_url + "/components", headers=api_header, json=batch).status_code == 200
     ready = client.post(worker_url + "/complete", headers=api_header, json={})
     assert ready.json["status"] == "READY"
