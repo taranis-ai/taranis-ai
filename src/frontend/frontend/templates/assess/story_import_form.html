@@ -8,6 +8,7 @@
       x-data="storyUpload"
       @submit.prevent="upload()">
   <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
+  <input type="hidden" name="origin" value="{{ request.blueprint }}">
   {% include "assess/story_import_help.html" %}
   <label class="form-control">
     <span class="label-text font-semibold">JSON file <span class="text-error">*</span></span>

@@ -8,8 +8,8 @@ from time import time
 
 import ijson
 from models.admin import ExportStoriesQuery
-from models.file_transfer import FileTransfer, TransferError
-from models.task import TaskSubmission, UserTask, UserTaskResult
+from models.file_transfer import FileTransfer, TransferError, save_transfer_result, transfer_results
+from models.task import TaskResult, TaskSubmission, UserTask, UserTaskResult
 from redis.exceptions import RedisError
 from sqlalchemy.exc import IntegrityError
 from werkzeug.exceptions import BadRequest
@@ -58,7 +58,7 @@ def enqueue(file: FileTransfer, pipeline=None) -> None:
         file.id,
         job_id=file.id,
         pipeline=pipeline,
-        meta={"task": file.purpose, "name": task_name(file), "user_id": file.owner},
+        meta={"task": file.purpose, "name": task_name(file), "user_id": file.owner, "transfer_ttl": Config.TRANSFER_TTL_SECONDS},
         ttl=ttl,
         job_timeout=ttl,
         result_ttl=ttl,
@@ -148,6 +148,15 @@ def process_import(file_id: str) -> dict:
         db.session.rollback()
         logger.exception("Story file import failed")
         raise TransferError("Could not confirm story import. Check Assess before retrying.", 500) from None
+    else:
+        kind = ("story" if count == 1 else "stories") if isinstance(record, Story) else ("news item" if count == 1 else "news items")
+        message = f"Imported {count} {kind} successfully"
+        # Record the commit before returning to the worker, even if its HTTP connection has dropped.
+        _, result_status = save_result(
+            TaskSubmission(
+                id=file.id, user_id=file.owner, task=IMPORT, name=task_name(file), status="SUCCESS", result=TaskResult(message=message)
+            )
+        )
     finally:
         try:
             file.delete(redis)
@@ -159,28 +168,13 @@ def process_import(file_id: str) -> dict:
     except RedisError:
         logger.exception("Could not invalidate cache after story import")
     realtime_publisher.assess_changed()
-    kind = ("story" if count == 1 else "stories") if isinstance(record, Story) else ("news item" if count == 1 else "news items")
-    return {"message": f"Imported {count} {kind} successfully"}
+    return {"message": message, "result_saved": result_status == 200}
 
 
 def save_result(submission: TaskSubmission) -> tuple[dict, int]:
     """Keep transfer outcomes out of the permanent task table, including RQ failure reports."""
-    key = f"taranis:transfer-results:{submission.user_id}"
-    row = UserTask(
-        id=submission.id,
-        job_id=submission.id,
-        task=submission.task,
-        name=submission.name,
-        status=submission.status,
-        last_run=datetime.now(UTC).replace(tzinfo=None),
-        result=UserTaskResult(message=submission.result.message),
-    )
     try:
-        with connection().pipeline() as pipe:
-            pipe.zadd(key, {row.model_dump_json(): time()})
-            pipe.zremrangebyscore(key, "-inf", time() - Config.TRANSFER_TTL_SECONDS)
-            pipe.expire(key, Config.TRANSFER_TTL_SECONDS)
-            pipe.execute()
+        save_transfer_result(connection(), submission, Config.TRANSFER_TTL_SECONDS)
     except (TransferError, RedisError):
         logger.exception("Could not save temporary transfer result")
         return {"error": "Temporary file storage is unavailable."}, 503
@@ -189,14 +183,11 @@ def save_result(submission: TaskSubmission) -> tuple[dict, int]:
 
 
 def recent_results(redis, user: User) -> list[dict]:
-    key = f"taranis:transfer-results:{user.id}"
-    rows = redis.zrevrangebyscore(key, "+inf", time() - Config.TRANSFER_TTL_SECONDS)
-    tasks = {}
-    for raw in rows:
-        task = UserTask.model_validate_json(raw)
-        tasks.setdefault(task.id, task)
+    tasks = {task.id: task for task in transfer_results(redis, user.id)}
     if "ADMIN_OPERATIONS" in user.get_permissions():
-        for file in FileTransfer.ready_for(redis, EXPORT, user.id):
+        for file in FileTransfer.active_for(redis, user.id):
+            if file.purpose != EXPORT or file.state != "ready":
+                continue
             tasks[file.id] = UserTask(
                 id=file.id,
                 job_id=file.id,

@@ -30,7 +30,7 @@ from models.assess import (
 from models.base import TaranisBaseModel
 from models.classification import CLASSIFICATION_CATEGORIES
 from models.cti import CTIResponse
-from models.file_transfer import PART_SIZE
+from models.file_transfer import PART_SIZE, TransferError, UploadSize
 from models.report import ReportItem
 from models.revision_diff import build_story_revision_diff_payload
 from models.user import ProfileSettings
@@ -1516,7 +1516,11 @@ class StoryView(BaseView):
         if file_id is None:
             if not request.is_json:
                 return cls._import_form(request.files.get("file"))
-            response = api.api_post("/assess/imports", request.get_json())
+            try:
+                size = UploadSize.checked(request.get_json(silent=True), request.max_content_length)
+            except TransferError as error:
+                return {"error": error.public_message}, error.status
+            response = api.api_post("/assess/imports", {"size": size})
         else:
             endpoint = f"/assess/imports/{file_id}"
             if request.method == "PUT":
@@ -1538,8 +1542,16 @@ class StoryView(BaseView):
     @classmethod
     def _import_form(cls, file: FileStorage | None):
         """Native forms use the same staged import within the ordinary request limit."""
+
+        def failure(message: str, status: int):
+            if is_htmx_request():
+                return cls.render_response_notification({"error": message}), status
+            flash(message, "error")
+            target = "admin_settings.settings" if request.form.get("origin") == "admin_settings" else "assess.get_news_item"
+            return redirect(url_for(target), code=303)
+
         if not file:
-            return cls.render_response_notification({"error": "Select a file to import."}), 400
+            return failure("Select a file to import.", 400)
         api = CoreApi()
         size = file.stream.seek(0, 2)
         file.stream.seek(0)
@@ -1547,22 +1559,46 @@ class StoryView(BaseView):
             try:
                 json.loads(file.read(PART_SIZE))
             except JSONDecodeError, UnicodeDecodeError:
-                return cls.render_response_notification({"error": "Invalid JSON file."}), 400
+                return failure("Invalid JSON file.", 400)
             file.stream.seek(0)
-        response = api.api_post("/assess/imports", {"size": size})
-        if response.ok:
-            file_id = response.json()["id"]
-            endpoint = f"/assess/imports/{file_id}"
-            for index in range(0, size, PART_SIZE):
-                response = api.api_upload_part(f"{endpoint}/{index // PART_SIZE}", file.read(PART_SIZE))
-                if not response.ok:
-                    api.api_delete(endpoint)
-                    break
-            else:
-                response = api.api_post(f"{endpoint}/complete")
-                if response.ok:
-                    return cls.redirect_htmx(url_for("user.tasks", search=file_id))
-        return cls.get_notification_from_response(response), response.status_code
+        # Native forms cannot resume. Retry a failed discard before reserving another slot.
+        if not cls._discard_form_upload(api):
+            return failure("Could not discard the previous upload. Try again later.", 503)
+        try:
+            response = api.api_post("/assess/imports", {"size": size})
+            if response.ok:
+                file_id = response.json()["id"]
+                endpoint = f"/assess/imports/{file_id}"
+                session["unfinished_story_upload"] = file_id
+                for index in range(0, size, PART_SIZE):
+                    response = api.api_upload_part(f"{endpoint}/{index // PART_SIZE}", file.read(PART_SIZE))
+                    if not response.ok:
+                        break
+                else:
+                    response = api.api_post(f"{endpoint}/complete")
+                    if response.ok:
+                        session.pop("unfinished_story_upload")
+                        return cls.redirect_htmx(url_for("user.tasks", search=file_id))
+            payload = cls._response_payload(response) or {}
+            return failure(payload.get("error") or "Story upload failed.", response.status_code)
+        except RequestException:
+            return failure("Upload interrupted. Check My Tasks before retrying.", 502)
+        finally:
+            cls._discard_form_upload(api)
+
+    @staticmethod
+    def _discard_form_upload(api: CoreApi) -> bool:
+        if not (file_id := session.get("unfinished_story_upload")):
+            return True
+        try:
+            response = api.api_delete(f"/assess/imports/{file_id}")
+        except RequestException:
+            return False
+        # Core only deletes writing uploads. A lost completion response may already have queued the job.
+        if response.ok or response.status_code in {404, 409}:
+            session.pop("unfinished_story_upload")
+            return True
+        return False
 
     @staticmethod
     def _build_simple_web_collector_payload(url: str, parameters: dict[str, Any] | None = None) -> dict[str, Any]:

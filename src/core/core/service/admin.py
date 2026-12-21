@@ -35,7 +35,7 @@ class AdminService:
 
         return send_file(
             io.BytesIO(data),
-            download_name=cls.export_filename(),
+            download_name=cls.export_filename(metadata=query.metadata),
             mimetype="application/json",
             as_attachment=True,
         )

@@ -63,9 +63,10 @@ def start_admin_onboarding_from_dashboard(page: Page):
     expect_driver_step(page, "Admin Dashboard")
 
 
-def expect_finished_transfer(page: Page, docker_services):
+def expect_finished_transfer(page: Page, request: pytest.FixtureRequest):
     expect(page.get_by_test_id("my-tasks-page")).to_be_visible()
     if not external_core_api_url():
+        docker_services = request.getfixturevalue("docker_services")
         job_id = parse_qs(urlparse(page.url).query)["search"][0]
         with redis.Redis(host="127.0.0.1", port=docker_services.port_for("redis", 6379), socket_timeout=35) as connection:
             assert Job.fetch(job_id, connection=connection).latest_result(timeout=30)
@@ -1645,9 +1646,7 @@ class TestEndToEndAdmin(BaseE2ETest):
     @pytest.mark.e2e_full_stack
     @pytest.mark.parametrize("destination", ["create", "admin"])
     @pytest.mark.parametrize("export_kind", ["assess", "admin", "admin_metadata", "news_item"])
-    def test_story_file_import(
-        self, logged_in_page, forward_console_and_page_errors, core_request_client, docker_services, destination, export_kind
-    ):
+    def test_story_file_import(self, logged_in_page, forward_console_and_page_errors, core_request_client, request, destination, export_kind):
         page = logged_in_page
         allow_requests_passthru()
         story_id = str(uuid.uuid4())
@@ -1677,7 +1676,7 @@ class TestEndToEndAdmin(BaseE2ETest):
                 {"name": "export.json", "mimeType": "application/json", "buffer": json.dumps(exported).encode()}
             )
             form.get_by_role("button", name="Create from file" if destination == "create" else "Import Stories", exact=True).click()
-            expect_finished_transfer(page, docker_services)
+            expect_finished_transfer(page, request)
             expect(page.get_by_test_id("user-task-row")).to_contain_text(
                 "Imported 1 news item successfully" if export_kind == "news_item" else "Imported 1 story successfully"
             )
@@ -1694,7 +1693,7 @@ class TestEndToEndAdmin(BaseE2ETest):
                 core_request_client.delete(f"/assess/stories/{cleanup_id}", raise_for_status=False)
 
     @pytest.mark.e2e_full_stack
-    def test_admin_settings(self, logged_in_page, tmp_path, pre_seed_stories, docker_services):
+    def test_admin_settings(self, logged_in_page, tmp_path, pre_seed_stories, request):
         page = logged_in_page
         settings_update_url = url_for("admin_settings.settings_action", action="settings", _external=True)
         settings_form = page.locator("#settings-container form#admin-settings-form")
@@ -1775,13 +1774,17 @@ class TestEndToEndAdmin(BaseE2ETest):
             self.highlight_element(export_btn).click()
             expect(export_dialog).to_be_visible()
             self.highlight_element(export_all_btn).click()
-            expect_finished_transfer(page, docker_services)
+            expect_finished_transfer(page, request)
             with page.expect_download() as dl_info:
                 page.get_by_role("link", name="Download", exact=True).click()
             download = dl_info.value
             assert download is not None
             export_file = tmp_path / "settings_story_export.json"
             download.save_as(str(export_file))
+            resumed = page.request.get(download.url, headers={"Range": "bytes=10-"})
+            size = export_file.stat().st_size
+            assert resumed.status == 206 and resumed.headers["content-range"] == f"bytes 10-{size - 1}/{size}"
+            assert resumed.body() == export_file.read_bytes()[10:]
 
             with open(export_file, "r", encoding="utf-8") as f:
                 exported = json.load(f)
@@ -1833,7 +1836,7 @@ class TestEndToEndAdmin(BaseE2ETest):
 
             timezone = ZoneInfo(export_dialog.locator("form[data-timezone]").get_attribute("data-timezone"))
             self.highlight_element(export_meta_btn).click()
-            expect_finished_transfer(page, docker_services)
+            expect_finished_transfer(page, request)
             with page.expect_download() as dl_info:
                 page.get_by_role("link", name="Download", exact=True).click()
 
@@ -1916,7 +1919,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             picker.set_input_files(export_file)
             with page.expect_request(interrupted.value.url):
                 page.get_by_role("button", name="Resume upload").click()
-            expect_finished_transfer(page, docker_services)
+            expect_finished_transfer(page, request)
 
             page.goto(url_for("assess.assess", _external=True))
             expect(page.get_by_test_id("assess")).to_be_visible()

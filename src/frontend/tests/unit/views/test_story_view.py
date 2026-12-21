@@ -1605,6 +1605,16 @@ def test_create_news_item_from_file_validates_json_content(authenticated_client,
     if status == 204:
         assert response.headers["HX-Redirect"] == url_for("user.tasks", search="test-upload")
         assert responses_mock.calls[1].request.body == content
+        responses_mock.put(f"{endpoint}/test-upload/0", body=RequestException("private transport error"))
+        responses_mock.delete(f"{endpoint}/test-upload", status=204)
+        interrupted = authenticated_client.post(
+            url_for("assess.create_news_item"), data={"file": (BytesIO(content), "news.json")}, headers=htmx_header
+        )
+        assert interrupted.status_code == 502 and "private transport error" not in interrupted.text
+        assert responses_mock.calls[-1].request.method == "DELETE"
+        responses_mock.post(endpoint, status=429, json={"error": "No space"})
+        full = authenticated_client.post(url_for("assess.create_news_item"), data={"file": (BytesIO(content), "news.json")})
+        assert full.status_code == 303 and full.location == url_for("assess.get_news_item")
     else:
         assert "Invalid JSON file." in response.text
         assert not responses_mock.calls

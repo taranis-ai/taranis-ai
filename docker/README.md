@@ -125,6 +125,8 @@ and `core_data` remain persistent.
 (`TRANSFER_TTL_SECONDS=86400`). Budget more than the 1.024 GB payload maximum
 for Redis allocation overhead, clients, queues and caches. Set the same limits
 on all Core replicas. Reduce the limits before rollout on smaller hosts.
+With multiple slots, one owner's uploads can occupy at most all but one.
+Allow 8,000,000-byte requests through the proxy, frontend and Core for large uploads.
 Roll out matching Core, worker and frontend images together. Finish transfers
 before rollback. If a connection drops during import, check Assess before
 submitting the file again.

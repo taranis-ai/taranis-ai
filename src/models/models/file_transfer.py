@@ -1,16 +1,53 @@
 """Short-lived, sequential files shared by Core and RQ through their binary Redis connection."""
 
 from collections.abc import Callable, Iterable, Iterator
+from datetime import UTC, datetime
 from hashlib import sha256
 from time import time
 from typing import Any, Literal, Self
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from models.task import TaskSubmission, UserTask, UserTaskResult
 
 
 PART_SIZE = 8_000_000
 SLOTS = "taranis:transfers"
+
+
+def save_transfer_result(redis, submission: TaskSubmission, ttl: int) -> None:
+    """Keep one public receipt per transfer. A late failure cannot replace a committed import."""
+    index = f"taranis:transfer-results:{submission.user_id}"
+    key = f"{index}:{submission.id}"
+    task = UserTask(
+        id=submission.id,
+        job_id=submission.id,
+        task=submission.task,
+        name=submission.name,
+        status=submission.status,
+        last_run=datetime.now(UTC).replace(tzinfo=None),
+        result=UserTaskResult.model_validate(submission.result, from_attributes=True),
+    )
+    with redis.pipeline() as pipe:
+        pipe.set(key, task.model_dump_json(), ex=ttl, nx=task.status != "SUCCESS")
+        pipe.zadd(index, {key: time() + ttl})
+        pipe.zremrangebyscore(index, "-inf", time())
+        pipe.expire(index, ttl)
+        pipe.execute()
+
+
+def transfer_results(redis, owner: str) -> Iterator[UserTask]:
+    keys = redis.zrangebyscore(f"taranis:transfer-results:{owner}", time(), "+inf")
+    if keys:
+        for raw in redis.mget(keys):
+            if raw:
+                yield UserTask.model_validate_json(raw)
+
+
+def transfer_result(redis, owner: str, job_id: str) -> UserTask | None:
+    raw = redis.get(f"taranis:transfer-results:{owner}:{job_id}")
+    return UserTask.model_validate_json(raw) if raw else None
 
 
 class TransferError(Exception):
@@ -22,6 +59,16 @@ class TransferError(Exception):
 
 class UploadSize(BaseModel):
     size: int = Field(strict=True, gt=0)
+
+    @classmethod
+    def checked(cls, payload: object, request_limit: int | None) -> int:
+        try:
+            size = cls.model_validate(payload).size
+        except ValidationError:
+            raise TransferError("Select a nonempty file.", 400) from None
+        if request_limit is not None and min(size, PART_SIZE) > request_limit:
+            raise TransferError("The server request limit is too small for this upload.", 413)
+        return size
 
 
 class FileTransfer(BaseModel):
@@ -52,8 +99,14 @@ class FileTransfer(BaseModel):
         file = cls(id=str(uuid4()), owner=owner, purpose=purpose, expires=now + ttl, limit=limit, expected=expected, options=options or {})
 
         def reserve(pipe):
-            if pipe.zcount(SLOTS, now + 1, "+inf") >= slots:
+            used = pipe.zcount(SLOTS, now + 1, "+inf")
+            if used >= slots:
                 raise TransferError("Temporary file storage is full. Remove an export or try again later.", 429)
+            if expected is not None and slots > 1 and used == slots - 1:
+                # Leave room for another owner or an export, even before the first part arrives.
+                uploads = sum(1 for active in cls.active_for(pipe, owner) if active.expected is not None)
+                if uploads == used:
+                    raise TransferError("Finish or discard an existing upload before starting another.", 429)
             latest = pipe.zrevrange(SLOTS, 0, 0, withscores=True)
             pipe.multi()
             pipe.zremrangebyscore(SLOTS, "-inf", now)
@@ -74,14 +127,11 @@ class FileTransfer(BaseModel):
         return file
 
     @classmethod
-    def ready_for(cls, redis, purpose: str, owner: str) -> Iterator[Self]:
+    def active_for(cls, redis, owner: str) -> Iterator[Self]:
         """Only inspect metadata for the bounded set of active files."""
         for file_id in redis.zrangebyscore(SLOTS, int(time()) + 1, "+inf"):
-            try:
-                file = cls.get(redis, file_id.decode(), purpose, owner)
-            except TransferError:
-                continue
-            if file.state == "ready":
+            raw = redis.hget(f"taranis:transfer:{file_id.decode()}", "meta")
+            if raw and (file := cls.model_validate_json(raw)).owner == owner:
                 yield file
 
     def _save(self, redis, changes: dict, part: bytes | None = None, enqueue: Callable[[Any], None] | None = None) -> Self:

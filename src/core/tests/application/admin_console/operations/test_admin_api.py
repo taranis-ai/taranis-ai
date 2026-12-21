@@ -631,6 +631,7 @@ def test_export_stories_and_metadata(client, full_story, api_header, auth_header
     # Export with metadata
     r = client.get("/api/settings/export-stories?metadata=true", headers=auth_header)
     assert r.status_code == 200
+    assert "story_export_metadata_" in r.headers["Content-Disposition"]
     assert r.mimetype.startswith("application/json")
     r.direct_passthrough = False
     data = json.loads(r.get_data(as_text=True))
@@ -802,18 +803,25 @@ def test_staged_story_import(
     from core.config import Config
     from core.model.story import Story
 
-    monkeypatch.setattr(Config, "TRANSFER_MAX_FILES", 1)
+    monkeypatch.setattr(Config, "TRANSFER_MAX_FILES", 2)
     story_id = str(uuid.uuid4())
     data = json.dumps({"items": [{"id": story_id, "news_items": [{"title": f"Part {story_id}"}]}], "total_count": 1}).encode()
     first = b"\xef\xbb\xbf" + b" " * (PART_SIZE - 6) + data[:3]
     create = "/api/assess/imports"
     size = {"size": len(first) + len(data) - 3}
+    with monkeypatch.context() as limits:
+        limits.setattr(Config, "MAX_CONTENT_LENGTH", PART_SIZE - 1)
+        assert client.post(create, json=size, headers=auth_header).status_code == 413
     response = client.post(create, json=size, headers=auth_header)
     assert response.status_code == 201
     file_id = response.json["id"]
     url = f"{create}/{file_id}"
     assert client.post(create, json=size, headers=auth_header).status_code == 429
     assert client.get(url, headers=auth_header_user_permissions).status_code == 404
+    other = client.post(create, json=size, headers=auth_header_user_permissions)
+    assert other.status_code == 201
+    assert client.post("/api/settings/export-stories", headers=auth_header).status_code == 429
+    assert client.delete(f"{create}/{other.json['id']}", headers=auth_header_user_permissions).status_code == 204
     assert client.put(f"{url}/1", data=data[3:], headers=auth_header).status_code == 409
     for _ in range(2):
         assert client.put(f"{url}/0", data=first, headers=auth_header).json["size"] == PART_SIZE
@@ -830,8 +838,18 @@ def test_staged_story_import(
     work = f"/api/worker/story-imports/{file_id}"
     assert client.post(work, headers=auth_header, json={"content": "private-transfer-content"}).status_code == 401
     assert "private-transfer-content" not in caplog.text
-    assert client.post(work, headers=api_header).json == {"message": "Imported 1 story successfully"}
+    assert client.post(work, headers=api_header).json == {"message": "Imported 1 story successfully", "result_saved": True}
     assert Story.get(story_id).news_items[0].osint_source.key == "manual"
+    late_failure = {
+        "id": file_id,
+        "user_id": admin_user.id,
+        "task": "story_import",
+        "status": "FAILURE",
+        "result": {"message": "Lost response"},
+    }
+    assert client.post("/api/tasks", headers=api_header, json=late_failure).status_code == 200
+    task = client.get("/api/tasks/user", query_string={"search": file_id}, headers=auth_header).json["items"][0]
+    assert task["status"] == "SUCCESS" and task["result"]["message"] == "Imported 1 story successfully"
     assert client.post(work, headers=api_header).status_code == 404
     assert not redis_client.exists(f"taranis:transfer:{file_id}")
     again = client.post(create, json={"size": 1}, headers=auth_header).json["id"]
@@ -856,11 +874,12 @@ def test_staged_import_rolls_back_invalid_tail(client, isolated_commits, redis_c
         "user_id": admin_user.id,
         "task": "story_import",
         "status": "FAILURE",
-        "result": {"message": failure.json["error"]},
+        "result": {"message": failure.json["error"], "reason": "job_timeout", "retryable": True, "data": {"private": True}},
     }
     assert client.post("/api/tasks", headers=api_header, json=result).status_code == 200
     task = client.get("/api/tasks/user", query_string={"search": file_id}, headers=auth_header).json["items"][0]
     assert task["status"] == "FAILURE" and not Task.get(file_id)
+    assert task["result"] == {"message": failure.json["error"], "reason": "job_timeout", "retryable": True}
     assert redis_client.ttl(f"taranis:transfer-results:{admin_user.id}") > 0
 
 

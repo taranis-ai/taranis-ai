@@ -35,10 +35,7 @@ def upload_status(file: FileTransfer) -> dict:
 @bp.post("/assess/imports")
 @auth_required("ASSESS_CREATE")
 def begin_upload():
-    try:
-        size = UploadSize.model_validate(request.get_json(silent=True)).size
-    except ValidationError:
-        return {"error": "Select a nonempty file."}, 400
+    size = UploadSize.checked(request.get_json(silent=True), Config.MAX_CONTENT_LENGTH)
     return upload_status(transfers.begin(current_user.id, transfers.IMPORT, expected=size)), 201
 
 
