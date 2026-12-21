@@ -1,0 +1,62 @@
+{% from "analyze/story_actions.html" import card, action with context %}
+{% set story_ids = report.stories or [] %}
+{% set restricted = story_ids | reject("in", report.story_context or {}) | reject("in", unavailable_story_ids or []) | list %}
+<header class="flex items-center gap-2">
+  <h2 id="stories-title" class="font-semibold">{{ _("Stories") }}</h2>
+  <span class="badge badge-ghost badge-sm">{{ story_ids | length }}</span>
+  {% if story_ids %}
+    <button type="button"
+            class="ml-auto btn btn-sm btn-ghost"
+            data-testid="remove-all-stories"
+            popovertarget="remove-all-stories">{{ _("Remove all") }}</button>
+    <div popover id="remove-all-stories" role="dialog" aria-labelledby="remove-all-confirm" class="report-actions">
+      <p id="remove-all-confirm">{{ _("Remove all stories and their placements from this Report on save?") }}</p>
+      {{ action(_("Remove all"), "remove_all") }}
+      <button type="button" class="btn btn-sm" popovertarget="remove-all-stories">{{ _("Cancel") }}</button>
+    </div>
+  {% endif %}
+  <button type="button" x-cloak class="btn btn-sm btn-ghost btn-square" @click="togglePanel('stories')" aria-label="{{ _('Close stories') }}">
+    {{ heroicon_outline("x-mark", class="size-5") }}
+  </button>
+</header>
+<label class="input input-sm w-full shrink-0" x-cloak>
+  {{ heroicon_outline("magnifying-glass", class="size-4") }}
+  <input type="search"
+         id="report-story-search"
+         hx-preserve
+         placeholder="{{ _('Search stories') }}"
+         aria-label="{{ _('Search stories') }}"
+         @input="search = $el.value.trim().toLowerCase()">
+</label>
+{% if story_fields %}
+  <div x-cloak class="flex gap-1 border-b border-base-300 pb-2">
+    <button type="button"
+            class="btn btn-ghost btn-sm"
+            :class="!showAll && 'btn-active'"
+            :aria-pressed="!showAll"
+            @click="showAll = false">{{ _("Unplaced") }} {{ placements.values() | reject | list | length }}</button>
+    <button type="button"
+            class="btn btn-ghost btn-sm"
+            :class="showAll && 'btn-active'"
+            :aria-pressed="showAll"
+            @click="showAll = true">{{ _("All") }} {{ story_ids | length }}</button>
+  </div>
+{% endif %}
+<div class="min-h-0 overflow-y-auto space-y-3">
+  {% if unavailable_story_ids %}
+    <div class="alert alert-warning alert-soft text-xs"
+         role="note"
+         data-testid="report-unavailable-stories">{{ _("Story details could not be loaded. These IDs are kept for retry.") }}</div>
+  {% endif %}
+  {% if restricted %}
+    <div class="alert alert-warning alert-soft text-xs"
+         role="note"
+         data-testid="report-restricted-stories">{{ _("Restricted stories are shown by ID only.") }}</div>
+  {% endif %}
+  <div {% if story_fields %}x-data="reportStoryList"{% endif %} class="flex flex-col gap-2" data-testid="report-stories">
+    {% for story_id in story_ids %}{{ card(story_id) }}{% endfor %}
+  </div>
+  <p class="text-sm text-base-content/60" data-story-empty>
+    {{ _("No matching stories.") if story_ids else _("No stories assigned to this report.") }}
+  </p>
+</div>

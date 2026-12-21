@@ -1,0 +1,72 @@
+{% set rendered_product = product.render_result %}
+{% set rendered_mime_type = product.mime_type %}
+{% set render_access_warning = product.render_access_warning | default(none) %}
+{% set selected_report_items = selected_report_items | default(product.report_items) %}
+
+<div class="border border-base-300 rounded-md p-3 bg-base-100 min-h-40 flex-1" id="preview" data-testid="product-render">
+  {% if render_access_warning %}
+    <div class="alert alert-warning"
+         role="note"
+         data-testid="product-render-access-warning">{{ render_access_warning | translate_product_message }}</div>
+  {% elif rendered_product %}
+    {% if rendered_mime_type in ["text/html", "application/json", "text/plain"] %}
+      {% set iframe %}
+        <iframe class="w-full {{ 'h-full min-h-64' if report_preview and not standalone else 'h-[80vh]' }}"
+                title="{{ _('Product preview') }}"
+                data-testid="html-render"
+                sandbox
+                src="data:{{ rendered_mime_type }};charset=utf-8;base64,{{ rendered_product }}"></iframe>
+      {% endset %}
+      {% if standalone %}
+        {{ iframe }}
+      {% else %}
+        <div class="h-full" x-data="{ previewOpen: false }">
+          <button type="button"
+                  class="btn btn-outline"
+                  x-cloak
+                  x-show="!previewOpen"
+                  @click="previewOpen = true"
+                  data-testid="load-product-preview">{{ _("Load preview") }}</button>
+          <template x-if="previewOpen">{{ iframe }}</template>
+          <noscript>
+            <a class="btn btn-outline"
+               href="{{ url_for('publish.product_download', product_id=product.id) }}">{{ _("Download rendered product") }}</a>
+          </noscript>
+        </div>
+      {% endif %}
+    {% elif rendered_mime_type == "application/pdf" %}
+      <iframe class="w-full {{ 'h-full min-h-64' if report_preview and not standalone else 'h-[80vh]' }}"
+              title="{{ _('PDF preview') }}"
+              src="data:application/pdf;base64,{{ rendered_product }}"
+              data-testid="pdf-render"></iframe>
+    {% else %}
+      <div class="alert">{{ _("Preview for %(format)s is not supported. Please download the file instead.", format=rendered_mime_type) }}</div>
+    {% endif %}
+  {% elif render_error %}
+    <div class="text-center">
+      <h2 class="text-xl mb-2">{{ _("Failed to render Product") }}</h2>
+      <pre class="bg-base-200 p-2 rounded">{{ render_error }}</pre>
+      {% if not report_preview %}
+        <button type="button"
+                class="btn btn-outline mt-4"
+                {% if report_access_warning %}disabled aria-describedby="product-report-access-warning"{% endif %}
+                @click="triggerAction('render')">{{ _("Render") }}</button>
+      {% endif %}
+    </div>
+  {% else %}
+    <div class="text-center">
+      {% if selected_report_items %}
+        <h2 class="text-xl mb-2">{{ _("No rendered Product Found") }}</h2>
+        {% if not report_preview %}
+          <button type="button"
+                  class="btn btn-outline mt-2"
+                  {% if report_access_warning %}disabled aria-describedby="product-report-access-warning"{% endif %}
+                  @click="triggerAction('render')">{{ _("Render") }}</button>
+        {% endif %}
+      {% else %}
+        <h2 class="text-xl mb-2">{{ _("No Report selected") }}</h2>
+        <p class="mb-2">{{ _("Please select at least one Report Item to render the Product.") }}</p>
+      {% endif %}
+    </div>
+  {% endif %}
+</div>

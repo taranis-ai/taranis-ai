@@ -32,7 +32,7 @@ class ReportStorySyncService:
 
     @staticmethod
     def advance_story_revisions(stories: Iterable[Story]) -> dict[str, int]:
-        # Source deletion updates stories in ID order before cascading to report links.
+        # Source deletion updates stories in ID order before detaching emptied stories from their reports.
         # Match that order before changing the collection, since a flush writes its links.
         return {story.id: advance_revision(story) for story in sorted(set(stories), key=lambda story: story.id)}
 
@@ -119,6 +119,23 @@ class ReportStorySyncService:
             else:
                 report.stories = remaining
         return reports
+
+    @classmethod
+    def detach_from_reports(cls, stories: list[Story], note: str) -> None:
+        """Detach stories that are about to be deleted from all their reports and record a report revision.
+
+        Callers must first reserve the revisions of all stories they are going to delete, because
+        `ReportItem.get_for_stories` refreshes loaded stories through `populate_existing`.
+        """
+        # Local import: core.model.report_item imports this module at module level.
+        from core.model.report_item import ReportItem
+
+        reports = ReportItem.get_for_stories([story.id for story in stories])
+        for report in reports:
+            detached = [story for story in stories if story in report.stories]
+            report.stories = [story for story in report.stories if story not in detached]
+            cls.sync_report_membership(report, detached, "detach", record_revision=False)
+        cls.record_report_revisions(reports, None, note)
 
     @classmethod
     def clear_product_renders(cls, reports: Iterable[ReportItem]) -> None:
