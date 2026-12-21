@@ -49,7 +49,7 @@ Upload the JSON file using **Create from file** in Assess or **Import Stories** 
 | Single Story object or array of Stories | Supported | Supported |
 | Single News Item object or array of News Items | Supported | Supported |
 
-Do not mix Story objects and standalone News Item objects in the same array.
+Do not mix Story objects and standalone News Item objects in the same array. An Assess export must have exactly one top-level `items` array.
 
 Keep the tab open during upload. You can **Pause** and **Resume upload**, or **Discard upload** to release the space. After a reload, select the same unchanged file in the same tab to resume. Taranis verifies the saved parts before continuing. Once the upload finishes, a worker starts the import and **My Tasks** shows its result. You can then leave the page.
 

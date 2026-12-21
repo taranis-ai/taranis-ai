@@ -25,9 +25,18 @@ def test_my_tasks_renders_standard_table_for_basic_user(authenticated_client_bas
     warning["result"]["message"] = (
         "Only 2 entries were considered, in the order provided by the feed (starting at the top). 1 additional entries were skipped."
     )
+    queued = {
+        "id": "upload",
+        "task": "story_import",
+        "name": "Import stories",
+        "status": "QUEUED",
+        "result": {"message": ""},
+        "last_run": warning["last_run"],
+    }
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}/health", status=403, json={"error": "Forbidden"})
     responses_mock.get(
         f"{Config.TARANIS_CORE_URL}/tasks/user",
-        json={"items": [_task_payload(), failed, warning], "total_count": 3},
+        json={"items": [_task_payload(), failed, warning, queued], "total_count": 4},
     )
     with authenticated_client_basic.application.app_context():
         url = url_for("user.tasks")
@@ -38,6 +47,7 @@ def test_my_tasks_renders_standard_table_for_basic_user(authenticated_client_bas
     body = response.get_data(as_text=True)
     assert "Pdf Presenter" in body
     assert "Product rendered" in body
+    assert "Import stories" in body
     assert "Success" in body
     assert "Warning" in body
     assert "badge-warning" in body

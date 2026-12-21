@@ -47,7 +47,7 @@ def init(app: Flask):
 
     settings_bp.add_url_rule("/", view_func=SettingsView.as_view("settings"))
     settings_bp.add_url_rule("/hrag", view_func=HragIndexing.as_view("hrag_indexing"))
-    settings_bp.add_url_rule("/export-stories/<uuid:file_id>", view_func=SettingsView.story_file, methods=["GET", "POST"])
+    settings_bp.add_url_rule("/export-stories/<file_id>", view_func=SettingsView.story_file, methods=["GET", "POST"])
     settings_bp.add_url_rule("/<path:action>", view_func=SettingsAction.as_view("settings_action"))
 
     app.register_blueprint(settings_bp)

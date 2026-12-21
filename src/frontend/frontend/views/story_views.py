@@ -30,7 +30,7 @@ from models.assess import (
 from models.base import TaranisBaseModel
 from models.classification import CLASSIFICATION_CATEGORIES
 from models.cti import CTIResponse
-from models.file_transfer import PART_SIZE, TransferError, UploadSize
+from models.file_transfer import PART_SIZE, TransferError, UploadSize, is_transfer_id
 from models.report import ReportItem
 from models.revision_diff import build_story_revision_diff_payload
 from models.user import ProfileSettings
@@ -1511,7 +1511,7 @@ class StoryView(BaseView):
 
     @classmethod
     @auth_required("ASSESS_CREATE")
-    def import_stories(cls, file_id: uuid.UUID | None = None, index: int | None = None):
+    def import_stories(cls, file_id: str | None = None, index: int | None = None):
         api = CoreApi()
         if file_id is None:
             if not request.is_json:
@@ -1522,6 +1522,8 @@ class StoryView(BaseView):
                 return {"error": error.public_message}, error.status
             response = api.api_post("/assess/imports", upload.model_dump(mode="json", exclude_none=True))
         else:
+            if not is_transfer_id(file_id):
+                abort(404)
             endpoint = f"/assess/imports/{file_id}"
             if request.method == "PUT":
                 request.max_content_length = min(PART_SIZE, request.max_content_length or PART_SIZE)

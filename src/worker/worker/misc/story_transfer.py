@@ -34,11 +34,8 @@ def save_result(job: Job, status: str, result: TaskResult) -> None:
             file = FileTransfer.get(job.connection, job.id, job.meta["task"], job.meta["user_id"])
             if file.pending_work:
                 save_transfer_result(job.connection, submission, job.meta["transfer_ttl"], release=file)
-                return
-            if file.purpose == "story_export" and file.state == "ready":
-                return
-            if file.state == "processing" and file.options.get("xid"):
-                return  # Core can still commit after the worker stops waiting.
+            # Ready exports and claimed imports have their own outcome in Core.
+            return
         except TransferError as error:
             if error.status == 409:
                 # Another request advanced this file while we were handling the failure.

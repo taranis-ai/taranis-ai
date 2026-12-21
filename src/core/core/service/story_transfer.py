@@ -10,7 +10,7 @@ from time import time
 
 import ijson
 from models.admin import ExportStoriesQuery
-from models.file_transfer import FileTransfer, TransferError, save_transfer_result, transfer_id_in_use, transfer_results
+from models.file_transfer import FileTransfer, TransferError, save_transfer_result, transfer_results
 from models.task import TaskResult, TaskSubmission, UserTask, UserTaskResult
 from redis.exceptions import RedisError
 from sqlalchemy import text
@@ -22,7 +22,6 @@ from core.log import logger
 from core.managers import queue_manager
 from core.managers.db_manager import db
 from core.managers.realtime_publisher import realtime_publisher
-from core.model.base_model import UUID_STR_LENGTH
 from core.model.revision import StoryRevision
 from core.model.story import Story
 from core.model.user import User
@@ -41,15 +40,6 @@ def connection():
     if manager.queue_action_error() or manager.redis is None:
         raise TransferError("File transfers require an available queue.", 503)
     return manager.redis
-
-
-def is_transfer_task(submission: TaskSubmission) -> bool:
-    if submission.task in {IMPORT, EXPORT}:
-        return True
-    # A caller can change the task name. Reserve both active and completed transfer UUIDs.
-    if len(submission.id) != UUID_STR_LENGTH or not Config.QUEUE_ENABLED:
-        return False
-    return transfer_id_in_use(connection(), submission.id)
 
 
 def begin(owner: str, purpose: str, expected: int | None = None, options=None) -> FileTransfer:
@@ -196,13 +186,14 @@ def commit_import(redis, file: FileTransfer) -> tuple[FileTransfer, str]:
                 db.session.flush()
         # Do not commit after the file expired or access changed during a long import.
         db.session.flush()
+        revision_id = None
         if db.engine.dialect.name == "sqlite" and record is not None:
             # Use an ordinary revision created by this import. Only Redis stores the link.
             story_id = record.id if isinstance(record, Story) else record.story_id
             revision_id = db.session.scalar(db.select(StoryRevision.id).where(StoryRevision.story_id == story_id))
-            file = file.update_options(redis, revision_id=revision_id)
         db.session.expire_all()
-        authorized_owner(FileTransfer.get(redis, file.id, IMPORT, file.owner), "ASSESS_CREATE")
+        authorized_owner(file, "ASSESS_CREATE")
+        file = file.release_parts(redis, Config.TRANSFER_TTL_SECONDS, revision_id=revision_id)
         db.session.commit()
     except (TransferError, RedisError):
         db.session.rollback()
@@ -222,7 +213,7 @@ def commit_import(redis, file: FileTransfer) -> tuple[FileTransfer, str]:
 
 
 def finish_result(redis, file: FileTransfer, status: str, message: str) -> bool:
-    """Keep the upload and its transaction ID until the outcome has been saved."""
+    """Keep recovery metadata until the outcome has been saved."""
     submission = TaskSubmission(
         id=file.id, user_id=file.owner, task=file.purpose, name=task_name(file), status=status, result=TaskResult(message=message)
     )
@@ -256,10 +247,11 @@ def import_outcome(file: FileTransfer) -> str | None:
             raise
         finally:
             conn.exec_driver_sql(f"PRAGMA busy_timeout={timeout}")
-        revision_id = file.options.get("revision_id")
-        if revision_id and conn.scalar(db.select(StoryRevision.id).where(StoryRevision.id == revision_id)):
+        if not (revision_id := file.options.get("revision_id")):
+            return "aborted"  # Core records the revision before attempting to commit.
+        if conn.scalar(db.select(StoryRevision.id).where(StoryRevision.id == revision_id)):
             return "committed"
-        return "aborted"
+        return "unknown"  # Deleting a committed Story also deletes its revisions.
 
 
 def recover_transfers(redis, owner: str | None = None) -> None:
@@ -274,6 +266,9 @@ def recover_transfers(redis, owner: str | None = None) -> None:
             if outcome == "committed":
                 import_committed(redis, file, "Story import committed successfully.")
                 continue
+            if outcome == "unknown":
+                finish_result(redis, file, "WARNING", "Could not confirm story import. Check Assess before retrying.")
+                continue
             if outcome != "aborted":
                 continue
         finish_result(redis, file, "FAILURE", "Story transfer stopped before completion.")
@@ -282,18 +277,25 @@ def recover_transfers(redis, owner: str | None = None) -> None:
 def recent_results(redis, user: User) -> list[dict]:
     recover_transfers(redis, user.id)
     tasks = {task.id: task for task in transfer_results(redis, user.id)}
-    if "ADMIN_OPERATIONS" in user.get_permissions():
-        for file in FileTransfer.active(redis, user.id):
-            if file.purpose != EXPORT or file.state != "ready":
-                continue
-            tasks[file.id] = UserTask(
-                id=file.id,
-                job_id=file.id,
-                task=EXPORT,
-                name=task_name(file),
-                status="SUCCESS",
-                last_run=datetime.fromtimestamp(file.updated_at, UTC).replace(tzinfo=None),
-                result=UserTaskResult(message=f"{file.size / 1_000_000:,.1f} MB" if file.size >= 1_000_000 else f"{file.size:,} bytes"),
-                download_expires=datetime.fromtimestamp(file.expires, UTC),
-            )
+    can_download = "ADMIN_OPERATIONS" in user.get_permissions()
+    for file in FileTransfer.active(redis, user.id):
+        if file.purpose == IMPORT and file.state == "processing" and file.id not in tasks:
+            # The Core transaction can outlive its RQ job.
+            status, message, expires = "RUNNING", "Waiting for the import result.", None
+        elif can_download and file.purpose == EXPORT and file.state == "ready":
+            status = "SUCCESS"
+            message = f"{file.size / 1_000_000:,.1f} MB" if file.size >= 1_000_000 else f"{file.size:,} bytes"
+            expires = datetime.fromtimestamp(file.expires, UTC)
+        else:
+            continue
+        tasks[file.id] = UserTask(
+            id=file.id,
+            job_id=file.id,
+            task=file.purpose,
+            name=task_name(file),
+            status=status,
+            last_run=datetime.fromtimestamp(file.updated_at, UTC).replace(tzinfo=None),
+            result=UserTaskResult(message=message),
+            download_expires=expires,
+        )
     return [task.model_dump(mode="json") for task in tasks.values()]

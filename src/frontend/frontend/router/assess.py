@@ -129,8 +129,8 @@ def init(app: Flask):
     )
     assess_bp.add_url_rule("/story/export", view_func=StoryView.export_stories, methods=["GET"], endpoint="export_stories")
     assess_bp.add_url_rule("/story/import", view_func=StoryView.import_stories, methods=["POST"])
-    assess_bp.add_url_rule("/story/import/<uuid:file_id>", view_func=StoryView.import_stories, methods=["GET", "POST", "DELETE"])
-    assess_bp.add_url_rule("/story/import/<uuid:file_id>/<int:index>", view_func=StoryView.import_stories, methods=["PUT"])
+    assess_bp.add_url_rule("/story/import/<file_id>", view_func=StoryView.import_stories, methods=["GET", "POST", "DELETE"])
+    assess_bp.add_url_rule("/story/import/<file_id>/<int:index>", view_func=StoryView.import_stories, methods=["PUT"])
     assess_bp.add_url_rule("/tags", view_func=StoryView.get_tags, methods=["GET"], endpoint="get_tags")
 
     assess_bp.add_url_rule("/stories/bulk_action", view_func=StoryView.bulk_action, methods=["POST"], endpoint="bulk_action")

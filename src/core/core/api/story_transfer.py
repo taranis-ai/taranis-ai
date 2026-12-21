@@ -1,5 +1,4 @@
 from secrets import compare_digest
-from uuid import UUID
 
 from flask import Blueprint, Flask, Response, request
 from flask_jwt_extended import current_user
@@ -41,16 +40,16 @@ def begin_upload():
     return upload_status(transfers.begin(current_user.id, transfers.IMPORT, expected=upload.size, options=options)), 201
 
 
-@bp.route("/assess/imports/<uuid:file_id>", methods=["GET", "DELETE"])
-@bp.post("/assess/imports/<uuid:file_id>/complete", endpoint="complete")
+@bp.route("/assess/imports/<file_id>", methods=["GET", "DELETE"])
+@bp.post("/assess/imports/<file_id>/complete", endpoint="complete")
 @auth_required("ASSESS_CREATE")
-def upload(file_id: UUID):
+def upload(file_id: str):
     redis = transfers.connection()
     try:
-        file = FileTransfer.get(redis, str(file_id), transfers.IMPORT, current_user.id)
+        file = FileTransfer.get(redis, file_id, transfers.IMPORT, current_user.id)
     except TransferError:
         # Completion may have succeeded and released the bytes before the browser got its response.
-        result = transfer_result(redis, current_user.id, str(file_id))
+        result = transfer_result(redis, current_user.id, file_id)
         if request.method != "DELETE" and result and result.task == transfers.IMPORT:
             return {"id": result.id, "state": "finished", "status": result.status}
         raise
@@ -66,11 +65,11 @@ def upload(file_id: UUID):
     return upload_status(file)
 
 
-@bp.put("/assess/imports/<uuid:file_id>/<int:index>")
+@bp.put("/assess/imports/<file_id>/<int:index>")
 @auth_required("ASSESS_CREATE")
-def upload_part(file_id: UUID, index: int):
+def upload_part(file_id: str, index: int):
     redis = transfers.connection()
-    file = FileTransfer.get(redis, str(file_id), transfers.IMPORT, current_user.id)
+    file = FileTransfer.get(redis, file_id, transfers.IMPORT, current_user.id)
     request.max_content_length = min(PART_SIZE, Config.MAX_CONTENT_LENGTH)
     return upload_status(file.append(redis, index, request.get_data(cache=False)))
 
@@ -86,11 +85,11 @@ def export():
     return {"id": file.id, "message": "Story export queued."}, 202
 
 
-@bp.route("/settings/export-stories/<uuid:file_id>", methods=["GET", "DELETE"])
+@bp.route("/settings/export-stories/<file_id>", methods=["GET", "DELETE"])
 @auth_required("ADMIN_OPERATIONS")
-def download(file_id: UUID):
+def download(file_id: str):
     redis = transfers.connection()
-    file = FileTransfer.get(redis, str(file_id), transfers.EXPORT, current_user.id)
+    file = FileTransfer.get(redis, file_id, transfers.EXPORT, current_user.id)
     if file.state != "ready":
         raise TransferError("Export is not ready.")
     if request.method == "DELETE":
@@ -116,22 +115,22 @@ def download(file_id: UUID):
     return response
 
 
-def worker_file(file_id: UUID, purpose: str) -> FileTransfer:
-    file = FileTransfer.get(transfers.connection(), str(file_id), purpose)
+def worker_file(file_id: str, purpose: str) -> FileTransfer:
+    file = FileTransfer.get(transfers.connection(), file_id, purpose)
     if not compare_digest(request.headers.get(TOKEN_HEADER, "").encode(), file.worker_token.encode()):
         raise TransferError("Worker is not authorized for this file.", 403)
     return file
 
 
-@bp.get("/worker/story-exports/<uuid:file_id>")
+@bp.get("/worker/story-exports/<file_id>")
 @api_key_required
-def export_page(file_id: UUID):
+def export_page(file_id: str):
     return transfers.export_page(worker_file(file_id, transfers.EXPORT), request.args.get("after"))
 
 
-@bp.post("/worker/story-imports/<uuid:file_id>")
+@bp.post("/worker/story-imports/<file_id>")
 @api_key_required
-def process_import(file_id: UUID):
+def process_import(file_id: str):
     return transfers.process_import(worker_file(file_id, transfers.IMPORT))
 
 

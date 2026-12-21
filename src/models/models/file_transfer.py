@@ -3,6 +3,7 @@
 from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, datetime
 from hashlib import sha256
+from re import fullmatch
 from secrets import token_urlsafe
 from time import time
 from typing import Any, Literal, Self
@@ -18,10 +19,14 @@ SLOTS = "taranis:transfers"
 TOKEN_HEADER = "X-Transfer-Token"
 
 
+def is_transfer_id(value: str) -> bool:
+    return fullmatch(r"transfer-[0-9a-f]{32}", value) is not None
+
+
 def save_transfer_result(redis, submission: TaskSubmission, ttl: int, release: "FileTransfer | None" = None) -> None:
     """Keep one public receipt per transfer. A late failure cannot replace a committed import."""
     index = f"taranis:transfer-results:{submission.user_id}"
-    key = f"taranis:transfer-result:{submission.id}"
+    key = f"{index}:{submission.id}"
     task = UserTask(
         id=submission.id,
         job_id=submission.id,
@@ -56,15 +61,8 @@ def transfer_results(redis, owner: str) -> Iterator[UserTask]:
 
 
 def transfer_result(redis, owner: str, job_id: str) -> UserTask | None:
-    key = f"taranis:transfer-result:{job_id}"
-    if redis.zscore(f"taranis:transfer-results:{owner}", key) is None:
-        return None
-    raw = redis.get(key)
+    raw = redis.get(f"taranis:transfer-results:{owner}:{job_id}")
     return UserTask.model_validate_json(raw) if raw else None
-
-
-def transfer_id_in_use(redis, job_id: str) -> bool:
-    return bool(redis.exists(f"taranis:transfer:{job_id}", f"taranis:transfer-result:{job_id}"))
 
 
 class TransferError(Exception):
@@ -117,7 +115,15 @@ class FileTransfer(BaseModel):
         if expected is not None and not 0 < expected <= limit:
             raise TransferError(f"File size must be between 1 and {limit} bytes.", 413)
         now = int(time())
-        file = cls(id=str(uuid4()), owner=owner, purpose=purpose, expires=now + ttl, limit=limit, expected=expected, options=options or {})
+        file = cls(
+            id=f"transfer-{uuid4().hex}",
+            owner=owner,
+            purpose=purpose,
+            expires=now + ttl,
+            limit=limit,
+            expected=expected,
+            options=options or {},
+        )
 
         def reserve(pipe):
             active = list(cls.active(pipe))
@@ -162,7 +168,9 @@ class FileTransfer(BaseModel):
             if file and (owner is None or file.owner == owner):
                 yield file
 
-    def _save(self, redis, changes: dict, part: bytes | None = None, enqueue: Callable[[Any], None] | None = None) -> Self:
+    def _save(
+        self, redis, changes: dict, part: bytes | None = None, enqueue: Callable[[Any], None] | None = None, *, drop_parts: bool = False
+    ) -> Self:
         updated = self.model_copy(update={**changes, "revision": self.revision + 1, "updated_at": time()})
 
         def save(pipe):
@@ -173,7 +181,13 @@ class FileTransfer(BaseModel):
             mapping = {"meta": updated.model_dump_json().encode()}
             if part is not None:
                 mapping[f"part:{len(self.checksums)}"] = part
+            if drop_parts:
+                pipe.unlink(self.key)
             pipe.hset(self.key, mapping=mapping)
+            if drop_parts:
+                pipe.expireat(self.key, updated.expires)
+                pipe.zadd(SLOTS, {self.id: updated.expires})
+                pipe.expireat(SLOTS, updated.expires, gt=True)
             if enqueue:
                 enqueue(pipe)
 
@@ -220,8 +234,12 @@ class FileTransfer(BaseModel):
             raise TransferError("File is incomplete or already claimed.")
         return self._save(redis, {"state": "processing", "options": self.options | (options or {})})
 
-    def update_options(self, redis, **options) -> Self:
-        return self._save(redis, {"options": self.options | options})
+    def release_parts(self, redis, ttl: int, **options) -> Self:
+        """Give recovery a full TTL without extending the lifetime of the bytes."""
+        if self.state != "processing" or not self.size:
+            raise TransferError("File is not claimed or already consumed.")
+        changes = {"options": self.options | options, "expires": int(time()) + ttl, "size": 0, "checksums": ()}
+        return self._save(redis, changes, drop_parts=True)
 
     @property
     def pending_work(self) -> bool:

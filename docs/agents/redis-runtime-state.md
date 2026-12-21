@@ -4,7 +4,7 @@ Load for: Redis configuration, persistence, restart recovery, RQ durability, or 
 
 ## Contracts
 
-- [Temporary files](../large-file-transfers.md) and their task outcomes live only in Redis. Use `models.file_transfer.FileTransfer` with a binary connection. Keep the per-file worker token out of public responses and job metadata. Transfer slots include ready downloads. Redis loss ends transfers without replay.
+- [Temporary files](../large-file-transfers.md) and their task outcomes live only in Redis. Use `models.file_transfer.FileTransfer` with a binary connection. Keep the per-file worker token out of public responses and job metadata. Transfer slots include ready downloads. Before import commit, `release_parts` drops all bytes and refreshes only the recovery metadata. Redis loss ends transfers without replay.
 - PostgreSQL owns application data, source/bot schedules, ordinary completed task results,
   and token revocations. Redis holds disposable caches, coordination leases,
   endpoint health, RQ jobs/registries/dependencies, and materialized cron state.

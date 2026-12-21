@@ -1,13 +1,13 @@
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
-from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import requests
-from flask import current_app, flash, g, redirect, render_template, request, url_for
+from flask import abort, current_app, flash, g, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
 from models.admin import Settings
+from models.file_transfer import is_transfer_id
 from models.hrag import EXTRACTION_REASONING_EFFORTS, IndexAction, IndexStatus
 from models.llm import DECISIONS_FORMATS, LLM_API_FORMATS, LLM_FEATURES, OPENROUTER_DECISIONS_URL, LLMProvider, resolve_format_base_url
 from pydantic import ValidationError
@@ -162,7 +162,11 @@ class SettingsView(AdminBaseView):
         endpoint = f"/settings/export-stories?{urlencode(list(params.items(multi=True)))}"
         if request.method != "POST":
             return cls.settings_action(endpoint)
-        response = CoreApi().api_post(endpoint)
+        try:
+            response = CoreApi().api_post(endpoint)
+        except requests.RequestException:
+            flash("Could not confirm whether the export was queued. Check My Tasks before retrying.", "error")
+            return cls.redirect_htmx(url_for("user.tasks"))
         if response.ok:
             return cls.redirect_htmx(url_for("user.tasks", search=response.json()["id"]))
         cls.add_flash_notification(response)
@@ -171,7 +175,9 @@ class SettingsView(AdminBaseView):
 
     @staticmethod
     @auth_required("ADMIN_OPERATIONS")
-    def story_file(file_id: UUID):
+    def story_file(file_id: str):
+        if not is_transfer_id(file_id):
+            abort(404)
         endpoint = f"/settings/export-stories/{file_id}"
         api = CoreApi()
         if request.method == "POST":

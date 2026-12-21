@@ -3129,9 +3129,7 @@ paths:
         '400':
           description: invalid payload
         '403':
-          description: Story transfer task names and active or completed transfer IDs are reserved
-        '503':
-          description: Transfer ID verification unavailable
+          description: Story transfer task names and transfer IDs are reserved
         '409':
           description: Story revisions changed before a bot run could commit
         '401':
@@ -14356,7 +14354,7 @@ components:
       name: file_id
       in: path
       required: true
-      schema: {type: string, format: uuid}
+      schema: {type: string, pattern: '^transfer-[0-9a-f]{32}$'}
     DashboardItemId:
       name: item_id
       in: path
@@ -14375,7 +14373,7 @@ components:
           schema:
             type: object
             properties:
-              id: {type: string, format: uuid}
+              id: {type: string, pattern: '^transfer-[0-9a-f]{32}$'}
               part_size: {type: integer}
               size: {type: integer}
               state: {type: string, enum: [writing, ready, processing, finished]}
@@ -14388,7 +14386,7 @@ components:
           schema:
             type: object
             properties:
-              id: {type: string, format: uuid}
+              id: {type: string, pattern: '^transfer-[0-9a-f]{32}$'}
               message: {type: string}
     DashboardListing:
       description: Success

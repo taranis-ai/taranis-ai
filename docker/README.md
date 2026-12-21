@@ -123,7 +123,8 @@ and `core_data` remain persistent.
 `misc` queue. Keep `Misc` in at least one worker's `WORKER_TYPES` when customizing Compose.
 Core defaults to two active files (`TRANSFER_MAX_FILES`) of up to
 512,000,000 bytes each (`TRANSFER_MAX_BYTES`) for 24 hours from creation
-(`TRANSFER_TTL_SECONDS=86400`). Budget more than the 1.024 GB payload maximum
+(`TRANSFER_TTL_SECONDS=86400`). Import recovery metadata and task results
+each expire one TTL after creation. Budget more than the 1.024 GB payload maximum
 for Redis allocation overhead, clients, queues and caches. Set the same limits
 on all Core replicas. Reduce the limits before rollout on smaller hosts.
 With multiple slots, one owner's uploads can occupy at most all but one.
