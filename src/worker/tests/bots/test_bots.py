@@ -437,7 +437,13 @@ def test_image2text_uses_the_selected_llm_endpoint(requests_mock, mock_job, monk
         "api_format": api_format,
         "processing_mode": "openrouter_batch" if batch else "realtime",
     }
-    config = {"id": "captions", "type": "image2text_bot", "parameters": {"ITEM_FILTER": "limit=0"}, "llm_endpoint": endpoint}
+    config = {
+        "id": "captions",
+        "type": "image2text_bot",
+        "parameters": {"ITEM_FILTER": "limit=0"},
+        "llm_endpoint": endpoint,
+        "llm_endpoint_id": "vision-id",
+    }
     requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/bots/captions", json=config)
     images = [
         {"id": "invalid-caption", "mime_type": "image/png"},
@@ -459,7 +465,7 @@ def test_image2text_uses_the_selected_llm_endpoint(requests_mock, mock_job, monk
     image = requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/images/diagram", content=png.getvalue())
     requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/images/invalid-caption", content=png.getvalue())
     requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/images/gone", status_code=404)
-    requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"status": "SUCCESS"})
+    submission = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"status": "SUCCESS"})
     caption = '{"description":" Caption "}'
     invalid = '{"description":""}'
     if batch:
@@ -473,7 +479,7 @@ def test_image2text_uses_the_selected_llm_endpoint(requests_mock, mock_job, monk
             json={
                 "status": "completed",
                 "results": [
-                    {"custom_id": key, "response": {"status_code": 200, "body": {"output_text": output}}}
+                    {"custom_id": key, "response": {"status_code": 200, "body": {"output_text": output, "usage": {"total_tokens": int(key)}}}}
                     for key, output in [("1", caption), ("0", invalid)]
                 ],
             },
@@ -483,7 +489,10 @@ def test_image2text_uses_the_selected_llm_endpoint(requests_mock, mock_job, monk
     else:
         upload = requests_mock.post(
             f"{endpoint['base_url']}/chat/completions",
-            [{"json": {"choices": [{"message": {"content": output}}]}} for output in (invalid, invalid, caption)],
+            [
+                {"json": {"choices": [{"message": {"content": output}}], "usage": {"total_tokens": index}}}
+                for index, output in enumerate((invalid, invalid, caption))
+            ],
         )
         result = bot_task("captions", filter={"story_id": "story", "missing_image_description": False})
         payload = upload.last_request.json()
@@ -494,3 +503,11 @@ def test_image2text_uses_the_selected_llm_endpoint(requests_mock, mock_job, monk
     assert image.call_count == 1
     assert result["changes"] == {"image_descriptions": {"diagram": "Caption"}}
     assert result["errors"] == ["invalid-caption", "gone"]
+    stage = submission.last_request.json()["result"]["data"]["bot_stages"][0]
+    assert stage["token_usage"] == {
+        "llm_endpoint_id": "vision-id",
+        "endpoint_name": "Vision",
+        "model": "vision-model",
+        "api_format": api_format,
+        "calls": [{"total_tokens": index} for index in range(2 if batch else 3)],
+    }

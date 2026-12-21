@@ -45,11 +45,16 @@ def describe_with_llm(
 ) -> Retry | None:
     client = get_llm_client(parameters)
     save = parameters.get("_save_llm_batch_state") or (lambda: None)
+    # The bot task reports this list as the stage's token usage; invalid captions count too.
+    usage = parameters.get("_llm_batch_state", {}).setdefault("usage", [])
     if parameters["llm_endpoint"].get("processing_mode") != "openrouter_batch":
         for image_id, mime_type in images.items():
             if image_id in descriptions or not (task := _image_task(image_id, mime_type, read_image)):
                 continue
-            if caption := run_llm_task(_realtime_caption(task, client)):
+            caption = run_llm_task(_realtime_caption(task, client))
+            usage.extend(client.usage)
+            client.usage.clear()
+            if caption:
                 descriptions[image_id] = caption
                 save()
         return None
@@ -68,6 +73,7 @@ def describe_with_llm(
                 continue
             for index, image_id in enumerate(state["image_ids"]):
                 body = responses[str(index)]
+                usage.append(body.get("usage"))
                 try:
                     if client.api_mode == "chat_completions":
                         body = client._normalize_chat_completions_response(body)
