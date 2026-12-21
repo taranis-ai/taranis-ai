@@ -18,6 +18,6 @@ Load for sharing, [admin health](frontend-development.md#rendering-and-state), w
 
 ## Token usage
 
-- Only successful [Chat turns](analyst-chat.md#contracts) record usage via [`TokenUsage.record`](../../src/core/core/model/token_usage.py). Rows retain endpoint and model snapshots. The [service](../../src/core/core/service/token_usage.py) groups UTC days by feature, endpoint or model. Missing values stay NULL (`–`). `calls_without_usage` counts missing reports.
+- Only successful [Chat turns](analyst-chat.md#contracts) and [bot runs](llm-endpoints.md#execution) record usage via [`TokenUsage.record`](../../src/core/core/model/token_usage.py). Rows retain endpoint and model snapshots. The [service](../../src/core/core/service/token_usage.py) groups UTC days by feature, endpoint or model. Missing values stay NULL (`–`). `calls_without_usage` counts missing reports.
 - All admins see **Overview → Token usage**. The page and `GET /api/config/token-usage` require `ADMIN_OPERATIONS`. The 30-day chart stacks uncached input, cached input and output (including reasoning) by feature.
 - Token and country charts use Plotly Express. Restart the Tailwind watcher after upgrades to rebuild `vendor/plotly-<version>.min.js` from the locked package. Map data uses Plotly’s CDN.
