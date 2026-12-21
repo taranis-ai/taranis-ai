@@ -2,6 +2,7 @@ from time import time
 
 from flask import Blueprint, Flask, jsonify, request, url_for
 from flask.views import MethodView
+from flask_jwt_extended import current_user
 from models.llm import LLM_API_FORMATS
 from models.llm_catalog import LLMModelCatalogQuery
 from models.queue_suspension import QueueState
@@ -178,31 +179,14 @@ class SettingsView(MethodView):
     def put(self):
         if data := request.json:
             response, status = Settings.update(data)
-            invalidate_frontend_cache_on_success(
-                status, models=("settings", "bot", "core_health", "dashboard", "admin_menu_badges"), user_profiles=("*",)
-            )
+            if status == 200 or response.get("saved"):
+                invalidate_frontend_cache_on_success(
+                    200, models=("settings", "bot", "core_health", "dashboard", "admin_menu_badges"), user_profiles=("*",)
+                )
             return response, status
         return {"error": "No data provided"}, 400
 
-    @auth_required("ADMIN_OPERATIONS")
-    def post(self):
-        if data := request.json:
-            response, status = Settings.update(data)
-            invalidate_frontend_cache_on_success(
-                status, models=("settings", "bot", "core_health", "dashboard", "admin_menu_badges"), user_profiles=("*",)
-            )
-            return response, status
-        return {"error": "No data provided"}, 400
-
-    @auth_required("ADMIN_OPERATIONS")
-    def patch(self):
-        if data := request.json:
-            response, status = Settings.update(data)
-            invalidate_frontend_cache_on_success(
-                status, models=("settings", "bot", "core_health", "dashboard", "admin_menu_badges"), user_profiles=("*",)
-            )
-            return response, status
-        return {"error": "No data provided"}, 400
+    post = patch = put
 
 
 class LLMEndpoints(MethodView):
@@ -237,9 +221,49 @@ class DeleteLLMEndpoint(MethodView):
         return jsonify(response), status
 
 
+class HragIndex(MethodView):
+    @auth_required("ADMIN_OPERATIONS")
+    def get(self):
+        from core.service.hrag.indexing import index_status
+
+        return index_status(request.args.getlist("news_item_id")[:500]), 200
+
+    @auth_required("ADMIN_OPERATIONS")
+    def post(self):
+        from models.hrag import IndexAction
+
+        from core.log import logger
+        from core.service.hrag.indexing import activate, queue_reconciliation, reprocess, retry_failed
+
+        try:
+            data = IndexAction.model_validate(request.get_json(silent=True))
+        except ValidationError:
+            return {"error": "Invalid HRAG index action"}, 400
+        if not Config.HRAG_ENABLED:
+            return {"error": "HRAG is disabled"}, 503
+        try:
+            if data.action in {"reconcile", "backfill"}:
+                job = queue_reconciliation(current_user.id)
+                return ({"message": "HRAG reconciliation queued"}, 202) if job else ({"error": "Queue unavailable"}, 503)
+            if data.action == "activate":
+                result, status = activate(data.generation_id)
+            elif data.action == "retry":
+                result, status = retry_failed(data.generation_id, current_user.id)
+            else:
+                result, status = reprocess(data.generation_id, current_user.id)
+            if status >= 400:
+                db.session.rollback()
+            return result, status
+        except Exception:
+            db.session.rollback()
+            logger.exception("HRAG index action failed")
+            return {"error": "HRAG index action failed"}, 503
+
+
 def initialize(app: Flask):
     settings_bp = Blueprint("settings", __name__, url_prefix=f"{Config.APPLICATION_ROOT}api/settings")
 
+    settings_bp.add_url_rule("/hrag", view_func=HragIndex.as_view("hrag"))
     settings_bp.add_url_rule("/delete-tags", view_func=DeleteTags.as_view("delete_tags"))
     settings_bp.add_url_rule("/delete-stories", view_func=DeleteStories.as_view("delete_stories"))
     settings_bp.add_url_rule("/ungroup-stories", view_func=UngroupStories.as_view("ungroup_all_stories"))

@@ -7,14 +7,12 @@ from sqlalchemy import select
 from tests.application.support.builders import build_news_item_payload, create_osint_source, create_story
 
 
-def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, client, api_header, session, monkeypatch):
+def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, client, api_header, isolated_commits, monkeypatch):
     with app.app_context():
-        if session.get_bind().dialect.name == "sqlite":
-            session.get_bind().exec_driver_sql("BEGIN")
-        session().join_transaction_mode = "create_savepoint"
         from core.managers.realtime_publisher import realtime_publisher
         from core.model.bot import Bot
         from core.model.news_item import NewsItem
+        from core.model.news_item_attachment import NewsItemAttachment
         from core.model.story import Story
         from core.model.task import Task
         from core.model.token_usage import TokenUsage
@@ -32,9 +30,15 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         other_source = create_osint_source(rank=1)
         unrelated = create_story(news_items=[build_news_item_payload(other_source.id, title="Unrelated source story")])
         first_item_id = first.news_items[0].id
+        first_item_actor = first.news_items[0].last_change
         second_item_id = second.news_items[0].id
         third_item_id = third.news_items[0].id
         bot_ids = {bot_type: Bot.filter_by_type(bot_type.lower()).id for bot_type in ("NLP_BOT", "STORY_BOT", "SUMMARY_BOT", "IOC_BOT")}
+        caption_bot = Bot(name="Caption bot", type="image2text_bot")
+        image = NewsItemAttachment(source_url="https://example.org/image", mime_type="image/png", data=b"image")
+        second.news_items[0].attachments.append(image)
+        isolated_commits.add(caption_bot)
+        bot_ids[caption_bot.type.name] = caption_bot.id
         nlp_bot = Bot.get(bot_ids["NLP_BOT"])
         previous = Task(
             id=f"old-{uuid.uuid4()}",
@@ -44,8 +48,8 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
             status="FAILURE",
             result={"message": "Previous run failed"},
         )
-        session.add(previous)
-        session.commit()
+        isolated_commits.add(previous)
+        isolated_commits.commit()
         assert nlp_bot.status["status"] == "FAILURE"
 
         filters = {
@@ -55,6 +59,8 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         filters[bot_ids["NLP_BOT"]].update(
             {"read": "false", "important": "true", "language": "en", "timeto": "2000-01-01", "offset": "999", "relevant": "true"}
         )
+        invalid = client.post("/api/worker/bot-pipeline/stories", json={"filters": {"bot": []}}, headers=api_header)
+        assert invalid.status_code == 400
         snapshot_response = client.post("/api/worker/bot-pipeline/stories", json={"filters": filters}, headers=api_header)
         assert snapshot_response.status_code == 200
         snapshot = snapshot_response.json
@@ -97,6 +103,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
                     "message": "Summarized",
                     "changes": {
                         "story_updates": {first.id: {"summary": "Combined summary", "title": "Combined title"}},
+                        "item_attributes": {first_item_id: [{"key": "sentiment_category", "value": "positive"}]},
                     },
                 },
                 "token_usage": {
@@ -108,6 +115,12 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
                 },
             },
             {"bot_id": bot_ids["IOC_BOT"], "bot_type": "IOC_BOT", "story_ids": [first.id], "result": {}},
+            {
+                "bot_id": caption_bot.id,
+                "bot_type": caption_bot.type.name,
+                "story_ids": [first.id],
+                "result": {"changes": {"image_descriptions": {image.id: "Chart from the second story"}}},
+            },
         ]
         payload = {
             "id": str(uuid.uuid4()),
@@ -122,23 +135,16 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
             },
         }
 
-        invalid_payload = {
-            **payload,
-            "id": str(uuid.uuid4()),
-            "result": {
-                **payload["result"],
-                "data": {
-                    **payload["result"]["data"],
-                    "bot_stages": [stages[0], {**stages[1], "result": {"changes": {"groups": [[first.id, "unknown"]]}}}],
-                },
-            },
-        }
+        invalid_payload = payload | {"id": str(uuid.uuid4())}
         for invalid_stage in (
-            invalid_payload["result"]["data"]["bot_stages"][1],
-            {**stages[1], "story_ids": [unrelated.id]},
-            {**stages[1], "token_usage": {"endpoint_name": "Provider", "model": "m", "api_format": "responses", "calls": "invalid"}},
+            stages[1] | {"result": {"changes": {"groups": [[first.id, "unknown"]]}}},
+            stages[1] | {"story_ids": [unrelated.id]},
+            stages[1] | {"token_usage": {"endpoint_name": "Provider", "model": "m", "api_format": "responses", "calls": "invalid"}},
         ):
-            invalid_payload["result"]["data"]["bot_stages"] = [stages[0], invalid_stage]
+            invalid_payload["result"] = {
+                "message": "Invalid run",
+                "data": {"bot_stages": [stages[0], invalid_stage], "story_revisions": snapshot["revisions"]},
+            }
             invalid = client.post("/api/tasks", json=invalid_payload, headers=api_header)
             assert invalid.status_code == 400
             assert NewsItem.get(first_item_id).tags == []
@@ -149,13 +155,13 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
 
         assert completed == []
         assert task_changes == []
-        assert session.execute(select(TokenUsage)).scalars().all() == []
+        assert isolated_commits.execute(select(TokenUsage)).scalars().all() == []
         committed = client.post("/api/tasks", json=payload, headers=api_header)
         assert committed.status_code == 200
         expected_events = [
             (
                 {
-                    first.id: ["NLP_BOT", "STORY_BOT", "SUMMARY_BOT", "IOC_BOT"],
+                    first.id: ["NLP_BOT", "STORY_BOT", "SUMMARY_BOT", "IOC_BOT", "IMAGE2TEXT_BOT"],
                     second.id: ["NLP_BOT", "STORY_BOT"],
                     third.id: ["STORY_BOT"],
                 },
@@ -170,6 +176,9 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         assert {item.id for item in merged.news_items} == {first_item_id, second_item_id, third_item_id}
         assert merged.title == "Combined title"
         assert merged.summary == "Combined summary"
+        assert NewsItem.get(first_item_id).get_sentiment() == "positive"
+        assert NewsItem.get(first_item_id).last_change == first_item_actor
+        assert image.description == "Chart from the second story"
         assert all(merged.find_attribute_by_key(bot_type) for bot_type in bot_ids)
         assert "|count=0|" in merged.find_attribute_by_key("IOC_BOT").value
         assert all(Story.get(unrelated.id).find_attribute_by_key(bot_type) is None for bot_type in bot_ids)
@@ -183,18 +192,18 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
             assert status["worker_type"] == bot_type
             assert status["last_run"] == pipeline.last_run.isoformat()
             assert status["last_success"] == pipeline.last_run.isoformat()
-        assert nlp_bot.id not in {bot.id for bot in session.execute(select(Bot).where(Bot.failure_condition())).scalars()}
+        assert nlp_bot.id not in {bot.id for bot in isolated_commits.execute(select(Bot).where(Bot.failure_condition())).scalars()}
         stage_job_id = f"{payload['id']}:bot:{nlp_bot.id}"
         assert Task.get_by_job_id(stage_job_id).name == payload["name"]
         stage_task_id = Task.get_by_job_id(stage_job_id).id
-        usage = session.execute(select(TokenUsage)).scalars().all()
+        usage = isolated_commits.execute(select(TokenUsage)).scalars().all()
         assert {(row.feature, row.llm_endpoint_id, row.model, row.input_tokens, row.output_tokens) for row in usage} == {
             ("summarization", "endpoint-1", "summary-model", 120, 30),
             ("summarization", "endpoint-1", "summary-model", None, None),
         }
         revision = merged.revision
         assert client.post("/api/tasks", json=payload, headers=api_header).status_code == 200
-        assert len(session.execute(select(TokenUsage)).scalars().all()) == 2
+        assert len(isolated_commits.execute(select(TokenUsage)).scalars().all()) == 2
         assert Story.get(first.id).revision == revision
         assert completed == expected_events
         assert task_changes == ["manual-user"]

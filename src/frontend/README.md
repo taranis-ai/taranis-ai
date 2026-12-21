@@ -91,7 +91,7 @@ Frontend caching now uses Redis directly and falls back to a no-op cache when di
 
 The frontend uses Flask-Babel for server-rendered translations. English is the default locale and German is the first translated catalog.
 
-Internationalization is currently experimental. At the moment, translated coverage includes login, user settings, and bookmarks.
+Translation coverage is partial. It includes login, user settings, bookmarks, restricted Story warnings in reports, and the locked product editor. The frontend translates known product access messages from Core at display time.
 
 Extract strings after changing translated templates or Python strings:
 
@@ -105,7 +105,7 @@ Initialize a new German catalog once:
 uv run pybabel init -i frontend/translations/messages.pot -d frontend/translations -l de
 ```
 
-Update existing catalogs after extraction:
+Update existing catalogs after extraction, then translate new entries and resolve any fuzzy matches:
 
 ```bash
 uv run pybabel update -i frontend/translations/messages.pot -d frontend/translations
@@ -115,7 +115,10 @@ Compile catalogs before runtime or packaging:
 
 ```bash
 uv run pybabel compile -d frontend/translations
+uv run --extra dev pytest tests/unit/test_i18n.py
 ```
+
+Commit the template, German catalog, and compiled catalog together. The test compares active message IDs with the extracted sources and checks translations, placeholders, and compiled text.
 
 ## Development Setup
 
@@ -157,4 +160,4 @@ pytest
 
 There are [e2e tests](./tests/playwright/README.md) using Playwright, including the browser suite and the RQ/Redis integration e2e suite.
 
-Story editor AI actions refresh their affected fields through SSE and HTMX after the bot result commits: summary/title, sentiment, classification, and news-item tags. Completion events combine all affected story IDs and bot types into one publication per saved run. Each matching event fetches the editor once without submitting form values; HTMX swaps only the affected fragments, including each linked news item’s tag display for tag results. Overlapping events queue on the same controller. Unrelated unsaved fields and attributes stay intact; generated output replaces drafts in the affected fields. Open tag-editor drafts are preserved while the saved tag display updates; Cancel and reopen load the latest saved tags. If realtime is disabled or delivery is missed, reload to see the saved results.
+[Story editor updates](../../docs/agents/realtime-events.md#story-editor-ai-results) use SSE and HTMX to refresh only the fields a bot changed. Generated values replace drafts in those fields. Other edits and open tag drafts survive. Cancel and reopen a tag editor to see saved tags. Reload after a missed event or when realtime is off.

@@ -33,16 +33,7 @@ class Permission(BaseModel):
         self.description = description
 
     @classmethod
-    def add(cls, id: str, name: str, description: str) -> str:
-        if permission := cls.get_by_code(id):
-            return f"{permission.name} already exists."
-        permission = cls(id=id, name=name, description=description)
-        db.session.add(permission)
-        db.session.commit()
-        return f"Successfully created {permission.code}"
-
-    @classmethod
-    def get(cls, item_id: str) -> "Permission | None":
+    def get(cls, item_id: str | None) -> "Permission | None":
         if item_id is None:
             return None
         lookup_id = str(item_id)

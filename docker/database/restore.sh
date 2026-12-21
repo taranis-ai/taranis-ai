@@ -28,7 +28,13 @@ restore_postgresql() {
     local backup_file="$1"
     local volume_name="${compose_project_name}_${2}"
     local restore_container="${compose_project_name}_database_restore"
-    echo "Restoring PostgreSQL database from $backup_file..."
+    # Initialize with the deployment's image: Alpine and Debian builds sort text differently.
+    local database_image
+    if ! database_image="$(docker compose config --images database)" || [[ -z "$database_image" ]]; then
+        echo "Could not read the database image from Compose. Check .env and COMPOSE_FILE." >&2
+        return 1
+    fi
+    echo "Restoring PostgreSQL database from $backup_file with $database_image..."
     docker run -d \
         -e POSTGRES_DB="${DB_DATABASE:-taranis}" \
         -e POSTGRES_USER="${DB_USER:-taranis}" \
@@ -36,7 +42,7 @@ restore_postgresql() {
         -v "$(realpath "$backup_file"):/tmp/database_backup.tar:ro" \
         -v "$(realpath "$(dirname "$0")/restore_init.sh"):/docker-entrypoint-initdb.d/db_init.sh:ro" \
         -v "$volume_name:/var/lib/postgresql" \
-        --name "$restore_container" docker.io/library/postgres:18-alpine >/dev/null
+        --name "$restore_container" "$database_image" >/dev/null
 
     while [[ $(docker inspect --format '{{.State.Running}}' "$restore_container") == true ]]; do
         if docker exec "$restore_container" sh -c 'pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' >/dev/null 2>&1; then

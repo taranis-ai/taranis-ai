@@ -2,7 +2,9 @@ import json
 import re
 import uuid
 from base64 import b64encode
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -13,6 +15,7 @@ from playwright.sync_api import Error, Page, expect
 
 from tests.external_e2e import allow_requests_passthru
 from tests.playwright.notification_helpers import dismiss_notifications
+from tests.playwright.story_seed_payloads import reviewed_stories
 
 
 ASSESS_STORY_PAGE_SIZE = 20
@@ -152,6 +155,99 @@ class TestEndToEndUser(BaseE2ETest):
                 expect(stale_editor.get_by_role("textbox", name="Unsent comment")).to_have_value("Keep this unsent edit")
         finally:
             core_request_client.delete(f"/assess/stories/{story_id}")
+
+    def _capture_dashboard(self, page: Page, filename: str):
+        if not self.ci_run:
+            page.screenshot(path=f"./tests/playwright/screenshots/{filename}", animations="disabled")
+
+    def test_shared_dashboard(self, browser, non_admin_logged_in_page: Page, authenticated_page_factory, completed_admin_user):
+        # The login factory switches cookies in its context. Give the reader an independent session.
+        with browser.new_context(
+            storage_state=non_admin_logged_in_page.context.storage_state(), viewport={"width": 1500, "height": 840}
+        ) as reader_context:
+            reader = reader_context.new_page()
+            owner = authenticated_page_factory("admin")
+            owner.goto(url_for("base.dashboard", _external=True))
+            owner.get_by_role("link", name="New dashboard").click()
+            owner.get_by_label("Name", exact=True).fill("Morning watch")
+            for card in ("assess", "analyze"):
+                owner.get_by_label("Available cards").select_option(card)
+                owner.get_by_role("button", name="Add card", exact=True).click()
+            owner.get_by_role("button", name="Move up Analyze").click()
+            owner.get_by_label("Share this dashboard").check()
+            owner.get_by_role("button", name="Save dashboard").click()
+            expect(owner.get_by_role("heading", name="Morning watch")).to_be_visible()
+            reader.goto(url_for("base.library.browse", _external=True))
+            reader.get_by_label("Search by name or owner").fill("Morning watch")
+            reader.get_by_role("button", name="Search", exact=True).click()
+            reader.get_by_role("button", name="Pin", exact=True).click()
+            reader.locator("#sidebar").get_by_role("link", name="Morning watch").click()
+            expect(reader.locator("main [data-testid$='-card']").first).to_have_attribute("data-testid", "dashboard-analyze-card")
+            expect(reader.get_by_role("link", name="Edit dashboard")).to_have_count(0)
+            self._capture_dashboard(reader, "docs_dashboard-pinned.png")
+            owner.get_by_role("link", name="Edit dashboard").click()
+            owner.get_by_label("Share this dashboard").uncheck()
+            owner.get_by_role("button", name="Save dashboard").click()
+            expect(owner.get_by_role("heading", name="Morning watch")).to_be_visible()
+            reader.goto(url_for("base.dashboard", _external=True))
+            expect(reader.locator("#sidebar").get_by_role("link", name="Morning watch")).to_have_count(0)
+            owner.get_by_role("link", name="Edit dashboard").click()
+            owner.get_by_text("Delete dashboard", exact=True).click()
+            owner.get_by_role("button", name="Confirm deletion").click()
+            expect(owner.locator("#sidebar").get_by_role("link", name="Morning watch")).to_have_count(0)
+
+    def test_pinned_assess_items(
+        self, browser, non_admin_logged_in_page: Page, authenticated_page_factory, completed_admin_user, core_request_client
+    ):
+        with browser.new_context(
+            storage_state=non_admin_logged_in_page.context.storage_state(), viewport={"width": 1500, "height": 840}
+        ) as reader_context:
+            reader = reader_context.new_page()
+            owner = authenticated_page_factory("admin")
+            owner.goto(url_for("assess.assess", search="morning-watch", _external=True))
+            owner.get_by_test_id("assess-saved-filters-button").click()
+            dialog = owner.get_by_test_id("assess-saved-filters-dialog")
+            dialog.get_by_test_id("saved-filter-name-input").fill("Morning search")
+            dialog.get_by_role("button", name="Save current search").click()
+            dialog.get_by_test_id("saved-filters-list").locator(":scope > div").filter(has_text="Morning search").get_by_role(
+                "link", name="Sharing"
+            ).click()
+            search_id = urlparse(owner.url).path.split("/")[-1]
+            owner.get_by_label("Share this saved search").check()
+            owner.get_by_role("button", name="Save sharing").click()
+            expect(owner.get_by_label("Share this saved search")).to_be_checked()
+
+            owner.goto(url_for("assess.bookmarks", _external=True))
+            owner.get_by_label("New collection name").fill("Morning collection")
+            owner.get_by_test_id("create-bookmark-button").click()
+            owner.locator("[data-bookmark-card]").filter(has_text="Morning collection").get_by_role("link", name="Sharing").click()
+            collection_id = urlparse(owner.url).path.split("/")[-1]
+            owner.get_by_label("Share this bookmark collection").check()
+            owner.get_by_role("button", name="Save sharing").click()
+            expect(owner.get_by_label("Share this bookmark collection")).to_be_checked()
+
+            reader.goto(url_for("base.library.browse", q="Morning", _external=True))
+            for name in ("Morning search", "Morning collection"):
+                row = reader.locator("main li").filter(has_text=name)
+                row.get_by_role("button", name="Pin", exact=True).click()
+                expect(reader.locator("#sidebar").get_by_role("link", name=name)).to_be_visible()
+
+            self._capture_dashboard(reader, "docs_dashboard-directory.png")
+            reader.locator("#sidebar").get_by_role("link", name="Morning search").click()
+            expect(reader.get_by_role("searchbox", name="Search stories")).to_have_value("morning-watch")
+            reader.get_by_test_id("assess-saved-filters-button").click()
+            search_pins = reader.locator("#assess-pins")
+            expect(search_pins.get_by_role("link", name="Morning search")).to_be_visible()
+            search_pins.get_by_role("button", name="Unpin").click()
+            expect(search_pins.get_by_role("link", name="Morning search")).to_have_count(0)
+            reader.goto(url_for("assess.bookmarks", _external=True))
+            reader.locator("#assess-pins").get_by_role("link", name="Morning collection").click()
+            expect(reader.get_by_text("No visible stories in this collection.")).to_be_visible()
+            expect(reader.locator("#sidebar").get_by_role("link", name="Morning search")).to_have_count(0)
+            allow_requests_passthru(core_request_client.base_url)
+            core_request_client.delete(f"/assess/bookmarks/{collection_id}")
+            searches = core_request_client.get("/users/profile").json()["assess_saved_filters"]
+            core_request_client.put("/users/profile", json_data={"assess_saved_filters": [s for s in searches if s["id"] != search_id]})
 
     def test_user_dashboard(self, non_admin_logged_in_page: Page, forward_console_and_page_errors_non_admin, stories_function_wrapper):
         page = non_admin_logged_in_page
@@ -647,6 +743,7 @@ class TestEndToEndUser(BaseE2ETest):
             page.get_by_role("heading", name="Attributes", exact=True).click()
             expect(bot_attribute).not_to_be_visible()
             with_htmx_wait(page, lambda: page.get_by_role("button", name="Save changes").click())
+            expect(page.get_by_role("heading", name=edited_title, exact=True)).to_be_visible()
             bot_attribute = page.get_by_test_id("attribute-value-input").last
             expect(bot_attribute).not_to_be_visible()
             page.get_by_role("checkbox", name="Show bot attributes").check()
@@ -964,26 +1061,34 @@ class TestEndToEndUser(BaseE2ETest):
     ):
         page = non_admin_logged_in_page
         allow_requests_passthru()
+        core = core_request_client
         marker = uuid.uuid4().hex
         body = (Path(__file__).parents[3] / "core/tests/test_data/fuzzy_article.txt").read_text()
+        caption = f"Diagram {marker}"
+        png = (Path(__file__).parent / "testdata/icon.png").read_bytes()
+        image = {"source_url": "https://example.invalid/image.png", "data": b64encode(png).decode(), "alt_text": "Original caption"}
+
+        def collect(payload):
+            return core.json_request("POST", "/worker/news-items", json_data=[payload], headers=api_header, authenticated=False)
+
         article = {
+            "captured_images": [image],
             "osint_source_id": fake_source,
             "title": f"Collection update {marker}",
             "link": f"https://example.invalid/{marker}",
             "content": body,
         }
-        result = core_request_client.json_request("POST", "/worker/news-items", json_data=[article], headers=api_header, authenticated=False)
+        result = collect(article)
         story_id = result["story_ids"][0]
         item_id = result["news_item_ids"][0]
+        bot_id = None
         try:
-            core_request_client.patch(f"/assess/stories/{story_id}", json_data={"read": True})
+            core.patch(f"/assess/stories/{story_id}", json_data={"read": True})
             corrected = article | {"content": body + " Correction: 100 affected systems."}
-            result = core_request_client.json_request(
-                "POST", "/worker/news-items", json_data=[corrected], headers=api_header, authenticated=False
-            )
+            result = collect(corrected)
             assert result["counts"]["updated"] == 1
             assert result["news_item_ids"] == [item_id]
-            story = core_request_client.json_request("GET", f"/assess/stories/{story_id}")
+            story = core.json_request("GET", f"/assess/stories/{story_id}")
             assert story["read"] is False
             assert len(story["news_items"]) == 1
             revision = story["revision_count"]
@@ -991,21 +1096,136 @@ class TestEndToEndUser(BaseE2ETest):
             expect(page.get_by_text(f"News item {item_id}: Content", exact=True)).to_be_visible()
             expect(page.locator("body")).to_contain_text("100 affected systems")
 
-            result = core_request_client.json_request(
-                "POST", "/worker/news-items", json_data=[corrected], headers=api_header, authenticated=False
-            )
+            result = collect(corrected)
             assert result["counts"]["unchanged"] == 1
-            assert core_request_client.json_request("GET", f"/assess/stories/{story_id}")["revision_count"] == revision
+            assert core.json_request("GET", f"/assess/stories/{story_id}")["revision_count"] == revision
             related = corrected | {"title": "Related coverage", "link": article["link"] + "/related"}
-            result = core_request_client.json_request(
-                "POST", "/worker/news-items", json_data=[related], headers=api_header, authenticated=False
-            )
+            related["captured_images"] = [image | {"alt_text": "Second caption"}]
+            result = collect(related)
             assert result["counts"]["grouped"] == 1
             assert result["story_ids"] == [story_id]
+            story = core.json_request("GET", f"/assess/stories/{story_id}")
+            image_id = story["news_items"][0]["attachments"][0]["id"]
+            page.goto(url_for("assess.story", story_id=story_id, _external=True))
+            page.get_by_text("Open image 1", exact=True).first.click()
+            expect(page.get_by_alt_text("Original caption")).to_have_js_property("naturalWidth", 16)
+            page.get_by_role("button", name="Open all images").click()
+            expect(page.get_by_alt_text("Second caption")).to_be_visible()
+            page.get_by_role("button", name="Close all images").click()
+            expect(page.get_by_alt_text("Original caption")).to_be_hidden()
+            expect(page.get_by_alt_text("Second caption")).to_be_hidden()
             page.goto(url_for("assess.story_edit", story_id=story_id, _external=True))
+            page.get_by_role("button", name="Open all images").click()
             expect(page.locator("#news-item-order [data-order-item]")).to_have_count(2)
+            expect(page.get_by_text("Original caption", exact=True)).to_be_visible()
+            expect(page.get_by_text("Second caption", exact=True)).to_be_visible()
+            page.get_by_role("textbox", name="Summary").fill("Unsaved draft")
+            expect(page.get_by_role("button", name="Regenerate image descriptions")).to_be_enabled()
+            bot_id = core.json_request(
+                "POST",
+                "/config/bots",
+                json_data={
+                    "name": f"Image caption test {uuid.uuid4()}",
+                    "type": "image2text_bot",
+                    "enabled": False,
+                },
+            )["id"]
+            stage = {
+                "bot_id": bot_id,
+                "bot_type": "IMAGE2TEXT_BOT",
+                "story_ids": [story_id],
+                "result": {"changes": {"image_descriptions": {image_id: caption}}},
+            }
+            core.json_request(
+                "POST",
+                "/tasks",
+                headers=api_header,
+                authenticated=False,
+                json_data={
+                    "id": str(uuid.uuid4()),
+                    "task": f"bot_{bot_id}",
+                    "worker_type": "IMAGE2TEXT_BOT",
+                    "worker_id": bot_id,
+                    "status": "SUCCESS",
+                    "result": {
+                        "message": "Described one image",
+                        "data": {
+                            "story_revisions": {story_id: story["revision"]},
+                            "bot_stages": [stage],
+                            "filter": {"story_id": story_id, "missing_image_description": False},
+                            "trigger_dependents": False,
+                        },
+                    },
+                },
+            )
+            page.evaluate(
+                """id => document.dispatchEvent(new CustomEvent('realtime:story.bot.finished', {
+                    detail: {data: {stories: {[id]: ['IMAGE2TEXT_BOT']}}}
+                }))""",
+                story_id,
+            )
+            expect(page.get_by_text(caption, exact=True)).to_be_visible()
+            expect(page.get_by_alt_text(caption)).to_be_visible()
+            expect(page.get_by_role("textbox", name="Summary")).to_have_value("Unsaved draft")
+            page.goto(url_for("assess.assess", search=caption, _external=True))
+            card = page.get_by_test_id(f"story-card-{story_id}")
+            expect(card.get_by_text("Images: 2", exact=True)).to_be_visible()
+            card.get_by_test_id("toggle-summary").click()
+            expect(card.get_by_test_id(f"news-item-title-{story['news_items'][0]['id']}")).to_be_visible()
+            expect(card.get_by_role("region", name="Images")).to_have_count(0)
+            page.goto(url_for("assess.story_edit", story_id=story_id, _external=True))
+            page.get_by_text("Open image 1", exact=True).first.click()
+            expect(page.get_by_alt_text(caption)).to_have_js_property("naturalWidth", 16)
         finally:
-            core_request_client.delete(f"/assess/stories/{story_id}", raise_for_status=False)
+            if bot_id:
+                core.delete(f"/config/bots/{bot_id}", raise_for_status=False)
+            core.delete(f"/assess/stories/{story_id}", raise_for_status=False)
+
+    def test_concurrent_grouping(self, core_request_client):
+        allow_requests_passthru()
+        client = core_request_client
+        stories = []
+        term = uuid.uuid4().hex
+        try:
+            for index in range(3):
+                result = client.json_request(
+                    "POST",
+                    "/assess/news-items",
+                    json_data={
+                        "title": f"Concurrent grouping {index} {uuid.uuid4()}",
+                        "content": term if index == 2 else uuid.uuid4().hex,
+                        "source": "manual",
+                        "osint_source_id": "manual",
+                        "link": f"https://example.invalid/{uuid.uuid4()}",
+                    },
+                )
+                stories.append(client.json_request("GET", f"/assess/stories/{result['story_id']}"))
+            source = stories[2]
+            start = Barrier(2)
+
+            def group(target):
+                selection = [{key: s[key] for key in ("id", "revision", "revision_id")} for s in (target, source)]
+                start.wait(timeout=10)
+                return client.post("/assess/stories/group", json_data={"stories": selection}, raise_for_status=False).status_code
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                statuses = list(pool.map(group, stories[:2]))
+            assert sorted(statuses) == [200, 409]
+            winner = stories[statuses.index(200)]
+            for target in stories[:2]:
+                path = f"/assess/stories/{target['id']}"
+                current = client.json_request("GET", path)
+                expected = target["news_items"] + (source["news_items"] if target is winner else [])
+                assert [item["id"] for item in current["news_items"]] == [item["id"] for item in expected]
+                assert current["revision"] == target["revision"] + int(target is winner)
+            snapshot = client.json_request("GET", f"/assess/stories/{winner['id']}/revisions/{winner['revision'] + 1}")
+            assert snapshot["note"] == "group_stories"
+            results = client.json_request("GET", "/assess/stories", params={"search": term})
+            assert [story["id"] for story in results["items"]] == [winner["id"]]
+        finally:
+            for story in stories:
+                for item in story["news_items"]:
+                    client.delete(f"/assess/news-items/{item['id']}", raise_for_status=False)
 
     def test_news_item_order(self, non_admin_logged_in_page, forward_console_and_page_errors_non_admin, core_request_client):
         page = non_admin_logged_in_page
@@ -1026,19 +1246,34 @@ class TestEndToEndUser(BaseE2ETest):
                     },
                 )
                 created_ids.append(result["story_id"])
-            core_request_client.post("/assess/stories/group", json_data=created_ids)
             story_id = created_ids[0]
+            page.goto(url_for("assess.cluster_story", story_ids=created_ids, _external=True))
+            core_request_client.patch(f"/assess/stories/{created_ids[1]}", json_data={"title": "Changed before grouping"})
+            cluster = page.get_by_test_id("dialog-story-cluster-open")
+            cluster.click()
+            expect(page.locator("#notification-bar")).to_contain_text("Selected stories changed")
+            expect(page.get_by_test_id("story-to-merge").last).to_contain_text("Changed before grouping")
+            cluster.click()
+            expect(page).to_have_url(url_for("assess.story", story_id=story_id, _external=True))
             page.goto(url_for("assess.story_edit", story_id=story_id, _external=True))
             order_panel = page.locator("#news-item-order")
             rows = order_panel.locator("[data-order-item]")
             expect(rows).to_have_count(2)
             original_order = rows.evaluate_all("rows => rows.map(row => row.dataset.orderItem)")
+            revision = page.locator("#story-edit-form [name=revision]")
+            initial_revision = int(revision.input_value())
             page.get_by_role("textbox", name="Summary").fill("Unsaved analyst draft")
             rows.nth(1).locator("[data-order-handle]").drag_to(rows.nth(0).locator("[data-order-handle]"))
             expect(rows.first).to_have_attribute("data-order-item", original_order[1])
+            rows.first.get_by_test_id("edit-newsitem-tags").click()
+            rows.first.get_by_test_id("news-item-tag-name-input").fill("ordering")
+            with_htmx_wait(page, rows.first.get_by_role("button", name="Save tags").click)
+            expect(rows.first.get_by_test_id("news-item-tags")).to_contain_text("ordering")
             order_panel.get_by_test_id("save-news-item-order").click()
             expect(page.locator("#news-item-order-status")).to_have_text("News item order saved")
             expect(page.get_by_role("textbox", name="Summary")).to_have_value("Unsaved analyst draft")
+            # Saving tags advanced only the panel. Keep the older story draft on its original revision.
+            expect(revision).to_have_value(str(initial_revision))
             page.reload()
             expect(rows.first).to_have_attribute("data-order-item", original_order[1])
 
@@ -1051,7 +1286,11 @@ class TestEndToEndUser(BaseE2ETest):
             allow_requests_passthru()
             core_request_client.put(
                 f"/assess/stories/{story_id}/news-item-order",
-                json_data={"news_item_ids": list(reversed(original_order)), "expected_news_item_ids": original_order},
+                json_data={
+                    "news_item_ids": list(reversed(original_order)),
+                    "expected_news_item_ids": original_order,
+                    "revision": core_request_client.json_request("GET", f"/assess/stories/{story_id}")["revision"],
+                },
             )
             rows.first.get_by_role("button", name="down", exact=False).click()
             with page.expect_response(lambda response: response.url.endswith("/news-item-order") and response.status == 409):
@@ -1064,6 +1303,8 @@ class TestEndToEndUser(BaseE2ETest):
             expect(order_panel.get_by_test_id("save-news-item-order")).to_be_disabled()
             expect(rows.first).to_have_attribute("data-order-item", original_order[1])
 
+            expect(revision).to_have_value(str(initial_revision + 3))
+            page.reload()
             tlp_override = page.locator('[data-test-id="tlp-select"]')
             expect(tlp_override).to_have_value("")
             for value in ("clear", ""):
@@ -1112,7 +1353,7 @@ class TestEndToEndUser(BaseE2ETest):
                     },
                 )
                 story_ids.append(result["story_id"])
-            core_request_client.post("/assess/stories/group", json_data=story_ids)
+            core_request_client.post("/assess/stories/group", json_data={"stories": reviewed_stories(core_request_client, story_ids)})
             story_id = story_ids[0]
             news_item_ids = [item["id"] for item in core_request_client.json_request("GET", f"/assess/stories/{story_id}")["news_items"]]
             report_title = f"Ungroup report {marker}"
@@ -1125,8 +1366,17 @@ class TestEndToEndUser(BaseE2ETest):
 
             page.goto(url_for("assess.story", story_id=story_id, _external=True))
             expect(page.get_by_test_id(f"ungroup-newsitem-{news_item_ids[1]}")).to_be_visible()
-            # Another session ungroups the first item, so this page still offers ungrouping the story's last item.
-            core_request_client.put("/assess/news-items/ungroup", json_data=[news_item_ids[0]])
+            selection = reviewed_stories(core_request_client, [story_id])
+            core_request_client.put(
+                "/assess/news-items/ungroup", json_data={"stories": selection, "expected_owners": {news_item_ids[0]: story_id}}
+            )
+            with page.expect_response(lambda response: "/ungroup/" in response.url and response.status == 409):
+                page.get_by_test_id(f"ungroup-newsitem-{news_item_ids[1]}").click()
+            with pytest.raises(AssertionError, match=r"HTMX response error .* returned 409"):
+                wait_for_htmx_settled(page)
+            reset_htmx_state(page)
+            expect(page.locator("#ungroup_confirm_dialog")).to_have_count(0)
+            page.reload()
 
             ungroup_posts = []
             page.on(
@@ -1207,7 +1457,7 @@ class TestEndToEndUser(BaseE2ETest):
                 )["story_id"]
                 for index in range(2)
             ]
-            core_request_client.post("/assess/stories/group", json_data=story_ids)
+            core_request_client.post("/assess/stories/group", json_data={"stories": reviewed_stories(core_request_client, story_ids)})
             story_id = story_ids[0]
             news_item_ids = [item["id"] for item in core_request_client.json_request("GET", f"/assess/stories/{story_id}")["news_items"]]
             page.goto(url_for("assess.story", story_id=story_id, _external=True))
@@ -1544,9 +1794,13 @@ class TestEndToEndUser(BaseE2ETest):
         def add_stories_to_report():
             select_report_stories_from_assess(story_search_term)
             page.get_by_role("button", name="Add to Report").click()
-            popup = page.get_by_label("Add Stories to report")
-            popup.click()
-            popup.get_by_text("Test report").click()
+            search = page.get_by_role("searchbox", name="Search reports")
+            search.fill("no matching report")
+            expect(page.get_by_text("No reports found.")).to_be_visible()
+            search.fill("Test report")
+            picker = page.get_by_test_id("select-report-input")
+            expect(picker).to_have_value("")
+            picker.select_option(value=report_uuid)
             page.locator("#share_story_to_report_dialog").get_by_role("button", name="Add to report").click()
             expect(page.get_by_text("In Reports").nth(1)).to_be_visible()
             expect(page.get_by_text("In Reports").nth(2)).to_be_visible()
@@ -1667,9 +1921,7 @@ class TestEndToEndUser(BaseE2ETest):
             def add_stories_to_new_report():
                 select_report_stories_from_assess(story_search_term)
                 page.get_by_role("button", name="Add to Report").click()
-                popup = page.get_by_label("Add Stories to report")
-                popup.click()
-                popup.get_by_text("all attr report").click()
+                page.get_by_test_id("select-report-input").select_option(label=f"all attr report — {self.ALL_ATTRIBUTE_REPORT_TYPE_LABEL}")
                 page.locator("#share_story_to_report_dialog").get_by_role("button", name="Add to report").click()
 
             def set_report_fields():
@@ -1811,9 +2063,9 @@ class TestEndToEndUser(BaseE2ETest):
             def add_stories_to_new_report_required():
                 select_report_stories_from_assess(story_search_term)
                 page.get_by_role("button", name="Add to Report").click()
-                popup = page.get_by_label("Add Stories to report")
-                popup.click()
-                popup.get_by_text("all attr report REQUIRED").click()
+                page.get_by_test_id("select-report-input").select_option(
+                    label=f"all attr report REQUIRED — {self.ALL_ATTRIBUTE_REQUIRED_REPORT_TYPE_LABEL}"
+                )
                 page.locator("#share_story_to_report_dialog").get_by_role("button", name="Add to report").click()
 
             def set_report_fields_required():

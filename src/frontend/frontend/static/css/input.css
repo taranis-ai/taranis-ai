@@ -102,6 +102,21 @@
     border-color: transparent transparent var(--color-base-content);
   }
 
+  .choices.has-error .choices__inner {
+    border-color: #dc2626 !important;
+    outline: 1px solid #dc2626;
+  }
+
+  .choices-error {
+    margin-top: 0.25rem;
+    color: #dc2626;
+  }
+
+  /* Keep the arrow on the field when an error adds height below it. */
+  .choices[data-type*="select-one"]::after {
+    top: 1.5rem;
+  }
+
   .choices-item-selectable-primary {
     background-color: color-mix(in oklab, var(--color-primary) 25%, var(--color-base-200)) !important;
   }

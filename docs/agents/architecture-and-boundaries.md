@@ -16,19 +16,26 @@ Production exposes one `core` service to all clients. Solid arrows show direct c
 
 ```mermaid
 flowchart TD
-    ingress["Nginx ingress"] -->|Web pages| frontend["Flask frontend"]
+    ingress["Nginx ingress"] -->|/frontend| frontend["Flask frontend"]
     ingress -->|/api and /reports| core["Core API · one or more replicas"]
     ingress -->|/sse| realtime["Centrifugo"]
     frontend -->|Read and update records| core
     realtime -->|Authorize connection| core
 
     core -.->|Enqueue jobs and post-collection bots| queue[("Redis · RQ queues")]
-    cron["Cron scheduler"] -.->|Enqueue due jobs| queue
-    queue -.->|Collect sources| collector["Collector workers"]
-    queue -.->|Enrich, render, publish, sync| workers["General workers"]
+
+    subgraph workers["Workers"]
+        cron["Cron scheduler"]
+        collector["Collector workers"]
+        general["General workers"]
+    end
+
+    cron -.->|Enqueue due jobs| queue
+    queue -.->|Collect sources| collector
+    queue -.->|Enrich, render, publish, sync| general
 
     collector -->|Submit news items| core
-    workers -->|Fetch inputs and save results| core
+    general -->|Fetch inputs and save results| core
     cron -->|Restore schedules and notify changes| core
 
     core -->|SQL and startup advisory lock| db[(PostgreSQL)]
@@ -39,9 +46,67 @@ For example, when an analyst selects **Collect All**, the frontend calls `core` 
 
 PostgreSQL serializes Core startup and records the initialized build. Each Core startup reconciles Redis schedules with PostgreSQL. Collectors and workers wait for Core readiness before consuming queued jobs. Readiness checks for the built-in manual source. When queues are enabled, it also checks broker connectivity. See [scaling Core](../../docker/README.md#scaling-core).
 
-Core commits the PostgreSQL build marker before restoring Redis. Install the full-text search SQL for new databases and older databases missing its native-ID function. Apply future search-definition changes through PostgreSQL migrations.
+Core commits the PostgreSQL build marker before Redis recovery. Fresh databases and those missing the native-ID function install current search SQL. Version each search change in a new SQL snapshot and PostgreSQL migration. Keep earlier snapshots intact.
 
 `src/core/core/managers/queue_manager.py` owns Redis-backed RQ scheduling and cron expressions.
+
+### Worker detail
+
+The single Workers box above splits into the worker types in `WORKER_TYPE_PRIORITIES` (`src/worker/worker/config.py`), each consuming its own jobs from Redis and calling back into Core.
+
+```mermaid
+flowchart TD
+    core["Core API"] -.->|Enqueue jobs and post-collection bots| queue[("Redis · RQ queues")]
+
+    subgraph workers["Workers"]
+        cron["Cron scheduler"]
+        collector["Collector workers"]
+        bots["Bot workers"]
+        connectors["Connector workers"]
+        presenters["Presenter workers"]
+        publishers["Publisher workers"]
+        misc["Misc workers"]
+    end
+
+    cron -.->|Enqueue due jobs| queue
+    queue -.->|Collect sources| collector
+    queue -.->|Run bots| bots
+    queue -.->|Sync external systems| connectors
+    queue -.->|Render reports| presenters
+    queue -.->|Publish products| publishers
+    queue -.->|Run miscellaneous tasks| misc
+
+    collector -->|Submit news items| core
+    bots -->|Fetch inputs and save results| core
+    connectors -->|Fetch inputs and save results| core
+    presenters -->|Fetch inputs and save results| core
+    publishers -->|Fetch inputs and save results| core
+    misc -->|Fetch inputs and save results| core
+    cron -->|Restore schedules and notify changes| core
+```
+
+### Core internals
+
+Core is a Flask application: authentication and authorization guard the REST blueprints, the service layer enforces RBAC and business rules, and managers own persistence, queuing, realtime, and telemetry.
+
+```mermaid
+flowchart TD
+    ingress["Nginx ingress"] -->|/api and /reports| core
+
+    subgraph core["Core API · one or more replicas"]
+        direction TB
+        auth["Authentication and authorization<br/>JWT bearer tokens and API keys, security headers<br/>database · OpenID · external · dev authenticators"]
+        api["REST API blueprints<br/>/api/auth · /api/users · /api/settings · /api/realtime<br/>/api/assess · /api/analyze · /api/publish · /reports<br/>/api/config admin · /api/worker · /api/tasks<br/>/api/bots · /api/connectors · /api/taranis-connector<br/>/api/dashboard · /api/discussions · /api/chat"]
+        service["Service layer<br/>RBAC permissions · stories and news items · reports and products<br/>collection tasks · dashboards · MISP/CTI · story sync"]
+        managers["Managers<br/>auth · queue RQ cron · database · realtime publisher · telemetry"]
+        auth --> api --> service --> managers
+    end
+
+    core -->|SQL and startup advisory lock| db[(PostgreSQL)]
+    managers -.->|Enqueue and schedule jobs| queue[("Redis · RQ queues")]
+    managers -->|Realtime events| centrifugo["Centrifugo"]
+    core -->|Published reports and presenter templates| files[("Shared Core data volume")]
+```
 
 ## Shared Validation
 
@@ -67,5 +132,6 @@ Core commits the PostgreSQL build marker before restoring Redis. Install the ful
 
 - **Never migrate SQLite.** Schema upgrades and legacy data backfills apply only to PostgreSQL. This rule includes one-off scripts and startup code. Core's [migration manager](../../src/core/core/managers/db_migration_manager.py) skips SQLite for both marking and applying Yoyo migrations.
 - New tables are created from metadata by `src/core/core/managers/db_manager.py`; do not add migrations for them.
+- Follow the [release upgrade sequence](../user/getting-started/10_maintainance.md#standard-image-upgrade).
 - For existing-table changes/deletion, compare with `master`; do not migrate temporary unmerged changes.
 - Launch core once to bootstrap the current database before a migration. If the latest migration is only marked applied, undo/unmark it before reapplying.

@@ -3,9 +3,10 @@
 from datetime import UTC, datetime
 from typing import Any
 
-from models.llm import LLM_BOT_FEATURES
+from models.news_image import image_caption
 from models.task import Task as TaskResponseModel
 from models.task import TaskSubmission
+from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
 from core.log import logger
@@ -13,7 +14,9 @@ from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.model.bot import Bot
 from core.model.ioc import IOC
 from core.model.news_item import NewsItem
+from core.model.news_item_attachment import NewsItemAttachment
 from core.model.news_item_attribute import NewsItemAttribute
+from core.model.revision import advance_revisions
 from core.model.story import Story
 from core.model.task import Task
 from core.model.token_usage import TokenUsage
@@ -21,7 +24,7 @@ from core.service.misp_auto_update import refresh_misp_auto_update_jobs
 
 
 TAGGING_BOTS = {"WORDLIST_BOT", "IOC_BOT", "NLP_BOT", "TAGGING_BOT"}
-CHANGE_KEYS = {"groups", "item_attributes", "story_attributes", "story_updates"}
+CHANGE_KEYS = {"image_descriptions", "groups", "item_attributes", "story_attributes", "story_updates"}
 
 
 class InvalidBotRun(ValueError):
@@ -58,15 +61,26 @@ class BotPipelineService:
         try:
             existing = Task.get_by_job_id(submission.id)
             if existing and existing.status == "SUCCESS":
-                return TaskResponseModel.model_validate(existing.to_dict()).model_dump(mode="json", exclude_none=False), 200, False
+                result = TaskResponseModel.model_validate(existing.to_dict()).model_dump(mode="json", exclude_none=False)
+                db.session.commit()
+                return result, 200, False
 
             stories = {story.id: story for story in Story.get_bulk(list(revisions))}
             if len(stories) != len(revisions) or any(stories[story_id].revision != revision for story_id, revision in revisions.items()):
                 raise StaleBotRun
-            allowed_items = {item.id for story in stories.values() for item in story.news_items}
-            affected_story_ids: set[str] = set()
+            allowed_items = {item.id: item for story in stories.values() for item in story.news_items}
+            run_filter = data.get("filter")
+            regenerate_story_id = (
+                run_filter.get("story_id") if isinstance(run_filter, dict) and run_filter.get("missing_image_description") is False else None
+            )
+            # Stage order is significant. Advance the first revision for every write
+            # in ID order before applying any stage, including grouping.
+            affected_story_ids = cls._write_set(stages, stories, allowed_items, regenerate_story_id)
+            writable = {key: stories[key] for key in sorted(affected_story_ids)}
+            advance_revisions(writable.values())
+            numbers = {key: story.revision for key, story in writable.items()}
             for stage in stages:
-                cls._apply_stage(stage, set(revisions), allowed_items, affected_story_ids)
+                cls._apply_stage(stage, writable, allowed_items, numbers, regenerate_story_id)
 
             result_payload = submission.result.model_dump(mode="json", exclude_none=False)
             task_data: dict[str, Any] = {
@@ -141,9 +155,49 @@ class BotPipelineService:
             db.session.add(entry)
 
     @staticmethod
+    def _caption_change(image: NewsItemAttachment, value: Any, regenerate: bool) -> str | None:
+        if not image.is_image:
+            raise InvalidBotRun
+        try:
+            caption = image_caption.validate_python(value)
+        except ValidationError:
+            raise InvalidBotRun from None
+        if image.description is None or (regenerate and image.description != caption):
+            return caption
+        return None
+
+    @classmethod
+    def _write_set(cls, stages: list, stories: dict[str, Story], items: dict[str, NewsItem], regenerate_story_id: str | None) -> set[str]:
+        affected = set()
+        for stage in stages:
+            if not isinstance(stage, dict) or not isinstance(result := stage.get("result"), dict):
+                raise InvalidBotRun
+            ids = stage.get("story_ids")
+            if not isinstance(ids, list) or any(not isinstance(key, str) or key not in stories for key in ids):
+                raise InvalidBotRun
+            if not result.get("errors"):
+                # Even a successful stage with no findings writes its completion attribute.
+                affected.update(ids)
+            elif stage.get("bot_type") == "IMAGE2TEXT_BOT":
+                # Partial stages only change stories with a usable caption.
+                changes = result.get("changes") or {}
+                if not isinstance(changes, dict) or not isinstance(captions := changes.get("image_descriptions", {}), dict):
+                    raise InvalidBotRun
+                for image in NewsItemAttachment.get_bulk(list(captions)):
+                    item = items.get(image.news_item_id)
+                    if (
+                        item
+                        and item.story_id
+                        and item.story_id in ids
+                        and cls._caption_change(image, captions[image.id], item.story_id == regenerate_story_id)
+                    ):
+                        affected.add(item.story_id)
+        return affected
+
+    @staticmethod
     def _record_token_usage(bot: Bot, token_usage: Any) -> None:
         """Add one row per provider call of a successful stage; the run's commit makes this exactly once."""
-        feature = LLM_BOT_FEATURES.get(bot.type.value)
+        feature = bot.llm_feature
         if (
             not feature
             or not isinstance(token_usage, dict)
@@ -163,19 +217,27 @@ class BotPipelineService:
             )
 
     @classmethod
-    def _apply_stage(cls, stage: Any, allowed_stories: set[str], allowed_items: set[str], affected_story_ids: set[str]) -> None:
-        if not isinstance(stage, dict):
-            raise InvalidBotRun
-        bot_id, bot_type, result = stage.get("bot_id"), stage.get("bot_type"), stage.get("result")
+    def _apply_stage(
+        cls,
+        stage: Any,
+        stories: dict[str, Story],
+        allowed_items: dict[str, NewsItem],
+        numbers: dict[str, int],
+        regenerate_story_id: str | None,
+    ) -> None:
+        bot_id, bot_type, result = stage.get("bot_id"), stage.get("bot_type"), stage["result"]
         bot = Bot.get(bot_id) if isinstance(bot_id, str) else None
-        if not bot or bot.type.name != bot_type or not isinstance(result, dict):
+        if not bot or bot.type.name != bot_type:
             raise InvalidBotRun
-        story_ids = stage.get("story_ids")
-        if not isinstance(story_ids, list) or any(not isinstance(story_id, str) or story_id not in allowed_stories for story_id in story_ids):
-            raise InvalidBotRun
+        story_ids = set(stage["story_ids"])
         changes = result.get("changes") or {}
         if not isinstance(changes, dict) or set(changes) - CHANGE_KEYS:
             raise InvalidBotRun
+
+        def record(story: Story, note: str) -> None:
+            if story.id not in stories:
+                raise InvalidBotRun
+            story.record_revision(note=note, number=numbers.pop(story.id, None))
 
         tag_counts: dict[str, int] = {}
         if bot_type in TAGGING_BOTS:
@@ -186,15 +248,37 @@ class BotPipelineService:
                     raise InvalidBotRun
                 if not tags:
                     continue
-                item = NewsItem.get(item_id)
-                if not item:
+                item = allowed_items[item_id]
+                if not (story := item.story):
                     raise InvalidBotRun
-                _, status = item.set_tags(tags, actor="bot", replace=False, commit=False)
+                _, status = item.set_tags(tags, replace=False, update_story=False, commit=False)
                 if status != 200:
                     raise InvalidBotRun
-                if item.story_id:
-                    tag_counts[item.story_id] = tag_counts.get(item.story_id, 0) + len(tags)
-                    affected_story_ids.add(item.story_id)
+                story.update_status(change="bot")
+                record(story, "set_news_item_tags")
+                tag_counts[story.id] = tag_counts.get(story.id, 0) + len(tags)
+
+        if "image_descriptions" in changes:
+            captions = changes["image_descriptions"]
+            if bot_type != "IMAGE2TEXT_BOT" or not isinstance(captions, dict):
+                raise InvalidBotRun
+            images = NewsItemAttachment.get_bulk(list(captions))
+            if len(images) != len(captions):
+                raise InvalidBotRun
+            changes_by_story: dict[Story, list[tuple[NewsItemAttachment, str]]] = {}
+            for image in images:
+                item = allowed_items.get(image.news_item_id)
+                if not item or not item.story or item.story.id not in story_ids:
+                    raise InvalidBotRun
+                if caption := cls._caption_change(image, captions[image.id], item.story_id == regenerate_story_id):
+                    changes_by_story.setdefault(item.story, []).append((image, caption))
+
+            for story, edits in changes_by_story.items():
+                for image, caption in edits:
+                    image.description = caption
+                story.updated = story.utcnow()
+                story.update_status(change="bot", refresh_timestamps=False)
+                record(story, "image_descriptions")
 
         item_attributes = changes.get("item_attributes", {})
         if not isinstance(item_attributes, dict):
@@ -202,35 +286,30 @@ class BotPipelineService:
         for item_id, attributes in item_attributes.items():
             if item_id not in allowed_items or not isinstance(attributes, list):
                 raise InvalidBotRun
-            item = NewsItem.get(item_id)
-            if not item:
+            item = allowed_items[item_id]
+            if not item.story:
                 raise InvalidBotRun
-            for attribute in cls._attributes(attributes):
-                item.upsert_attribute(attribute)
-            item._update_status("bot")
-            if item.story:
-                item.story.record_revision(note="update_news_item_attributes")
-                affected_story_ids.add(item.story.id)
+            item.apply_attributes(cls._attributes(attributes), "bot")
+            record(item.story, "update_news_item_attributes")
 
         story_attributes = changes.get("story_attributes", {})
         if not isinstance(story_attributes, dict):
             raise InvalidBotRun
         for story_id, attributes in story_attributes.items():
-            if story_id not in allowed_stories or not isinstance(attributes, list):
+            if story_id not in stories or not isinstance(attributes, list):
                 raise InvalidBotRun
             story = Story.get(story_id)
             if not story:
                 raise InvalidBotRun
             story.patch_attributes(cls._attributes(attributes))
             story.update_status(change="bot")
-            story.record_revision(note="update_story_attributes")
-            affected_story_ids.add(story.id)
+            record(story, "update_story_attributes")
 
         updates = changes.get("story_updates", {})
         if not isinstance(updates, dict):
             raise InvalidBotRun
         for story_id, values in updates.items():
-            if story_id not in allowed_stories or not isinstance(values, dict) or not values or set(values) - {"title", "summary"}:
+            if story_id not in stories or not isinstance(values, dict) or not values or set(values) - {"title", "summary"}:
                 raise InvalidBotRun
             story = Story.get(story_id)
             if not story or any(not isinstance(value, str) for value in values.values()):
@@ -238,19 +317,19 @@ class BotPipelineService:
             for key, value in values.items():
                 setattr(story, key, value)
             story.update_status(change="bot")
-            story.record_revision(note="update")
-            affected_story_ids.add(story_id)
+            record(story, "update")
 
         groups = changes.get("groups", [])
         if not isinstance(groups, list):
             raise InvalidBotRun
         for group in groups:
-            if not isinstance(group, list) or len(group) < 2 or any(story_id not in allowed_stories for story_id in group):
+            if not isinstance(group, list) or len(group) < 2 or any(story_id not in stories for story_id in group):
                 raise InvalidBotRun
-            _, status = Story.group_stories(group, actor="bot", commit=False)
+            _, status = Story.group_stories(group, actor="bot", commit=False, batch_stories=stories, reserved_revisions=numbers)
+            if status == 409:
+                raise StaleBotRun
             if status != 200:
                 raise InvalidBotRun
-            affected_story_ids.update(group)
 
         if (token_usage := stage.get("token_usage")) is not None:
             cls._record_token_usage(bot, token_usage)
@@ -264,9 +343,8 @@ class BotPipelineService:
         # Empty findings still complete a run; partial enrichment errors remain eligible for retry.
         if not result.get("errors"):
             now = datetime.now(UTC).isoformat()
-            for story_id in dict.fromkeys(story_ids):
+            for story_id in sorted(story_ids):
                 if story := Story.get(story_id):
                     count = f"|count={tag_counts.get(story_id, 0)}" if bot_type in TAGGING_BOTS else ""
                     story.upsert_attribute(NewsItemAttribute(bot_type, f"worker_id={bot_id}{count}|{now}"))
-                    story.record_revision(note="set_worker_execution_attribute")
-                    affected_story_ids.add(story_id)
+                    record(story, "set_worker_execution_attribute")

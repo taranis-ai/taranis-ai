@@ -14,11 +14,13 @@ Read matching memories before planning or editing application behavior. Code and
 ## Feature Memories
 
 - [Redis Runtime State](redis-runtime-state.md): disposable Redis/RQ state, persistence settings, and restart recovery.
+- [Taranis AI Connector](taranis-connector.md): publication, enrichment and pull cursors.
 - [Story Export](story-export.md): Settings and Assess downloads, metadata, import contracts, dates, and access checks.
 - [Telemetry](telemetry.md): Sentry initialization, OTLP traces and metrics, RQ trace propagation, and the optional Grafana LGTM Compose profile.
-- [Analyst Chat](analyst-chat.md): persistent chat workflow, Responses and Chat Completions integration, Assess search planning, privacy, ownership, and deployment configuration.
+- [Analyst Chat](analyst-chat.md): provider calls, Assess search, private history and HRAG indexing and retrieval.
 - [LLM Endpoints](llm-endpoints.md): shared provider settings, feature assignments, secrets, and worker execution.
 - [Global Settings](global-settings.md): transaction-scoped read caching, defaults, and invalidation.
+- [News Item Images](news-item-images.md) covers capture, captions, and TLP.
 - [News Item Creation](news-item-creation.md): method chooser, independent drafts, validation, and file-import retry.
 - [News Item Ordering](news-item-ordering.md): local shared item order, editor controls, conflict normalization, and ungrouping title fallback.
 - [Story Cards](story-cards.md): source icons, frequency ranking, and shared story enrichment.
@@ -37,7 +39,7 @@ Read matching memories before planning or editing application behavior. Code and
 - [Bot Run Order DAG](bot-run-order-dag.md): bot dependencies and scheduling.
 - [Story Clustering](story-clustering.md): direct worker library integration, reduced input, and provider configuration.
 - [IntelOwl Enrichment](intelowl-enrichment.md): IOC persistence, CTI aggregation, and analyzer setup.
-- [MISP Auto-Update](misp-auto-update.md): scheduled pushes, proposals, and feedback prevention.
+- [MISP Auto-Update](misp-auto-update.md): worker imports, conflict review, scheduled pushes, proposals, and feedback prevention.
 - [Worker Parameters](worker-parameters.md): registry, configuration semantics, secrets, and migration.
 - [Worker Task Notifications](worker-task-notifications.md): queue priority, results, and My Tasks.
 - [Scheduler Dashboard](scheduler-dashboard.md): RQ lists, refresh, failures, and history.

@@ -24,6 +24,7 @@ from werkzeug.security import generate_password_hash
 from core.log import logger
 from core.managers.db_manager import db
 from core.model.base_model import UUID_STR_LENGTH, BaseModel
+from core.model.dashboard_library import LibraryItem
 from core.model.organization import Organization
 from core.model.role import Role, TLPLevel
 from core.model.settings import Settings
@@ -87,9 +88,8 @@ class User(BaseModel):
     def find_by_role_name(cls, role_name: str) -> "Sequence[User]":
         return cls.get_filtered(db.select(cls).join(Role, Role.name == role_name)) or []
 
-    def to_dict(self):
-        data = super().to_dict()
-        del data["password"]
+    def to_dict(self) -> dict[str, Any]:
+        data = self._serialize_columns(exclude={"password"})
         data["organization"] = data.pop("organization_id")
         data["roles"] = [role.id for role in self.roles if role]
         data["permissions"] = self.get_permissions()
@@ -158,19 +158,6 @@ class User(BaseModel):
         db.session.commit()
 
     @classmethod
-    def get_for_api(cls, item_id) -> tuple[dict[str, Any], int]:
-        if item := cls.get(item_id):
-            return item.to_detail_dict(), 200
-        return {"error": f"{cls.__name__} not found"}, 404
-
-    @classmethod
-    def add(cls, data) -> "User":
-        item = cls.from_dict(data)
-        db.session.add(item)
-        db.session.commit()
-        return item
-
-    @classmethod
     def update(cls, user_id, data) -> tuple[dict[str, Any], int]:
         user = cls.get(user_id)
         if not user:
@@ -184,6 +171,8 @@ class User(BaseModel):
             except ValidationError as exc:
                 return ProfileSettings.validation_error_response(exc, prefix="Invalid profile settings"), 400
             user.profile = profile.model_dump(mode="json")
+            if "assess_saved_filters" in profile_update:
+                LibraryItem.sync_searches(user.id, user.profile["assess_saved_filters"])
         if organization := data.pop("organization", None):
             if isinstance(organization, dict):
                 organization = organization.get("id") or organization.get("name")
@@ -280,6 +269,8 @@ class User(BaseModel):
             return ProfileSettings.validation_error_response(exc, prefix="Invalid profile settings"), 400
 
         user.profile = validated.model_dump(mode="json")
+        if "assess_saved_filters" in data:
+            LibraryItem.sync_searches(user.id, user.profile["assess_saved_filters"])
 
         db.session.commit()
         return {"message": "Profile updated", "id": user.id, "user_profile": user.get_profile_dict()}, 200

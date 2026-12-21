@@ -1,4 +1,5 @@
 import json
+import os
 import uuid
 from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlparse
@@ -455,9 +456,9 @@ class TestEndToEndAdmin(BaseE2ETest):
         dismiss_notifications(page)
         page.get_by_role("button", name="Change creation method").click()
         page.get_by_role("button", name="Manually", exact=True).click()
-        title_input.fill("")
+        title_input.fill("Manual news item")
         page.locator('input[name="language"]').fill("")
-        page.locator('textarea[name="content"]').fill("A content-only manual news item")
+        page.locator('textarea[name="content"]').fill("Manual article content")
         page.locator('input[name="link"]').fill("")
         with page.expect_response(create_news_item_url) as response_info:
             page.get_by_role("button", name="Create news item", exact=True).click()
@@ -468,7 +469,7 @@ class TestEndToEndAdmin(BaseE2ETest):
         try:
             story = core_request_client.json_request("GET", f"/assess/stories/{story_id}")
             news_item = story["news_items"][0]
-            assert news_item["content"] == "A content-only manual news item"
+            assert news_item["content"] == "Manual article content"
             assert news_item["published"]
             page.goto(url_for("assess.get_news_item", news_item_id=news_item["id"], _external=True))
             expect(page.locator("#news-item-form")).to_be_visible()
@@ -532,8 +533,13 @@ class TestEndToEndAdmin(BaseE2ETest):
             page.get_by_label("Organization").select_option(organization_value)
             roles_select = page.locator('select[name="roles[]"]')
             expect(roles_select).to_have_attribute("required", "")
-            roles_select.select_option(label="User - Basic user role", force=True)
 
+            roles_error = page.locator(".choices:has(select[name='roles[]']) > p[role='alert']")
+            page.locator('input[type="submit"]').click()
+            expect(roles_error).to_be_visible()
+
+            roles_select.select_option(label="User - Basic user role", force=True)
+            expect(roles_error).to_have_count(0)
             self.capture_screenshot(page, "./tests/playwright/screenshots/docs_user_add.png")
             self.highlight_element(page.locator('input[type="submit"]')).click()
             expect(page).to_have_url(url_for("admin.users", _external=True))
@@ -1311,8 +1317,12 @@ class TestEndToEndAdmin(BaseE2ETest):
             template_path_select.select_option("cert_at_daily_report.html")
 
             expect(page.locator('select[name="report_types[]"]')).to_have_attribute("required", "")
+            report_types_error = page.locator(".choices:has(select[name='report_types[]']) > p[role='alert']")
+            page.locator('input[type="submit"]').click()
+            expect(report_types_error).to_be_visible()
             page.get_by_role("searchbox", name="Select report types").click()
             page.get_by_role("option", name="CERT Report").click()
+            expect(report_types_error).to_have_count(0)
 
             self.capture_screenshot(page, "./tests/playwright/screenshots/docs_product_type_add.png")
             page.get_by_role("searchbox", name="Select report types").press("Escape")
@@ -1410,7 +1420,7 @@ class TestEndToEndAdmin(BaseE2ETest):
         test_bot_update()
         test_remove_bot()
 
-    def test_admin_connector_management(self, logged_in_page: Page, forward_console_and_page_errors):
+    def test_admin_connector_management(self, logged_in_page: Page, forward_console_and_page_errors, core_request_client):
         page = logged_in_page
 
         connector_name = f"test_connector_{uuid.uuid4().hex[:6]}"
@@ -1473,7 +1483,58 @@ class TestEndToEndAdmin(BaseE2ETest):
             expect(connector_row).not_to_be_visible()
             expect(page.locator("#connector-table-container")).to_have_count(1)
 
+        allow_requests_passthru(core_request_client.base_url)
+        source = core_request_client.json_request(
+            "POST",
+            "/config/osint-sources",
+            json_data={"name": connector_name, "description": "Connector warning test", "type": "rt_collector", "enabled": False},
+        )
+        group = core_request_client.json_request(
+            "POST", "/config/osint-source-groups", json_data={"name": connector_name, "osint_sources": [source["id"]]}
+        )
         load_connectors()
+        page.get_by_test_id("new-connector-button").click()
+        settings = page.get_by_test_id("connector-form")
+        settings.get_by_role("textbox", name="Name").fill(updated_connector_name)
+        mode = settings.get_by_role("combobox", name="Mode", exact=True)
+        self.select_dynamic_type_and_wait(page, "taranis_connector", mode)
+        expect(mode).to_have_value("off")
+        saved_connector = connector_table.get_by_role("link", name=updated_connector_name, exact=True)
+        actions = page.locator("#taranis-actions")
+        mode.select_option("subscriber")
+        url = settings.get_by_label("Provider base URL")
+        url.fill("http://provider.test")
+        settings.get_by_label("Subscriber credential", exact=True).fill("test-credential")
+        settings.get_by_label("Initial history in days").fill("14")
+        settings.get_by_label("Sync interval in minutes").fill("17")
+        page.get_by_test_id("connector-submit-button").click()
+        saved_connector.click()
+        expect(actions.get_by_role("button", name="Sync now")).to_be_visible()
+        expect(settings.get_by_label("Subscriber credential", exact=True)).to_have_value("")
+        page.reload()
+        expect(url).to_have_value("http://provider.test")
+        mode.select_option("provider")
+        settings.get_by_label("Publishing OSINT source group").select_option(group["id"])
+        expect(settings.get_by_role("alert").filter(has_text="private events or tickets")).to_be_visible()
+        page.get_by_test_id("connector-submit-button").click()
+        saved_connector.click()
+        actions.get_by_label("Subscriber name").fill("Test newsroom")
+        actions.get_by_role("button", name="Issue credential").click()
+        expect(actions.get_by_label("Subscriber credential · copy now")).to_be_visible()
+        actions.get_by_role("button", name="Revoke").click()
+        expect(actions.get_by_role("button", name="Revoke")).to_have_count(0)
+        page.goto(url_for("admin.edit_osint_source_group", osint_source_group_id=group["id"], _external=True))
+        page.get_by_role("textbox", name="Description", exact=True).fill("Updated publishing group")
+        page.locator('#osint_source_group-form input[type="submit"]').click()
+        expect(page.get_by_role("alert").filter(has_text="private events or tickets")).to_be_visible()
+        load_connectors()
+        saved_connector.click()
+        mode.select_option("off")
+        page.get_by_test_id("connector-submit-button").click()
+        remove_connector()
+        core_request_client.json_request("DELETE", f"/config/osint-source-groups/{group['id']}")
+        core_request_client.json_request("DELETE", f"/config/osint-sources/{source['id']}")
+        page.goto(url_for("admin.connectors", _external=True))
         add_connector()
         update_connector()
         remove_connector()
@@ -1625,6 +1686,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             for cleanup_id in set(cleanup_ids):
                 core_request_client.delete(f"/assess/stories/{cleanup_id}", raise_for_status=False)
 
+    @pytest.mark.e2e_full_stack
     def test_admin_settings(self, logged_in_page, tmp_path, pre_seed_stories):
         page = logged_in_page
         settings_update_url = url_for("admin_settings.settings_action", action="settings", _external=True)
@@ -1633,6 +1695,7 @@ class TestEndToEndAdmin(BaseE2ETest):
         collector_proxy_input = settings_form.get_by_test_id("settings-default-collector-proxy").first
         collector_interval_input = settings_form.get_by_test_id("settings-default-collector-interval").first
         rss_entry_limit_input = settings_form.get_by_test_id("settings-rss-collector-max-entries").first
+        image_limit_input = settings_form.get_by_test_id("settings-news-item-image-limit")
         collection_threshold_input = settings_form.get_by_test_id("settings-collection-group-threshold").first
         collection_lookback_input = settings_form.get_by_test_id("settings-collection-lookback-days").first
         rss_entry_limit_warning = settings_form.get_by_test_id("settings-rss-collector-max-entries-warning").first
@@ -1654,6 +1717,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             expect(collector_interval_input).to_have_attribute("required", "")
             expect(collector_interval_input).to_have_value("0 */8 * * *")
             expect(rss_entry_limit_input).to_have_value("42")
+            expect(image_limit_input).to_have_value("8")
             expect(collection_threshold_input).to_have_value("85")
             expect(collection_lookback_input).to_have_value("30")
             expect(rss_entry_limit_warning).not_to_be_visible()
@@ -1669,6 +1733,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             collector_proxy_input.fill("https://test")
             collector_interval_input.fill("0 */8 * * 1")
             rss_entry_limit_input.fill("101")
+            image_limit_input.fill("4")
             collection_threshold_input.fill("90")
             collection_lookback_input.fill("45")
             expect(rss_entry_limit_warning).to_be_visible()
@@ -1688,6 +1753,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             expect(collector_proxy_input).to_have_value("https://test/")
             expect(collector_interval_input).to_have_value("0 */8 * * 1")
             expect(rss_entry_limit_input).to_have_value("19")
+            expect(image_limit_input).to_have_value("4")
             expect(collection_threshold_input).to_have_value("90")
             expect(collection_lookback_input).to_have_value("45")
             expect(rss_entry_limit_warning).to_be_visible()
@@ -1857,6 +1923,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             expect(collector_interval_input).to_be_visible()
             collector_interval_input.fill("0 */8 * * *")
             rss_entry_limit_input.fill("42")
+            image_limit_input.fill("8")
             collection_threshold_input.fill("85")
             collection_lookback_input.fill("30")
             story_conflict_input.fill("200")
@@ -1992,8 +2059,19 @@ class TestEndToEndAdmin(BaseE2ETest):
             page.goto(url_for("admin.bots", _external=True))
             page.get_by_test_id("new-bot-button").click()
             selector = page.get_by_role("combobox", name="LLM endpoint", exact=True)
-            for bot_type in ("story_bot", "nlp_bot", "sentiment_analysis_bot", "summary_bot"):
-                self.select_dynamic_type_and_wait(page, bot_type, selector)
+            for bot_type in ("story_bot", "nlp_bot", "image2text_bot", "summary_bot"):
+                if bot_type == "image2text_bot":
+                    provider = page.get_by_label("Captioning API")
+                    self.select_dynamic_type_and_wait(page, bot_type, provider)
+                    expect(provider).to_have_value("llm_bot")
+                    provider.select_option("media_miner")
+                    expect(page.get_by_role("textbox", name="Media Miner base URL", exact=True)).to_be_visible()
+                    expect(page.locator("#parameter-PASSWORD")).to_be_visible()
+                    expect(selector).to_be_hidden()
+                    provider.select_option("llm_bot")
+                    expect(page.locator("#parameter-PASSWORD")).to_be_disabled()
+                else:
+                    self.select_dynamic_type_and_wait(page, bot_type, selector)
                 expect(selector.locator("option:checked")).to_contain_text("E2E shared model")
                 expect(page.locator('input[name="parameters[BOT_API_KEY]"]')).to_have_count(0)
                 expect(
@@ -2002,7 +2080,7 @@ class TestEndToEndAdmin(BaseE2ETest):
                     )
                 ).to_have_count(0)
 
-            # All four types use the same endpoint form. Exercise its save, reload and clear flow once.
+            # These bots use the same endpoint form. Exercise its save, reload and clear flow once.
             selector.select_option(label="E2E shared model")
             bot_name = "E2E endpoint summary bot"
             page.get_by_role("textbox", name="Name", exact=True).fill(bot_name)
@@ -2025,11 +2103,12 @@ class TestEndToEndAdmin(BaseE2ETest):
             item_id = self.get_table_row_id_by_link_text(page, "bot-table", bot_name)
             self.delete_table_row(page, f"action-delete-{item_id}")
             page.goto(url_for("admin_settings.settings", _external=True))
-            assignments.get_by_label("Default endpoint").select_option("")
-            with_htmx_wait(page, lambda: assignments.get_by_role("button", name="Save Assignments").click())
             endpoint.locator("summary").click()
             endpoint.get_by_label("Endpoint state").select_option("false")
             endpoint.get_by_label("Responses model", exact=True).fill("response-model")
+            endpoint.get_by_label("Enable Embeddings", exact=True).check()
+            endpoint.get_by_label("Embeddings model", exact=True).fill("embedding-model")
+            endpoint.get_by_label("Embedding dimensions", exact=True).fill("1024")
             endpoint.get_by_label("Enable Decisions", exact=True).check()
             endpoint.get_by_label("Decisions model", exact=True).fill("topic-model")
             decisions_format = endpoint.get_by_label("Decisions API format")
@@ -2038,15 +2117,19 @@ class TestEndToEndAdmin(BaseE2ETest):
             decisions_format.select_option("openrouter")
             expect(decisions_url).to_be_hidden()
             with_htmx_wait(page, lambda: endpoint.get_by_role("button", name="Save Endpoint", exact=True).click())
-            assignments.get_by_label("Default endpoint").select_option(label="E2E shared model")
             assignments.get_by_label("Topic classification").select_option(label="E2E shared model")
+            assignments.get_by_label("Sentiment analysis").select_option(label="E2E shared model")
             with_htmx_wait(page, lambda: assignments.get_by_role("button", name="Save Assignments").click())
             page.reload()
             expect(assignments.get_by_label("Topic classification").locator("option:checked")).to_have_text("E2E shared model")
+            expect(assignments.get_by_label("Sentiment analysis").locator("option:checked")).to_have_text("E2E shared model")
             endpoint.locator("summary").click()
             expect(endpoint.get_by_label("Enable Responses", exact=True)).to_be_checked()
             expect(endpoint.get_by_label("Enable Decisions", exact=True)).to_be_checked()
             expect(endpoint.get_by_label("Responses model", exact=True)).to_have_value("response-model")
+            expect(endpoint.get_by_label("Embeddings model", exact=True)).to_have_value("embedding-model")
+            expect(endpoint.get_by_label("Embedding dimensions", exact=True)).to_have_value("1024")
+            endpoint.get_by_label("Embedding dimensions", exact=True).fill("")
             expect(endpoint.get_by_label("Decisions model", exact=True)).to_have_value("topic-model")
             expect(decisions_format).to_have_value("openrouter")
             expect(decisions_url).to_be_hidden()
@@ -2058,6 +2141,7 @@ class TestEndToEndAdmin(BaseE2ETest):
             page.reload()
             endpoint.locator("summary").click()
             expect(decisions_format).to_have_value("openai_decisions")
+            expect(endpoint.get_by_label("Embedding dimensions", exact=True)).to_have_value("")
             expect(endpoint.get_by_label("Decisions model", exact=True)).to_have_value("topic-model")
             expect(decisions_url).to_have_value("https://provider.example/alpha/decisions")
             endpoint.get_by_label("Enable Decisions", exact=True).uncheck()
@@ -2074,14 +2158,70 @@ class TestEndToEndAdmin(BaseE2ETest):
             endpoint.get_by_label("Enable Decisions", exact=True).check()
             assignments.get_by_label("Default endpoint").select_option("")
             assignments.get_by_label("Topic classification").select_option("")
+            assignments.get_by_label("Sentiment analysis").select_option("")
             with_htmx_wait(page, lambda: assignments.get_by_role("button", name="Save Assignments").click())
             endpoint.locator("summary").click()
             with_htmx_wait(page, lambda: endpoint.get_by_role("button", name="Delete Endpoint").click())
             expect(endpoint).to_have_count(0)
 
+        def check_hrag_indexing():
+            page.goto(url_for("admin_settings.settings", _external=True))
+            page.get_by_test_id("settings-chat-section").locator("summary").click()
+            effort = page.get_by_role("combobox", name="HRAG extraction reasoning", exact=True)
+            expect(effort).to_have_value("low")
+            effort.select_option("default")
+            verification = page.get_by_test_id("settings-chat-form").get_by_role(
+                "combobox", name="HRAG relationship verification", exact=True
+            )
+            expect(verification).to_have_value("false")
+            interval = page.get_by_test_id("settings-hrag-index-interval")
+            expect(interval).to_have_value("60")
+            interval.fill("90")
+            page.get_by_test_id("settings-hrag-chunk-size").fill("500")
+            page.get_by_test_id("settings-hrag-chunk-overlap").fill("50")
+            with_htmx_wait(page, lambda: page.get_by_test_id("settings-chat-submit").click())
+            page.reload()
+            page.get_by_test_id("settings-chat-section").locator("summary").click()
+            expect(effort).to_have_value("default")
+            expect(verification).to_have_value("false")
+            expect(interval).to_have_value("90")
+            interval.fill("0")
+            expect(page.get_by_test_id("settings-hrag-chunk-size")).to_have_value("500")
+            expect(page.get_by_test_id("settings-hrag-chunk-overlap")).to_have_value("50")
+            page.get_by_test_id("settings-hrag-chunk-size").fill("3000")
+            page.get_by_test_id("settings-hrag-chunk-overlap").fill("100")
+            effort.select_option("low")
+            with_htmx_wait(page, lambda: page.get_by_test_id("settings-chat-submit").click())
+            page.get_by_test_id("settings-chat-section").locator("summary").click()
+            expect(interval).to_have_value("0")
+            expect(verification).to_have_value("false")
+            interval.fill("60")
+            expect(page.get_by_test_id("settings-hrag-chunk-size")).to_have_value("3000")
+            page.get_by_test_id("settings-hrag-chunk-size").fill("2000")
+            page.get_by_test_id("settings-hrag-chunk-overlap").fill("200")
+            with_htmx_wait(page, lambda: page.get_by_test_id("settings-chat-submit").click())
+            page.get_by_test_id("settings-chat-section").locator("summary").click()
+            panel = page.locator("#settings-hrag-index")
+            expect(panel.get_by_role("heading", name="HRAG indexing")).to_be_visible()
+            with page.expect_response(
+                lambda response: response.request.method == "POST" and response.url.endswith("/settings/hrag")
+            ) as started:
+                panel.get_by_role("button", name="Start indexing", exact=True).click()
+            assert started.value.status == 202
+            expect(panel.get_by_role("status").filter(has_text="HRAG indexing queued")).to_be_visible()
+            with page.expect_response(
+                lambda response: response.request.method == "GET" and response.url.endswith("/settings/hrag")
+            ) as refreshed:
+                panel.get_by_role("link", name="Refresh status", exact=True).click()
+            assert refreshed.value.ok
+            expect(panel.get_by_role("button", name="Start indexing", exact=True)).to_be_visible()
+            expect(page.locator("#settings-hrag-index")).to_have_count(1)
+
         go_to_admin_settings()
         check_default_values()
         check_llm_endpoints()
+        if os.environ.get("TARANIS_E2E_HRAG_ENABLED") == "true":
+            check_hrag_indexing()
         change_default_values()
         check_new_values()
         exported_stories_file = test_export_all_stories(pre_seed_stories)

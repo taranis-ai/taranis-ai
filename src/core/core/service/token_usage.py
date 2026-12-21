@@ -4,7 +4,7 @@ from datetime import datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from models.dashboard import TokenUsageFilter, TokenUsageSummary
+from models.dashboard import TokenUsageBucket, TokenUsageFilter, TokenUsageSummary
 from sqlalchemy import and_, case, func, select
 
 from core.managers.db_manager import db
@@ -40,6 +40,8 @@ def _cost(value: Any) -> Decimal | None:
 def normalize_usage(usage: Any, api_format: str) -> dict[str, Any]:
     """Map a provider usage object to token columns; values the provider did not report stay None, never 0."""
     usage = usage if isinstance(usage, dict) else {}
+    if api_format == "embeddings" and "prompt_tokens" in usage:
+        api_format = "chat_completions"
     input_key, input_details, output_key, output_details = _USAGE_FIELDS.get(api_format, _USAGE_FIELDS["responses"])
     input_details_value = usage.get(input_details)
     output_details_value = usage.get(output_details)
@@ -94,5 +96,5 @@ def get_token_usage_summary(filters: TokenUsageFilter) -> dict[str, Any]:
         .group_by(day, group_column)
         .order_by(day, key)
     )
-    buckets = [dict(row) for row in db.session.execute(statement).mappings()]
+    buckets = [TokenUsageBucket.model_validate(row) for row in db.session.execute(statement).mappings()]
     return TokenUsageSummary(start=filters.start, end=filters.end, group_by=filters.group_by, buckets=buckets).model_dump(mode="json")

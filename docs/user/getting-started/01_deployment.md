@@ -37,7 +37,7 @@ Taranis AI uses Redis and RQ for worker queues, scheduled jobs, and frontend cac
 | `REDIS_PASSWORD` | core, frontend, workers | Redis password. Set this in production. |
 | `CACHE_REDIS_URL` | core, frontend | Optional dedicated Redis URL for frontend cache and cache invalidation. Falls back to `REDIS_URL`. |
 | `CACHE_REDIS_PASSWORD` | core, frontend | Optional dedicated cache Redis password. Falls back to `REDIS_PASSWORD`. |
-| `RQ_DEFAULT_JOB_TIMEOUT` | core | Default RQ job timeout in seconds for queued worker tasks. Default: `180`. |
+| `RQ_DEFAULT_JOB_TIMEOUT` | core | Default job timeout in seconds (1800). |
 
 The Compose deployment wires Redis into `core`, `frontend`, `collector`, `cron`, and `workers`. If queued jobs are accepted but not processed, verify that Redis is reachable and at least one worker container is running.
 
@@ -45,24 +45,11 @@ See [Background Jobs](07_background-jobs.md) for Redis/RQ architecture, health c
 
 ### LLM bot settings
 
-The Compose deployment includes the optional `llm-bot` service for LLM-backed summaries, title generation, NER, clustering, and sentiment.
-
-| Variable | Purpose |
-| --- | --- |
-| `BOT_API_KEY` | Shared secret used by workers when calling bot services. |
-| `LLM_BASE_URL` | Base URL of the upstream OpenAI-compatible API. |
-| `LLM_API_KEY` | Upstream API key. |
-| `LLM_MODEL` | Model name, unless the upstream provides a default. |
-| `LLM_TIMEOUT` | Upstream request timeout in seconds. |
-| `LLM_BOT_PORT` | Internal `llm-bot` port, default `8000`. |
-
-See [LLM Bot Service](08_llm-bot.md) for endpoint mapping and bot configuration.
+Compose provides private inference at `http://llm-inference:8000/v1`. See [LLM-backed bots](08_llm-bot.md) for provider setup.
 
 ### Analyst Chat
 
-Optional [Chat](../chat/_index.md) is disabled by default. Enable `CHAT_ENABLED=true` on core and frontend, then configure the provider in **Admin Settings > Chat**. Chat uses Redis and calls its provider directly from core, independently of `llm-bot` and workers.
-
-See [Chat deployment](09_chat.md) for setup, proxy timeouts, validation, and disabling the feature while preserving history.
+[Chat](../chat/_index.md) is off by default. [Enable it](09_chat.md) on Core and frontend, then [assign a provider](../admin/chat.md). Core calls it directly and requires Redis.
 
 ### Template compatibility check
 

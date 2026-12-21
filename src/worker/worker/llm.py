@@ -9,6 +9,7 @@ from llm_bot.decisions_client import DecisionsClient
 from llm_bot.schemas import ImageInput
 from llm_bot.tasks.decision_utils import DecisionsTask
 from llm_bot.tasks.llm_utils import InvalidLLMOutputError, LLMTask, MissingOutputTextError
+from models.hrag import ReasoningEffort
 from models.llm import LLMEndpoint
 from niquests.exceptions import RequestException, Timeout
 from pydantic import ValidationError
@@ -50,12 +51,12 @@ class UsageLLMClient(LLMClient):
         return response
 
 
-def get_llm_client(parameters: dict) -> UsageLLMClient:
+def get_llm_client(parameters: dict, reasoning_effort: ReasoningEffort | None = None) -> UsageLLMClient:
     endpoint = parameters.get("llm_endpoint")
     if not endpoint:
         raise LLMConfigurationError
     config = LLMEndpoint.model_validate(endpoint)
-    if not config.enabled or config.is_decisions:
+    if not config.enabled or config.is_decisions or config.api_format == "embeddings":
         raise LLMConfigurationError
     client = UsageLLMClient(
         base_url=config.base_url,
@@ -63,6 +64,7 @@ def get_llm_client(parameters: dict) -> UsageLLMClient:
         model=config.model,
         api_mode=config.api_format,
         timeout=parameters.get("REQUESTS_TIMEOUT") or config.timeout,
+        reasoning_effort=reasoning_effort,
     )
     # The library treats an empty model as an environment fallback. Settings own it here.
     client.model = config.model
@@ -77,7 +79,7 @@ def get_decisions_client(parameters: dict) -> DecisionsClient:
     config = LLMEndpoint.model_validate(endpoint)
     if not config.enabled or not config.is_decisions:
         raise LLMTaskError(
-            "Select a realtime Decisions endpoint for this bot in Admin Settings > LLM Endpoints.",
+            "Select a realtime Decisions endpoint in Admin Settings > LLM Endpoints.",
             "llm_not_configured",
         )
     return DecisionsClient(

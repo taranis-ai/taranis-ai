@@ -1,6 +1,3 @@
-from datetime import UTC, datetime
-from urllib.parse import urlsplit
-
 from llm_bot.schemas import ClusterRequest
 from llm_bot.tasks.cluster import prepare_cluster
 from rq import Retry
@@ -12,55 +9,20 @@ from worker.log import logger
 from .base_bot import BaseBot
 
 
-CLUSTER_LEAD_CHARS = 100
-# Keeps the summary under llm-bot's per-story limit (800 chars) so date, source, and lead survive long titles.
-CLUSTER_TITLE_CHARS = 300
-HOSTLESS_SCHEMES = ("mailto:", "tel:", "urn:", "data:")
+# llm-bot builds the clustering text from these fields of the earliest news item; nothing else is handed over.
+CLUSTER_ITEM_FIELDS = ("title", "content", "published", "link", "source")
 
 
-def _host(url: str | None, *, bare_host: bool = True) -> str:
-    # hostname drops credentials and port; malformed URLs yield no host instead of failing the batch.
-    url = url or ""
-    if url and "://" not in url and not url.startswith("//"):
-        if not bare_host or url.lower().startswith(HOSTLESS_SCHEMES):
-            # Relative links ("articles/story") and hostless schemes have no host of their own.
-            return ""
-        # Bare hosts like "example.org:8080" would otherwise parse as a scheme or path.
-        url = f"//{url}"
-    try:
-        hostname = urlsplit(url).hostname
-    except ValueError:
-        return ""
-    return (hostname or "").removeprefix("www.")
-
-
-def _published(value: str | None) -> datetime | None:
-    if not value:
-        return None
-    try:
-        published = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    if published.tzinfo is None:
-        published = published.replace(tzinfo=UTC)
-    return published.astimezone(UTC)
-
-
-def _earliest_first(news_item: dict) -> tuple[bool, datetime]:
-    published = _published(news_item.get("published"))
-    # Items without a valid publication date sort last.
-    return published is None, published or datetime.max.replace(tzinfo=UTC)
-
-
-def cluster_summary(story: dict) -> str:
-    """Describe a story by its earliest news item: title, publication time, source host, and text lead."""
-    items = [item for item in story.get("news_items") or [] if isinstance(item, dict)]
-    item = min(items, key=_earliest_first, default={})
-    title = (item.get("title") or story.get("title") or "")[:CLUSTER_TITLE_CHARS]
-    published = _published(item.get("published"))
-    host = _host(item.get("link"), bare_host=False) or _host(item.get("source"))
-    lead = (item.get("content") or "")[:CLUSTER_LEAD_CHARS]
-    return f"Title: {title}\nPublished: {published.strftime('%Y-%m-%d %H:%M') if published else ''}\nSource: {host}\nLead: {lead}"
+def _cluster_story(story: dict) -> dict:
+    """Story as sent to llm-bot; its title is the fallback when the earliest item has none."""
+    return {
+        "id": story["id"],
+        "title": story.get("title"),
+        "tags": story.get("tags", {}),
+        "news_items": [
+            {field: item.get(field) for field in CLUSTER_ITEM_FIELDS} for item in story.get("news_items") or [] if isinstance(item, dict)
+        ],
+    }
 
 
 class StoryBot(BaseBot):
@@ -80,9 +42,7 @@ class StoryBot(BaseBot):
         logger.info(f"Clustering {len(data)} stories")
         client = get_llm_client(parameters)
         try:
-            request = ClusterRequest.model_validate(
-                {"stories": [{"id": story["id"], "tags": story.get("tags", {}), "summary": cluster_summary(story)} for story in data]}
-            )
+            request = ClusterRequest.model_validate({"stories": [_cluster_story(story) for story in data]})
         except JobTimeoutException:
             raise
         except Exception:

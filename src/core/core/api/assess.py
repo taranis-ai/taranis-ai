@@ -1,7 +1,7 @@
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from flask import Blueprint, Flask, request
+from flask import Blueprint, Flask, Response, request
 from flask.views import MethodView
 from flask_jwt_extended import current_user
 from models.assess import (
@@ -9,15 +9,19 @@ from models.assess import (
     ASSESS_FILTER_MULTI_KEYS,
     AnalystReviewActionPayload,
     AssessSearchFilters,
+    NewsItemUngroupPayload,
     StoryBookmarkCreatePayload,
     StoryBookmarkMembershipPayload,
     StoryBookmarkOrderPayload,
     StoryBookmarkStoryPayload,
     StoryBookmarkUpdatePayload,
+    StoryGroupPayload,
     StoryNewsItemOrderPayload,
+    StorySelection,
     StoryUpdatePayload,
 )
 from pydantic import ValidationError
+from werkzeug.utils import secure_filename
 
 from core.api.utils import request_id_list
 from core.config import Config
@@ -28,6 +32,8 @@ from core.managers.decorators import extract_args, validate_json
 from core.managers.realtime_publisher import realtime_publisher
 from core.model import bot, connector, news_item, news_item_tag, osint_source, report_item, story
 from core.model.filter_data import FilterData
+from core.model.news_item_attachment import NewsItemAttachment
+from core.model.revision import check_edit_revision
 from core.model.story_conflict import StoryConflict
 from core.service.analyst_review import AnalystReviewService
 from core.service.cache_invalidation import (
@@ -103,11 +109,13 @@ class NewsItemFetch(MethodView):
         if not self._is_supported_web_url(url):
             return {"error": "A valid http or https URL is required"}, 400
 
-        response, status = StoryService.fetch_and_create_story(parameters, user_id=current_user.id)
-        if 200 <= status < 300:
-            realtime_publisher.assess_changed()
-            invalidate_frontend_cache_on_success(status, scopes=(SCOPE_ASSESS_VIEWS, SCOPE_STORY_REPORT_VIEWS))
-        return response, status
+        return queue_manager.queue_manager.fetch_single_news_item(parameters, current_user.id)
+
+
+class NewsItemFetchStatus(MethodView):
+    @auth_required("ASSESS_CREATE")
+    def get(self, fetch_id):
+        return queue_manager.queue_manager.get_url_import(fetch_id, current_user.id)
 
 
 class NewsItem(MethodView):
@@ -142,6 +150,26 @@ class NewsItem(MethodView):
         return response, code
 
 
+class AttachmentContent(MethodView):
+    @auth_required("ASSESS_ACCESS")
+    def get(self, attachment_id: str):
+        attachment = NewsItemAttachment.get(attachment_id)
+        item = news_item.NewsItem.get(attachment.news_item_id) if attachment else None
+        if not attachment or not item or not item.story or not item.allowed_to_read(current_user):
+            return {"error": "Attachment not found"}, 404
+        response = Response(
+            attachment.data,
+            mimetype=attachment.mime_type,
+            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+        )
+        if attachment.is_image:
+            response.headers["Content-Disposition"] = "inline"
+        else:
+            filename = secure_filename(attachment.filename or "") or attachment.id
+            response.headers.set("Content-Disposition", "attachment", filename=filename)
+        return response
+
+
 class NewsItemCTI(MethodView):
     @auth_required("ASSESS_ACCESS")
     def get(self, item_id: str):
@@ -172,6 +200,12 @@ class UpdateNewsItemTags(MethodView):
             item.story and not item.story.allowed_to_update(current_user)
         ):
             return {"error": "User does not have write access to this news item"}, 403
+
+        if "revision" in request.args:
+            if not item.story or item.story_id != request.args.get("story_id"):
+                return {"error": "Article ownership changed. Reload the story."}, 409
+            if conflict := check_edit_revision(item.story, {"revision": request.args.get("revision", type=int)}):
+                return conflict
 
         tags = request.json
         if not isinstance(tags, (list, dict)):
@@ -344,7 +378,9 @@ class StoryNewsItemOrder(MethodView):
             payload = StoryNewsItemOrderPayload.model_validate(request.json)
         except ValidationError as exc:
             return _validation_error_response(exc)
-        response, code = StoryService.order_news_items(story_id, payload.news_item_ids, payload.expected_news_item_ids, current_user)
+        response, code = StoryService.order_news_items(
+            story_id, payload.news_item_ids, payload.expected_news_item_ids, current_user, payload.revision
+        )
         if code == 200:
             realtime_publisher.assess_changed()
         invalidate_frontend_cache_on_success(code, scopes=(SCOPE_STORY_REPORT_VIEWS,), object_ids={"story": story_id})
@@ -361,11 +397,12 @@ class UnGroupNewsItem(MethodView):
     @auth_required("ASSESS_UPDATE")
     @validate_json
     def put(self):
-        if not (newsitem_ids := request.json):
-            return {"error": "No news item ids provided"}, 400
-        actor = story.Story.last_change_for_user(current_user)
+        try:
+            payload = NewsItemUngroupPayload.model_validate(request.json)
+        except ValidationError as exc:
+            return _validation_error_response(exc)
         confirm = request.args.get("confirm", "").lower() == "true"
-        response, code = StoryService.ungroup_news_items(newsitem_ids, current_user, actor=actor, confirm=confirm)
+        response, code = StoryService.ungroup_news_items(payload.expected_owners, current_user, confirm=confirm, revisions=payload.revisions)
         if 200 <= code < 300:
             realtime_publisher.assess_changed()
         invalidate_frontend_cache_on_success(code, scopes=(SCOPE_STORY_VIEWS, SCOPE_REPORT_VIEWS))
@@ -376,9 +413,11 @@ class UnGroupStories(MethodView):
     @auth_required("ASSESS_UPDATE")
     @validate_json
     def put(self):
-        if not (story_ids := request.json):
-            return {"error": "No story ids provided"}, 400
-        response, code = StoryService.ungroup_stories(story_ids, current_user)
+        try:
+            selection = StorySelection.model_validate(request.json)
+        except ValidationError as exc:
+            return _validation_error_response(exc)
+        response, code = StoryService.ungroup_stories(selection.revisions, current_user)
         if 200 <= code < 300:
             realtime_publisher.assess_changed()
         invalidate_frontend_cache_on_success(code, scopes=(SCOPE_STORY_VIEWS,))
@@ -388,27 +427,20 @@ class UnGroupStories(MethodView):
 class GroupAction(MethodView):
     @auth_required("ASSESS_UPDATE")
     @validate_json
-    def put(self):
-        if not (story_ids := request.json):
-            return {"error": "No story ids provided"}, 400
-        actor = story.Story.last_change_for_user(current_user)
-        response, code = StoryService.group_stories(story_ids, current_user, actor=actor)
+    def post(self):
+        try:
+            payload = StoryGroupPayload.model_validate(request.json)
+        except ValidationError as exc:
+            return _validation_error_response(exc)
+        expected_revisions = {s.id: (s.revision, s.revision_id) for s in payload.stories}
+        story_ids = list(expected_revisions)
+        response, code = StoryService.group_stories(story_ids, current_user, expected_revisions=expected_revisions)
         if 200 <= code < 300:
             realtime_publisher.assess_changed()
         invalidate_frontend_cache_on_success(code, scopes=(SCOPE_STORY_VIEWS, SCOPE_REPORT_VIEWS))
         return response, code
 
-    @auth_required("ASSESS_UPDATE")
-    @validate_json
-    def post(self):
-        if not (story_ids := request.json):
-            return {"error": "No story ids provided"}, 400
-        actor = story.Story.last_change_for_user(current_user)
-        response, code = StoryService.group_stories(story_ids, current_user, actor=actor)
-        if 200 <= code < 300:
-            realtime_publisher.assess_changed()
-        invalidate_frontend_cache_on_success(code, scopes=(SCOPE_STORY_VIEWS, SCOPE_REPORT_VIEWS))
-        return response, code
+    put = post
 
 
 class BotActions(MethodView):
@@ -443,6 +475,10 @@ class BotActions(MethodView):
 
         if bot_id == "generate_tags":
             response, code = queue_manager.queue_manager.execute_tagging_tasks(filter=filter_data, user_id=current_user.id)
+        elif bot_id == "regenerate_image_descriptions":
+            if len(story_ids) != 1 or report_ids:
+                return {"error": "Select one story to regenerate image descriptions"}, 400
+            response, code = queue_manager.queue_manager.regenerate_image_descriptions(story_ids[0], user_id=current_user.id)
         else:
             if selected_bot := bot.Bot.filter_by_type(bot_id):
                 bot_id = selected_bot.id
@@ -660,7 +696,9 @@ def initialize(app: Flask):
     assess_bp.add_url_rule("/filter-lists", view_func=FilterLists.as_view("filter_lists"))
     assess_bp.add_url_rule("/import", view_func=AssessImport.as_view("import"))
     assess_bp.add_url_rule("/news-items", view_func=NewsItems.as_view("news_items"))
+    assess_bp.add_url_rule("/attachments/<string:attachment_id>", view_func=AttachmentContent.as_view("attachment_content"))
     assess_bp.add_url_rule("/news-items/fetch", view_func=NewsItemFetch.as_view("news_item_fetch"))
+    assess_bp.add_url_rule("/news-items/fetch/<uuid:fetch_id>", view_func=NewsItemFetchStatus.as_view("news_item_fetch_status"))
     assess_bp.add_url_rule("/news-items/<string:item_id>", view_func=NewsItem.as_view("news_item"))
     assess_bp.add_url_rule("/news-items/<string:item_id>/cti", view_func=NewsItemCTI.as_view("news_item_cti"))
     assess_bp.add_url_rule(

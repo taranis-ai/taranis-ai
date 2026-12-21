@@ -114,6 +114,11 @@ def test_realtime_secrets_have_no_usable_defaults():
         )
 
 
+def test_hrag_requires_chat():
+    assert Settings(CHAT_ENABLED=False, HRAG_ENABLED=True).HRAG_ENABLED is False
+    assert Settings(CHAT_ENABLED=True, HRAG_ENABLED=True).HRAG_ENABLED is True
+
+
 def test_core_sentry_dsn_is_read_from_settings():
     settings = Settings(TARANIS_CORE_SENTRY_DSN="https://core@example.invalid/2")
 
@@ -290,6 +295,7 @@ def test_pre_seed_settings_initialization(session, admin_user, monkeypatch):
         "default_collector_proxy": "http://proxy:8080",
         "chat_llm_base_url": "https://provider.example/v1",
         "chat_llm_api_key": "legacy-test-key",
+        "hrag_vector_limit": "3",
     }
     monkeypatch.setattr(Config, "DEBUG", False)
     monkeypatch.setenv("PRE_SEED_SETTINGS", json.dumps(seed))
@@ -306,12 +312,13 @@ def test_pre_seed_settings_initialization(session, admin_user, monkeypatch):
     expected["llm_endpoints"] = initialized["llm_endpoints"]
     expected["llm_default_endpoint"] = initialized["llm_default_endpoint"]
     expected["internal_llm_endpoint_id"] = initialized["llm_default_endpoint"]
-    assert PersistentSettings.get_settings() == expected
+    assert initialized == expected
+    assert PersistentSettings.get_settings_entry().settings["hrag_vector_limit"] == 3
     assert admin_user.profile["onboarding_enabled"] is False
     assert config.PRE_SEED_SETTINGS == seed
     assert PersistentSettings.get_llm_endpoint("chat")["api_key"] == "legacy-test-key"
     assert PersistentSettings.get_llm_endpoint("clustering")["base_url"] == "http://llm-inference:8000/v1"
-    assert "chat_llm_api_key" not in PersistentSettings.get_settings()
+    assert "chat_llm_api_key" not in initialized
 
     _, status = PersistentSettings.update({"settings": {"rss_collector_max_entries": 25}})
     assert status == 200
@@ -435,6 +442,7 @@ def test_deployment_llm_default_initialization(session, monkeypatch, debug):
 
     internal_bot = next(bot for bot in session.query(Bot) if bot.type.value == "nlp_bot")
     internal_bot.parameters = {**internal_bot.parameters, "BOT_ENDPOINT": "http://old-bot/ner", "BOT_API_KEY": "old-key"}
+    assert not {"BOT_ENDPOINT", "BOT_API_KEY"}.intersection(internal_bot.to_dict()["parameters"])
     values = PersistentSettings.get_settings()
     values["llm_chat_endpoint"] = ""
     del values["llm_endpoints"][endpoint_id]
@@ -491,3 +499,18 @@ def test_deployment_llm_default_initialization(session, monkeypatch, debug):
     saved = PersistentSettings.get_settings()
     assert saved["llm_endpoints"][saved["llm_default_endpoint"]]["enabled"] is False
     assert PersistentSettings.get_llm_endpoint("clustering") is None
+
+    # A Decisions-only default could serve classification before Image2Text existed.
+    saved["llm_endpoints"]["topics"] = {"name": "Topics", "base_url": "https://topics.example/v1", "api_format": "systemone", "enabled": True}
+    saved["llm_default_endpoint"] = "topics"
+    for feature in ("chat", "clustering", "summarization", "ner", "sentiment"):
+        saved[f"llm_{feature}_endpoint"] = "custom"
+    del saved["llm_image2text_endpoint"]
+    entry.settings = saved
+    session.commit()
+    pre_seed_update(db.engine)
+    assert PersistentSettings.get_llm_endpoint("classification")["api_format"] == "systemone"
+    assert PersistentSettings.get_llm_endpoint("image2text") is None
+    assert PersistentSettings.update({"settings": {"llm_image2text_endpoint": "topics"}})[1] == 400
+    assert PersistentSettings.update({"settings": {"llm_image2text_endpoint": "custom"}})[1] == 200
+    assert PersistentSettings.get_llm_endpoint("image2text")["base_url"] == "https://custom.example/v1"

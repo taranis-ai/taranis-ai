@@ -28,6 +28,34 @@ cp env.sample .env
 
 Open file `.env` and defaults if needed
 
+### Hybrid retrieval (HRAG)
+
+The overlay adds dedicated indexing workers, FalkorDB and PostgreSQL 18 with pgvector. Core needs permission to install `vector`.
+
+The overlay's PostgreSQL image is Debian-based, while the default `postgres:18-alpine` image is not. Alpine and Debian sort text differently, so never start the overlay on an existing Alpine `database_data` volume: PostgreSQL starts without error, but text indexes stop matching their rows. Move the data with a logical dump instead:
+
+1. Run `database/backup.sh` and keep the printed backup directory.
+2. Run `docker compose down` and `docker volume rm <project>_database_data`.
+3. Complete the `.env` settings below and add `COMPOSE_FILE=compose.yml:compose.hrag.yml`. Run `database/restore.sh --database <backup_dir>`; it initializes the fresh volume with the overlay's image. Keep the backup until the restored data is verified.
+
+The same steps move data from an older PostgreSQL major version.
+
+Set `CHAT_ENABLED=true` and `HRAG_FALKORDB_PASSWORD` (`openssl rand -hex 32`) in the private Compose `.env`, then run
+
+```bash
+docker compose -f compose.yml -f compose.hrag.yml up -d
+```
+
+1. In **Admin Settings → LLM Endpoints**, assign Chat, embeddings, graph planning and extraction. Optional relationship verification needs realtime Decisions.
+2. In **Admin Settings → Chat**, set chunking, retrieval limits and the indexing interval (60 minutes by default, 0 for manual). Run topic classification first for topic-specific extraction. Select **Start indexing**. If scheduling fails, save the interval again.
+3. Check failures before activating a replacement. An all-failed generation cannot activate. A generation with no stored passages cannot replace a searchable embedding index. Verify graph and passage citations in Chat.
+
+**Start indexing** also rebuilds an empty FalkorDB from saved extractions. **My Tasks** shows when Core processes the manual request. Check progress in **Admin Settings → Chat**. Keep a worker on the `misc` queue. Its maintenance pass resumes unfinished work even in manual mode.
+
+Graph extraction, repair and all verification batches share 600 seconds per item. If they exceed that budget, the worker discards partial results and marks the item failed. Reprocess the generation after addressing the delay. Run matching Core and Worker versions.
+
+Core skips inference and marks an item failed if its vectors could exceed `MAX_CONTENT_LENGTH` (50 MiB by default) or its embedding requests could exceed 600 seconds. Each batch of up to 32 chunks counts as one full endpoint timeout, leaving 120 seconds for the worker to claim the item and submit results. Increase chunk size or lower the indexed content limit, then start indexing again. If you only change the endpoint timeout, reprocess the generation.
+
 ### Settings preseeding
 
 Before the first startup, pass `PRE_SEED_SETTINGS` to the core container as a flat JSON object using the keys stored in Admin Settings. Any subset (or all settings) can be supplied; omitted keys retain their built-in defaults. The shipped Compose files (including load, minimal, PPN, and Tor variations) forward this variable from your shell or `.env`, defaulting to `{}`. For example, add this line to `.env`:
@@ -50,7 +78,7 @@ Core registers internal inference on every startup and selects it when no shared
 
 Set `LLM_INFERENCE_API_KEY` in the private `.env`; Core and inference share it. Restart both after rotation. Blank disables authentication and clears the stored internal key.
 
-Configure providers in **Admin Settings > LLM Endpoints** for Chat, clustering, summarization/titles, NER, sentiment, and topic classification. A provider can enable multiple API formats with separate models. Topic classification uses its realtime Decisions format; see the [upgrade instructions](../deploy/README.md#topic-classification-upgrade). Bot selection overrides its feature assignment, then the shared default. Workers must reach the selected providers.
+In **Admin Settings → LLM Endpoints**, assign providers for [Chat](../docs/user/admin/chat.md) and [bots](../docs/user/getting-started/08_llm-bot.md). Before upgrading, review [topic classification](../deploy/README.md#topic-classification-upgrade) and [sentiment](../deploy/README.md#sentiment-decisions-upgrade).
 
 Endpoint checks contact every saved provider, including unassigned ones. HTTP sends credentials and request content without encryption; use HTTPS across untrusted networks. Keys are stored in the database, so protect access and backups.
 
@@ -231,6 +259,12 @@ Taranis AI supports Sentry monitoring in `core` and `frontend`, plus OpenTelemet
 [OpenTelemetry Flask instrumentation](https://opentelemetry-python-contrib.readthedocs.io/en/latest/instrumentation/flask/flask.html) for the web services.
 Set `OTEL_EXPORTER_OTLP_ENDPOINT` to one OTLP/HTTP base URL. Taranis sends traces to `/v1/traces` and metrics to `/v1/metrics`; leaving the base endpoint unset disables OpenTelemetry.
 
+Set `TARANIS_CORE_SENTRY_DSN` and `TARANIS_FRONTEND_SENTRY_DSN` independently to enable Sentry errors, tracing and trace-based profiling. An empty DSN disables Sentry for that service. The default Compose file supports three optional flags, all disabled by default.
+
+- `SENTRY_ENABLE_LOGS` forwards Python logs at INFO and above. Review log content for sensitive data before enabling it.
+- `SENTRY_SEND_DEFAULT_PII` enables automatic user information collection. Request bodies, cookies, headers, query parameters, SQL parameters and stack frame variables remain excluded from automatic collection.
+- `SENTRY_ENABLE_DB_QUERY_SOURCE` adds source locations to eligible Core database spans.
+
 Every Compose configuration includes an optional [Grafana OpenTelemetry LGTM](https://grafana.com/docs/opentelemetry/docker-lgtm/) service. Start the application and the bundled telemetry stack with:
 
 ```bash
@@ -354,6 +388,7 @@ Taranis Python clients use redis-py's default RESP3 protocol with maintenance no
 | `TARANIS_BASE_PATH`           | Path under which Taranis AI is reachable   | `/`           |
 | `GRANIAN_WORKERS_MAX_RSS`     | Per-worker Granian RSS recycle limit in MiB| `4096`        |
 | `CHAT_ENABLED`                | Enable the optional analyst Chat API; configure the provider in Admin Settings > LLM Endpoints | `false` |
+| `HRAG_ENABLED`                | Enable hybrid retrieval in Chat (`compose.hrag.yml` sets it); ignored with a warning unless `CHAT_ENABLED` is true | `false` |
 
 The supplied Centrifugo configuration enables presence only for `global:events`, which every authenticated browser already receives. Core uses the server API to provide the `ADMIN_OPERATIONS`-protected connected-client snapshot on the Admin Notifications page; browsers are not granted presence access, and organization/user channel presence remains disabled.
 

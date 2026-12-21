@@ -69,6 +69,20 @@ def _json_request_body(call: Any) -> dict[str, Any]:
     return json.loads(body or "{}")
 
 
+def test_story_resolution_continues_to_article_review(authenticated_client, responses_mock, htmx_header):
+    responses_mock.put(
+        f"{Config.TARANIS_CORE_URL}/connectors/conflicts/stories/story-1",
+        json={"incoming_story_id": "story-1"},
+        status=202,
+    )
+    response = authenticated_client.post(
+        url_for("base.story_conflict_resolve", story_id="story-1"),
+        data={"resolved_story": "{}", "version": "reviewed"},
+        headers=htmx_header,
+    )
+    assert response.headers["HX-Redirect"] == url_for("base.news_item_conflicts")
+
+
 def test_dashboard_limits_recent_tags_and_shows_saved_filters(authenticated_client, auth_user, responses_mock, mock_core_get_endpoints):
     _ = mock_core_get_endpoints
     saved_user = auth_user.model_copy(deep=True)
@@ -460,6 +474,24 @@ class TestSourceView:
         tree = html.fromstring(response.text)
         assert tree.xpath('//*[@data-testid="detail-collection-period-day"][@aria-current="true"]')
         assert parse_qs(urlparse(responses_mock.calls[0].request.url).query)["period"] == ["day"]
+
+    def test_connector_managed_source_is_read_only(self, authenticated_client, responses_mock):
+        source = OSINTSource(
+            id="imported", name="Provider News <Sunday>", type=COLLECTOR_TYPES.RSS_COLLECTOR, enabled=False, connector_managed=True
+        )
+        url = f"{Config.TARANIS_CORE_URL}/config/osint-sources"
+        responses_mock.get(url, json={"items": [source.model_dump(mode="json")], "total_count": 1})
+        responses_mock.get(f"{url}/imported", json=source.model_dump(mode="json"))
+
+        listing = html.fromstring(authenticated_client.get(SourceView.get_base_route()).text)
+        row = listing.xpath('//tr[.//a[contains(., "Provider News")]]')[0]
+        assert source.name in row.text_content()
+        assert "Connector managed" in row.text_content()
+        assert row.xpath('.//input[@type="checkbox"][@disabled]')
+        assert row.xpath('.//*[@aria-label="View"]') and not row.xpath(".//button")
+        detail = html.fromstring(authenticated_client.get(SourceView.get_edit_route(osint_source_id="imported")).text)
+        assert "This source is read-only" in detail.text_content()
+        assert not detail.xpath('//form[@id="osint_source-form"]')
 
     def test_bulk_create_view_uses_url_based_collectors(self, authenticated_client):
         create_form_response = authenticated_client.get(SourceView.get_edit_route(osint_source_id="0"))

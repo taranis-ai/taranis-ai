@@ -164,7 +164,7 @@ def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_pers
 
             for bot_type in ("nlp_bot", "sentiment_analysis_bot", "cybersec_classifier_bot"):
                 selected_endpoint_id = endpoint_id
-                if bot_type != "nlp_bot":
+                if bot_type in {"sentiment_analysis_bot", "cybersec_classifier_bot"}:
                     response = client.post(
                         "/api/settings/llm-endpoints",
                         json={**endpoint, "name": f"{bot_type} health", "api_format": "systemone", "enabled": True},
@@ -215,7 +215,10 @@ def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_pers
             assert bot_id not in {item.id for item in Bot.get_collector_run_graph()[0]}
             assert bot_id not in {item.id for item in Bot.get_dependent_run_graph(parent_id)[0]}
             assert bot_id not in {item["bot_id"] for item in Bot.get_enabled_schedule_entries()}
-            assert app.extensions["rq"].execute_bot_task(bot_id) == ({"error": "LLM endpoint is disabled"}, 400)
+            assert app.extensions["rq"].execute_bot_task(bot_id) == (
+                {"error": "LLM endpoint is disabled or lacks a compatible API format"},
+                400,
+            )
 
             # Inherited assignments also pause, and edits refresh their registrations.
             assert (
@@ -228,10 +231,27 @@ def test_endpoint_health_lifecycle(client, auth_header, api_header, app, db_pers
                 client.patch(f"/api/config/bots/{bot_id}", json={"parameters": {"LLM_ENDPOINT": ""}}, headers=auth_header).status_code == 200
             )
             assert not redis_client.hexists(CRON_DEFS_KEY, bot.cron_job_id)
-            assert client.post(endpoint_url, json={"enabled": True}, headers=auth_header).status_code == 200
-            assert redis_client.hexists(CRON_DEFS_KEY, bot.cron_job_id)
-            assert bot_id in {item.id for item in Bot.get_collector_run_graph()[0]}
-            assert read_state("llm", endpoint_id)["check_id"] != current["check_id"]
+            with monkeypatch.context() as hrag:
+                hrag.setattr(health.Config, "HRAG_ENABLED", True)
+                assert client.post(endpoint_url, json={"enabled": True}, headers=auth_header).status_code == 200
+                assert redis_client.hexists(CRON_DEFS_KEY, bot.cron_job_id)
+                assert bot_id in {item.id for item in Bot.get_collector_run_graph()[0]}
+                check_id = read_state("llm", endpoint_id)["check_id"]
+                assert check_id != current["check_id"]
+                result = {"check_id": check_id, "healthy": True, "embedding_dimensions": 768, "extraction_rejected": True}
+                assert client.post(route, json=result, headers=api_header).json["accepted"]
+                # A rejected extraction effort leaves the endpoint healthy for Chat and bots.
+                endpoint_health = client.get(f"/api/config/bots/{bot_id}", headers=auth_header).json["endpoint_health"]
+                assert endpoint_health["status"] == "up" and "rejected the HRAG extraction" in endpoint_health["message"]
+                chat = {"chat_max_stories": 7, "hrag_extraction_reasoning_effort": "low"}
+                assert client.patch("/api/settings/settings", json={"settings": chat}, headers=auth_header).status_code == 200
+                assert read_state("llm", endpoint_id)["embedding_dimensions"] == 768
+                chat["hrag_extraction_reasoning_effort"] = "default"
+                with monkeypatch.context() as offline:
+                    offline.setattr(redis_client, "transaction", fail_probe_watch)
+                    assert client.patch("/api/settings/settings", json={"settings": chat}, headers=auth_header).json["probe_queued"] is False
+                assert client.patch("/api/settings/settings", json={"settings": chat}, headers=auth_header).status_code == 200
+                assert read_state("llm", endpoint_id)["check_id"] != check_id
             assert (
                 client.patch("/api/settings/settings", json={"settings": {"llm_default_endpoint": ""}}, headers=auth_header).status_code
                 == 200

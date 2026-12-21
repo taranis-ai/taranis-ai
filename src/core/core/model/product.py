@@ -245,7 +245,7 @@ class Product(BaseModel):
         return item.to_detail_dict(user=user, include_render=include_render), 200
 
     def to_dict(self) -> dict[str, Any]:
-        data = super().to_dict(exclude={"render_result"})
+        data = self._serialize_columns(exclude={"render_result"})
         data["type"] = self.product_type.type
         data["report_items"] = [report_item.id for report_item in self.report_items if report_item]
         return data

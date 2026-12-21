@@ -1,7 +1,8 @@
-{% macro table(table_id, data, columns, actions, routes, selected_items=[], selectable=true, input_name="selected_items", standalone=true) %}
+{% macro table(table_id, data, columns, actions, routes, selected_items=[], selectable=true, input_name="selected_items", standalone=true, read_only_field=none) %}
   {% from "macros/table.html" import table_header, table_controls %}
   {% from "macros/buttons.html" import action_button %}
-  {% set item_ids = data | map(attribute='id') | list %}
+  {% set selectable_rows = data | rejectattr(read_only_field) if read_only_field else data %}
+  {% set item_ids = selectable_rows | map(attribute='id') | list %}
   <table class="table shadow table-zebra table-sm"
          id="{{ table_id }}"
          data-testid="{{ table_id }}"
@@ -12,7 +13,8 @@
           <th>
             <input type="checkbox"
                    class="checkbox"
-                   :checked="selectedItems.length === {{ item_ids | length }}"
+                   {% if not item_ids %}disabled{% endif %}
+                   :checked="selectedItems.length > 0 && selectedItems.length === {{ item_ids | length }}"
                    @change="selectedItems = selectedItems.length === {{ item_ids | length }} ? [] : {{ item_ids }}"
                    @click.stop />
           </th>
@@ -25,12 +27,14 @@
       {% if data %}
         {% for item in data %}
           {% set edit_route = routes.edit_route[:-1] ~ item.id %}
+          {% set read_only = read_only_field and item[read_only_field] %}
           <tr class="hover:bg-info">
             {% if selectable %}
               <td>
                 <input type="checkbox"
                        class="checkbox checkbox-sm"
                        value="{{ item.id }}"
+                       {% if read_only %}disabled{% endif %}
                        name="{{ input_name }}[]"
                        x-model="selectedItems"
                        @click.stop />
@@ -53,7 +57,11 @@
             {% endfor %}
             {% if actions %}
               {% from "macros/table.html" import table_actions %}
-              {{ table_actions(actions, item.id, routes.base_route) }}
+              {% if read_only %}
+                {{ table_actions([{"label": "View", "icon": "eye", "url": routes.base_route, "type": "link"}], item.id, routes.base_route) }}
+              {% else %}
+                {{ table_actions(actions, item.id, routes.base_route) }}
+              {% endif %}
             {% else %}
             {% endif %}
           </tr>

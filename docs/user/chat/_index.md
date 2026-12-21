@@ -54,15 +54,20 @@ Successful conversations appear in the left sidebar, titled from the first messa
 
 Your messages, recent conversation context, accessible filter information, and selected Story summaries are sent to the configured LLM provider. Check your organization's provider and data-handling policy before entering sensitive information. Deleting a conversation in Taranis does not control the provider's retention. See [provider privacy and storage](../admin/chat.md#privacy-and-storage).
 
+In **HRAG** mode, the embedding provider receives your question. The graph planner and answering provider receive your question and recent messages. The answering provider also receives relevant facts and excerpts from accessible News Items.
+
 ## If a message fails
 
-Failed turns do not save a partial question-and-answer pair. The message remains in the input so you can retry after the problem is resolved.
+To recover a lost response, keep the original message and mode and press **Send** before reloading the page. After a reload, check the conversation history first. Sending the same message again starts a new turn.
+
+When you edit the message or switch modes after Chat has saved the original, the first **Send** displays a warning. Review the draft and press **Send** a second time to start a new turn.
 
 | Message or symptom | What to do |
 | --- | --- |
 | Chat is missing from navigation | Ask an administrator to check that Chat is enabled and your role has `ASSESS_ACCESS`. |
 | **Chat is not configured yet** | Ask an administrator to configure the provider in **Admin Settings > Chat**. |
 | **Another response is already being generated for this chat** | Let the existing response finish, including requests started in another tab. |
+| **Answer saved. Reload the conversation to view it.** | Reopen the conversation so Chat can check access to the evidence again. |
 | **Chat provider timed out** or **Chat provider request failed** | Ask an administrator to check provider connectivity, API format, model, credentials, and timeout. |
 | **Chat is temporarily unavailable** | Ask an administrator to check Redis availability. |
 

@@ -342,9 +342,11 @@ def test_bookmark_detail_renders_stories_and_remove_selected(
     assert payload == {"story_ids": ["story-1"]}
 
 
-def test_bookmark_cluster_dialog_offers_cluster_and_open(authenticated_client_basic: FlaskClient, responses_mock: RequestsMock) -> None:
+def test_bookmark_cluster_dialog_offers_cluster_and_open(
+    authenticated_client_basic: FlaskClient, responses_mock: RequestsMock, htmx_header
+) -> None:
     for story_id, count in (("story-1", 1), ("story-2", 3), ("story-3", 3)):
-        story = _story_payload(story_id)
+        story = _story_payload(story_id) | {"revision": 4, "revision_id": f"latest-{story_id}"}
         story["news_items"] = [story["news_items"][0] | {"id": f"{story_id}-news-{index}"} for index in range(count)]
         responses_mock.get(f"{Config.TARANIS_CORE_URL}/assess/stories/{story_id}", json=story)
 
@@ -353,7 +355,8 @@ def test_bookmark_cluster_dialog_offers_cluster_and_open(authenticated_client_ba
             "assess.cluster_story",
             story_ids=["story-1", "story-2", "story-3"],
             bookmark_id="bookmark-1",
-        )
+        ),
+        headers=htmx_header,
     )
 
     assert response.status_code == 200
@@ -370,6 +373,29 @@ def test_bookmark_cluster_dialog_offers_cluster_and_open(authenticated_client_ba
         "target:#notification-bar",
     ]
     assert tree.xpath('//*[@data-testid="dialog-story-cluster-open"]')
+
+    responses_mock.post(f"{Config.TARANIS_CORE_URL}/assess/stories/group", json={"error": "Story changed"}, status=409)
+    selected = ["story-1", "story-3", "story-2"]
+    retry = authenticated_client_basic.post(
+        url_for("assess.submit_cluster_story"),
+        data={
+            "open_primary": "true",
+            "bookmark_id": "bookmark-1",
+            "story_ids": selected,
+            **{f"revision-{sid}": "3" for sid in selected},
+            **{f"revision-id-{sid}": f"old-{sid}" for sid in selected},
+        },
+        follow_redirects=True,
+    )
+    assert retry.status_code == 200 and len(retry.history) == 1
+    assert "Story changed" in retry.text
+    tree = html.fromstring(retry.text)
+    assert tree.xpath('//main//form[@id="sortable-form"]//input[@name="story_ids"]/@value') == selected
+    assert tree.xpath('//input[@name="bookmark_id" and @value="bookmark-1"]')
+    assert tree.xpath('//input[@name="revision-story-1" and @value="4"]')
+    assert tree.xpath('//input[@name="revision-id-story-1" and @value="latest-story-1"]')
+    assert tree.xpath('//form[@id="sortable-form"]/input[@name="csrf_token"]')
+    assert tree.xpath('//button[@name="open_primary"]')
 
 
 def test_bookmark_story_action_keeps_bookmark_card_behavior(
@@ -424,6 +450,7 @@ def test_bookmark_ungroup_error_stays_in_bookmark(
 
     response = authenticated_client_basic.post(
         url_for("assess.ungroup", story_id="story-1", bookmark_id="bookmark-1"),
+        data={"revision": 3},
         headers=htmx_header,
     )
 
@@ -431,7 +458,7 @@ def test_bookmark_ungroup_error_stays_in_bookmark(
     assert "Story is assigned to a report" in response.text
     assert 'data-testid="bookmark-detail"' not in response.text
     assert "HX-Redirect" not in response.headers
-    assert _request_json(responses_mock.calls[0]) == ["story-1"]
+    assert _request_json(responses_mock.calls[0]) == {"stories": [{"id": "story-1", "revision": 3}]}
 
 
 def test_story_edit_from_bookmark_returns_to_bookmark(

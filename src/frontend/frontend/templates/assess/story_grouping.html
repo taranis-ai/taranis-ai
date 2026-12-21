@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <section class="mx-auto max-w-xl p-8 space-y-4">
+    <a class="btn btn-outline btn-sm"
+       href="{{ url_for('assess.bookmark', bookmark_id=bookmark_id) if bookmark_id else url_for('assess.assess') }}">
+      {{ "Return to bookmark" if bookmark_id else "Back to Assess" }}
+    </a>
+    <h1 class="text-2xl font-bold">Group Stories</h1>
+    {% if stories | length < 2 or none in stories %}
+      <p role="alert">Select at least two available stories to group.</p>
+    {% else %}
+      <p>Review the latest stories before grouping. Drag to reorder. All stories will merge into the first story.</p>
+      {% include "assess/story_grouping_form.html" %}
+    {% endif %}
+  </section>
+{% endblock content %}

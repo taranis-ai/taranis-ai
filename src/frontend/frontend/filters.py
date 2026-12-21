@@ -6,17 +6,19 @@ from typing import Any
 import filetype
 from flask import render_template, url_for
 from flask_babel import format_datetime as babel_format_datetime
+from flask_babel import gettext
 from heroicons.jinja import heroicon_outline
 from jinja2 import pass_context
 from markupsafe import Markup, escape
 from models.admin import OSINTSource
-from models.assess import Story
+from models.assess import Story, article_link
 from models.types import BOT_TYPES
 from models.worker_parameters import get_worker_definition
 
 
 __all__ = [
     "admin_action",
+    "article_link",
     "b64decode",
     "badge_class",
     "badge_label",
@@ -37,7 +39,25 @@ __all__ = [
     "render_truncated",
     "render_validation_status",
     "render_worker_status",
+    "translate_product_message",
 ]
+
+
+def N_(message: str) -> str:
+    """Mark a Core message for Babel extraction before the request locale is known."""
+    return message
+
+
+_PRODUCT_ACCESS_MESSAGES = {
+    N_("Some linked reports are restricted; only title and description can be edited."),
+    N_("Some linked reports contain stories you are not allowed to read; only title and description can be edited."),
+    N_("Some linked reports or stories are restricted, so the render can't be shown or downloaded."),
+    N_("Product details updated. Rendering was skipped because of restricted report content."),
+}
+
+
+def translate_product_message(message: str) -> str:
+    return gettext(message) if message in _PRODUCT_ACCESS_MESSAGES else message
 
 
 def badge_class(status: str) -> str:
@@ -139,6 +159,8 @@ def render_parameter(item, key):
 
 
 def render_source_parameter(item: OSINTSource) -> str:
+    if item.connector_managed:
+        return "Taranis AI connector"
     source_parameter = ""
     if hasattr(item, "parameters") and isinstance(item.parameters, dict):
         if item.type in ["rss_collector"]:
@@ -153,7 +175,7 @@ def render_source_parameter(item: OSINTSource) -> str:
 def render_truncated(item, field: str) -> str:
     if hasattr(item, field) and isinstance(getattr(item, field), str):
         value = getattr(item, field)
-        return Markup(f"<div class='truncate'>{value}</div>")
+        return Markup(f"<div class='truncate'>{escape(value)}</div>")
     return Markup("<div class='truncate max-w-[50ch]'>N/A</div>")
 
 
@@ -176,7 +198,13 @@ def render_worker_status(item) -> str:
     enabled = item.enabled if hasattr(item, "enabled") else True
     status = item.status if hasattr(item, "status") else None
     return Markup(
-        render_template("partials/status_badge.html", status=status, enabled=enabled, endpoint_health=getattr(item, "endpoint_health", None))
+        render_template(
+            "partials/status_badge.html",
+            status=status,
+            enabled=enabled,
+            endpoint_health=getattr(item, "endpoint_health", None),
+            connector_managed=getattr(item, "connector_managed", False),
+        )
     )
 
 

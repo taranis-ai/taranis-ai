@@ -2,7 +2,7 @@ import builtins
 from datetime import datetime
 from typing import Any
 
-from models.types import COLLECTOR_TYPES, CONNECTOR_TYPES
+from models.types import CONNECTOR_TYPES
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, deferred
 
@@ -30,15 +30,20 @@ class Connector(BaseModel):
     last_attempted: Mapped[datetime] = db.Column(db.DateTime, default=None)
     last_error_message: Mapped[str | None] = db.Column(db.String, default=None, nullable=True)
 
-    def __init__(self, name: str, description: str, type: str | COLLECTOR_TYPES, parameters=None, icon=None, id=None):
+    def __init__(self, name: str, description: str, type: str | CONNECTOR_TYPES, parameters=None, icon=None, id=None):
         self.id = self.normalize_uuid_id(id)
         self.name = name
         self.description = description
-        self.type = type if isinstance(type, CONNECTOR_TYPES) else CONNECTOR_TYPES(type.lower())
+        self.type = CONNECTOR_TYPES(type)
         if icon is not None and (icon_data := self.is_valid_base64(icon)):
             self.icon = icon_data
 
-        self.parameters = set_parameters(self.type, {}, parameters, patch=False, complete=True)
+        # Pull credentials and progress belong exclusively to the instance-wide Taranis state.
+        self.parameters = {} if self.is_taranis else set_parameters(self.type, {}, parameters, patch=False, complete=True)
+
+    @property
+    def is_taranis(self) -> bool:
+        return self.type == CONNECTOR_TYPES.TARANIS_CONNECTOR
 
     def to_dict(self) -> dict[str, Any]:
         data = super().to_dict()
@@ -67,6 +72,7 @@ class Connector(BaseModel):
 
         base_query = cls.get_filter_query_with_acl(filter_args, user) if user else cls.get_filter_query(filter_args)
 
+        base_query = base_query.where(cls.type != CONNECTOR_TYPES.TARANIS_CONNECTOR)
         query = base_query
         if not cls._should_fetch_all(filter_args):
             query = cls._add_paging_to_query(filter_args, query)
@@ -77,43 +83,22 @@ class Connector(BaseModel):
         count = cls.get_filtered_count(base_query)
         return {"total_count": count, "items": [item.to_user_dict() for item in items]}, 200
 
-    @classmethod
-    def add(cls, data):
-        connector = cls.from_dict(data)
-        db.session.add(connector)
-        db.session.commit()
-        connector.schedule_connector()
-        return connector
-
-    def schedule_connector(self):
-        """TODO: Lower priority"""
-
-    def unschedule_connector(self):
-        """TODO: Lower priority"""
-
-    @classmethod
-    def update(cls, connector_id: str, data: dict, patch: bool = False) -> "Connector | None":
-        connector = cls.get(connector_id)
-        if not connector:
-            return None
-        if "type" in data and CONNECTOR_TYPES(data["type"]) != connector.type:
+    def apply_update(self, data: dict, patch: bool):
+        if "type" in data and CONNECTOR_TYPES(data["type"]) != self.type:
             raise ValueError("Worker type is immutable")
         if name := data.get("name"):
-            connector.name = name
+            self.name = name
         if "description" in data:
-            connector.description = data.get("description", "")
+            self.description = data.get("description", "")
         elif not patch:
-            connector.description = ""
+            self.description = ""
         if "state" in data and data["state"] is not None:
-            connector.state = data["state"]
+            self.state = data["state"]
         icon_str = data.get("icon")
-        if icon_str is not None and (icon := connector.is_valid_base64(icon_str)):
-            connector.icon = icon
-        if "parameters" in data:
-            connector.parameters = set_parameters(connector.type, connector.parameters, data.get("parameters"), patch=patch, complete=True)
-        db.session.commit()
-        connector.schedule_connector()
-        return connector
+        if icon_str is not None and (icon := self.is_valid_base64(icon_str)):
+            self.icon = icon
+        if not self.is_taranis and "parameters" in data:
+            self.parameters = set_parameters(self.type, self.parameters, data.get("parameters"), patch=patch, complete=True)
 
     @classmethod
     def delete(cls, connector_id: str, force: bool = False) -> tuple[dict, int]:
@@ -125,7 +110,6 @@ class Connector(BaseModel):
 
         configured_story_ids = StoryMispAutoUpdate.get_story_ids(connector_id)
         try:
-            connector.unschedule_connector()
             db.session.delete(connector)
             db.session.commit()
             cancel_misp_auto_update_jobs(configured_story_ids)
@@ -135,7 +119,7 @@ class Connector(BaseModel):
             return {"error": "Deleting Connector failed"}, 500
 
     @staticmethod
-    def _update_last_change(model_class: builtins.type, data: dict[str, str]) -> tuple[dict[str, str], int]:
+    def _update_last_change(model_class: builtins.type[NewsItem | Story], data: dict[str, str]) -> tuple[dict[str, str], int]:
         if not data:
             return {"error": "No data provided"}, 400
 

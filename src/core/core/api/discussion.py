@@ -1,5 +1,3 @@
-from typing import cast
-
 from flask import Blueprint, Flask, request
 from flask.views import MethodView
 from flask_jwt_extended import current_user
@@ -24,7 +22,7 @@ class Discussions(MethodView):
         kind = request.args.get("kind")
         if kind is not None and kind not in PARENTS:
             return {"error": "Unknown discussion type"}, 400
-        return recent_discussions(current_user, cast(DiscussionKind | None, kind), _page(), 20)
+        return recent_discussions(current_user, kind, _page(), 20)
 
 
 class Comments(MethodView):

@@ -13,7 +13,7 @@ class TaggingBot(BaseBot):
         self.name = "Tagging Bot"
         self.description = "Bot for tagging news items based on regular expressions"
 
-    def execute(self, parameters: dict | None = None) -> dict[str, dict[str, str] | str]:
+    def execute(self, parameters: dict | None = None) -> dict[str, list[str]] | dict[str, str]:
         if not parameters:
             parameters = {}
         regexp = parameters.get("REGULAR_EXPRESSION")
@@ -23,10 +23,10 @@ class TaggingBot(BaseBot):
         if not (data := self.get_stories(parameters)):
             return {"message": "No new stories found"}
 
-        found_tags = {}
+        found_tags: dict[str, list[str]] = {}
         for story in data:
             for news_item in story["news_items"]:
-                findings = set()
+                findings: set[str] = set()
                 existing_tags = self._tag_names(news_item.get("tags") or {})
 
                 analyzed_content = set(_news_item_content_for_tagging(news_item).split())

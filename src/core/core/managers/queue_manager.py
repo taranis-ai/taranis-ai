@@ -29,16 +29,16 @@ When a source/bot schedule is updated:
 """
 
 import contextlib
-import hashlib
 import json
 import math
 import re
 import time
+import uuid
 from collections.abc import Callable, Iterable, Sequence
 from copy import copy
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import Any
+from typing import Any, cast
 
 from croniter import croniter
 from flask import Flask
@@ -64,6 +64,7 @@ from sqlalchemy import select
 from core.config import Config
 from core.log import logger
 from core.model.settings import Settings
+from core.model.taranis_connector import PULL_FUNC, PULL_TASK, TaranisConnector
 from core.service.simple_web_collector import get_simple_web_collector_url
 from core.service.task_events import batch_task_changes, notify_task_change
 
@@ -92,7 +93,10 @@ TASK_MAP = {
     "bot_pipeline_task": "worker.bots.bot_tasks.bot_pipeline_task",
     "presenter_task": "worker.presenters.presenter_tasks.presenter_task",
     "publisher_task": "worker.publishers.publisher_tasks.publisher_task",
+    PULL_TASK: PULL_FUNC,
     "connector_task": "worker.connectors.connector_tasks.connector_task",
+    "hrag_reconcile": "worker.hrag.reconcile_index",
+    "hrag_index": "worker.hrag.index_item",
     "gather_word_list": "worker.misc.misc_tasks.gather_word_list",
     "cleanup_token_blacklist": "worker.misc.misc_tasks.cleanup_token_blacklist",
     "cleanup_task_history": "worker.misc.misc_tasks.cleanup_task_history",
@@ -127,7 +131,7 @@ class QueueManager:
         self.error: str = ""
         self.redis_url = Config.REDIS_URL
         self.redis_password: str | None = None
-        self.queue_names = ["misc", "bots", "collectors", "presenters", "publishers", "connectors"]
+        self.queue_names = ["misc", "bots", "collectors", "presenters", "publishers", "connectors", "embeddings", "hrag"]
         if (redis_password_value := Config.REDIS_PASSWORD) and (secret := redis_password_value.get_secret_value()):
             self.redis_password = secret
 
@@ -315,6 +319,10 @@ class QueueManager:
             spec = bot.get_cron_spec()
             specs[spec.job_id] = spec
 
+        state = TaranisConnector.current(refresh=True)
+        if state and state.mode == "subscriber":
+            spec = state.get_cron_spec()
+            specs[spec.job_id] = spec
         specs |= self._get_housekeeping_cron_specs()
         return specs
 
@@ -352,7 +360,41 @@ class QueueManager:
                 queue_name="misc",
             ),
         )
+        if hrag_spec := QueueManager._get_hrag_cron_spec():
+            specs += (hrag_spec,)
         return {spec.job_id: spec for spec in specs}
+
+    @staticmethod
+    def _get_hrag_cron_spec(minutes: int | None = None) -> CronSpec | None:
+        if not Config.HRAG_ENABLED:
+            return None
+
+        if minutes is None:
+            minutes = Settings.get_settings()["hrag_index_interval_minutes"]
+        if not minutes:
+            return None
+        return CronSpec(
+            job_id="hrag_reconcile",
+            interval=minutes * 60,
+            func_path="hrag_reconcile",
+            queue_name="misc",
+            job_options={"job_timeout": 720},
+            meta={"name": "Reconcile HRAG index"},
+        )
+
+    def schedule_hrag_indexing(self) -> bool:
+        from core.managers.db_manager import db
+
+        if not Config.QUEUE_ENABLED or self.error or self._redis is None:
+            return False
+        # Redis cannot check a SQL revision. Serialize publication with saves and read the committed interval under their lock.
+        entry = Settings.get_settings_entry(for_update=True)
+        if entry is None:
+            return False
+        spec = self._get_hrag_cron_spec(entry.settings["hrag_index_interval_minutes"])
+        applied = self.register_cron_job(spec) if spec else self.unregister_cron_job("hrag_reconcile")
+        db.session.commit()
+        return applied
 
     def purge_job_artifacts(
         self,
@@ -705,20 +747,6 @@ class QueueManager:
             return False
         return True
 
-    def _await_job_result(self, job: Job, timeout: float = 60.0, poll_interval: float = 0.2):
-        deadline = time.time() + timeout if timeout is not None else None
-        while True:
-            job.refresh()
-            if job.get_status(refresh=False) in {JobStatus.STOPPED, JobStatus.CANCELED}:
-                return {"error": "The collection request was interrupted."}, 409
-            if job.is_finished:
-                return job.result
-            if job.is_failed:
-                raise RuntimeError("Job failed")
-            if deadline is not None and time.time() > deadline:
-                raise TimeoutError("Job result timed out")
-            time.sleep(poll_interval)
-
     def enqueue_at(
         self,
         queue_name: str,
@@ -858,7 +886,7 @@ class QueueManager:
     @batch_task_changes()
     def collect_osint_sources(self, source_id: str | None = None, user_id: str | None = None):
         """Collect one source, or all enabled sources when no ID is supplied."""
-        from core.model.osint_source import OSINTSource
+        from core.model.osint_source import CONNECTOR_MANAGED_MESSAGE, OSINTSource
         from core.service.worker_parameters import effective_parameters
 
         state = Settings.get_collector_state()
@@ -869,6 +897,8 @@ class QueueManager:
         if source_id is None:
             sources = OSINTSource.get_all_for_collector()
         elif source := OSINTSource.get(source_id):
+            if source.connector_managed:
+                return {"error": CONNECTOR_MANAGED_MESSAGE}, 409
             sources = [source]
         else:
             return {"error": "OSINT source not found"}, 404
@@ -933,7 +963,7 @@ class QueueManager:
 
     def preview_osint_source(self, source_id: str, user_id: str | None = None, retrigger: bool = False):
         """Read a saved or pending preview, or explicitly request a fresh run."""
-        from core.model.osint_source import OSINTSource
+        from core.model.osint_source import CONNECTOR_MANAGED_MESSAGE, OSINTSource
 
         state = Settings.get_collector_state()
         blocked = self.queue_action_error()
@@ -944,6 +974,8 @@ class QueueManager:
             return blocked
         if not (source := OSINTSource.get(source_id)):
             return {"error": "OSINT source not found"}, 404
+        if source.connector_managed:
+            return {"error": CONNECTOR_MANAGED_MESSAGE}, 409
 
         bases = source.preview_bases
         if not blocked:
@@ -1015,79 +1047,76 @@ class QueueManager:
         db.session.rollback()
         return None
 
-    @classmethod
-    def _get_single_fetch_url(cls, parameters: dict[str, Any]) -> str:
-        return get_simple_web_collector_url(parameters)
-
-    @staticmethod
-    def _normalize_single_fetch_job_id_value(value: Any) -> Any:
-        if isinstance(value, dict):
-            return {
-                str(key): QueueManager._normalize_single_fetch_job_id_value(value[key]) for key in sorted(value, key=lambda item: str(item))
-            }
-        if isinstance(value, (list, tuple)):
-            return [QueueManager._normalize_single_fetch_job_id_value(item) for item in value]
-        if isinstance(value, set):
-            normalized_items = [QueueManager._normalize_single_fetch_job_id_value(item) for item in value]
-            return sorted(normalized_items, key=lambda item: json.dumps(item, sort_keys=True, separators=(",", ":")))
-        if isinstance(value, datetime):
-            return value.isoformat()
-        return value
-
-    @classmethod
-    def _get_single_fetch_job_payload(cls, parameters: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "url": get_simple_web_collector_url(parameters),
-            "parameters": cls._normalize_single_fetch_job_id_value(parameters.get("parameters", {})),
-        }
-
-    @classmethod
-    def _get_single_fetch_job_id(cls, parameters: dict[str, Any]) -> str:
-        payload_json = json.dumps(cls._get_single_fetch_job_payload(parameters), sort_keys=True, separators=(",", ":"))
-        payload_hash = hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
-        return f"fetch_single_news_item_{payload_hash}"
-
-    def fetch_single_news_item(self, parameters: dict[str, Any], user_id: str | None = None):
+    def fetch_single_news_item(self, parameters: dict[str, Any], user_id: str):
         from core.managers.db_manager import db
+        from core.model.osint_source import OSINTSource
 
         state = Settings.get_collector_state()
         if state.stopped:
             return {"error": COLLECTION_STOPPED_MESSAGE}, 409
-        url = get_simple_web_collector_url(parameters)
+        fetch_id = uuid.uuid4()
         job = self.enqueue_task(
             "collectors",
             "fetch_single_news_item",
-            parameters,
-            job_id=state.job_id(self._get_single_fetch_job_id(parameters)),
+            {**parameters, "id": OSINTSource.get_manual().id},
+            job_id=f"url_import_{fetch_id}",
             meta={"collector_resumed_at": state.resumed_at}
             | self._build_task_meta(
-                "collector_task",
-                user_id=user_id,
-                worker_id=self._get_single_fetch_url(parameters),
-                worker_type="simple_web_collector",
+                "collector_task", user_id=user_id, worker_id=get_simple_web_collector_url(parameters), worker_type="simple_web_collector"
             ),
         )
         if not job:
-            logger.error("Could not schedule fetch_single_news_item task")
             return self._collector_enqueue_error()
-
-        # Release any settings lock taken to restore an empty broker before waiting for the worker.
         db.session.commit()
-        logger.info(f"Fetch for single news item {url} scheduled")
-        try:
-            return self._await_job_result(job)
-        except TimeoutError:
-            logger.error("Timed out waiting for fetch_single_news_item result for %s", url)
-        except Exception:
-            logger.exception("Failed to fetch single news item")
-        return {"error": "Failed to fetch single news item"}, 500
+        return {"id": str(fetch_id)}, 202
+
+    def get_url_import(self, fetch_id: uuid.UUID, user_id: str) -> tuple[dict, int]:
+        from core.model.task import Task
+
+        job_id = f"url_import_{fetch_id}"
+        missing = {"error": "URL import not found."}, 404
+        failed = {"error": "Failed to fetch news items. Check the URL and collection settings."}, 400
+        # Task history survives the expiry of a completed RQ job.
+        if saved := Task.get_by_job_id(job_id):
+            if saved.user_id != user_id:
+                return missing
+            if saved.status == "NOT_MODIFIED":
+                return {"message": "No changes detected."}, 200
+            if saved.status not in {"SUCCESS", "WARNING"}:
+                return failed
+            result = saved.stored_result().get("data")
+        else:
+            queue = self.get_queue("collectors")
+            if queue is None:
+                return {"error": "Collector queue unavailable."}, 503
+            try:
+                job = queue.fetch_job(job_id)
+                if job is None or job.meta.get("user_id") != user_id:
+                    return missing
+                status = job.get_status(refresh=False)
+                if status in {JobStatus.STOPPED, JobStatus.CANCELED}:
+                    return {"error": "The collection request was interrupted."}, 409
+                if status == JobStatus.FAILED:
+                    return failed
+                if status != JobStatus.FINISHED:
+                    return {"id": str(fetch_id)}, 202
+                result = job.return_value()
+                if isinstance(result, tuple):
+                    # The worker skipped this import before collection began.
+                    return {**result[0], "skipped": True}, result[1]
+            except RedisError:
+                logger.exception("Could not read URL import %s", fetch_id)
+                return {"error": "Collector queue unavailable."}, 503
+        if isinstance(result, dict):
+            return result, 200
+        return {"error": "The worker did not return a saved import result."}, 502
 
     def push_to_connector(self, connector_id: str, story_ids: list, user_id: str | None = None):
         """Push stories to connector"""
         from core.model.connector import Connector
         from core.service.worker_parameters import effective_parameters
 
-        if not (connector := Connector.get(connector_id)):
+        if not (connector := Connector.get(connector_id)) or connector.is_taranis:
             return {"error": "Connector not found"}, 404
         try:
             effective_parameters(connector.type, connector.parameters)
@@ -1120,7 +1149,7 @@ class QueueManager:
         from core.model.connector import Connector
         from core.service.worker_parameters import effective_parameters
 
-        if not (connector := Connector.get(connector_id)):
+        if not (connector := Connector.get(connector_id)) or connector.is_taranis:
             return {"error": "Connector not found"}, 404
         try:
             effective_parameters(connector.type, connector.parameters)
@@ -1175,8 +1204,8 @@ class QueueManager:
             return {"error": "Invalid bot_id"}, 400
         if not (bot := Bot.get(bot_id)):
             return {"error": "Bot not found"}, 404
-        if not bot.is_llm_endpoint_enabled():
-            return {"error": "LLM endpoint is disabled"}, 400
+        if not bot.is_llm_endpoint_available():
+            return {"error": "LLM endpoint is disabled or lacks a compatible API format"}, 400
         try:
             effective_parameters(bot.type, bot.parameters)
         except ValueError:
@@ -1210,6 +1239,19 @@ class QueueManager:
             return {"message": "Executing Bot scheduled"}, 200
         return {"error": self.error or "Could not reach Redis"}, 503 if not Config.QUEUE_ENABLED else 500
 
+    def regenerate_image_descriptions(self, story_id: str, user_id: str):
+        from core.model.bot import Bot
+
+        if error := self.queue_action_error():
+            return error
+        if not (bot := Bot.filter_by_type("image2text_bot")):
+            return {"error": "Image2Text bot not found"}, 404
+        if not bot.enabled:
+            return {"error": "Image2Text bot is disabled"}, 400
+        return self.execute_bot_task(
+            bot.id, filter={"story_id": story_id, "missing_image_description": False}, user_id=user_id, trigger_dependents=False
+        )
+
     def execute_tagging_tasks(self, filter: dict, user_id: str):
         from core.model.bot import Bot
 
@@ -1222,8 +1264,8 @@ class QueueManager:
                 return {"error": "Generate Tags requires configured Wordlist, IOC, and NER bots"}, 400
             if not bot.enabled:
                 return {"error": "Generate Tags requires enabled Wordlist, IOC, and NER bots"}, 400
-            if not bot.is_llm_endpoint_enabled():
-                return {"error": "LLM endpoint is disabled"}, 400
+            if not bot.is_llm_endpoint_available():
+                return {"error": "LLM endpoint is disabled or lacks a compatible API format"}, 400
             bots.append(bot)
 
         try:
@@ -1563,7 +1605,7 @@ class QueueManager:
         return entry
 
     def _get_cron_schedule_entries(self) -> list[dict[str, Any]]:
-        """Fetch cron-based schedule entries from the current RQ-backed configuration."""
+        """Fetch recurring schedule entries from the current RQ-backed configuration."""
         if not self._redis:
             return []
 
@@ -1574,6 +1616,27 @@ class QueueManager:
 
             all_jobs.extend(OSINTSource.get_enabled_schedule_entries())
             all_jobs.extend(Bot.get_enabled_schedule_entries())
+            state = TaranisConnector.current()
+            if state and state.mode == "subscriber":
+                spec = state.get_cron_spec()
+                due = self._redis.zscore(CRON_NEXT_KEY, spec.job_id)
+                next_run = datetime.fromtimestamp(due, UTC) if due is not None else None
+                previous_run = None
+                if next_run and next_run > datetime.now(UTC):
+                    previous_run = next_run - timedelta(minutes=state.interval_minutes)
+                all_jobs.append(
+                    {
+                        "id": spec.job_id,
+                        "name": spec.meta["name"],
+                        "queue": spec.queue_name,
+                        "type": "cron",
+                        "schedule": f"Every {state.interval_minutes} minutes",
+                        "last_run": state.last_run or state.last_success,
+                        "last_success": state.last_success,
+                        "next_run_time": next_run,
+                        "previous_run_time": previous_run,
+                    }
+                )
 
             all_jobs.append(
                 self._build_housekeeping_schedule_entry(
@@ -1589,6 +1652,23 @@ class QueueManager:
                     cron_schedule=TASK_HISTORY_CLEANUP_CRON,
                 )
             )
+            if hrag_spec := self._get_hrag_cron_spec():
+                next_ts = self._redis.zscore(CRON_NEXT_KEY, hrag_spec.job_id)
+                result = self._get_latest_task_result(exact_ids={hrag_spec.job_id}, prefixes=["cron_hrag_reconcile_"])
+                all_jobs.append(
+                    {
+                        "id": hrag_spec.job_id,
+                        "name": "Reconcile HRAG index",
+                        "queue": "misc",
+                        "type": "scheduled",
+                        "schedule": f"Every {(hrag_spec.interval or 0) // 60} minutes",
+                        "next_run_time": datetime.fromtimestamp(float(next_ts), UTC) if next_ts is not None else None,
+                        "last_run": result.last_run if result else None,
+                        "last_success": result.last_success if result else None,
+                        "last_status": result.status if result else None,
+                        "last_reason": StoredTaskResult.model_validate(result).result.reason if result else None,
+                    }
+                )
         except Exception as e:
             logger.warning(f"Failed to fetch cron schedules: {e}")
             # Don't fail the whole request if cron scheduler is not available
@@ -1702,7 +1782,7 @@ class QueueManager:
         payload = json.dumps(spec.model_dump(mode="json")).encode()
         next_ts: float | None = None
         try:
-            next_ts = croniter(spec.cron, datetime.now(UTC)).get_next(float) if spec.cron else time.time() + (spec.interval or 0)
+            next_ts = cast(float, croniter(spec.cron, datetime.now(UTC)).get_next(float)) if spec.cron else time.time() + (spec.interval or 0)
         except Exception as exc:
             logger.warning(f"Unable to precompute next run for cron job {spec.job_id}: {exc}")
 
@@ -1718,14 +1798,41 @@ class QueueManager:
         pipe.zrem(CRON_NEXT_KEY, job_id)
         pipe.xadd(CRON_EVENTS_KEY, {"op": "delete", "job_id": job_id})
 
+    def sync_pull_schedule(self) -> bool:
+        def reconcile(pipe):
+            # Read SQL after WATCH, including on retry if another save changed cron.
+            state = TaranisConnector.current(refresh=True)
+            saved = pipe.hget(CRON_DEFS_KEY, PULL_TASK)
+            pipe.multi()
+            if state and state.mode == "subscriber":
+                self._write_cron_job(pipe, state.get_cron_spec(), saved)
+            else:
+                self._delete_cron_job(pipe, PULL_TASK)
+
+        try:
+            if self.error or self._redis is None:
+                return False
+            self._redis.transaction(reconcile, CRON_DEFS_KEY, CRON_EVENTS_KEY)
+            return True
+        except Exception:
+            logger.exception("Failed to update the Taranis pull schedule")
+            return False
+        finally:
+            # The dashboard also reads the committed subscription from SQL.
+            notify_task_change()
+
     def register_cron_job(self, spec: CronSpec) -> bool:
         if self.error or not self._redis:
             logger.error("QueueManager not initialized, cannot register cron job")
             return False
+
+        def register(pipe):
+            saved = pipe.hget(CRON_DEFS_KEY, spec.job_id)
+            pipe.multi()
+            self._write_cron_job(pipe, spec, saved)
+
         try:
-            with self._redis.pipeline() as pipe:
-                self._write_cron_job(pipe, spec)
-                pipe.execute()
+            self._redis.transaction(register, CRON_DEFS_KEY)
             notify_task_change()
             return True
         except Exception:
@@ -1805,6 +1912,31 @@ class QueueManager:
                     "name": "Cleanup Task History",
                 }
             )
+            if hrag_spec := self._get_hrag_cron_spec():
+                cron_jobs.append(
+                    {
+                        "task": "hrag_reconcile",
+                        "queue": "misc",
+                        "task_id": "hrag_reconcile",
+                        "interval": hrag_spec.interval,
+                        "job_options": hrag_spec.job_options,
+                        "args": [],
+                        "name": "Reconcile HRAG index",
+                    }
+                )
+            state = TaranisConnector.current()
+            if state and state.mode == "subscriber":
+                spec = state.get_cron_spec()
+                cron_jobs.append(
+                    {
+                        "task": spec.func_path,
+                        "queue": spec.queue_name,
+                        "args": [],
+                        "interval": spec.interval,
+                        "task_id": spec.job_id,
+                        "name": spec.meta["name"],
+                    }
+                )
             return {"cron_jobs": cron_jobs}, 200
         except Exception:
             logger.exception("Failed to get cron job configurations")

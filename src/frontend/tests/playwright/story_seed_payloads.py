@@ -83,3 +83,8 @@ def normalize_playwright_story_payload(
     story["news_items"] = clean_news_items
 
     return story
+
+
+def reviewed_stories(client, story_ids):
+    stories = [client.json_request("GET", f"/assess/stories/{sid}") for sid in story_ids]
+    return [{key: story[key] for key in ("id", "revision", "revision_id")} for story in stories]
