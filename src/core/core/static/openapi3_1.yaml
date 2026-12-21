@@ -7891,6 +7891,7 @@ paths:
       - assets
       operationId: sbom_preview.get
       description: Read an owned preview with current organization access. Requires ASSETS_CREATE.
+        New asset previews include destination group IDs and names.
       responses:
         '200':
           description: Preview inventory
@@ -14094,6 +14095,16 @@ components:
           type: integer
         pages:
           type: integer
+        groups:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+            required: [id, name]
         comparison:
           anyOf:
           - $ref: '#/components/schemas/SbomComparison'

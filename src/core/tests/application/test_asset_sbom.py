@@ -172,14 +172,18 @@ def test_import_boundaries_persistent_preview_and_pagination(client, auth_header
     record.created -= timedelta(days=60)
     db.session.commit()
     assert upload(client, auth_header, api_header).status_code == 200
-    assert client.get(endpoint, headers=auth_header).status_code == 200
-    assert upload(client, auth_header, api_header, document).json["id"] == record.id
-    assert (
-        client.post(
-            endpoint, headers=auth_header, json={"name": "Saved preview", "asset_group_id": AssetGroup.get_default_group().id}
-        ).status_code
-        == 201
-    )
+    owner = User.find_by_name("admin")
+    owner.roles = [Role("Asset creator", permissions=["ASSETS_CREATE"])]
+    db.session.commit()
+    assert client.get("/api/asset-groups", headers=auth_header).status_code == 403
+    reopened = upload(client, auth_header, api_header, document).json
+    assert reopened["id"] == record.id
+    group = AssetGroup.get_default_group()
+    assert {"id": group.id, "name": group.name} in reopened["groups"]
+    assert other_group.id not in {choice["id"] for choice in reopened["groups"]}
+    created = client.post(endpoint, headers=auth_header, json={"name": "Saved preview", "asset_group_id": group.id})
+    assert created.status_code == 201
+    assert client.get(f"/api/assets/{created.json['id']}/sbom", headers=auth_header).status_code == 403
     assert client.get(endpoint, headers=auth_header_user_permissions).status_code == 403
     assert (
         client.post(endpoint, headers=auth_header_user_permissions, json={"name": "Private", "asset_group_id": "default"}).status_code == 403

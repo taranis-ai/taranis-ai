@@ -4,7 +4,7 @@
   <div class="p-4 space-y-4">
     {% if target_asset_id %}
       {{ asset_navigation(target_asset_id, 'inventory' if read_only else 'update', asset_name) }}
-    {% else %}
+    {% elif "ASSETS_ACCESS" in current_user.permissions %}
       <a href="{{ url_for('assets.assets') }}" class="link">Assets</a>
     {% endif %}
     <h1 class="text-2xl font-bold my-4">{{ 'Software inventory' if read_only else ('Update SBOM' if target_asset_id else 'Import SBOM') }}</h1>

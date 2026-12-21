@@ -5,7 +5,7 @@
     {% set target_id = inventory.comparison.asset_id if inventory.comparison else none %}
     {% if target_id or inventory.asset_id %}
       {{ asset_navigation(target_id or inventory.asset_id, 'update' if preview else 'inventory', asset_name) }}
-    {% else %}
+    {% elif "ASSETS_ACCESS" in current_user.permissions %}
       <a href="{{ url_for('assets.assets') }}" class="link">Assets</a>
     {% endif %}
     <h1 class="text-2xl font-bold">{{ 'Review SBOM import' if preview else 'Software inventory' }}</h1>
@@ -54,7 +54,7 @@
         <p>This replaces the current inventory and keeps the asset name, tags and other manual details.</p>
       </section>
     {% endif %}
-    <div class="overflow-x-auto">
+    <div id="sbom-components" class="overflow-x-auto space-y-4">
       <table class="table table-zebra">
         <thead>
           <tr>
@@ -104,14 +104,20 @@
           {% endfor %}
         </tbody>
       </table>
+      <nav aria-label="Component pages" class="flex gap-4 items-center">
+        {% if inventory.page > 1 %}
+          <a class="btn btn-sm"
+             {% if preview %}hx-boost="select:#sbom-components target:#sbom-components swap:outerHTML"{% endif %}
+             href="{{ url_for('assets.sbom_preview', import_id=inventory.id, page=inventory.page - 1, asset_id=target_id) if preview else url_for('assets.asset_sbom', asset_id=inventory.asset_id, page=inventory.page - 1) }}">Previous</a>
+        {% endif %}
+        <span>Page {{ inventory.page }} of {{ inventory.pages }}</span>
+        {% if inventory.page < inventory.pages %}
+          <a class="btn btn-sm"
+             {% if preview %}hx-boost="select:#sbom-components target:#sbom-components swap:outerHTML"{% endif %}
+             href="{{ url_for('assets.sbom_preview', import_id=inventory.id, page=inventory.page + 1, asset_id=target_id) if preview else url_for('assets.asset_sbom', asset_id=inventory.asset_id, page=inventory.page + 1) }}">Next</a>
+        {% endif %}
+      </nav>
     </div>
-    <nav aria-label="Component pages" class="flex gap-4 items-center">
-      {% if inventory.page > 1 %}<a class="btn btn-sm"
-                                    href="{{ url_for('assets.sbom_preview', import_id=inventory.id, page=inventory.page - 1, asset_id=target_id) if preview else url_for('assets.asset_sbom', asset_id=inventory.asset_id, page=inventory.page - 1) }}">Previous</a>{% endif %}
-      <span>Page {{ inventory.page }} of {{ inventory.pages }}</span>
-      {% if inventory.page < inventory.pages %}<a class="btn btn-sm"
-                                                  href="{{ url_for('assets.sbom_preview', import_id=inventory.id, page=inventory.page + 1, asset_id=target_id) if preview else url_for('assets.asset_sbom', asset_id=inventory.asset_id, page=inventory.page + 1) }}">Next</a>{% endif %}
-    </nav>
     {% if preview %}
       <form method="post"
             action="{{ url_for('assets.sbom_preview', import_id=inventory.id, page=inventory.page, asset_id=target_id) }}"
@@ -139,13 +145,13 @@
           <p class="text-sm">Enter one classification tag per line, up to 200 characters each.</p>
           <label class="block" for="asset-group">Destination group</label>
           <select id="asset-group" name="asset_group_id" required class="select select-bordered w-full">
-            {% if groups %}
+            {% if inventory.groups %}
               <option value="">Select a group</option>
             {% else %}
               <option value="default">Default (create for this organization)</option>
             {% endif %}
-            {% for group in groups %}<option value="{{ group.id }}"
-                                             {% if group.id == group_id %}selected{% endif %}>{{ group.name }}</option>{% endfor %}
+            {% for group in inventory.groups %}<option value="{{ group.id }}"
+                                                       {% if group.id == group_id %}selected{% endif %}>{{ group.name }}</option>{% endfor %}
           </select>
           <label class="block" for="asset-description">Description</label>
           <textarea id="asset-description"

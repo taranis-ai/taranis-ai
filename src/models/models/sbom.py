@@ -4,7 +4,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
-from models.asset import normalize_asset_tags
+from models.asset import AssetGroup, normalize_asset_tags
 
 
 MAX_COMPONENTS = 100_000
@@ -87,6 +87,7 @@ class SbomInventory(BaseModel):
     page: int
     pages: int
     comparison: SbomComparison | None = None
+    groups: list[AssetGroup] = Field(default_factory=list)
 
 
 class SbomCreateAsset(BaseModel):

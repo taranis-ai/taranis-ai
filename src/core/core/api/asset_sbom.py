@@ -12,7 +12,7 @@ from werkzeug.utils import secure_filename
 
 from core.managers.auth_manager import api_key_required, auth_required
 from core.managers.db_manager import db
-from core.model.asset import Asset
+from core.model.asset import Asset, AssetGroup
 from core.model.asset_sbom import AssetSbomComponent, AssetSbomImport, AssetSbomUpload
 from core.service.asset_sbom import SbomImportError, accessible_asset, apply_import, compare_import, current_import, owned_import
 from core.service.cache_invalidation import invalidate_frontend_cache_on_success
@@ -39,10 +39,14 @@ def inventory_response(record: AssetSbomImport) -> dict:
         .limit(SBOM_PAGE_SIZE)
     ).all()
     comparison = None
+    groups = []
     if target_id := request.args.get("asset_id"):
         if not (target := accessible_asset(target_id, current_user)):
             raise SbomImportError("Asset not found.", 404)
         comparison = compare_import(record, target)
+    elif not record.asset_id:
+        choices = AssetGroup.get_filter_query({"organization": current_user.organization})
+        groups = [dict(row) for row in db.session.execute(choices.with_only_columns(AssetGroup.id, AssetGroup.name)).mappings()]
     return SbomInventory(
         id=record.id,
         asset_id=record.asset_id,
@@ -54,6 +58,7 @@ def inventory_response(record: AssetSbomImport) -> dict:
         page=page,
         pages=pages,
         comparison=comparison,
+        groups=groups,
     ).model_dump(mode="json")
 
 

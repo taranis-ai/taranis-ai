@@ -7,7 +7,7 @@
            {% if progress and progress.status in ('QUEUED', 'PROCESSING') %} hx-get="{{ url_for('assets.sbom_progress', upload_id=upload_id, asset_id=target_asset_id) }}" hx-trigger="every 2s" hx-target="this" hx-select="#sbom-progress" hx-swap="outerHTML" hx-status:4xx="target:this" hx-status:5xx="target:this" {% endif %}>
     {% if target_asset_id %}
       {{ asset_navigation(target_asset_id, 'update', asset_name) }}
-    {% else %}
+    {% elif "ASSETS_ACCESS" in current_user.permissions %}
       <a href="{{ url_for('assets.assets') }}" class="link">Assets</a>
     {% endif %}
     <h1 class="text-2xl font-bold">Preparing SBOM preview</h1>

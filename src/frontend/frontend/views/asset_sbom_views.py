@@ -1,13 +1,12 @@
 """Queue preparation, review the private preview, then create or update an asset."""
 
-from flask import redirect, render_template, request, url_for
-from models.asset import AssetGroup
+from flask import flash, redirect, render_template, request, url_for
+from flask_jwt_extended import current_user
 from models.sbom import SbomInventory, SbomUploadStatus
 from requests import RequestException
 
 from frontend.auth import auth_required
 from frontend.core_api import CoreApi
-from frontend.data_persistence import DataPersistenceLayer
 from frontend.log import logger
 from frontend.views.asset_views import asset_display_name
 
@@ -24,12 +23,10 @@ def _render_upload(target_id=None, error=None, status=200, read_only=False):
 
 def _render_inventory(payload, preview=False, error=None, status=200):
     inventory = SbomInventory.model_validate(payload)
-    groups = DataPersistenceLayer().get_objects(AssetGroup, use_cache=False) if preview and not inventory.comparison else []
     return render_template(
         "assets/sbom_inventory.html",
         inventory=inventory,
         preview=preview,
-        groups=groups,
         error=error,
         name=request.form.get("name", inventory.summary.suggested_name),
         tags_text=request.form.get("tags_text", ""),
@@ -96,6 +93,13 @@ def sbom_progress(upload_id: str):
     ), status
 
 
+def _applied_redirect(asset_id: str, message: str):
+    if "ASSETS_ACCESS" in current_user.permissions:
+        return redirect(url_for("assets.asset_sbom", asset_id=asset_id), code=303)
+    flash(message, "success")
+    return redirect(url_for("assets.sbom_upload"), code=303)
+
+
 @auth_required("ASSETS_CREATE")
 def preview_sbom(import_id: str):
     api = CoreApi()
@@ -124,7 +128,7 @@ def preview_sbom(import_id: str):
                 )
             payload = response.json()
             if response.ok:
-                return redirect(url_for("assets.asset_sbom", asset_id=payload["id"]), code=303)
+                return _applied_redirect(payload["id"], payload["message"])
             error, status = payload.get("error", "Unable to apply this SBOM."), response.status_code
         # Previews must always reflect current ownership and confirmation state.
         response = api.api_get_response(f"/assets/sbom-imports/{import_id}", {"page": request.args.get("page", 1), "asset_id": target_id})
@@ -132,7 +136,7 @@ def preview_sbom(import_id: str):
         if not response.ok:
             return _render_upload(target_id=target_id, error=payload.get("error", "Preview unavailable."), status=response.status_code)
         if payload.get("asset_id") and (not target_id or target_id == payload["asset_id"]):
-            return redirect(url_for("assets.asset_sbom", asset_id=payload["asset_id"]), code=303)
+            return _applied_redirect(payload["asset_id"], "This SBOM has already been applied.")
         return _render_inventory(payload, preview=True, error=error, status=status)
     except RequestException, ValueError:
         logger.exception("SBOM preview failed")

@@ -1,11 +1,11 @@
 {% macro asset_navigation(asset_id, active, asset_name=none) %}
   <div class="space-y-3 mb-4">
-    <a class="link" href="{{ url_for('assets.assets') }}">Assets</a>
+    {% set can_read = 'ASSETS_ACCESS' in current_user.permissions %}
+    {% if can_read %}<a class="link" href="{{ url_for('assets.assets') }}">Assets</a>{% endif %}
     <div>
       {% if asset_name %}<p class="text-lg font-semibold break-words">{{ asset_name }}</p>{% endif %}
       <p class="text-sm text-base-content/70 break-all">Asset ID: {{ asset_id }}</p>
     </div>
-    {% set can_read = 'ASSETS_ACCESS' in current_user.permissions %}
     <nav aria-label="Asset views" class="flex flex-wrap gap-2">
       {% for key, label, href, available in [
         ('details', 'Asset details', url_for('assets.asset', asset_id=asset_id), can_read),
