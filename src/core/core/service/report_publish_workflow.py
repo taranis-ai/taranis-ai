@@ -104,7 +104,7 @@ class ReportPublishWorkflowService:
         if stories:
             ReportStorySyncService.sync_report_membership(report_item, stories, "attach", user=user)
         report_item.record_revision(user, note="created")
-        report_item.sync_asset_links()
+        report_item.sync_asset_links(user)
 
         return report_item, 200
 

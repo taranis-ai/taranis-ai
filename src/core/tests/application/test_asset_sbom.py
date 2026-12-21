@@ -60,6 +60,8 @@ def test_cyclonedx_inventory_preserves_identity_and_coverage(version):
     document = json.loads(FIXTURE.read_bytes())
     document["specVersion"] = version
     document.pop("version")
+    document["components"][0]["publisher"] = "Vendor B"
+    document["components"][1]["publisher"] = "Vendor A"
     document["components"][0]["evidence"] = {
         "occurrences": [{"bom-ref": "installation-a", "location": "usr/lib/libssl.so"}, {"location": "opt/lib/libssl.so"}]
     }
@@ -71,6 +73,8 @@ def test_cyclonedx_inventory_preserves_identity_and_coverage(version):
     assert summary.components_with_cpes == 2
     assert summary.invalid_cpe_count == 1
     openssl = next(c for c in components if c.purl == "pkg:generic/openssl@3.0.2")
+    assert openssl.suppliers == ["Vendor A", "Vendor B"]
+    assert openssl.cpes == [document["components"][0]["cpe"]]
     assert [(o.reference, o.occurrence_reference, o.locations) for o in openssl.occurrences] == [
         ("openssl-a", "installation-a", ["usr/lib/libssl.so"]),
         ("openssl-a", "", ["opt/lib/libssl.so"]),
@@ -468,7 +472,9 @@ def test_replacement_updates_report_links_and_preserves_manual_details(
     assert not asset.vulnerabilities and asset.vulnerabilities_count == 0
 
 
-def test_inventory_retains_independent_links_and_follows_completed_reports(client, auth_header, api_header, isolated_commits):
+def test_inventory_retains_independent_links_and_follows_completed_reports(
+    client, auth_header, auth_header_user_permissions, api_header, isolated_commits
+):
     asset = Asset("Web host", "", "")
     report_type = ReportItemType.get_by_title("Vulnerability Report")
     independent = ReportItem("Manually linked", report_type.id, completed=True)
@@ -477,15 +483,26 @@ def test_inventory_retains_independent_links_and_follows_completed_reports(clien
     asset.vulnerabilities.append(link)
     cpe = ReportItemAttribute(value="cpe:/a:openssl:openssl:3.0.2:::", attribute_type=AttributeType.CPE)
     report = ReportItem("OpenSSL notice", report_type.id, attributes=[cpe])
-    db.session.add_all([asset, independent, report])
+    other_group = AssetGroup("Private hosts", "", Organization("Other inventory"))
+    other = Asset("Other host", "", "", group=other_group)
+    other.asset_cpes.append(AssetCpe(cpe.value))
+    db.session.add_all([asset, independent, report, other_group, other])
     db.session.commit()
-    preview = upload(client, auth_header, api_header, target=asset.id).json
+    document = json.loads(FIXTURE.read_bytes())
+    for item in document["components"][:2]:
+        item["cpe"] = "cpe:/a:openssl:openssl:3.0.2:"
+    preview = upload(client, auth_header, api_header, document, target=asset.id).json
     body = {"import_id": preview["id"], "expected_sha256": None}
     assert client.put(f"/api/assets/{asset.id}/sbom", headers=auth_header, json=body).status_code == 200
     assert asset.vulnerabilities == [link] and link.solved
     endpoint = f"/api/analyze/report-items/{report.id}"
     assert client.put(endpoint, headers=auth_header, json={"completed": True}).status_code == 200
     assert asset.vulnerabilities_count == 1
+    assert not other.vulnerabilities
+    foreign_link = AssetVulnerability(other.id, report.id, automatic=True)
+    foreign_link.solved = True
+    other.vulnerabilities.append(foreign_link)
+    db.session.commit()
     automatic = next(v for v in asset.vulnerabilities if v.report_item_id == report.id)
     assert client.put(f"/api/assets/{asset.id}/vulnerabilities/{report.id}", headers=auth_header, json={"solved": True}).status_code == 200
     replacement = upload(client, auth_header, api_header, {**json.loads(FIXTURE.read_bytes()), "version": 2}, target=asset.id).json
@@ -493,5 +510,19 @@ def test_inventory_retains_independent_links_and_follows_completed_reports(clien
     assert client.put(f"/api/assets/{asset.id}/sbom", headers=auth_header, json=body).status_code == 200
     assert automatic in asset.vulnerabilities and automatic.solved
     assert cpe.value == "cpe:/a:openssl:openssl:3.0.2:::"
-    assert client.put(endpoint, headers=auth_header, json={"attributes": {cpe.id: "cpe:/a:openssl:openssl:3.0.3"}}).status_code == 200
+    editor = User.find_by_name("user")
+    editor.organization = User.find_by_name("admin").organization
+    role = Role("Report editor", permissions=["ANALYZE_ACCESS", "ANALYZE_UPDATE"])
+    db.session.add(role)
+    editor.roles = [role]
+    db.session.commit()
+    assert client.put(endpoint, headers=auth_header_user_permissions, json={"completed": False}).status_code == 200
+    assert automatic in asset.vulnerabilities and automatic.solved
+    assert (
+        client.put(
+            endpoint, headers=auth_header, json={"completed": True, "attributes": {cpe.id: "cpe:/a:openssl:openssl:3.0.3"}}
+        ).status_code
+        == 200
+    )
     assert asset.vulnerabilities == [link] and link.solved and asset.vulnerabilities_count == 0
+    assert other.vulnerabilities == [foreign_link] and foreign_link.solved

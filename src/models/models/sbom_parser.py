@@ -175,12 +175,16 @@ def parse_sbom(raw: bytes) -> ParsedSbom:
         identity, item = _component_inventory(component)
         if existing := groups.get(identity):
             existing.occurrences.extend(item.occurrences)
-            existing.cpes = sorted(set(existing.cpes) | set(item.cpes))
-            existing.invalid_cpes = sorted(set(existing.invalid_cpes) | set(item.invalid_cpes))
-            existing.suppliers = sorted(set(existing.suppliers) | set(item.suppliers))
+            existing.cpes.extend(item.cpes)
+            existing.invalid_cpes.extend(item.invalid_cpes)
+            existing.suppliers.extend(item.suppliers)
         else:
             groups[identity] = item
     components = sorted(groups.values(), key=lambda c: (c.name.casefold(), c.version, c.purl, c.type))
+    for group in components:
+        group.cpes = sorted(set(group.cpes))
+        group.invalid_cpes = sorted(set(group.invalid_cpes))
+        group.suppliers = sorted(set(group.suppliers))
     with_cpes = sum(bool(c.cpes) for c in components)
     if not with_cpes:
         raise SbomValidationError(

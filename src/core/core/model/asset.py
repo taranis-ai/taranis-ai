@@ -75,15 +75,12 @@ class Asset(BaseModel):
         return list(loaded.values())
 
     @classmethod
-    def ids_by_cpe(cls, cpes) -> set[str]:
+    def ids_by_cpe(cls, cpes, asset_ids: Select) -> set[str]:
         values = cpe_lookup_values(cpes)
         if not values:
             return set()
-        return {
-            asset_id
-            for batch in batched(values, 5000)
-            for asset_id in db.session.scalars(db.select(AssetCpe.asset_id).where(func.lower(AssetCpe.value).in_(batch)))
-        }
+        stored = db.select(AssetCpe.asset_id, AssetCpe.value).where(AssetCpe.asset_id.in_(asset_ids)).execution_options(yield_per=5000)
+        return {asset_id for asset_id, value in db.session.execute(stored) if not values.isdisjoint(cpe_lookup_values([value]))}
 
     def update_vulnerabilities(self) -> None:
         """Retire only automatic links. Keep manual associations and surviving decisions intact."""
@@ -95,11 +92,12 @@ class Asset(BaseModel):
 
     @classmethod
     def solve_vulnerability(cls, user, asset_id, report_item_id, solved) -> tuple[dict, int]:
-        asset = cls.get(asset_id)
+        AssetVulnerability.lock_matching(inventory=True)
+        asset = cls.lock_for_update(asset_id, user.organization)
         if not asset:
+            if cls.get(asset_id):
+                return {"error": "Access Denied"}, 403
             return {"error": "Asset Not Found"}, 404
-        if not AssetGroup.access_allowed(user.organization, asset.asset_group_id):
-            return {"error": "Access Denied"}, 403
         vulnerability = db.session.scalar(
             db.select(AssetVulnerability)
             .filter_by(asset_id=asset_id, report_item_id=report_item_id)
@@ -331,10 +329,6 @@ class AssetVulnerability(BaseModel):
         if not user or "ANALYZE_ACCESS" not in user.get_permissions():
             return false()
         return cls.report_item_id.in_(ReportItem.visible_query(user).with_only_columns(ReportItem.id))
-
-    @classmethod
-    def get_by_report(cls, report_id):
-        return cls.get_filtered(db.select(cls).filter_by(report_item_id=report_id))
 
 
 class AssetCpeMatch(BaseModel):
