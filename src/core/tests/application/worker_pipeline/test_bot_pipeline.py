@@ -88,6 +88,8 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
                 "bot_type": "NLP_BOT",
                 "story_ids": [first.id, second.id],
                 "result": {first_item_id: {"CVE-2026-1234": "cves"}, second_item_id: {"CVE-2026-5678": "cves"}},
+                # Workers before llm_endpoint_id omit the key.
+                "token_usage": {"endpoint_name": "NER", "model": "ner-model", "api_format": "responses", "calls": [{}]},
             },
             {
                 "bot_id": bot_ids["STORY_BOT"],
@@ -147,6 +149,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
             stages[1] | {"result": {"changes": {"groups": [[first.id, "unknown"]]}}},
             stages[1] | {"story_ids": [unrelated.id]},
             stages[1] | {"token_usage": {"endpoint_name": "Provider", "model": "m", "api_format": "responses", "calls": "invalid"}},
+            stages[2] | {"token_usage": stages[2]["token_usage"] | {"llm_endpoint_id": "x" * 37}},
         ):
             invalid_payload["result"] = {
                 "message": "Invalid run",
@@ -207,12 +210,13 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         assert {(row.feature, row.llm_endpoint_id, row.model, row.input_tokens, row.output_tokens) for row in usage} == {
             ("summarization", "endpoint-1", "summary-model", 120, 30),
             ("summarization", "endpoint-1", "summary-model", None, None),
+            ("ner", None, "ner-model", None, None),
         }
         summary_job_id = f"{payload['id']}:bot:{bot_ids['SUMMARY_BOT']}"
         assert all("token_usage" not in Task.get_by_job_id(job_id).result for job_id in (payload["id"], summary_job_id))
         revision = merged.revision
         assert client.post("/api/tasks", json=payload, headers=api_header).status_code == 200
-        assert len(isolated_commits.execute(select(TokenUsage)).scalars().all()) == 2
+        assert len(isolated_commits.execute(select(TokenUsage)).scalars().all()) == 3
         assert Story.get(first.id).revision == revision
         assert completed == expected_events
         assert task_changes == ["manual-user"]
