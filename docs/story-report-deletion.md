@@ -3,7 +3,7 @@
 Reports keep their stories in `report_item_story`, whose `story_id` foreign key is `ON DELETE RESTRICT`. The database refuses to delete a story that is still linked to a report. Every deletion path therefore follows three rules:
 
 - **A story in a report is not deleted directly.** The user gets 409 or 400 and has to remove the story from the report first.
-- **Paths that delete empty stories detach them first.** They remove the story from the report and its STORY fields, and they record a report revision.
+- **Paths that delete empty stories detach them first.** They remove the story from the report and its STORY fields, and they record a report revision. Admin "delete all stories" is the exception: it only removes the links and leaves STORY fields and product renders as they are.
 - **Races end in 409.** Attach and delete both advance the story `revision`. Whichever request loses fails stale, and the user reloads and retries.
 
 ## User deletes a story
