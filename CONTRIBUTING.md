@@ -1,7 +1,7 @@
 # Contributing
 
 Keep contributions focused, explain the problem and your approach, and follow the
-[development workflow](docs/agents/development-workflow.md) for setup, validation,
+[development workflow](docs/dev/development-workflow.md) for setup, validation,
 and feature signoff. Agents must also follow [AGENTS.md](AGENTS.md).
 
 ## Who these requirements apply to

@@ -15,7 +15,7 @@ Read before application edits, validation, development setup changes, or local s
 
 Run component commands from that component's directory; CI definitions are in `.github/workflows`. Read [Test Design](test-design.md) before changing tests and [Frontend E2E Harness](frontend-e2e-harness.md) for browser-stack details.
 
-- For documentation-only changes (`docs/` or Markdown anywhere), check the affected links, examples, and formatting. For development tooling such as scripts under `dev/`, lint and exercise the changed tool. These changes can skip E2E and local signoff when application behavior, service integration, and the E2E harness are unaffected.
+- For documentation-only changes (`docs/` or Markdown anywhere), run `python3 dev/check_doc_links.py` and check the affected examples and formatting. For development tooling such as scripts under `dev/`, lint and exercise the changed tool. These changes can skip E2E and local signoff when application behavior, service integration, and the E2E harness are unaffected.
 - When broader checks are useful, run `./dev/testpipeline.sh --skip-e2e` or `SKIP_E2E=1 ./dev/testpipeline.sh` for audits, lint, and unit tests. The default pipeline includes fast frontend E2E. Use `--full-e2e` or `FULL_E2E=1` for the full headless suite.
 - For urgent security fixes, temporarily set a package-specific upload cutoff at the reviewed release. Remove it after the one-week delay.
 - Lint changed components with `uv run ruff check`; use `--fix` and `uv run ruff format` as appropriate. After Python edits, run `uv run --frozen --all-extras ty check` in each affected component. For shared Models changes, check all four components.

@@ -1,6 +1,6 @@
-# Agent Memory
+# Developer Documentation
 
-Read matching memories before planning or editing application behavior. Code and tests are authoritative. Operational references own shared rules; feature memories own distinct contracts and pitfalls.
+Documentation for human and agent developers. Read matching memories before planning or editing application behavior. Code and tests are authoritative. Operational references own shared rules; feature memories own distinct contracts and pitfalls.
 
 ## Operational References
 

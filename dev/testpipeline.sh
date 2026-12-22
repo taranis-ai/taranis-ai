@@ -162,6 +162,9 @@ fi
 export DEBUG=true
 export OTEL_EXPORTER_OTLP_ENDPOINT=""
 
+run_step "documentation links"
+python3 dev/check_doc_links.py
+
 PARALLEL_LOG_DIR="$(mktemp -d)"
 trap 'rm -rf "$PARALLEL_LOG_DIR"' EXIT
 PARALLEL_NAMES=()

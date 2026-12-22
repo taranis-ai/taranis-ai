@@ -97,9 +97,9 @@ kubectl exec -it deploy/core -- taranis-cli set-roles user Admin User
 
 When grouping stories, Core checks current source write access and TLP clearance for every selected story and its items. A permission change can block grouping with HTTP 403 even when the story revisions still match.
 
-Collection, bots, report edits, forced source deletion, and reordering check and advance story revisions atomically. Multi-story writes proceed in ID order. Reload after HTTP 409. [Revision access](../../docs/agents/rbac-acl.md) requires current story access and clearance for the snapshot’s story and items.
+Collection, bots, report edits, forced source deletion, and reordering check and advance story revisions atomically. Multi-story writes proceed in ID order. Reload after HTTP 409. [Revision access](../../docs/dev/rbac-acl.md) requires current story access and clearance for the snapshot’s story and items.
 
-[Forced source deletion](../../docs/agents/osint-source-management.md) clears linked Product renders. Published copies remain public.
+[Forced source deletion](../../docs/dev/osint-source-management.md) clears linked Product renders. Published copies remain public.
 
 ## Frontend Cache Invalidation
 
