@@ -66,7 +66,7 @@
 
     {# main content #}
     <main x-bind:class="{ 'ml-64 max-w-[calc(100vw-16rem)]': sidebarOpen }"
-          class="transition-all w-full max-w-full min-w-0"
+          class="transition-all w-full max-w-full min-w-0{% if _show_sidebar and templates and templates.get('sidebar_template') %} ml-64 max-w-[calc(100vw-16rem)]{% endif %}"
           style="padding-top: calc(var(--app-header-height) + var(--viewport-warning-height))">
       <div class="container mx-auto w-full max-w-full">
         {% block content %}
