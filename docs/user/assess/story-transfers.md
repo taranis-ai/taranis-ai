@@ -22,7 +22,7 @@ You need read access to every linked source and TLP clearance for every Story an
 
 Open **Assess → Create manual news item → Create from file** or **Admin → Settings → Import Stories**.
 
-- Upload JSON from Assess (one `items` array) or Settings (a plain array). Single Stories, News Items and arrays of either type also work.
+- Upload JSON from Assess (one `items` array) or Settings (a plain array). You can also import a single Story or News Item. Each array must contain only one type.
 - Keep the tab open. You can **Pause**, **Resume upload** or **Discard upload**. After a reload, select the unchanged file in the same tab.
 - After upload, track the queued import in **My Tasks**. If **View earlier import** appears, check it before resubmitting.
 
@@ -32,6 +32,6 @@ Invalid records, duplicate IDs or duplicate News Item hashes cancel the import. 
 
 By default, two files up to 512 MB each can be active, with one upload per user. Aim for under 49 MiB per record, including nested News Items. The 50 MiB buffer also counts whitespace and data read ahead.
 
-Files expire after 24 hours or when Redis restarts. Check **Assess** before retrying an uncertain import.
+The default 24-hour lifetime starts when you begin an upload or request a Settings export. A Redis restart clears temporary files. Check **Assess** before retrying an uncertain import.
 
 Use [backup and restore](../admin/backup-restore.md) to preserve attachments, votes, bookmarks, ordering and report links.
