@@ -143,11 +143,7 @@ class Product(BaseModel):
         return row[0], None
 
     def get_latest_render_task(self) -> Task | None:
-        return Task.get_latest_matching(
-            exact_ids={self.id, f"presenter_task_{self.id}"},
-            prefixes=[f"presenter_task_{self.id}_"],
-            task_name="presenter_task",
-        )
+        return Task.get_latest_matching(task_name="presenter_task", worker_id=self.id)
 
     def get_action_error(self, user_id: str | None) -> str | None:
         """Why the user may not act on this product."""
@@ -427,7 +423,8 @@ class Product(BaseModel):
 
         db.session.commit()
         queue_manager.queue_manager.generate_product(product.id, user_id=user.id if user else None)
-        return {"message": "Product updated", "id": product.id, "product": product.to_detail_dict(user=user)}, 200
+        # A new render was just requested, so an earlier failure no longer applies to this response.
+        return {"message": "Product updated", "id": product.id, "product": product.to_detail_dict(user=user) | {"render_error": None}}, 200
 
     @classmethod
     def get_for_worker(cls, item_id: str) -> tuple[dict[str, Any], int]:

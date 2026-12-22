@@ -1348,11 +1348,14 @@ class TestWorkerTaskResults:
             assert detail["render_result"] == "b2xkIHJlbmRlcg=="
             assert detail["render_error"] == Product.RENDER_FAILED_MESSAGE
 
-            # A queued render supersedes the earlier autopublish failure before the worker reports.
+            # Saving queues a new render, so its response drops the error; later reads keep it until a new result arrives.
+            update = {"title": "Updated product", "product_type_id": cleanup_product["product_type_id"], "report_items": [report_id]}
+            response = client.put(detail_url, json=update, headers=auth_header)
+            assert response.status_code == 200
+            assert response.get_json()["product"]["render_error"] is None
+            assert client.get(detail_url, headers=auth_header).get_json()["render_error"] == Product.RENDER_FAILED_MESSAGE
             with app.app_context():
-                assert queue_manager.queue_manager.generate_product(product_id)[1] == 200
                 render_revision = Product.get(product_id).to_worker_dict()["render_revision"]
-            assert client.get(detail_url, headers=auth_header).get_json()["render_error"] is None
 
             success = {
                 **failure,
@@ -1368,13 +1371,6 @@ class TestWorkerTaskResults:
             detail = client.get(detail_url, headers=auth_header).get_json()
             assert detail["render_result"] == "bmV3IHJlbmRlcg=="
             assert detail["render_error"] is None
-
-            # A render that could not be queued is reported as the latest failed attempt.
-            monkeypatch.setattr(queue_manager.queue_manager, "enqueue_task", Mock(return_value=None))
-            with app.app_context():
-                assert queue_manager.queue_manager.generate_product(product_id)[1] != 200
-                assert Task.get(f"presenter_task_{product_id}").status == "FAILURE"
-            assert client.get(detail_url, headers=auth_header).get_json()["render_error"] == Product.RENDER_FAILED_MESSAGE
         finally:
             with app.app_context():
                 for task_id in (failed_task_id, f"presenter_task_{product_id}"):

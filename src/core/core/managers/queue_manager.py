@@ -1295,7 +1295,6 @@ class QueueManager:
             logger.warning("Invalid product type configuration for product %s: %s", product_id, exc)
             return {"error": "Invalid product type configuration"}, 400
 
-        self._record_queued_render(f"presenter_task_{product_id}", product_id, user_id)
         if countdown > 0:
             scheduled_time = datetime.now(UTC).replace(tzinfo=None) + timedelta(seconds=countdown)
             job = self.enqueue_at(
@@ -1328,24 +1327,7 @@ class QueueManager:
         if job:
             logger.info(f"Generating Product {product_id} scheduled")
             return {"message": "Generating Product scheduled"}, 200
-        self._record_queued_render(f"presenter_task_{product_id}", product_id, user_id, "FAILURE")
         return {"error": self.error or "Could not reach Redis"}, 503 if not Config.QUEUE_ENABLED else 500
-
-    @staticmethod
-    def _record_queued_render(job_id: str, product_id: str, user_id: str | None, status: str = "QUEUED") -> None:
-        """Supersede an earlier presenter result before enqueueing, as the worker can report first; a failed enqueue stores FAILURE."""
-        from core.model.task import Task
-
-        Task.add_or_update(
-            {
-                "id": job_id,
-                "task": "presenter_task",
-                "status": status,
-                "user_id": user_id,
-                "worker_id": product_id,
-                "result": {"message": "Render queued" if status == "QUEUED" else "Render could not be queued"},
-            }
-        )
 
     def publish_product(self, product_id: str, publisher_id: str, user_id: str | None = None):
         """Publish product"""
@@ -2164,7 +2146,6 @@ class QueueManager:
             return {"error": "Invalid autopublish configuration"}, 400
 
         presenter_job_id = self._build_unique_job_id("presenter_task", product_id)
-        self._record_queued_render(presenter_job_id, product_id, user_id)
         presenter_job = self.enqueue_task(
             "presenters",
             "presenter_task",
@@ -2180,7 +2161,6 @@ class QueueManager:
 
         if not presenter_job:
             logger.error("Could not schedule presenter job %s for product %s", presenter_job_id, product_id)
-            self._record_queued_render(presenter_job_id, product_id, user_id, "FAILURE")
             return {"error": "Could not schedule presenter job for product"}, 500
 
         publisher_job_id = self._build_unique_job_id("publisher_task", product_id)
