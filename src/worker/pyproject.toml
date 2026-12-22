@@ -136,6 +136,10 @@ required-environments = [
 [tool.uv.sources]
 taranis-models = { path = "../models", editable = true }
 
+[tool.uv.audit]
+# Taranis does not use Pillow's ImageMath operations. Remove with the first patched release.
+ignore-until-fixed = ["GHSA-rr9w-vmjp-9cg9"]
+
 [tool.ty.src]
 include = ["worker", "show_cron_jobs.py", "start_dev_worker.py"]
 
