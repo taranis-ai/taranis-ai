@@ -74,6 +74,7 @@ Each imported standalone News Item receives a new parent Story so it appears in 
 
 ## Transfer limits
 
+- A large file can contain many records. By default, each Story with its News Items or each standalone News Item must fit within 50 MiB of UTF-8 JSON, including surrounding data read by the parser. An oversized record cancels the entire import.
 - **No merging or overwriting:** exported IDs are retained. An existing ID or duplicate News Item hash causes the entire import to fail. Invalid batches also roll back completely. Re-importing an export into an instance that still contains that content is not an update workflow.
 - **Sources are not created by a Story import:** a source reference that exists in the destination can be retained; a missing reference falls back to the manual source. Minimal exports omit source references and therefore use the manual source.
 - **Metadata depends on the export:** minimal Admin exports omit tags, attributes, links, and other metadata. Assess and Admin metadata exports retain supported metadata, but are not full copies of the originating instance.

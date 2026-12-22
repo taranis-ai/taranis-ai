@@ -128,8 +128,31 @@ def utf8_parts(parts: Iterator[bytes]) -> Iterator[bytes]:
 
 
 def import_items(parts: Iterator[bytes]) -> Iterator[dict]:
+    # ijson builds a complete record before yielding it. Bound the input it can
+    # consume without completing a record, even inside a single JSON string.
+    buffered = last_size = 0
+
+    def chunks() -> Iterator[bytes]:
+        nonlocal buffered, last_size
+        block_size = 64 * 1024
+        for part in utf8_parts(parts):
+            for start in range(0, len(part), block_size):
+                block = part[start : start + block_size]
+                last_size = len(block)
+                buffered += last_size
+                if buffered > Config.MAX_CONTENT_LENGTH:
+                    raise TransferError("A JSON record exceeds the import size limit.", 413)
+                yield block
+
+    for item in parse_items(chunks()):
+        # The last block may already contain the start of the next record.
+        buffered = last_size
+        yield item
+
+
+def parse_items(parts: Iterator[bytes]) -> Iterator[dict]:
     """Accept an array, an Assess envelope, or a single object, regardless of key order."""
-    events = ijson.parse(ijson.from_iter(utf8_parts(parts)), use_float=True)
+    events = ijson.parse(ijson.from_iter(parts), use_float=True)
     single = ijson.ObjectBuilder()
     for prefix, event, value in events:
         if prefix == "" and event == "start_array":

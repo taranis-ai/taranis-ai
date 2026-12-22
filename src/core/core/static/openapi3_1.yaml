@@ -2911,6 +2911,7 @@ paths:
         '404': {$ref: '#/components/responses/404NotFound'}
         '409': {description: Incomplete or already claimed}
         '410': {description: Missing or damaged part}
+        '413': {description: A JSON record exceeds the import limit}
         '503': {description: Transfers unavailable}
   /worker/stories:
     get:

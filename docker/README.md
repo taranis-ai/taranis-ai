@@ -133,6 +133,8 @@ A busy transfer can delay other jobs on a single worker. Setting
 `TRANSFER_MAX_FILES` below the number of workers serving `misc` reduces
 contention. All jobs on this queue still share worker capacity.
 Allow 8,000,000-byte requests through the proxy, frontend and Core for large uploads.
+Core also limits how much UTF-8 JSON it reads to finish one record using
+`MAX_CONTENT_LENGTH` (50 MiB by default), including parser read-ahead.
 Roll out matching Core, worker and frontend images together. Finish transfers
 before rollback. If a connection drops during import, check Assess before
 submitting the file again.

@@ -92,6 +92,9 @@ def _persist_failure(job: Job, message: str, reason: str, retryable: bool, data:
 
     result = build_failure_task_result(message, reason=reason, retryable=retryable, data=data)
     if "transfer_ttl" in meta:
+        if task_name == "story_import":
+            # The parent has a pre-fork copy. If Redis lost the job, its outcome is uncertain.
+            job.meta = job.get_meta() or {**meta, "import_may_have_started": True}
         save_transfer_result(job, "FAILURE", result)
         return
     CoreApi().save_task_result(

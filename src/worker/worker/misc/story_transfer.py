@@ -28,7 +28,7 @@ def job_file(job: Job, api: CoreApi) -> FileTransfer:
     return file
 
 
-def save_result(job: Job, status: str, result: TaskResult, import_may_have_started: bool = True) -> None:
+def save_result(job: Job, status: str, result: TaskResult) -> None:
     submission = TaskSubmission(
         id=job.id, task=job.meta["task"], user_id=job.meta["user_id"], name=job.meta["name"], status=status, result=result
     )
@@ -43,7 +43,7 @@ def save_result(job: Job, status: str, result: TaskResult, import_may_have_start
             if error.status == 409:
                 # Another request advanced this file while we were handling the failure.
                 return
-            if error.status == 404 and submission.task == "story_import" and import_may_have_started:
+            if error.status == 404 and job.meta.get("import_may_have_started"):
                 # The file and its receipt may have expired after a successful commit.
                 submission.status = "WARNING"
                 submission.result = build_task_result(UNKNOWN_IMPORT)
@@ -100,21 +100,24 @@ def import_stories(file_id: str):
         raise RuntimeError("Missing import job")
     api = CoreApi()
     message = UNKNOWN_IMPORT
-    post_attempted = False
     try:
         job_file(job, api)
         # A dropped response can follow a successful commit. Never replay the POST.
-        post_attempted = True
+        job.meta["import_may_have_started"] = True
+        job.save_meta()
         response = api.api_post_response(f"/worker/story-imports/{file_id}", timeout=max(1, (job.timeout or api.timeout) - 30))
         body = response.json()
         if response.status_code == 200 and isinstance(body.get("message"), str) and body["message"]:
             if not body.get("result_saved"):
                 save_result(job, "SUCCESS", build_task_result(body["message"]))
             return
-        if response.status_code in {400, 403, 404, 409, 410} and isinstance(body.get("error"), str):
+        if response.status_code in {400, 403, 404, 409, 410, 413} and isinstance(body.get("error"), str) and body["error"]:
             message = body["error"]
+            if response.status_code == 404:
+                # Core rejected the missing file before it could claim the import.
+                job.meta["import_may_have_started"] = False
     except TransferError as error:
         message = error.public_message
     except (niquests.RequestException, ValueError, AttributeError):
         logger.exception("Unable to confirm story import")
-    save_result(job, "FAILURE", build_task_result(message), import_may_have_started=post_attempted)
+    save_result(job, "FAILURE", build_task_result(message))
