@@ -91,7 +91,7 @@ class Asset(BaseModel):
         self.vulnerabilities_count = sum(not link.solved for link in self.vulnerabilities)
 
     @classmethod
-    def solve_vulnerability(cls, user, asset_id, report_item_id, solved) -> tuple[dict, int]:
+    def solve_vulnerability(cls, user, asset_id, vulnerability_id, solved) -> tuple[dict, int]:
         AssetVulnerability.lock_matching(inventory=True)
         asset = cls.lock_for_update(asset_id, user.organization)
         if not asset:
@@ -99,9 +99,7 @@ class Asset(BaseModel):
                 return {"error": "Access Denied"}, 403
             return {"error": "Asset Not Found"}, 404
         vulnerability = db.session.scalar(
-            db.select(AssetVulnerability)
-            .filter_by(asset_id=asset_id, report_item_id=report_item_id)
-            .where(AssetVulnerability.visible_to(user))
+            db.select(AssetVulnerability).filter_by(asset_id=asset_id, id=vulnerability_id).where(AssetVulnerability.visible_to(user))
         )
         if not vulnerability:
             return {"error": "Asset Vulnerability Not Found"}, 404
@@ -208,7 +206,8 @@ class Asset(BaseModel):
         data["edit_token"] = self.edit_token()
         data["asset_cpes"] = [asset_cpe.id for asset_cpe in self.asset_cpes if asset_cpe]
         data["asset_observables"] = [observable.to_dict() for observable in self.asset_observables]
-        data["vulnerabilities"] = [vulnerability.id for vulnerability in vulnerabilities]
+        data["vulnerability_reports"] = {link.id: link.report_item_id for link in vulnerabilities}
+        data["vulnerabilities"] = list(data["vulnerability_reports"])
         data["vulnerabilities_count"] = sum(not vulnerability.solved for vulnerability in vulnerabilities)
         return data
 

@@ -20,6 +20,15 @@ Always required:
 - When multiple deployments share a domain, set a unique `JWT_COOKIE_SUFFIX` such as `_q` for each deployment and keep it aligned between core and frontend. Helm exposes the same setting as `config.jwtCookieSuffix`.
 - The raw manifest keeps the public realtime endpoint at `/sse`; ingress rewrites it to Centrifugo's `/connection/uni_sse`.
 
+## Asset vulnerability updates
+
+Clients updating solved state must pass the reviewed link ID from the asset's
+`vulnerabilities` array to `PUT /assets/{asset_id}/vulnerabilities/{vulnerability_id}`.
+Use `vulnerability_reports` to match link IDs to report IDs. Clients that sent
+report IDs need to switch to link IDs and send a boolean `solved` field. If a
+link disappears, Core returns 404. Reload the asset and review any new match
+before acting.
+
 ## Enabling the Taranis AI connector
 
 Upgrade Core and workers together. Drain old collection and bot jobs before [enabling Provider](../docs/user/admin/connectors.md#taranis-ai-connector) to avoid incomplete snapshots. Before rollback to a version without the connector, switch it **Off** and delete it to revoke credentials.

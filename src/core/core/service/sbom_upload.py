@@ -1,6 +1,7 @@
 """Stage private uploads and persist worker-prepared inventory in bounded batches."""
 
 import hashlib
+from contextlib import suppress
 from datetime import timedelta
 from secrets import compare_digest
 
@@ -111,17 +112,21 @@ def reserve_upload(data: SbomUploadRequest, user: User, target_id: str | None) -
     for file in FileTransfer.active(redis, user.id):
         if file.purpose != "sbom":
             continue
-        if file.options["organization_id"] != user.organization_id:
-            if file.state == "writing":
-                file.delete(redis)
-            continue
-        if file.state != "writing":
-            upload = db.session.scalar(db.select(AssetSbomUpload).filter_by(file_id=file.id).with_for_update())
-            if upload:
+        moved = file.options["organization_id"] != user.organization_id
+        if moved or file.state != "writing":
+            upload = db.session.scalar(db.select(AssetSbomUpload).filter_by(file_id=file.id, user_id=user.id).with_for_update())
+            if not upload or upload.status in TERMINAL_STATUSES:
+                # A worker may have released the file since we listed it.
+                with suppress(TransferError):
+                    file.delete(redis)
+                continue
+            if moved:
+                fail_upload(upload, "Access to this SBOM upload is no longer available.")
+            else:
                 refresh_upload(upload)
-                db.session.commit()
-                if upload.status == "FAILED":
-                    continue
+            db.session.commit()
+            if upload.status == "FAILED":
+                continue
         if file.options == options and file.expected == data.size:
             return {"id": file.id, "part_size": PART_SIZE}, 200
         if file.state == "writing":

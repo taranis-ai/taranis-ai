@@ -34,6 +34,7 @@ class Asset(TaranisBaseModel):
     asset_cpes: list[str] = Field(default_factory=list)
     asset_observables: list[AssetObservable] = Field(default_factory=list)
     vulnerabilities: list[str] = Field(default_factory=list)
+    vulnerability_reports: dict[str, str] = Field(default_factory=dict)
     vulnerabilities_count: int | None = None
 
 

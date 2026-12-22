@@ -8462,6 +8462,7 @@ paths:
     - name: vulnerability_id
       in: path
       required: true
+      description: ID of the reviewed link from the asset's vulnerabilities array. A removed link returns 404.
       schema:
         type: string
     put:
@@ -8469,7 +8470,7 @@ paths:
       - UserAuth: []
       tags:
       - assets
-      description: update vulnerabilities
+      description: Set the solved state of a visible asset vulnerability.
       operationId: asset_vulnerability.put
       requestBody:
         required: true
@@ -8477,6 +8478,10 @@ paths:
           application/json:
             schema:
               type: object
+              required: [solved]
+              properties:
+                solved:
+                  type: boolean
       responses:
         '200':
           description: success
@@ -14392,6 +14397,20 @@ components:
           type: array
           items:
             type: string
+        vulnerabilities:
+          type: array
+          description: Visible asset vulnerability link IDs. A new match receives a new ID.
+          items:
+            type: string
+        vulnerability_reports:
+          type: object
+          readOnly: true
+          description: Maps each visible vulnerability link ID to its report ID.
+          additionalProperties:
+            type: string
+        vulnerabilities_count:
+          type: integer
+          description: Number of visible unsolved matches.
         asset_observables:
           type: array
           items:

@@ -83,7 +83,8 @@ def _persist_failure(job: Job, message: str, reason: str, retryable: bool, data:
     api = CoreApi()
     result = build_failure_task_result(message, reason=reason, retryable=retryable, data=data)
     sbom_file_id = job.args[0] if task_name == "sbom_import_task" and job.args else None
-    for attempt in range(3 if sbom_file_id else 1):
+    attempts = 3 if sbom_file_id else 1
+    for attempt in range(attempts):
         if attempt:
             sleep(0.25 * attempt)
         if sbom_file_id and TOKEN_HEADER not in api.headers:
@@ -93,7 +94,9 @@ def _persist_failure(job: Job, message: str, reason: str, retryable: bool, data:
             except TransferError:
                 pass  # Core can reconcile a transfer that has already been released.
             except RedisError:
-                continue
+                # On the last attempt let Core reconcile a ready preview or expired transfer.
+                if attempt + 1 < attempts:
+                    continue
         if api.save_task_result(
             job.id,
             task_name,

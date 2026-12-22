@@ -36,6 +36,11 @@ to Redis overhead and other workloads. To lower the 250 MiB per-SBOM limit,
 set `TRANSFER_MAX_BYTES` below 262144000. The proxy request limit stays at
 50 MiB because the browser sends files in parts.
 
+The bundled services share Redis credentials. Anyone with read access to that
+database can read staged SBOMs and their transfer tokens across organizations.
+Keep Redis private and restrict access to services trusted with those files.
+See the [deployment trust model](../docs/security/threat-model.md#data-flows-and-trust-boundaries).
+
 ### Optional services
 
 The default `compose.yml` starts neither FalkorDB nor bundled inference. Set `COMPOSE_PROFILES` in your private `.env` to include either service in pulls and restarts. For example, use `COMPOSE_PROFILES=falkordb,llm-inference` for both. For a single invocation, pass `--profile falkordb` or `--profile llm-inference` before `up`.

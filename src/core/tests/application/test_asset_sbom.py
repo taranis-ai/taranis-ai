@@ -499,7 +499,8 @@ def test_replacement_updates_report_links_and_preserves_manual_details(
     assert manual_cpe in {c.value for c in asset.asset_cpes}
     assert old_cpe not in {c.value for c in asset.asset_cpes}
     assert [v.report_item_id for v in asset.vulnerabilities] == [manual_report.id]
-    assert client.get(base, headers=auth_header_user_permissions).json["vulnerabilities"] == []
+    restricted = client.get(base, headers=auth_header_user_permissions).json
+    assert restricted["vulnerabilities"] == [] and restricted["vulnerability_reports"] == {}
     filtered = client.get("/api/assets?tag=production&vulnerable=true", headers=auth_header_user_permissions)
     assert filtered.json["items"] == []
     assert client.delete(f"/api/analyze/report-items/{manual_report.id}", headers=auth_header).status_code == 200
@@ -538,7 +539,10 @@ def test_inventory_retains_independent_links_and_follows_completed_reports(
     other.vulnerabilities.append(foreign_link)
     db.session.commit()
     automatic = next(v for v in asset.vulnerabilities if v.report_item_id == report.id)
-    assert client.put(f"/api/assets/{asset.id}/vulnerabilities/{report.id}", headers=auth_header, json={"solved": True}).status_code == 200
+    details = client.get(f"/api/assets/{asset.id}", headers=auth_header).json
+    reviewed = next(key for key in details["vulnerabilities"] if details["vulnerability_reports"][key] == report.id)
+    solve = f"/api/assets/{asset.id}/vulnerabilities/{reviewed}"
+    assert client.put(solve, headers=auth_header, json={"solved": True}).status_code == 200
     replacement = upload(client, auth_header, api_header, {**json.loads(FIXTURE.read_bytes()), "version": 2}, target=asset.id).json
     body = {"import_id": replacement["id"], "expected_sha256": preview["sha256"]}
     assert client.put(f"/api/assets/{asset.id}/sbom", headers=auth_header, json=body).status_code == 200

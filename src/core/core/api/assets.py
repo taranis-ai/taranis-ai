@@ -116,9 +116,9 @@ class AssetsCTI(MethodView):
 class AssetVulnerability(MethodView):
     @auth_required("ASSETS_CREATE")
     def put(self, asset_id, vulnerability_id):
-        data = request.json or {}
-        if "solved" not in data:
-            return {"message": "Missing solved field"}, 400
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or not isinstance(data.get("solved"), bool):
+            return {"message": "Provide a boolean solved field."}, 400
         response, status = asset.Asset.solve_vulnerability(current_user, asset_id, vulnerability_id, data["solved"])
         invalidate_frontend_cache_on_success(status, models=("asset",), object_ids={"asset": asset_id})
         return response, status
