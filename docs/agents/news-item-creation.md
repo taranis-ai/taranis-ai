@@ -4,7 +4,7 @@ Load for: Assess news-item creation, method selection, manual entry, URL collect
 
 ## Contracts
 
-The new-item route starts with a three-way chooser (From file, From URL, Manually), with no method selected. Switching methods preserves independent drafts, URL parameters, and selected files until navigation/reload. Keyboard selection moves focus to the chosen form heading. Existing-item editing has no chooser.
+The new-item route starts with a three-way chooser (From file, From URL, Manually), with no method selected. Without JavaScript it shows the file form directly. Switching methods preserves independent drafts, URL parameters, and selected files until navigation/reload. Keyboard selection moves focus to the chosen form heading. Existing-item editing has no chooser.
 
 Manual entries require a title on create and edit. Blank Published defaults to now (UTC). For untitled URL results, [check identity](fuzzy-deduplication.md) before deriving the title from content.
 
@@ -12,7 +12,7 @@ Manual entries require a title on create and edit. Blank Published defaults to n
 
 On 202, track the owner-scoped import ID. Read task history or retained RQ results on load, realtime events or **Check status**. Show partial warnings, open the first saved story and retain the draft if none saved. See [image capture](news-item-images.md).
 
-[File imports](../user/assess/story-transfers.md#import-a-file) share the [Settings form](../../src/frontend/frontend/templates/assess/story_import_form.html). Keep the [reservation](../../src/frontend/frontend/static/js/story-upload.js) per user and tab. Recover it before switching file sizes. Verify saved parts before resuming. A matching name, size and timestamp alone cannot prove a retry.
+[File imports](../user/assess/story-transfers.md#import-a-file) share the [Settings form](../../src/frontend/frontend/templates/assess/story_import_form.html). HTMX swaps only the result so the selected file survives errors. See [Story transfers](story-export.md) for reservation and retry rules.
 
 ## Code and Tests
 

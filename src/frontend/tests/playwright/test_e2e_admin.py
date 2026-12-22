@@ -461,7 +461,9 @@ class TestEndToEndAdmin(BaseE2ETest):
         page.get_by_role("button", name="From file", exact=True).click()
         file_input = page.locator('input[type="file"]')
         file_input.set_input_files({"name": "invalid.json", "mimeType": "application/json", "buffer": b"invalid JSON"})
-        page.get_by_role("button", name="Create from file", exact=True).click()
+        with page.expect_response(url_for("assess.import_stories", _external=True)) as invalid:
+            page.get_by_role("button", name="Create from file", exact=True).click()
+        assert invalid.value.status == 400
         expect(page.locator("#stories-import-form")).to_contain_text("Invalid JSON file.")
         expect(file_input).to_be_visible()
         assert file_input.evaluate("input => input.files[0].name") == "invalid.json"
@@ -1675,11 +1677,13 @@ class TestEndToEndAdmin(BaseE2ETest):
                 page.goto(url_for("admin_settings.settings", _external=True))
             form = page.locator("#stories-import-form")
             encoding = "utf-16" if export_kind == "news_item" else "utf-8"
-            form.locator('input[type="file"]').set_input_files(
-                {"name": "export.json", "mimeType": "application/json", "buffer": json.dumps(exported).encode(encoding)}
-            )
+            content = json.dumps(exported).encode(encoding)
+            resumable = destination == "create" and export_kind == "assess"
+            if resumable:
+                content = b" " * PART_SIZE + content
+            form.locator('input[type="file"]').set_input_files({"name": "export.json", "mimeType": "application/json", "buffer": content})
             submit = form.get_by_test_id("settings-story-import-submit")
-            if destination == "create" and export_kind == "assess":
+            if resumable:
                 change_method = page.get_by_role("button", name="Change creation method")
                 page.route("**/story/import/*/0", lambda route: None, times=1)
                 with page.expect_request("**/story/import/*/0"):
@@ -1918,13 +1922,25 @@ class TestEndToEndAdmin(BaseE2ETest):
                 news_item["osint_source_id"] = "manual"
                 news_item.pop("hash", None)
 
+            # Lose the first reservation reply, then select a different-sized file.
+            picker = page.get_by_test_id("settings-story-import-file")
+            submit = page.get_by_test_id("settings-story-import-submit")
+            held: list[Route] = []
+            page.route("**/story/import", lambda route: held.append(route), times=1)
+            export_file.write_bytes(b" " * PART_SIZE + b"[]")
+            picker.set_input_files(export_file)
+            with page.expect_request("**/story/import"):
+                submit.click()
+            expect(submit).to_be_disabled()
+            assert held[0].fetch().ok
+            page.reload()
+
             # Hold the second part so Pause works even on a fast local connection.
             export_file.write_bytes(b" " * PART_SIZE + json.dumps([story_to_import]).encode())
             page.route("**/story/import/*/1", lambda route: None, times=1)
-            picker = page.get_by_test_id("settings-story-import-file")
             picker.set_input_files(export_file)
             with page.expect_request("**/story/import/*/1") as interrupted:
-                page.get_by_test_id("settings-story-import-submit").click()
+                submit.click()
             page.get_by_role("button", name="Pause", exact=True).click()
             expect(page.locator("#stories-import-form")).to_contain_text("Upload paused.")
             page.reload()

@@ -5,7 +5,6 @@ import hashlib
 import uuid
 from collections import Counter
 from collections.abc import Callable
-from json import JSONDecodeError
 from typing import Any, cast
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
@@ -1509,43 +1508,89 @@ class StoryView(BaseView):
         StoryView._enhance_story_with_details(story, sources)
         return render_template("assess/news_item_card_fragment.html", news_item=news_item, story=story, edit_tags=True)
 
-    @classmethod
+    @staticmethod
     @auth_required("ASSESS_CREATE")
-    def import_stories(cls, file_id: str | None = None, index: int | None = None):
-        if file_id is None and not request.is_json:
-            return cls._import_form(request.files.get("file"))
-        if file_id is not None and not is_transfer_id(file_id):
+    def upload_story_part(file_id: str, index: int):
+        if not is_transfer_id(file_id):
             abort(404)
-        endpoint = f"/assess/imports/{file_id}" if file_id else "/assess/imports"
-        api = CoreApi()
+        request.max_content_length = min(PART_SIZE, request.max_content_length or PART_SIZE)
         try:
-            if file_id is None:
-                upload = UploadSize.checked(request.get_json(silent=True), request.max_content_length)
-                response = api.api_post(endpoint, upload.model_dump(mode="json", exclude_none=True))
-            elif request.method == "PUT":
-                request.max_content_length = min(PART_SIZE, request.max_content_length or PART_SIZE)
-                response = api.api_upload_part(f"{endpoint}/{index}", request.get_data(cache=False))
-            elif request.method == "POST":
-                response = api.api_post(f"{endpoint}/complete")
-            elif request.method == "DELETE":
-                response = api.api_delete(endpoint)
-            else:
-                response = api.api_get_response(endpoint)
-            if response.status_code == 204:
+            response = CoreApi().api_upload_part(f"/assess/imports/{file_id}/{index}", request.get_data(cache=False))
+            if response.ok:
                 return "", 204
             return response.json(), response.status_code
-        except TransferError as error:
-            return {"error": error.public_message}, error.status
         except RequestException, ValueError:
-            return {"error": "Could not confirm upload. Check My Tasks before retrying."}, 502
+            return {"error": "Could not upload this part. Retry to continue."}, 502
+
+    @classmethod
+    @auth_required("ASSESS_CREATE")
+    def import_stories(cls):
+        file_id = request.form.get("file_id")
+        if not file_id and "reservation" not in request.form:
+            return cls._import_form(request.files.get("file"))
+
+        def result(status=200, trigger=None, **context):
+            headers = {"HX-Trigger": trigger} if trigger else {}
+            return render_template("assess/story_import_result.html", **context), status, headers
+
+        operation = request.form.get("operation")
+        allowed = {"complete", "discard"} if file_id else {"recover"}
+        if operation and operation not in allowed:
+            return result(400, error="Invalid upload request.")
+
+        api = CoreApi()
+        try:
+            if file_id:
+                if not is_transfer_id(file_id):
+                    return result(404, "story-upload-clear", error="File unavailable or expired.")
+                endpoint = f"/assess/imports/{file_id}"
+                if operation == "discard":
+                    response = api.api_delete(endpoint)
+                elif operation == "complete":
+                    response = api.api_post(f"{endpoint}/complete")
+                else:
+                    response = api.api_get_response(endpoint)
+            else:
+                pending = {"size": request.form.get("size", type=int), "reservation": request.form["reservation"]}
+                reservation = UploadSize.checked(pending, request.max_content_length).model_dump(mode="json")
+                if operation == "recover":
+                    # The tab lost the reply and has since selected a different-sized file.
+                    if not cls._release_upload(api, reservation=reservation):
+                        return result(503, error="Could not recover the previous upload. Try again later.")
+                    return result(trigger="story-upload-retry")
+                # A failed ordinary form can still own the user's only slot.
+                if not cls._discard_form_upload(api):
+                    return result(503, error="Could not discard the previous upload. Try again later.")
+                response = api.api_post("/assess/imports", reservation)
+
+            if not response.ok:
+                clear = response.status_code == 404 or (not file_id and response.status_code in {400, 413, 429})
+                message = (cls._response_payload(response) or {}).get("error") or "Story upload failed."
+                return result(response.status_code, "story-upload-clear" if clear else None, error=message)
+            if operation == "discard":
+                return result(trigger="story-upload-clear", discarded=True)
+            if operation != "complete":
+                state = response.json()
+                if state["state"] == "writing":
+                    return result(upload={key: state[key] for key in ("id", "part_size", "checksums")})
+                # A new selection can share the previous file's size and timestamp.
+                if not file_id or "submitted" not in request.form:
+                    return result(trigger="story-upload-clear", previous_id=state["id"])
+            redirect_response = make_response(cls.redirect_htmx(url_for("user.tasks", search=file_id)))
+            redirect_response.headers["HX-Trigger"] = "story-upload-clear"
+            return redirect_response
+        except TransferError as error:
+            return result(error.status, "story-upload-clear", error=error.public_message)
+        except RequestException, ValueError, KeyError:
+            return result(502, error="Could not confirm upload. Check My Tasks before retrying.")
 
     @classmethod
     def _import_form(cls, file: FileStorage | None):
-        """Native forms use the same staged import within the ordinary request limit."""
+        """Stage small HTMX uploads and native forms within the ordinary request limit."""
 
         def failure(message: str, status: int):
             if is_htmx_request():
-                return cls.render_response_notification({"error": message}), status
+                return render_template("assess/story_import_result.html", error=message), status
             flash(message, "error")
             target = "admin_settings.settings" if request.form.get("origin") == "admin_settings" else "assess.get_news_item"
             return redirect(url_for(target), code=303)
@@ -1558,10 +1603,10 @@ class StoryView(BaseView):
         if size <= PART_SIZE:
             try:
                 json.loads(file.read(PART_SIZE))
-            except JSONDecodeError, UnicodeDecodeError:
+            except ValueError, RecursionError:
                 return failure("Invalid JSON file.", 400)
             file.stream.seek(0)
-        # Native forms cannot resume. Retry a failed discard before reserving another slot.
+        # Whole-file submissions cannot resume. Retry a failed discard before reserving another slot.
         if not cls._discard_form_upload(api, size):
             return failure("Could not discard the previous upload. Try again later.", 503)
         try:
@@ -1590,33 +1635,37 @@ class StoryView(BaseView):
         except RequestException:
             return failure("Upload interrupted. Check My Tasks before retrying.", 502)
         finally:
-            cls._discard_form_upload(api)
+            if "unfinished_story_upload" in session:
+                cls._discard_form_upload(api)
 
     @classmethod
     def _discard_form_upload(cls, api: CoreApi, next_size: int | None = None) -> bool:
+        previous = session.get("story_upload_reservation")
+        if previous and previous["size"] == next_size:
+            return True  # Reuse the pending reservation for a same-size retry.
+        if not cls._release_upload(api, session.get("unfinished_story_upload"), previous):
+            return False
+        session.pop("story_upload_reservation", None)
+        session.pop("unfinished_story_upload", None)
+        return True
+
+    @classmethod
+    def _release_upload(cls, api: CoreApi, file_id: str | None = None, reservation: dict | None = None) -> bool:
         try:
-            # A lost reservation response leaves us with the original request but no file ID.
-            previous = session.get("story_upload_reservation")
-            if previous and next_size is not None and previous["size"] != next_size:
-                response = api.api_post("/assess/imports", previous)
+            if reservation:
+                response = api.api_post("/assess/imports", reservation)
                 if response.status_code in {400, 413, 429}:
-                    session.pop("story_upload_reservation")
                     return True  # The previous reservation was rejected.
                 if not response.ok or not (file_id := (cls._response_payload(response) or {}).get("id")):
                     return False
-                session.pop("story_upload_reservation")
-                session["unfinished_story_upload"] = file_id
-            if not (file_id := session.get("unfinished_story_upload")):
+            if not file_id:
                 return True
             response = api.api_delete(f"/assess/imports/{file_id}")
         except RequestException:
             return False
         # Core only deletes writing uploads. A lost completion response may already have queued the job.
         queued = response.status_code == 409 and (cls._response_payload(response) or {}).get("state") in {"ready", "processing"}
-        if response.ok or response.status_code == 404 or queued:
-            session.pop("unfinished_story_upload")
-            return True
-        return False
+        return response.ok or response.status_code == 404 or queued
 
     @staticmethod
     def _build_simple_web_collector_payload(url: str, parameters: dict[str, Any] | None = None) -> dict[str, Any]:

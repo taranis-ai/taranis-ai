@@ -100,6 +100,14 @@ class TestNoJavaScriptLayout:
             page.wait_for_url("**/bookmarks/**", wait_until="domcontentloaded")
             expect(page.get_by_test_id("bookmark-detail")).to_be_visible()
             expect(page.locator("#assess-top-bar")).to_be_hidden()
+
+            page.goto(url_for("assess.get_news_item", _external=True))
+            picker = page.get_by_test_id("settings-story-import-file")
+            expect(picker).to_be_visible()
+            picker.set_input_files({"name": "invalid.json", "mimeType": "application/json", "buffer": b"{"})
+            page.get_by_role("button", name="Create from file").click()
+            expect(page.locator("#notification-bar")).to_contain_text("Invalid JSON file.")
+            expect(picker).to_be_visible()
         finally:
             page.close()
             context.close()

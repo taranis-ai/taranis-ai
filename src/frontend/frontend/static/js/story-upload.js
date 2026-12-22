@@ -1,212 +1,128 @@
-Alpine.data("storyUpload", () => {
-  let activePart;
-  let storageKey;
-  let reservationKey;
-  let submittedFile;
+Alpine.data("storyUpload", (owner) => {
+  const reservationKey = `story-upload:${owner}:reservation`;
+  let fileKey, submittedFile;
   const hex = (bytes) =>
     Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+
   return {
     id: "",
-    busy: false,
-    sending: false,
+    requesting: false,
+    uploading: false,
+    xhr: null,
     progress: 0,
-    message: "",
     error: "",
-    previousTask: "",
+
+    get busy() {
+      return this.requesting || this.uploading;
+    },
 
     select(file) {
+      this.$refs.result.replaceChildren();
       this.error = "";
-      this.message = "";
-      this.previousTask = "";
-      this.progress = 0;
-      if (!file) return;
-      const owner = `story-upload:${this.$root.dataset.owner}`;
-      storageKey = `${owner}:${file.size}:${file.lastModified}`;
-      reservationKey = `${owner}:reservation`;
-      this.id = sessionStorage.getItem(storageKey) || "";
+      fileKey = file &&
+        `story-upload:${owner}:${file.size}:${file.lastModified}`;
+      this.id = fileKey && sessionStorage.getItem(fileKey);
+    },
+
+    prepare({ body }) {
+      this.error = "";
+      const file = this.$refs.file.files[0];
       if (this.id) {
-        this.message =
-          "Previous upload found. Resume to verify the file and continue.";
+        body.delete("file");
+        body.set("file_id", this.id);
+        if (file === submittedFile) body.set("submitted", "1");
+        return;
       }
-    },
 
-    // XMLHttpRequest exposes upload progress even on a slow first part.
-    request(method, path, body, offset = 0) {
-      return new Promise((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open(method, this.$root.action + path);
-        xhr.responseType = "json";
-        // Allow slow connections an hour per part. Control requests carry no file data.
-        xhr.timeout = method === "PUT" ? 60 * 60_000 : 60_000;
-        xhr.ontimeout = () =>
-          reject(
-            method === "POST" && path
-              ? "Could not confirm upload. Check My Tasks before retrying."
-              : "Transfer timed out. Retry to continue.",
-          );
-        xhr.setRequestHeader("X-CSRF-TOKEN", getCSRFToken());
-        if (method === "PUT") {
-          activePart = xhr;
-          this.sending = true;
-          xhr.setRequestHeader("Content-Type", "application/octet-stream");
-          xhr.upload.onprogress = (event) => {
-            this.progress = Math.floor(
-              100 * (offset + event.loaded) / this.$refs.file.files[0].size,
-            );
-          };
-        } else if (body) {
-          xhr.setRequestHeader("Content-Type", "application/json");
-        }
-        xhr.onabort = () => reject("Upload paused. Resume when ready.");
-        xhr.onerror = () =>
-          reject("Connection interrupted. Retry to continue.");
-        xhr.onload = () => {
-          if (xhr.status === 404) this.forget();
-          if (!path && [400, 413, 429].includes(xhr.status)) {
-            sessionStorage.removeItem(reservationKey);
-          }
-          if (
-            xhr.status === 204 ||
-            (xhr.status >= 200 && xhr.status < 300 && xhr.response)
-          ) {
-            resolve(xhr.response);
-          } else {
-            reject(
-              xhr.response?.error ||
-                "Transfer failed. Check your connection and sign-in.",
-            );
-          }
+      // Small files use the ordinary multipart form unless we still need
+      // to recover a reservation whose response never reached this tab.
+      let pending = JSON.parse(sessionStorage.getItem(reservationKey));
+      if (!pending && file.size <= 1_000_000) return;
+      body.delete("file");
+      if (!pending) {
+        pending = {
+          size: file.size,
+          reservation: hex(crypto.getRandomValues(new Uint8Array(16))),
         };
-        xhr.send(body);
-      });
-    },
-
-    async reserve(size) {
-      // Until an ID comes back, the previous request is the only way to free its slot.
-      let body = sessionStorage.getItem(reservationKey);
-      if (body && JSON.parse(body).size !== size) {
-        const previous = await this.request("POST", "", body);
-        if (previous.state === "writing") {
-          await this.request("DELETE", "/" + previous.id);
-        }
-        body = null;
+        sessionStorage.setItem(reservationKey, JSON.stringify(pending));
       }
-      if (!body) {
-        const reservation = hex(crypto.getRandomValues(new Uint8Array(16)));
-        body = JSON.stringify({ size, reservation });
-        sessionStorage.setItem(reservationKey, body);
-      }
-      const state = await this.request("POST", "", body);
-      sessionStorage.setItem(storageKey, state.id);
-      sessionStorage.removeItem(reservationKey);
-      return state;
+      body.set("reservation", pending.reservation);
+      body.set("size", pending.size);
+      if (pending.size !== file.size) body.set("operation", "recover");
     },
 
     forget() {
-      sessionStorage.removeItem(storageKey);
+      sessionStorage.removeItem(this.id ? fileKey : reservationKey);
       submittedFile = undefined;
       this.id = "";
     },
 
-    async discard() {
-      this.busy = true;
-      this.error = "";
-      try {
-        await this.request("DELETE", "/" + this.id);
-        this.forget();
-        this.message = "Upload discarded.";
-        this.progress = 0;
-      } catch (message) {
-        this.error = message;
-      } finally {
-        this.busy = false;
-      }
-    },
-
-    pause() {
-      activePart?.abort();
-    },
-
-    async upload() {
-      if (this.busy) return;
+    async sendParts({ id, part_size: size, checksums }) {
       const file = this.$refs.file.files[0];
-      this.busy = true;
-      this.message = "";
-      this.error = "";
-      this.previousTask = "";
+      if (!this.id) {
+        sessionStorage.setItem(fileKey, id);
+        sessionStorage.removeItem(reservationKey);
+        this.id = id;
+      }
+      this.uploading = true;
+      this.progress = 0;
       try {
-        if (file.size <= 1_000_000) {
-          try {
-            const bytes = new Uint8Array(await file.arrayBuffer());
-            const [a, b, c, d] = bytes;
-            const little = (a === 0xff && b === 0xfe) || (a !== 0 && b === 0);
-            const big = (a === 0xfe && b === 0xff) || a === 0;
-            // TextDecoder lacks UTF-32. Only defer matching four-byte sequences to Core.
-            const utf32 = bytes.length % 4 === 0 &&
-              ((little && c === 0 && d === 0) ||
-                (a === 0 && b === 0 &&
-                  (c === 0 || (c === 0xfe && d === 0xff))));
-            if (!utf32) {
-              const encoding = little ? "utf-16le" : big ? "utf-16be" : "utf-8";
-              JSON.parse(
-                new TextDecoder(encoding, { fatal: true }).decode(bytes),
-              );
+        for (let index = 0; index * size < file.size; index++) {
+          const offset = index * size;
+          const part = file.slice(offset, offset + size);
+          // Without Web Crypto, Core verifies re-sent parts against its digests.
+          if (checksums[index] && crypto.subtle) {
+            const digest = await crypto.subtle.digest(
+              "SHA-256",
+              await part.arrayBuffer(),
+            );
+            if (hex(new Uint8Array(digest)) !== checksums[index]) {
+              this.error =
+                "This file differs from the previous upload. Select the original or discard it.";
+              return;
             }
-          } catch {
-            this.error = "Invalid JSON file.";
-            return;
+          } else {
+            await this.sendPart(part, index, offset, file.size);
           }
         }
-        const state = this.id
-          ? await this.request("GET", "/" + this.id)
-          : await this.reserve(file.size);
-        this.id = state.id;
-        const tasks = new URL(this.$root.dataset.tasks, location.href);
-        tasks.searchParams.set("search", state.id);
-        if (state.state === "writing") {
-          const size = state.part_size;
-          for (let index = 0; index * size < file.size; index++) {
-            const offset = index * size;
-            const part = file.slice(offset, offset + size);
-            // Without Web Crypto the server verifies re-sent parts against the same digests.
-            if (state.checksums[index] && crypto.subtle) {
-              this.message = "Verifying previous upload…";
-              const digest = await crypto.subtle.digest(
-                "SHA-256",
-                await part.arrayBuffer(),
-              );
-              if (hex(new Uint8Array(digest)) !== state.checksums[index]) {
-                this.error =
-                  "This file differs from the previous upload. Select the original or discard it.";
-                return;
-              }
-              continue;
-            }
-            this.message = "Uploading…";
-            await this.request("PUT", `/${this.id}/${index}`, part, offset);
-            this.sending = false;
-          }
-          this.message = "Queuing import…";
-          submittedFile = file;
-          await this.request("POST", "/" + this.id);
-        } else if (file !== submittedFile) {
-          // A newly selected file can share the previous file's size and timestamp.
-          this.forget();
-          this.previousTask = tasks.href;
-          this.message =
-            "An earlier import was already submitted. Check it before starting a new import.";
-          return;
-        }
-        this.forget();
-        location.assign(tasks);
+        submittedFile = file;
+        this.$root.requestSubmit(this.$refs.complete);
       } catch (message) {
         this.error = typeof message === "string"
           ? message
           : "Unable to upload the file. Retry to continue.";
       } finally {
-        this.sending = false;
-        this.busy = false;
+        this.xhr = null;
+        this.uploading = false;
       }
+    },
+
+    // Only the binary part needs XMLHttpRequest for byte progress and Pause.
+    sendPart(part, index, offset, total) {
+      return new Promise((resolve, reject) => {
+        const xhr = this.xhr = new XMLHttpRequest();
+        xhr.open("PUT", `${this.$root.action}/${this.id}/${index}`);
+        xhr.responseType = "json";
+        xhr.timeout = 60 * 60_000;
+        xhr.setRequestHeader("X-CSRF-TOKEN", getCSRFToken());
+        xhr.setRequestHeader("Content-Type", "application/octet-stream");
+        xhr.upload.onprogress = ({ loaded }) => {
+          this.progress = Math.floor(100 * (offset + loaded) / total);
+        };
+        xhr.ontimeout = () => reject("Transfer timed out. Retry to continue.");
+        xhr.onabort = () => reject("Upload paused. Resume when ready.");
+        xhr.onerror = () =>
+          reject("Connection interrupted. Retry to continue.");
+        xhr.onload = () => {
+          if (xhr.status === 204) return resolve();
+          if (xhr.status === 404) this.forget();
+          reject(
+            xhr.response?.error ||
+              "Transfer failed. Check your connection and sign-in.",
+          );
+        };
+        xhr.send(part);
+      });
     },
   };
 });

@@ -1,7 +1,9 @@
 {% extends "base.html" %}
+{% set item_id = news_item.id %}
+{% set is_edit = item_id not in ['0', '', none, 0] if item_id else False %}
 
 {% block head %}
-  <script src="{{ url_for('static', filename='js/story-upload.js') }}" defer></script>
+  {% if not is_edit %}<script src="{{ url_for('static', filename='js/story-upload.js') }}" defer></script>{% endif %}
 {% endblock head %}
 
 {% block content %}
@@ -12,10 +14,8 @@
   {% set osint_source_id = news_item.osint_source_id or 'manual' %}
   {% set published = news_item.published or '' %}
   {% set attributes_list = (news_item.attributes or []) | rejectattr("key", "equalto", "TLP") | list %}
-  {% set item_id = news_item.id %}
 
   {% set read_only = source and source != 'manual' %}
-  {% set is_edit = item_id not in ['0', '', none, 0] if item_id else False %}
   {% set submit_label = 'Add to story' if story_id_val else ('Update news item' if is_edit else 'Create news item') %}
   {% set source_badge = 'badge-success' if source == 'manual' else 'badge-warning' %}
   {% set current_url = request.full_path.rstrip('?') if request.full_path else request.path %}
@@ -48,8 +48,8 @@
       {% endif %}
 
       {% if not is_edit %}
-        <p class="text-sm text-base-content/70">Choose one creation method: import a JSON file, collect from a URL, or write a news item manually.</p>
-        <div x-show="!method" class="divide-y divide-base-200 rounded-box border border-base-200 bg-base-100">
+        <p class="text-sm text-base-content/70 noscript:hidden">Choose one creation method: import a JSON file, collect from a URL, or write a news item manually.</p>
+        <div x-show="!method" class="divide-y divide-base-200 rounded-box border border-base-200 bg-base-100 noscript:hidden">
           {% set url_description = "Collect an article from its web address." %}
           {% if collectors_stopped is not sameas false %}
             {% set url_description = 'URL collection is stopped by an administrator.' if collectors_stopped else 'Collector status unavailable.' %}
@@ -81,7 +81,7 @@
                 :disabled="uploading"
                 x-cloak
                 @click="choose('')">{{ heroicon_outline('arrow-left', class='h-4 w-4') }} Change creation method</button>
-        <div x-show="method === 'file'" x-cloak>
+        <div x-show="method === 'file'" x-cloak class="noscript:block!">
           <div class="card border border-base-200 bg-base-100 shadow-sm">
             <div class="card-body space-y-3">
               <h2 class="text-lg font-semibold" tabindex="-1" x-ref="fileHeading">From file</h2>

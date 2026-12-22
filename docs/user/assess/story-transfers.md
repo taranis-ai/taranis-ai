@@ -23,7 +23,8 @@ You need read access to every linked source and TLP clearance for every Story an
 Open **Assess → Create manual news item → Create from file** or **Admin → Settings → Import Stories**.
 
 - Upload JSON from Assess (one `items` array) or Settings (a plain array). You can also import a single Story or News Item. Each array must contain only one type.
-- Keep the tab open. You can **Pause**, **Resume upload** or **Discard upload**. After a reload, select the unchanged file in the same tab.
+- Keep the tab open. Files up to 1 MB upload in one request. For larger files, you can **Pause**, **Resume upload** or **Discard upload**. After a reload, select the unchanged file in the same tab.
+- Without JavaScript, the whole file must fit in one request (50 MiB by default, including form data). Pause and resume require JavaScript.
 - After upload, track the queued import in **My Tasks**. If **View earlier import** appears, check it before resubmitting.
 
 Invalid records, duplicate IDs or duplicate News Item hashes cancel the import. Whole Stories preserve grouping. Standalone items each get a new Story. Unknown sources use the manual source.

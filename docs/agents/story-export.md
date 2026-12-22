@@ -8,6 +8,7 @@ Start with the [API and permissions](../story-exports.md), [user workflows](../u
 - **Settings** converts profile-local dates to UTC. Apply inclusive bounds to `Story.created`. Only the owner with current admin permission can download or delete a ready file.
 - **Metadata and selection exports** use [`Story.to_export_dict()`](../../src/core/core/model/story.py) and batched relationships. Keep worker maps separate. Omit report counts, [comments](../../src/core/core/model/comment.py), file bytes and local ordering fields.
 - **Import** shares [record validation](../../src/core/core/service/story.py) across both APIs. The staged parser limits UTF-8 input between records, including read-ahead. Roll back the batch on error.
+- **Browser uploads** use the multipart form up to 1 MB or without JavaScript. For larger files, HTMX posts control requests to [StoryView](../../src/frontend/frontend/views/story_views.py). The [browser](../../src/frontend/frontend/static/js/story-upload.js) keeps the reservation per user and tab, verifies saved parts, and sends binary PUTs. Recover a lost reservation before changing sizes. Matching file metadata alone cannot prove a retry.
 
 ## Checks
 

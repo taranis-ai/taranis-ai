@@ -1,0 +1,12 @@
+<div id="story-import-result" x-ref="result">
+  {% if upload %}
+    <span data-upload="{{ upload | tojson | forceescape }}" x-init="sendParts(JSON.parse($el.dataset.upload))"></span>
+  {% elif previous_id %}
+    An earlier import was already submitted. Check it before starting a new import.
+    <a href="{{ url_for('user.tasks', search=previous_id) }}" class="link">View earlier import</a>
+  {% elif error %}
+    <p class="text-error">{{ error }}</p>
+  {% elif discarded %}
+    Upload discarded.
+  {% endif %}
+</div>
