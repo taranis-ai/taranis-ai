@@ -668,6 +668,12 @@ def forward_console_and_page_errors_non_admin(request, non_admin_logged_in_page)
         allow_patterns.append(
             r"(?i)\[console\.error\].*/ungroup/[^/]+:0:0 :: Failed to load resource: the server responded with a status of (?:403 \(forbidden\)|409 \(conflict\))$"
         )
+    if request.node.name == "test_publish":
+        # The product preview is a sandboxed iframe without scripts, so Chrome blocks Playwright's init script there.
+        allow_patterns.append(
+            r"\[console\.error\] data:text/html;.* :: Blocked script execution in 'data:text/html;.*' "
+            r"because the document's frame is sandboxed and the 'allow-scripts' permission is not set"
+        )
     yield from _forward_console_and_page_errors(request, non_admin_logged_in_page, extra_allow_patterns=allow_patterns)
 
 
