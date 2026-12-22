@@ -116,6 +116,7 @@ def import_stories(file_id: str):
             if response.status_code == 404:
                 # Core rejected the missing file before it could claim the import.
                 job.meta["import_may_have_started"] = False
+                job.save_meta()
     except TransferError as error:
         message = error.public_message
     except (niquests.RequestException, ValueError, AttributeError):
