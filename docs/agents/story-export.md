@@ -1,22 +1,14 @@
-# Story Export
+# Story transfers
 
-Load for: Settings story transfers, Assess card/bulk JSON sharing, story serializers, and export date filters.
+Start with the [API and permissions](../story-exports.md), [user workflows](../user/assess/story-transfers.md) and [Redis lifecycle](../large-file-transfers.md).
 
 ## Contracts
 
-- Stories are the primary transfer format; standalone news items are a secondary import format, with no dedicated export workflow. Both file-import screens share `assess/story_import_help.html`: accepted formats, separate parent stories, duplicate rejection, and the transfer-guide link. Settings explains minimal versus metadata exports and their instance-wide scope.
-- Settings posts through the admin settings proxy to Core `POST /api/settings/export-stories`. A `misc` worker fetches whole stories by ID cursor and checks multi-page grouping against Core's final ID query. My Tasks offers the finished [temporary file](../large-file-transfers.md) only to its owner. The synchronous GET remains available for integrations. This requires `ADMIN_OPERATIONS` and exports the instance, without content ACL filtering.
-- Settings downloads remain JSON arrays. The minimal format contains story ID, UTC creation time, and news-item ID/title/content. Metadata export includes story attributes and detailed news items with attachment metadata. JSON transfers omit file bytes and import ignores attachment references. Neither export calls `to_detail_dict()` or queries report counts.
-- Date inputs and their maximum use the user's profile timezone through the `select_timezone()` fallback. The frontend converts local dates to UTC before forwarding to Core, using each date's daylight-saving offset. Nonexistent or ambiguous local times are rejected. Core API dates retain their UTC/explicit-offset contract; bounds are inclusive and apply to `Story.created`. Blank bounds are optional, future dates and reversed ranges are errors. A From-only range ends at the current time.
-- Assess cards and bulk sharing use `story_actions.html` → the sharing dialog/page → frontend `/story/export` → Core `/api/assess/stories/export`. Downloads bypass frontend story caches and list pagination. They keep the `{total_count, items}` envelope and shared model import allowlists, including story/news-item attributes and news-item tags.
-- Selected exports require `ASSESS_ACCESS`, story and news-item TLP access, and read access to every linked source. Missing or inaccessible selections return a generic 404 without downloading a partial file. Repeated IDs are deduplicated; selection order is retained. Read-only source ACLs permit export.
-- `Story.to_export_dict()` adds attributes to the base payload without UI-only detail counts. Worker payload maps remain distinct because NLP/MISP consumers require them. Export relationships are loaded in batches.
-- Comments live in a separate authenticated discussion API. Story updates containing the retired `comments` field return HTTP 400 and direct callers to that API. Story exports, connector payloads, and new Story snapshots omit discussion data. Existing PostgreSQL Story comment text migrates through Yoyo without author or timestamp attribution.
-- Local news-item order is reflected in exported arrays, but the local order column is excluded and is not restored on import. These transfers are content exports, not full database backups; user votes, bookmarks, and report relationships are not restored.
-- Both Admin import and Assess “Create from file” share `story_import_form.html` and stage sequential binary parts through `/api/assess/imports`. Completion and RQ enqueue share one Redis transaction. Core streams the upload with `ijson`, bounds the UTF-8 bytes read between records by `MAX_CONTENT_LENGTH` and commits once. The existing `/api/assess/import` JSON API shares record validation and revision creation. Core accepts the Assess `{total_count, items}` envelope, Admin arrays (minimal or metadata), and single story/news-item objects or homogeneous arrays. Minimal news items default to the manual source. Standalone news items receive new parent stories, ignoring exported parent IDs, so they appear in Assess. Imports are atomic; duplicate IDs/hashes fail without overwriting existing content. Assess form/retry behavior belongs in [News Item Creation](news-item-creation.md).
+- **Assess** bypasses list pagination and caches. Preserve selection order. Return a generic 404 if any Story, News Item or linked source fails [access checks](rbac-acl.md).
+- **Settings** converts profile-local dates to UTC. Apply inclusive bounds to `Story.created`. Only the owner with current admin permission can download or delete a ready file.
+- **Metadata and selection exports** use [`Story.to_export_dict()`](../../src/core/core/model/story.py) and batched relationships. Keep worker maps separate. Omit report counts, [comments](../../src/core/core/model/comment.py), file bytes and local ordering fields.
+- **Import** shares [record validation](../../src/core/core/service/story.py) across both APIs. The staged parser limits UTF-8 input between records, including read-ahead. Roll back the batch on error.
 
-## Code and Tests
+## Checks
 
-`src/core/core/model/story.py`, `src/core/core/service/story.py`, `src/core/core/service/admin.py`, `src/core/core/api/assess.py`, `src/models/models/admin.py`, and frontend `story_views.py`/`admin_views/settings_views.py`.
-
-Staged transfer coverage lives in `test_admin_api.py`, `test_story_file_import` and `test_admin_settings`. Core RBAC and `test_story_export` cover selection, ACL/TLP and ordering. The admin API and frontend Settings tests cover dates and timezone conversion. The maximum-date assertion allows the current or prior minute to tolerate render-time rollover.
+[Staging and dates](../../src/core/tests/application/admin_console/operations/test_admin_api.py) · [Permissions](../../src/core/tests/application/mixed_flows/security/test_rbac.py) · [Settings and imports](../../src/frontend/tests/playwright/test_e2e_admin.py) · [Assess selection](../../src/frontend/tests/playwright/test_e2e_user.py)

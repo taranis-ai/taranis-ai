@@ -12,7 +12,7 @@ Manual entries require a title on create and edit. Blank Published defaults to n
 
 On 202, track the owner-scoped import ID. Read task history or retained RQ results on load, realtime events or **Check status**. Show partial warnings, open the first saved story and retain the draft if none saved. See [image capture](news-item-images.md).
 
-[File imports](story-export.md) use the shared Settings upload form. Keep an unconfirmed reservation and its size per user in the tab until Core returns an ID. Recover and discard it before switching sizes. Verify earlier parts on resume and open My Tasks after queueing. When a new selection matches an already submitted upload by size and timestamp, link to that task and leave the file selected. The form validates small UTF-8 files regardless of MIME type. Core streams and validates all supported JSON encodings before committing.
+[File imports](../user/assess/story-transfers.md#import-a-file) share the [Settings form](../../src/frontend/frontend/templates/assess/story_import_form.html). Keep the [reservation](../../src/frontend/frontend/static/js/story-upload.js) per user and tab. Recover it before switching file sizes. Verify saved parts before resuming. A matching name, size and timestamp alone cannot prove a retry.
 
 ## Code and Tests
 

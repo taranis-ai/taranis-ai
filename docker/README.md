@@ -112,32 +112,27 @@ Core uses its installed package version as the build identifier. Give each chang
 
 All replicas still need the same published reports and editable presenter templates in `core_data`. The default Kubernetes ReadWriteOnce volume restricts the pods to one node. For multiple nodes, use storage writable from each node. Allow PostgreSQL connections for concurrent starters and for the migration and seed connections in addition to the serving pools. See [PostgreSQL tuning](#postgresql-tuning).
 
+### Story transfers
+
+[Background transfers](../docs/large-file-transfers.md) need Redis, `QUEUE_ENABLED=true` and a worker with `Misc` in `WORKER_TYPES`. Allow 8,000,000-byte parts through the proxy, frontend and Core.
+
+Set the same limits on all Core replicas.
+
+| Setting | Default | Scope |
+| --- | --- | --- |
+| `TRANSFER_MAX_FILES` | 2 | Shared slots, including ready downloads |
+| `TRANSFER_MAX_BYTES` | 512,000,000 | Bytes per file |
+| `TRANSFER_TTL_SECONDS` | 86,400 | File lifetime from creation |
+| `MAX_CONTENT_LENGTH` | 50 MiB | Request and import record limit, including parser read-ahead |
+
+Budget over 1.024 GB of Redis memory at these defaults. Leave room for queues, caches and overhead. To reduce delays for other jobs, run more `misc` workers than transfer slots. Deploy matching images together and finish transfers before rollback.
+
 ### Redis without persistence
 
 All bundled Redis services disable RDB snapshots (`save ""`) and the append-only
 log (`appendonly no`). `/data` uses a RAM-backed `tmpfs`, replacing the old
 `redis_data` volume and preventing old snapshots from being loaded. PostgreSQL
 and `core_data` remain persistent.
-
-[Story transfers](../docs/large-file-transfers.md) share this Redis and the existing
-`misc` queue. Keep `Misc` in at least one worker's `WORKER_TYPES` when customizing Compose.
-Core defaults to two active files (`TRANSFER_MAX_FILES`) of up to
-512,000,000 bytes each (`TRANSFER_MAX_BYTES`) for 24 hours from creation
-(`TRANSFER_TTL_SECONDS=86400`). Just before commit, Core drops the upload bytes
-and gives recovery metadata a fresh TTL. Task results expire one TTL after
-they are saved. Budget more than the 1.024 GB payload maximum
-for Redis allocation overhead, clients, queues and caches. Set the same limits
-on all Core replicas. Reduce the limits before rollout on smaller hosts.
-With multiple slots, one owner's uploads can occupy at most all but one.
-A busy transfer can delay other jobs on a single worker. Setting
-`TRANSFER_MAX_FILES` below the number of workers serving `misc` reduces
-contention. All jobs on this queue still share worker capacity.
-Allow 8,000,000-byte requests through the proxy, frontend and Core for large uploads.
-Core also limits how much UTF-8 JSON it reads to finish one record using
-`MAX_CONTENT_LENGTH` (50 MiB by default), including parser read-ahead.
-Roll out matching Core, worker and frontend images together. Finish transfers
-before rollback. If a connection drops during import, check Assess before
-submitting the file again.
 
 Core rebuilds source, bot, and housekeeping schedules from PostgreSQL when deploying a new build or recovering missing Redis state.
 With matching Core and worker images, cron also requests a rebuild when Redis is
@@ -146,7 +141,7 @@ run. If Redis retains its data through a connection outage, unchanged schedules
 keep their saved run times and cron can process jobs that became due. Endpoint
 checks and empty word-list downloads are refreshed. Frontend caches
 refill on demand. PostgreSQL retains token revocations and ordinary task results.
-Temporary file transfers and their results expire in Redis.
+[Transfer files and results](../docs/large-file-transfers.md#recovery) expire in Redis.
 
 After a collector stop, Resume checks that Redis confirms the stop and that active
 runs have ended. If Redis lost its data, verify all earlier collector workers have
