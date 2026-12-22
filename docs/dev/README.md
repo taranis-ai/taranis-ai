@@ -11,6 +11,12 @@ Documentation for human and agent developers. Read matching memories before plan
 - [Frontend E2E Harness](frontend-e2e-harness.md): isolated Compose stacks, service selection, and diagnostics.
 - [Release Gate Tests](release-gate-tests.md): validation against published images.
 
+## Maintainer References
+
+- [Creating a Release](releasing.md): release checklist, tagging and attestation checks.
+- [Software Bills of Materials](sbom.md): image and Python dependency SBOM scope.
+- [Threat Model](threat-model.md): trust boundaries, security controls and deployment risks. Linked from `.github/SECURITY.md`.
+
 ## Feature Memories
 
 - [Redis Runtime State](redis-runtime-state.md): disposable Redis/RQ state, persistence settings, and restart recovery.
