@@ -51,7 +51,7 @@ class AssetSbomComponent(BaseModel):
 
 
 class AssetSbomUpload(BaseModel):
-    """Private job state; source bytes exist only until preparation finishes or fails."""
+    """Private preparation state. Only the temporary Redis transfer holds the source."""
 
     __tablename__ = "asset_sbom_upload"
 
@@ -63,8 +63,8 @@ class AssetSbomUpload(BaseModel):
         db.String(UUID_STR_LENGTH), db.ForeignKey("asset_sbom_import.id", ondelete="CASCADE"), index=True
     )
     filename: Mapped[str] = db.Column(db.String(255), nullable=False)
-    sha256: Mapped[str] = db.Column(db.String(64), nullable=False, index=True)
-    source: Mapped[bytes | None] = deferred(db.Column(db.LargeBinary))
+    file_id: Mapped[str] = db.Column(db.String, nullable=False, unique=True)
+    parts_digest: Mapped[str] = db.Column(db.String(64), nullable=False, index=True)
     partial_payload: Mapped[bytes | None] = deferred(db.Column(db.LargeBinary))
     status: Mapped[str] = db.Column(db.String(20), nullable=False, default="QUEUED")
     error: Mapped[str] = db.Column(db.Text, nullable=False, default="")
@@ -78,12 +78,12 @@ class AssetSbomUpload(BaseModel):
         organization_id: str,
         target_asset_id: str | None,
         filename: str,
-        sha256: str,
-        source: bytes,
+        file_id: str,
+        parts_digest: str,
     ):
         self.user_id = user_id
         self.organization_id = organization_id
         self.target_asset_id = target_asset_id
         self.filename = filename
-        self.sha256 = sha256
-        self.source = source
+        self.file_id = file_id
+        self.parts_digest = parts_digest

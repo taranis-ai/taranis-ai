@@ -28,6 +28,14 @@ cp env.sample .env
 
 Edit `.env` and replace the default credentials.
 
+SBOM imports require matching Frontend, Core and Worker versions. Each upload
+uses Redis until the worker finishes or the transfer expires. The defaults
+allow two temporary files (`TRANSFER_MAX_FILES`) for up to 24 hours
+(`TRANSFER_TTL_SECONDS`). Budget up to 500 MiB for two full SBOMs in addition
+to Redis overhead and other workloads. To lower the 250 MiB per-SBOM limit,
+set `TRANSFER_MAX_BYTES` below 262144000. The proxy request limit stays at
+50 MiB because the browser sends files in parts.
+
 ### Optional services
 
 The default `compose.yml` starts neither FalkorDB nor bundled inference. Set `COMPOSE_PROFILES` in your private `.env` to include either service in pulls and restarts. For example, use `COMPOSE_PROFILES=falkordb,llm-inference` for both. For a single invocation, pass `--profile falkordb` or `--profile llm-inference` before `up`.

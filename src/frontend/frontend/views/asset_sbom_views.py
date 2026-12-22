@@ -4,7 +4,7 @@ from contextlib import suppress
 
 from flask import flash, redirect, render_template, request, url_for
 from flask_jwt_extended import current_user
-from models.sbom import SbomInventory, SbomUploadStatus
+from models.sbom import SBOM_MAX_BYTES, SbomInventory, SbomUploadStatus
 from requests import RequestException
 
 from frontend.auth import auth_required
@@ -20,6 +20,7 @@ def _render_upload(target_id=None, error=None, status=200, read_only=False):
         asset_name=asset_display_name(target_id),
         error=error,
         read_only=read_only,
+        sbom_max_bytes=SBOM_MAX_BYTES,
     ), status
 
 

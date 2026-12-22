@@ -21,17 +21,18 @@ def accessible_asset(asset_id: str, user: User) -> Asset | None:
     return db.session.scalar(Asset.accessible_query(user.organization).where(Asset.id == asset_id))
 
 
-def owned_import(import_id: str, user: User, lock: bool = False) -> AssetSbomImport:
+def owned_import(import_id: str, user: User, target_id: str | None, lock: bool = False) -> AssetSbomImport:
     query = db.select(AssetSbomImport).filter_by(id=import_id, user_id=user.id, organization_id=user.organization_id)
     if lock:
         query = query.with_for_update().execution_options(populate_existing=True)
     record = db.session.scalar(query)
     if not record or (record.asset_id and not accessible_asset(record.asset_id, user)):
         raise SbomImportError("SBOM preview unavailable. Upload the file again.", 404)
-    if db.session.scalar(
-        db.select(AssetSbomUpload.id).where(AssetSbomUpload.import_id == record.id, AssetSbomUpload.status != "READY").limit(1)
-    ):
+    upload = db.session.scalar(db.select(AssetSbomUpload).filter_by(import_id=record.id))
+    if not upload or upload.status != "READY":
         raise SbomImportError("The SBOM preview is still being prepared.", 409)
+    if upload.target_asset_id != target_id:
+        raise SbomImportError("The destination changed. Upload the SBOM again for this asset.", 409)
     return record
 
 
@@ -117,7 +118,7 @@ def apply_import(
         asset = Asset.lock_for_update(asset_id, user.organization)
         if asset is None:
             raise SbomImportError("Asset not found.", 404)
-    record = owned_import(import_id, user, lock=True)
+    record = owned_import(import_id, user, asset_id, lock=True)
     if record.asset_id:
         if asset_id and record.asset_id != asset_id:
             raise SbomImportError("This import belongs to another asset. Upload a new export.", 409)

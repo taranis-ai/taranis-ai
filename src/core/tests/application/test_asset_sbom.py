@@ -1,9 +1,10 @@
-import io
 import json
 from datetime import timedelta
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
+from models.file_transfer import PART_SIZE, TOKEN_HEADER, FileTransfer
 from models.sbom_parser import SbomValidationError, parse_sbom
 
 from core.managers import queue_manager
@@ -21,28 +22,49 @@ from core.model.user import User
 FIXTURE = Path(__file__).resolve().parents[1] / "test_data/sbom/software.cdx.json"
 
 
-def upload(client, headers, api_header, document=None, target=None):
+def stage(client, headers, raw=None, target=None):
+    raw = raw or FIXTURE.read_bytes()
     response = client.post(
-        "/api/assets/sbom-imports",
-        query_string={"asset_id": target} if target else {},
-        headers={"Authorization": headers["Authorization"]},
-        data={"file": (io.BytesIO(json.dumps(document).encode() if document is not None else FIXTURE.read_bytes()), "host.cdx.json")},
+        "/api/assets/sbom-imports", query_string={"asset_id": target}, headers=headers, json={"filename": "host.json", "size": len(raw)}
     )
+    if response.status_code >= 400:
+        return response
+    url = f"/api/assets/sbom-uploads/{response.json['id']}"
+    size = response.json["part_size"]
+    for index, offset in enumerate(range(0, len(raw), size)):
+        part = client.put(f"{url}/parts/{index}", headers=headers, data=raw[offset : offset + size])
+        assert part.status_code == 204, part.json
+    return client.post(f"{url}/complete", headers=headers)
+
+
+def claim_upload(upload_id, worker_headers):
+    redis = queue_manager.queue_manager.redis
+    upload = db.session.get(AssetSbomUpload, upload_id)
+    file = FileTransfer.get(redis, upload.file_id, "sbom", upload.user_id).claim(redis)
+    return file, {**worker_headers, TOKEN_HEADER: file.worker_token}
+
+
+def upload(client, headers, api_header, document=None, target=None):
+    response = stage(client, headers, json.dumps(document).encode() if document is not None else None, target)
     assert response.status_code in (200, 202), response.json
     if response.json["status"] != "READY":
         prepare_upload(client, response.json["id"], api_header)
     progress = client.get(f"/api/assets/sbom-uploads/{response.json['id']}", headers=headers)
-    return client.get(f"/api/assets/sbom-imports/{progress.json['import_id']}", headers=headers)
+    return client.get(f"/api/assets/sbom-imports/{progress.json['import_id']}", headers=headers, query_string={"asset_id": target})
 
 
 def prepare_upload(client, upload_id, worker_headers):
     from models.sbom import SBOM_BATCH_SIZE
 
     endpoint = f"/api/worker/sbom-uploads/{upload_id}"
-    source = client.get(endpoint, headers=worker_headers)
-    assert source.status_code == 200
-    parsed = parse_sbom(source.data)
-    response = client.post(endpoint + "/begin", headers=worker_headers, json=parsed.summary.model_dump())
+    redis = queue_manager.queue_manager.redis
+    file, worker_headers = claim_upload(upload_id, worker_headers)
+    assert client.post(endpoint + "/start", headers=worker_headers).status_code == 200
+    raw = b"".join(file.parts(redis))
+    parsed = parse_sbom(raw)
+    response = client.post(
+        endpoint + "/begin", headers=worker_headers, json={"summary": parsed.summary.model_dump(), "sha256": sha256(raw).hexdigest()}
+    )
     assert response.status_code == 200, response.json
     for offset in range(0, len(parsed.components), SBOM_BATCH_SIZE):
         response = client.post(
@@ -53,6 +75,7 @@ def prepare_upload(client, upload_id, worker_headers):
         assert response.status_code == 200, response.json
     response = client.post(endpoint + "/complete", headers=worker_headers, json={})
     assert response.status_code == 200, response.json
+    file.delete(redis)
 
 
 @pytest.mark.parametrize("version", ["1.5", "1.6", "1.7"])
@@ -272,12 +295,7 @@ def test_asset_tag_updates_filters_and_access(client, auth_header, isolated_comm
     db.session.commit()
     assert client.get("/api/assets/tags", headers=auth_header).json["tags"] == []
     assert client.get("/api/assets?tag=fleet", headers=auth_header).json["items"] == []
-    response = client.post(
-        "/api/assets/sbom-imports",
-        headers={"Authorization": auth_header["Authorization"]},
-        data={"file": (io.BytesIO(FIXTURE.read_bytes()), "host.json")},
-    )
-    assert response.status_code == 403
+    assert stage(client, auth_header).status_code == 403
 
 
 def test_sbom_preparation_is_private_and_requires_complete_worker_batches(
@@ -285,11 +303,23 @@ def test_sbom_preparation_is_private_and_requires_complete_worker_batches(
 ):
     assert client.post("/api/assets/sbom-imports").status_code == 401
     assert client.post("/api/assets/sbom-imports", headers=auth_header_user_permissions).status_code == 403
-    response = client.post(
-        "/api/assets/sbom-imports",
-        headers={"Authorization": auth_header["Authorization"]},
-        data={"file": (io.BytesIO(FIXTURE.read_bytes()), "async.cdx.json")},
-    )
+    raw = FIXTURE.read_bytes()
+    reserve = "/api/assets/sbom-imports"
+    assert client.post(reserve, headers=auth_header, json={"filename": "empty", "size": 0}).status_code == 400
+    assert client.post(reserve, headers=auth_header, json={"filename": "too-big", "size": 250 * 1024**2 + 1}).status_code == 413
+    data = {"filename": "host.json", "size": PART_SIZE + len(raw)}
+    reservation = client.post(reserve, headers=auth_header, json=data)
+    assert reservation.status_code == 201
+    url = f"/api/assets/sbom-uploads/{reservation.json['id']}"
+    assert client.post(reserve, headers=auth_header, json=data).json == reservation.json
+    assert client.put(url + "/parts/1", headers=auth_header, data=raw).status_code == 409
+    first = b" " * PART_SIZE
+    for _ in range(2):
+        assert client.put(url + "/parts/0", headers=auth_header, data=first).status_code == 204
+    assert client.put(url + "/parts/0", headers=auth_header, data=b"different").status_code == 409
+    assert client.post(url + "/complete", headers=auth_header).status_code == 409
+    assert client.put(url + "/parts/1", headers=auth_header, data=raw).status_code == 204
+    response = client.post(url + "/complete", headers=auth_header)
     assert response.status_code == 202
     upload_id = response.json["id"]
     progress_url = f"/api/assets/sbom-uploads/{upload_id}"
@@ -299,33 +329,41 @@ def test_sbom_preparation_is_private_and_requires_complete_worker_batches(
     other_user.roles = list(User.find_by_name("admin").roles)
     db.session.commit()
     assert client.get(progress_url, headers=auth_header_user_permissions).status_code == 404
-    assert client.get(worker_url, headers=auth_header).status_code == 401
-    source = client.get(worker_url, headers=api_header)
-    assert source.status_code == 200, source.json
-    assert source.data == FIXTURE.read_bytes()
-    parsed = parse_sbom(source.data)
-    begin = client.post(worker_url + "/begin", headers=api_header, json=parsed.summary.model_dump())
+    assert client.post(url + "/complete", headers=auth_header).json["id"] == upload_id
+    assert client.delete(url + "/parts", headers=auth_header).status_code == 409
+    assert client.post(worker_url + "/start", headers=auth_header).status_code == 401
+    file, assigned = claim_upload(upload_id, api_header)
+    assert client.post(worker_url + "/start", headers=api_header).status_code == 403
+    assert client.post(worker_url + "/start", headers=assigned).status_code == 200
+    source = b"".join(file.parts(queue_manager.queue_manager.redis))
+    assert source == first + raw
+    parsed = parse_sbom(source)
+    begin = client.post(
+        worker_url + "/begin", headers=assigned, json={"summary": parsed.summary.model_dump(), "sha256": sha256(source).hexdigest()}
+    )
     preview_url = f"/api/assets/sbom-imports/{begin.json['import_id']}"
     assert client.get(preview_url, headers=auth_header).status_code == 409
     assert client.post(preview_url, headers=auth_header, json={"name": "Partial", "asset_group_id": "default"}).status_code == 409
-    assert client.post(worker_url + "/complete", headers=api_header, json={}).status_code == 409
+    assert client.post(worker_url + "/complete", headers=assigned, json={}).status_code == 409
     batch = {"offset": 0, "items": [c.model_dump() for c in parsed.components]}
     body = json.dumps(batch).encode()
     split = len(body) // 2
-    first = {**api_header, "Content-Range": f"bytes 0-{split - 1}/{len(body)}"}
-    last = {**api_header, "Content-Range": f"bytes {split}-{len(body) - 1}/{len(body)}"}
+    first = {**assigned, "Content-Range": f"bytes 0-{split - 1}/{len(body)}"}
+    last = {**assigned, "Content-Range": f"bytes {split}-{len(body) - 1}/{len(body)}"}
     assert client.post(worker_url + "/components", headers=last, data=body[split:]).status_code == 409
     partial = client.post(worker_url + "/components", headers=first, data=body[:split])
     assert partial.status_code == 200 and partial.json["components_received"] == 0
-    assert client.post(worker_url + "/complete", headers=api_header, json={}).status_code == 409
+    assert client.post(worker_url + "/complete", headers=assigned, json={}).status_code == 409
     assert client.post(worker_url + "/components", headers=last, data=body[split:]).status_code == 200
-    assert client.post(worker_url + "/components", headers=api_header, json=batch).status_code == 200
-    ready = client.post(worker_url + "/complete", headers=api_header, json={})
+    assert client.post(worker_url + "/components", headers=assigned, json=batch).status_code == 200
+    ready = client.post(worker_url + "/complete", headers=assigned, json={})
     assert ready.json["status"] == "READY"
+    task = {"id": upload_id, "task": "sbom_import_task", "status": "FAILURE", "result": {"message": "Worker stopped"}}
+    assert client.post("/api/tasks", headers=assigned, json=task).json["status"] == "SUCCESS"
     assert client.get(progress_url, headers=auth_header).json["status"] == "READY"
     assert client.get(preview_url, headers=auth_header).json["summary"]["component_count"] == 3
-    assert db.session.get(AssetSbomUpload, upload_id).source is None
-    assert client.get(worker_url, headers=api_header).status_code == 409
+    assert client.get(preview_url, headers=auth_header).json["sha256"] == sha256(source).hexdigest()
+    file.delete(queue_manager.queue_manager.redis)
 
 
 def test_sbom_preparation_failure_discards_partial_preview_and_allows_retry(
@@ -333,44 +371,39 @@ def test_sbom_preparation_failure_discards_partial_preview_and_allows_retry(
 ):
     from rq.job import Job
 
-    def stage():
-        return client.post(
-            "/api/assets/sbom-imports",
-            headers={"Authorization": auth_header["Authorization"]},
-            data={"file": (io.BytesIO(FIXTURE.read_bytes()), "retry.cdx.json")},
-        )
-
-    with monkeypatch.context() as patch:
-        patch.setitem(client.application.config, "MAX_CONTENT_LENGTH", 512)
-        queued = stage()
-        assert client.post("/api/assets", headers=auth_header, json={"name": "a" * 600}).status_code == 413
+    queued = stage(client, auth_header)
     assert queued.status_code == 202
     upload_id = queued.json["id"]
-    assert stage().json["id"] == upload_id
+    assert stage(client, auth_header).json["id"] == upload_id
     endpoint = f"/api/worker/sbom-uploads/{upload_id}"
-    parsed = parse_sbom(FIXTURE.read_bytes())
-    started = client.post(endpoint + "/begin", headers=api_header, json=parsed.summary.model_dump())
+    file, assigned = claim_upload(upload_id, api_header)
+    assert client.post(endpoint + "/start", headers=assigned).status_code == 200
+    raw = FIXTURE.read_bytes()
+    parsed = parse_sbom(raw)
+    started = client.post(
+        endpoint + "/begin", headers=assigned, json={"summary": parsed.summary.model_dump(), "sha256": sha256(raw).hexdigest()}
+    )
     import_id = started.json["import_id"]
     assert (
-        client.post(
-            endpoint + "/components", headers=api_header, json={"offset": 0, "items": [parsed.components[0].model_dump()]}
-        ).status_code
+        client.post(endpoint + "/components", headers=assigned, json={"offset": 0, "items": [parsed.components[0].model_dump()]}).status_code
         == 200
     )
-    failed = client.post(endpoint + "/failure", headers=api_header, json={})
-    assert failed.json["status"] == "FAILED"
-    assert db.session.get(AssetSbomUpload, upload_id).source is None
+    task = {"id": upload_id, "task": "sbom_import_task", "status": "FAILURE", "result": {"message": "Worker stopped"}}
+    assert client.post("/api/tasks", headers=api_header, json=task).status_code == 403
+    assert client.post("/api/tasks", headers=assigned, json=task).json["status"] == "FAILURE"
+    assert db.session.get(AssetSbomUpload, upload_id).status == "FAILED"
+    assert not redis_client.exists(file.key)
     assert db.session.get(AssetSbomImport, import_id) is None
-    assert client.post(endpoint + "/complete", headers=api_header, json={}).status_code == 409
-    retry_id = stage().json["id"]
+    assert client.post(endpoint + "/complete", headers=assigned, json={}).status_code == 404
+    retry_id = stage(client, auth_header).json["id"]
     assert retry_id != upload_id
     retry = db.session.get(AssetSbomUpload, retry_id)
     redis_client.delete(Job.key_for(retry_id))
     retry.updated -= timedelta(minutes=2)
     db.session.commit()
-    fresh_id = stage().json["id"]
+    fresh_id = stage(client, auth_header).json["id"]
     assert fresh_id != retry_id
-    assert db.session.get(AssetSbomUpload, retry_id).source is None
+    assert not redis_client.exists(f"taranis:transfer:{retry.file_id}")
     retry_id = fresh_id
     retry = db.session.get(AssetSbomUpload, retry_id)
     retry.updated -= timedelta(days=2)
@@ -379,28 +412,28 @@ def test_sbom_preparation_failure_discards_partial_preview_and_allows_retry(
 
     TaskService.cleanup_history()
     assert db.session.get(AssetSbomUpload, retry_id).status == "FAILED"
-    assert db.session.get(AssetSbomUpload, retry_id).source is None
+    assert not redis_client.exists(f"taranis:transfer:{retry.file_id}")
 
     with monkeypatch.context() as patch:
         patch.setattr(queue_manager.queue_manager, "enqueue_task", lambda *args, **kwargs: False)
-        assert stage().status_code == 503
-    assert not db.session.scalar(db.select(AssetSbomUpload.id).where(AssetSbomUpload.source.is_not(None)))
+        assert stage(client, auth_header).status_code == 503
+    blocked = client.post("/api/assets/sbom-imports", headers=auth_header, json={"filename": "other.json", "size": 42})
+    assert blocked.status_code == 409
+    assert client.delete(f"/api/assets/sbom-uploads/{blocked.json['unfinished_id']}/parts", headers=auth_header).status_code == 204
+    assert not list(FileTransfer.active(redis_client))
 
 
 def test_sbom_worker_rechecks_importer_permission(client, auth_header, api_header, isolated_commits):
-    response = client.post(
-        "/api/assets/sbom-imports",
-        headers={"Authorization": auth_header["Authorization"]},
-        data={"file": (io.BytesIO(FIXTURE.read_bytes()), "revoked.cdx.json")},
-    )
-    assert response.status_code == 202
+    response = stage(client, auth_header)
     upload_id = response.json["id"]
+    file, assigned = claim_upload(upload_id, api_header)
     owner = User.find_by_name("admin")
     owner.roles = []
     db.session.commit()
-    assert client.get(f"/api/worker/sbom-uploads/{upload_id}", headers=api_header).status_code == 404
+    assert client.post(f"/api/worker/sbom-uploads/{upload_id}/start", headers=assigned).status_code == 404
     upload = db.session.get(AssetSbomUpload, upload_id)
-    assert upload.status == "FAILED" and upload.source is None and upload.import_id is None
+    assert upload.status == "FAILED" and upload.import_id is None
+    assert not queue_manager.queue_manager.redis.exists(file.key)
 
 
 def test_replacement_updates_report_links_and_preserves_manual_details(
@@ -438,6 +471,8 @@ def test_replacement_updates_report_links_and_preserves_manual_details(
     base = f"/api/assets/{asset.id}"
     preview = upload(client, auth_header, api_header, document, target=asset.id).json
     body = {"import_id": preview["id"], "expected_sha256": None}
+    endpoint = f"/api/assets/sbom-imports/{preview['id']}"
+    assert client.post(endpoint, headers=auth_header, json={"name": "New asset", "asset_group_id": "default"}).status_code == 409
     assert client.put(base + "/sbom", headers=auth_header, json=body).status_code == 200
     assert {v.report_item_id for v in asset.vulnerabilities} == {report.id, manual_report.id}
     assert client.put(base, headers=auth_header, json={"tags": ["production"]}).status_code == 201
@@ -447,7 +482,7 @@ def test_replacement_updates_report_links_and_preserves_manual_details(
     document["components"] = document["components"][2:]
     document["components"].append({"type": "library", "name": "new-software", "version": "1"})
     new = upload(client, auth_header, api_header, document, target=asset.id).json
-    comparison = client.get(f"/api/assets/sbom-imports/{new['id']}?asset_id={asset.id}", headers=auth_header).json["comparison"]
+    comparison = new["comparison"]
     assert comparison["components_added"] == 1 and comparison["components_removed"] == 1
     assert comparison["expected_sha256"] == preview["sha256"]
     body["import_id"] = new["id"]

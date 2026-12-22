@@ -6,11 +6,17 @@ from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from models.asset import AssetGroup, normalize_asset_tags
 from models.base import TaranisBaseModel
+from models.file_transfer import UploadSize
 
 
 MAX_COMPONENTS = 100_000
 SBOM_BATCH_SIZE = 100
 SBOM_PAGE_SIZE = 50
+SBOM_MAX_BYTES = 250 * 1024 * 1024
+
+
+class SbomUploadRequest(UploadSize):
+    filename: str = Field(min_length=1, max_length=255)
 
 
 class SbomOccurrence(BaseModel):
@@ -52,6 +58,11 @@ class SbomSummary(BaseModel):
 class ParsedSbom(BaseModel):
     summary: SbomSummary
     components: list[SbomComponent]
+
+
+class SbomPreparation(BaseModel):
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    summary: SbomSummary
 
 
 class SbomComponentBatch(BaseModel):

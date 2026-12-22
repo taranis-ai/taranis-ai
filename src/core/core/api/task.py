@@ -3,6 +3,7 @@ from typing import Any
 from flask import Blueprint, Flask, g, request
 from flask.views import MethodView
 from flask_jwt_extended import current_user
+from models.file_transfer import TOKEN_HEADER
 from models.task import TaskRunFilter, TaskSubmission, UserTaskFilter
 from pydantic import ValidationError
 
@@ -33,7 +34,7 @@ class Task(MethodView):
             return {"error": TaskSubmission.format_validation_errors(exc)}, 400
 
         logger.debug(f"Received task result with id {submission.id} and status {submission.status}")
-        return TaskService.save_task_result(submission)
+        return TaskService.save_task_result(submission, request.headers.get(TOKEN_HEADER, ""))
 
     @api_key_or_auth_required("CONFIG_OSINT_SOURCE_UPDATE")
     def delete(self, task_id: str | None = None):

@@ -125,6 +125,7 @@
     {% if preview %}
       <form method="post"
             action="{{ url_for('assets.sbom_preview', import_id=inventory.id, page=inventory.page, asset_id=target_id) }}"
+            x-on:submit="$el.elements.csrf_token.value = getCSRFToken() || ''"
             class="space-y-4 max-w-xl">
         <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
         {% if target_id %}

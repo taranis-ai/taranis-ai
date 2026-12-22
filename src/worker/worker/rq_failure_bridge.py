@@ -3,7 +3,9 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
+from models.file_transfer import TOKEN_HEADER, FileTransfer, TransferError
 from models.task_identity import get_meta_string, get_task_name_from_job
+from redis.exceptions import RedisError
 from rq.job import Job
 from rq.timeouts import JobTimeoutException
 
@@ -77,13 +79,14 @@ def _persist_failure(job: Job, message: str, reason: str, retryable: bool, data:
         logger.warning(f"Skipping synthetic failure persistence for {job.id} because task identity is missing")
         return
 
-    if task_name == "sbom_import_task" and worker_id:
+    api = CoreApi()
+    if task_name == "sbom_import_task" and job.args:
         try:
-            CoreApi().api_post(f"/worker/sbom-uploads/{worker_id}/failure", {})
-        except Exception:
-            logger.exception("Unable to notify Core about failed SBOM preparation")
-
-    CoreApi().save_task_result(
+            file = FileTransfer.get(job.connection, job.args[0], "sbom", user_id)
+            api.headers[TOKEN_HEADER] = file.worker_token
+        except (TransferError, RedisError):
+            logger.warning("SBOM transfer unavailable while reporting job failure")
+    api.save_task_result(
         job.id,
         task_name,
         "FAILURE",

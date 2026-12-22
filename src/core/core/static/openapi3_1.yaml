@@ -3061,6 +3061,12 @@ paths:
       - config
       operationId: tasks.tasks.post
       description: submit a worker task result
+      parameters:
+      - name: X-Transfer-Token
+        in: header
+        description: Required to report failure for an active SBOM transfer.
+        schema:
+          type: string
       security:
       - APIKey: []
       requestBody:
@@ -3084,8 +3090,12 @@ paths:
                       const: Preview superseded.
         '400':
           description: invalid payload
+        '403':
+          description: Invalid transfer token
         '409':
           description: Story revisions changed before a bot run could commit
+        '503':
+          description: Temporary storage unavailable
         '401':
           $ref: '#/components/responses/401Unauthorized'
     get:
@@ -7706,7 +7716,7 @@ paths:
       - UserAuth: []
       tags:
       - assets
-      operationId: sbom_upload_progress.get
+      operationId: sbom.sbom_upload_progress.get
       description: Private processing status for the importing user and organization. Requires ASSETS_CREATE and current target
         access.
       parameters:
@@ -7728,48 +7738,25 @@ paths:
           description: Forbidden
         '404':
           description: Upload unavailable
-  /worker/sbom-uploads/{upload_id}:
-    get:
-      security:
-      - APIKey: []
-      tags:
-      - worker
-      operationId: worker_sbom_upload.get
-      description: Download staged source bytes and start processing after rechecking the importing user's access. Source is
-        removed on completion or failure.
-      parameters:
-      - name: upload_id
-        in: path
-        required: true
-        schema:
-          type: string
-      responses:
-        '200':
-          description: Staged CycloneDX source
-          content:
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
-        '404':
-          description: Upload unavailable
-        '409':
-          description: Source no longer available
   /worker/sbom-uploads/{upload_id}/{action}:
     post:
       security:
       - APIKey: []
       tags:
       - worker
-      operationId: worker_sbom_upload.post
-      description: Send a summary, then ordered batches of up to 100 components. For JSON over 50 MiB, send consecutive
+      operationId: sbom.worker_sbom_upload.post
+      description: Start a claimed transfer before reading the source. Send its SHA-256 and summary,
+        then ordered batches of up to 100 components. For JSON over 50 MiB, send consecutive
         byte ranges of up to 50 MiB to the same action. Complete only after all components arrive.
         Failure discards the partial preview.
       parameters:
       - name: upload_id
         in: path
+        required: true
+        schema:
+          type: string
+      - name: X-Transfer-Token
+        in: header
         required: true
         schema:
           type: string
@@ -7779,6 +7766,7 @@ paths:
         schema:
           type: string
           enum:
+          - start
           - begin
           - components
           - complete
@@ -7798,7 +7786,14 @@ paths:
           application/json:
             schema:
               anyOf:
-              - $ref: '#/components/schemas/SbomSummary'
+              - type: object
+                required: [summary, sha256]
+                properties:
+                  summary:
+                    $ref: '#/components/schemas/SbomSummary'
+                  sha256:
+                    type: string
+                    pattern: '^[0-9a-f]{64}$'
               - $ref: '#/components/schemas/SbomComponentBatch'
               - type: object
                 properties:
@@ -7829,67 +7824,195 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
         '404':
           description: Upload unavailable
+        '403':
+          description: Invalid transfer token
         '409':
           description: Incomplete or out-of-order preparation
+        '503':
+          description: Temporary storage unavailable
   /assets/sbom-imports:
     post:
       security:
       - UserAuth: []
       tags:
       - assets
-      operationId: sbom_upload.post
-      description: Upload a CycloneDX 1.5–1.7 JSON inventory with at least one valid software CPE. The default request limit
-        is 250 MiB. Requires ASSETS_CREATE. Poll the returned upload ID until READY or FAILED.
+      operationId: sbom.reserve.post
+      description: Reserve a private CycloneDX 1.5–1.7 JSON upload or retry a matching transfer.
+        Requires ASSETS_CREATE and current target access. The server may configure a lower size limit.
       parameters:
       - name: asset_id
         in: query
         description: Target an accessible asset for replacement.
         schema:
           type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [filename, size]
+              properties:
+                filename:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                size:
+                  type: integer
+                  minimum: 1
+                  maximum: 262144000
       responses:
         '200':
-          description: Existing accessible preview is ready
+          description: Retry a matching transfer
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SbomUploadStatus'
-        '202':
-          description: Worker preparation queued or in progress
+                $ref: '#/components/schemas/SbomReservation'
+        '201':
+          description: Transfer reserved
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SbomUploadStatus'
+                $ref: '#/components/schemas/SbomReservation'
         '400':
-          description: Invalid request
+          description: Invalid file metadata
         '401':
           $ref: '#/components/responses/401Unauthorized'
         '403':
           description: Forbidden
         '404':
           description: Target asset unavailable
+        '409':
+          description: Finish or discard an unfinished upload
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  unfinished_id:
+                    type: string
         '413':
-          description: Request too large
+          description: File exceeds the configured limit
+        '429':
+          description: No upload slot available
         '503':
-          description: SBOM processing could not be queued
+          description: Temporary storage or processing unavailable
+  /assets/sbom-uploads/{file_id}/parts/{index}:
+    put:
+      security:
+      - UserAuth: []
+      tags:
+      - assets
+      operationId: sbom.upload_part.put
+      description: Send sequential parts of the reserved size, with a shorter final part if needed.
+        Replaying a part with identical bytes is safe.
+      parameters:
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: index
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 0
       requestBody:
         required: true
         content:
-          multipart/form-data:
+          application/octet-stream:
             schema:
-              type: object
-              required:
-              - file
-              properties:
-                file:
-                  type: string
-                  format: binary
+              type: string
+              format: binary
+      responses:
+        '204':
+          description: Part accepted
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Forbidden
+        '404':
+          description: Transfer or target unavailable
+        '409':
+          description: Conflicting, incomplete or out-of-order part
+        '413':
+          description: File or part exceeds its limit
+        '503':
+          description: Temporary storage or processing unavailable
+  /assets/sbom-uploads/{file_id}/parts:
+    delete:
+      security:
+      - UserAuth: []
+      tags:
+      - assets
+      operationId: sbom.discard_unfinished.delete
+      description: Discard a private, unfinished upload and free its temporary storage.
+      parameters:
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '204':
+          description: Upload discarded
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Forbidden
+        '404':
+          description: Transfer or target unavailable
+        '409':
+          description: Upload already queued or changed
+        '503':
+          description: Temporary storage or processing unavailable
+  /assets/sbom-uploads/{file_id}/complete:
+    post:
+      security:
+      - UserAuth: []
+      tags:
+      - assets
+      operationId: sbom.complete.post
+      description: Queue the complete file for preparation. Poll the returned upload ID until READY or FAILED.
+      parameters:
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Preparation finished
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SbomUploadStatus'
+        '202':
+          description: Preparation queued or in progress
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SbomUploadStatus'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Forbidden
+        '404':
+          description: Transfer or target unavailable
+        '409':
+          description: Incomplete or changed transfer
+        '503':
+          description: Temporary storage or processing unavailable
   /assets/sbom-imports/{import_id}:
     get:
       security:
       - UserAuth: []
       tags:
       - assets
-      operationId: sbom_preview.get
+      operationId: sbom.sbom_preview.get
       description: Read an owned preview with current organization access. Requires ASSETS_CREATE.
         New asset previews include destination group IDs and names.
       responses:
@@ -7923,6 +8046,7 @@ paths:
       - name: asset_id
         in: query
         required: false
+        description: For replacements, supply the asset ID used at upload. Omit for new assets.
         schema:
           type: string
     post:
@@ -7930,8 +8054,8 @@ paths:
       - UserAuth: []
       tags:
       - assets
-      operationId: sbom_preview.post
-      description: Create one asset from an owned preview in an accessible group. Repeated confirmation returns the existing
+      operationId: sbom.sbom_preview.post
+      description: Create one asset from an owned preview staged without an asset ID. Repeated confirmation returns the existing
         asset. Requires ASSETS_CREATE.
       responses:
         '200':
@@ -7990,7 +8114,7 @@ paths:
       - UserAuth: []
       tags:
       - assets
-      operationId: asset_sbom.get
+      operationId: sbom.asset_sbom.get
       description: Read saved SBOM inventory. Requires ASSETS_ACCESS and current asset-group access.
       responses:
         '200':
@@ -8023,8 +8147,8 @@ paths:
       - UserAuth: []
       tags:
       - assets
-      operationId: asset_sbom.put
-      description: Replace the inventory from an owned preview. Requires ASSETS_CREATE and current asset access. Supply the
+      operationId: sbom.asset_sbom.put
+      description: Replace the inventory from a preview staged for this asset. Requires ASSETS_CREATE and current asset access. Supply the
         current SHA-256 or null for an asset without inventory. Stale updates return 409. Repeated application preserves the
         same inventory.
       parameters:
@@ -14201,6 +14325,15 @@ components:
       - components_with_cpes
       - invalid_cpe_count
       type: object
+    SbomReservation:
+      type: object
+      required: [id, part_size]
+      properties:
+        id:
+          type: string
+        part_size:
+          type: integer
+          const: 8000000
     SbomUploadStatus:
       properties:
         id:

@@ -1,13 +1,16 @@
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from models.file_transfer import TransferError
 from models.task import FAILURE_MESSAGES, TaskHistoryResponse, TaskResult, TaskRunFilter, TaskSubmission, UserTaskFilter, UserTaskList
 from models.task import Task as TaskResponseModel
+from redis.exceptions import RedisError
 
 from core.config import Config
 from core.log import logger
 from core.managers.db_manager import db
 from core.managers.realtime_publisher import realtime_publisher
+from core.model.asset_sbom import AssetSbomUpload
 from core.model.osint_source import CollectorHTTPState, OSINTSource
 from core.model.product import Product
 from core.model.task import Task as TaskModel
@@ -128,9 +131,28 @@ class TaskService:
         }, 200
 
     @classmethod
-    def save_task_result(cls, submission: TaskSubmission) -> tuple[dict[str, Any], int]:
+    def save_task_result(cls, submission: TaskSubmission, worker_token: str) -> tuple[dict[str, Any], int]:
         if submission.task == "collector_preview" and not OSINTSource.accepts_preview_result(submission.id, submission.worker_id):
             return {"message": "Preview superseded."}, 200
+        if submission.task == "sbom_import_task" and submission.status == "FAILURE":
+            from core.service.asset_sbom import SbomImportError
+            from core.service.sbom_upload import fail_upload, worker_file
+
+            # The worker may have lost the completion response or the failure callback.
+            upload = db.session.get(AssetSbomUpload, submission.id, with_for_update=True)
+            if upload and upload.status == "READY":
+                submission.status = "SUCCESS"
+                submission.result = TaskResult(message="SBOM preview ready")
+            elif upload and upload.status != "FAILED":
+                try:
+                    worker_file(upload, worker_token)
+                except TransferError:
+                    pass  # Expired transfers no longer have a worker token.
+                except SbomImportError as exc:
+                    return {"error": exc.public_message}, exc.status
+                except RedisError:
+                    return {"error": "Temporary file storage is unavailable. Please retry."}, 503
+                fail_upload(upload)
         task_kind = cls._resolve_task_kind(submission.id, submission.task)
         result_data = cls._get_result_dict_data(submission.result)
         if submission.status == "SUCCESS" and result_data and "bot_stages" in result_data:

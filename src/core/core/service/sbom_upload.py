@@ -2,16 +2,21 @@
 
 import hashlib
 from datetime import timedelta
+from secrets import compare_digest
 
-from models.sbom import SbomComponentBatch, SbomSummary, SbomUploadStatus
+from models.file_transfer import PART_SIZE, FileTransfer, TransferError
+from models.sbom import SBOM_MAX_BYTES, SbomComponentBatch, SbomPreparation, SbomUploadRequest, SbomUploadStatus
 from redis.exceptions import RedisError
+from werkzeug.utils import secure_filename
 
+from core.config import Config
+from core.log import logger
 from core.managers import queue_manager
 from core.managers.db_manager import db
 from core.model.asset_sbom import AssetSbomComponent, AssetSbomImport, AssetSbomUpload
-from core.model.task import Task
 from core.model.user import User
 from core.service.asset_sbom import SbomImportError, accessible_asset
+from core.service.task_events import notify_task_change
 
 
 PREPARATION_FAILED = "Unable to prepare the SBOM. Upload the file again to retry."
@@ -22,10 +27,19 @@ def upload_status(upload: AssetSbomUpload) -> dict:
     return SbomUploadStatus.model_validate(upload, from_attributes=True).model_dump(exclude_none=False)
 
 
-def accessible_upload(upload_id: str, user: User | None = None) -> AssetSbomUpload:
+def worker_file(upload: AssetSbomUpload, token: str) -> FileTransfer:
+    file = FileTransfer.get(connection(), upload.file_id, "sbom", upload.user_id)
+    if not compare_digest(token.encode(), file.worker_token.encode()):
+        raise SbomImportError("Worker is not authorized for this upload.", 403)
+    return file
+
+
+def accessible_upload(upload_id: str, user: User | None = None, worker_token: str = "") -> AssetSbomUpload:
     upload = db.session.scalar(db.select(AssetSbomUpload).filter_by(id=upload_id).with_for_update())
     if not upload or (user and (upload.user_id != user.id or upload.organization_id != user.organization_id)):
         raise SbomImportError("SBOM upload unavailable.", 404)
+    if not user and worker_file(upload, worker_token).state != "processing":
+        raise SbomImportError("Worker has not claimed this upload.", 403)
     owner = user or (db.session.get(User, upload.user_id) if upload.user_id else None)
     authorized = owner and owner.organization_id == upload.organization_id and "ASSETS_CREATE" in owner.get_permissions()
     if not owner or not authorized or (upload.target_asset_id and not accessible_asset(upload.target_asset_id, owner)):
@@ -38,7 +52,15 @@ def accessible_upload(upload_id: str, user: User | None = None) -> AssetSbomUplo
 def fail_upload(upload: AssetSbomUpload, message: str = PREPARATION_FAILED) -> None:
     if upload.status in TERMINAL_STATUSES:
         return
-    upload.status, upload.error, upload.source = "FAILED", message, None
+    redis = queue_manager.queue_manager.redis
+    if redis is not None:
+        try:
+            FileTransfer.get(redis, upload.file_id, "sbom", upload.user_id).delete(redis)
+        except TransferError:
+            pass  # The worker may already have released it.
+        except RedisError:
+            logger.exception("Could not release the SBOM transfer before expiry")
+    upload.status, upload.error = "FAILED", message
     upload.partial_payload = None
     if upload.import_id and (record := db.session.get(AssetSbomImport, upload.import_id)):
         upload.import_id = None
@@ -48,7 +70,6 @@ def fail_upload(upload: AssetSbomUpload, message: str = PREPARATION_FAILED) -> N
 def refresh_upload(upload: AssetSbomUpload) -> None:
     if upload.status in TERMINAL_STATUSES:
         return
-    task = Task.get_by_job_id(upload.id)
     age = upload.utcnow() - upload.updated
     expired = age > timedelta(hours=24 if upload.status == "QUEUED" else 1)
     # Allow for the commit-to-enqueue gap. A Redis restart can discard a queued job.
@@ -60,63 +81,132 @@ def refresh_upload(upload: AssetSbomUpload) -> None:
             except RedisError:
                 # A broker outage does not prove that the queued job was lost.
                 pass
-    if expired or (task and task.status == "FAILURE"):
+    if expired:
         fail_upload(upload)
 
 
-def stage_upload(raw: bytes, filename: str, user: User, target_asset_id: str | None) -> AssetSbomUpload:
+def connection():
     manager = queue_manager.queue_manager
-    if manager.queue_action_error():
+    if manager.queue_action_error() or manager.redis is None:
         raise SbomImportError("SBOM processing is unavailable. Please try again later.", 503)
+    return manager.redis
+
+
+def check_target(user: User, target_id: str | None) -> None:
     if not user.organization_id:
         raise SbomImportError("An organization is required to import an SBOM.", 403)
-    if target_asset_id and not accessible_asset(target_asset_id, user):
+    if target_id and not accessible_asset(target_id, user):
         raise SbomImportError("Asset not found.", 404)
-    digest = hashlib.sha256(raw).hexdigest()
-    # Serialize the first upload too, when there is no existing upload row to lock.
+
+
+def reserve_upload(data: SbomUploadRequest, user: User, target_id: str | None) -> tuple[dict, int]:
+    check_target(user, target_id)
+    redis = connection()
+    options = {
+        "organization_id": user.organization_id,
+        "target_asset_id": target_id,
+        "filename": secure_filename(data.filename) or "sbom.json",
+    }
+    # A retry replays the parts. Redis checks each part against its original digest.
+    for file in FileTransfer.active(redis, user.id):
+        if file.purpose != "sbom" or file.options["organization_id"] != user.organization_id:
+            continue
+        if file.state != "writing":
+            upload = db.session.scalar(db.select(AssetSbomUpload).filter_by(file_id=file.id).with_for_update())
+            if upload:
+                refresh_upload(upload)
+                db.session.commit()
+                if upload.status == "FAILED":
+                    continue
+        if file.options == options and file.expected == data.size:
+            return {"id": file.id, "part_size": PART_SIZE}, 200
+        if file.state == "writing":
+            return {"error": "Finish or discard your previous SBOM upload.", "unfinished_id": file.id}, 409
+    file = FileTransfer.begin(
+        redis,
+        user.id,
+        "sbom",
+        min(SBOM_MAX_BYTES, Config.TRANSFER_MAX_BYTES),
+        Config.TRANSFER_MAX_FILES,
+        Config.TRANSFER_TTL_SECONDS,
+        expected=data.size,
+        options=options,
+    )
+    return {"id": file.id, "part_size": PART_SIZE}, 201
+
+
+def discard_file(file_id: str, user: User) -> None:
+    redis = connection()
+    file = FileTransfer.get(redis, file_id, "sbom", user.id)
+    if file.options["organization_id"] != user.organization_id or file.state != "writing":
+        raise TransferError("Only unfinished uploads can be discarded.")
+    file.delete(redis)
+
+
+def user_file(file_id: str, user: User) -> FileTransfer:
+    file = FileTransfer.get(connection(), file_id, "sbom", user.id)
+    if user.organization_id != file.options["organization_id"]:
+        raise SbomImportError("SBOM upload unavailable.", 404)
+    check_target(user, file.options["target_asset_id"])
+    return file
+
+
+def stage_upload(file_id: str, user: User) -> AssetSbomUpload:
+    redis = connection()
+    # Serialize completion and deduplication, including the first upload for this user.
     db.session.execute(db.update(User).where(User.id == user.id).values(name=User.name))
-    previous = db.session.scalars(
-        db.select(AssetSbomUpload)
-        .filter_by(user_id=user.id, organization_id=user.organization_id, target_asset_id=target_asset_id, sha256=digest)
-        .where(AssetSbomUpload.status != "FAILED")
-        .order_by(AssetSbomUpload.created.desc())
-        .with_for_update()
-    )
-    for upload in previous:
-        refresh_upload(upload)
-        if upload.status == "READY":
-            record = db.session.get(AssetSbomImport, upload.import_id)
-            if not record or (
-                record.asset_id and ((target_asset_id and record.asset_id != target_asset_id) or not accessible_asset(record.asset_id, user))
-            ):
-                continue
-        if upload.status != "FAILED":
-            db.session.commit()
+    owned = db.select(AssetSbomUpload).filter_by(user_id=user.id, organization_id=user.organization_id)
+    upload = db.session.scalar(owned.filter_by(file_id=file_id))
+    if upload:
+        check_target(user, upload.target_asset_id)
+        if upload.status != "QUEUED" or queue_manager.active_job_status(redis, upload.id):
             return upload
-    upload = AssetSbomUpload(
-        user_id=user.id, organization_id=user.organization_id, target_asset_id=target_asset_id, filename=filename, sha256=digest, source=raw
-    )
-    db.session.add(upload)
+    file = user_file(file_id, user)
+    if file.size != file.expected or file.state != "writing":
+        raise TransferError("File is incomplete or already queued.")
+    if not upload:
+        # Fixed part boundaries let Core identify duplicate files without downloading them.
+        digest = hashlib.sha256("".join(file.checksums).encode()).hexdigest()
+        target_id = file.options["target_asset_id"]
+        previous = owned.filter_by(target_asset_id=target_id, parts_digest=digest).where(AssetSbomUpload.status != "FAILED")
+        for prior in db.session.scalars(previous.with_for_update()):
+            refresh_upload(prior)
+            if prior.status == "QUEUED" and not queue_manager.active_job_status(redis, prior.id):
+                continue
+            if prior.status == "READY":
+                record = db.session.get(AssetSbomImport, prior.import_id)
+                if not record or (record.asset_id and not accessible_asset(record.asset_id, user)):
+                    continue
+            if prior.status != "FAILED":
+                file.delete(redis)
+                db.session.commit()
+                return prior
+        upload = AssetSbomUpload(user.id, user.organization_id, target_id, file.options["filename"], file.id, digest)
+        db.session.add(upload)
     db.session.commit()
-    if not manager.enqueue_task(
-        "misc",
-        "sbom_import_task",
-        upload.id,
-        job_id=upload.id,
-        job_timeout=1800,
-        meta={"task": "sbom_import_task", "user_id": upload.user_id, "worker_id": upload.id, "worker_type": "sbom_import_task"},
-    ):
-        fail_upload(upload, "Unable to queue SBOM processing. Upload the file again to retry.")
-        db.session.commit()
-        raise SbomImportError(upload.error, 503)
+
+    def enqueue(pipe):
+        if not queue_manager.queue_manager.enqueue_task(
+            "misc",
+            "sbom_import_task",
+            file.id,
+            job_id=upload.id,
+            pipeline=pipe,
+            job_timeout=1800,
+            meta={"task": "sbom_import_task", "user_id": upload.user_id, "worker_id": upload.id, "worker_type": "sbom_import_task"},
+        ):
+            raise TransferError("Unable to queue SBOM processing. Retry the upload.", 503)
+
+    file.finish(redis, enqueue=enqueue)
+    notify_task_change([user.id])
     return upload
 
 
-def begin_preview(upload: AssetSbomUpload, summary: SbomSummary) -> None:
+def begin_preview(upload: AssetSbomUpload, prepared: SbomPreparation) -> None:
     if upload.status in TERMINAL_STATUSES or upload.import_id:
         return
     assert upload.user_id is not None
-    record = AssetSbomImport(upload.filename, upload.sha256, upload.user_id, upload.organization_id, summary.model_dump())
+    record = AssetSbomImport(upload.filename, prepared.sha256, upload.user_id, upload.organization_id, prepared.summary.model_dump())
     db.session.add(record)
     db.session.flush()
     upload.import_id = record.id
@@ -147,12 +237,12 @@ def finish_preview(upload: AssetSbomUpload) -> None:
     record = db.session.get(AssetSbomImport, upload.import_id) if upload.import_id else None
     if not record or upload.status != "PROCESSING" or upload.components_received != record.summary["component_count"]:
         raise SbomImportError("The prepared SBOM is incomplete.", 409)
-    upload.status, upload.source = "READY", None
+    upload.status = "READY"
     upload.partial_payload = None
 
 
 def expire_uploads() -> None:
-    """Release abandoned source files even when the user never returns to the progress page."""
+    """Discard abandoned partial previews even when the user never returns to the progress page."""
     now = AssetSbomUpload.utcnow()
     stale_ids = db.session.scalars(
         db.select(AssetSbomUpload.id).where(
