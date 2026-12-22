@@ -1,6 +1,6 @@
 # Fuzzy Deduplication and Collection Updates
 
-Load for: News-item fingerprints, collection identity, URL updates, fuzzy grouping, revisions, or the fuzzy-hash migration. Also read [use cases](../fuzzy-hash-use-cases.md).
+Load for: News-item fingerprints, collection identity, URL updates, fuzzy grouping, revisions, or the fuzzy-hash migration. Also read [use cases](fuzzy-hash-use-cases.md).
 
 ## Contracts
 
