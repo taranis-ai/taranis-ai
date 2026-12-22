@@ -19,6 +19,9 @@ from worker.task_events import task_started
 from worker.telemetry import instrument_job
 
 
+UNKNOWN_IMPORT = "Import outcome unknown. Check Assess before retrying."
+
+
 def job_file(job: Job, api: CoreApi) -> FileTransfer:
     file = FileTransfer.get(job.connection, job.id, job.meta["task"], job.meta["user_id"])
     api.headers[TOKEN_HEADER] = file.worker_token
@@ -40,6 +43,10 @@ def save_result(job: Job, status: str, result: TaskResult) -> None:
             if error.status == 409:
                 # Another request advanced this file while we were handling the failure.
                 return
+            if error.status == 404 and submission.task == "story_import":
+                # The file and its receipt may have expired after a successful commit.
+                submission.status = "WARNING"
+                submission.result = build_task_result(UNKNOWN_IMPORT)
     save_transfer_result(job.connection, submission, job.meta["transfer_ttl"])
 
 
@@ -92,7 +99,7 @@ def import_stories(file_id: str):
     if not job:
         raise RuntimeError("Missing import job")
     api = CoreApi()
-    message = "Import outcome unknown. Check Assess before retrying."
+    message = UNKNOWN_IMPORT
     try:
         job_file(job, api)
         # A dropped response can follow a successful commit. Never replay the POST.

@@ -1512,20 +1512,17 @@ class StoryView(BaseView):
     @classmethod
     @auth_required("ASSESS_CREATE")
     def import_stories(cls, file_id: str | None = None, index: int | None = None):
+        if file_id is None and not request.is_json:
+            return cls._import_form(request.files.get("file"))
+        if file_id is not None and not is_transfer_id(file_id):
+            abort(404)
+        endpoint = f"/assess/imports/{file_id}" if file_id else "/assess/imports"
         api = CoreApi()
-        if file_id is None:
-            if not request.is_json:
-                return cls._import_form(request.files.get("file"))
-            try:
+        try:
+            if file_id is None:
                 upload = UploadSize.checked(request.get_json(silent=True), request.max_content_length)
-            except TransferError as error:
-                return {"error": error.public_message}, error.status
-            response = api.api_post("/assess/imports", upload.model_dump(mode="json", exclude_none=True))
-        else:
-            if not is_transfer_id(file_id):
-                abort(404)
-            endpoint = f"/assess/imports/{file_id}"
-            if request.method == "PUT":
+                response = api.api_post(endpoint, upload.model_dump(mode="json", exclude_none=True))
+            elif request.method == "PUT":
                 request.max_content_length = min(PART_SIZE, request.max_content_length or PART_SIZE)
                 response = api.api_upload_part(f"{endpoint}/{index}", request.get_data(cache=False))
             elif request.method == "POST":
@@ -1534,11 +1531,12 @@ class StoryView(BaseView):
                 response = api.api_delete(endpoint)
             else:
                 response = api.api_get_response(endpoint)
-        if response.status_code == 204:
-            return "", 204
-        try:
+            if response.status_code == 204:
+                return "", 204
             return response.json(), response.status_code
-        except ValueError:
+        except TransferError as error:
+            return {"error": error.public_message}, error.status
+        except RequestException, ValueError:
             return {"error": "Could not confirm upload. Check My Tasks before retrying."}, 502
 
     @classmethod

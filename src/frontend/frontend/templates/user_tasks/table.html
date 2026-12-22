@@ -77,7 +77,7 @@
                 {% if task.download_expires %}
                   {% set download_url = url_for('admin_settings.story_file', file_id=task.id) %}
                   <div class="mt-1 flex flex-wrap items-center gap-2">
-                    <a class="btn btn-primary btn-sm" href="{{ download_url }}" download hx-boost="false">Download</a>
+                    <a class="btn btn-primary btn-sm" href="{{ download_url }}" hx-boost="false">Download</a>
                     <span class="text-xs">Expires {{ task.download_expires | format_datetime }}</span>
                     <form method="post" action="{{ download_url }}" hx-boost="false" @submit="$el.elements.csrf_token.value = getCSRFToken()">
                       <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">

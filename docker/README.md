@@ -123,14 +123,15 @@ and `core_data` remain persistent.
 `misc` queue. Keep `Misc` in at least one worker's `WORKER_TYPES` when customizing Compose.
 Core defaults to two active files (`TRANSFER_MAX_FILES`) of up to
 512,000,000 bytes each (`TRANSFER_MAX_BYTES`) for 24 hours from creation
-(`TRANSFER_TTL_SECONDS=86400`). Import recovery metadata and task results
-each expire one TTL after creation. Budget more than the 1.024 GB payload maximum
+(`TRANSFER_TTL_SECONDS=86400`). Just before commit, Core drops the upload bytes
+and gives recovery metadata a fresh TTL. Task results expire one TTL after
+they are saved. Budget more than the 1.024 GB payload maximum
 for Redis allocation overhead, clients, queues and caches. Set the same limits
 on all Core replicas. Reduce the limits before rollout on smaller hosts.
 With multiple slots, one owner's uploads can occupy at most all but one.
-A busy transfer can delay other jobs on a single worker. To keep capacity
-for other `misc` jobs, set `TRANSFER_MAX_FILES` below the number of workers
-serving that queue.
+A busy transfer can delay other jobs on a single worker. Setting
+`TRANSFER_MAX_FILES` below the number of workers serving `misc` reduces
+contention. All jobs on this queue still share worker capacity.
 Allow 8,000,000-byte requests through the proxy, frontend and Core for large uploads.
 Roll out matching Core, worker and frontend images together. Finish transfers
 before rollback. If a connection drops during import, check Assess before

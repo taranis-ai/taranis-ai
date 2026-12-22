@@ -170,6 +170,7 @@ def import_committed(redis, file: FileTransfer, message: str) -> dict:
         invalidate_frontend_cache_on_success(200, full=True)
     except RedisError:
         logger.exception("Could not invalidate cache after story import")
+        message = f"{message.rstrip('.')}. Assess may show older data until its cache refreshes."
     realtime_publisher.assess_changed()
     saved = finish_result(redis, file, "SUCCESS", message)
     return {"message": message, "result_saved": saved}
