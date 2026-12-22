@@ -29,9 +29,9 @@ For IntelOwl enrichment setup, see the [IntelOwl guide](https://taranis.ai/docs/
 
 For Mastodon collection setup, including access-token HTTPS requirements and complete-versus-latest cursor modes, see the [Mastodon Collector guide](https://taranis.ai/docs/admin/collectors/mastodon-collector/).
 
-For maintainer release steps, see [docs/releasing.md](docs/releasing.md).
+For maintainer release steps, see [docs/dev/releasing.md](docs/dev/releasing.md).
 
-For container and Python dependency SBOM scope and attestations, see [docs/sbom.md](docs/sbom.md).
+For container and Python dependency SBOM scope and attestations, see [docs/dev/sbom.md](docs/dev/sbom.md).
 
 ## Services
 
