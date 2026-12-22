@@ -29,6 +29,53 @@ def build_publish_product_payload(resources, story_ids, report_title=None, produ
 class TestAnalyzeApi(BaseTest):
     base_uri = "/api/analyze"
 
+    def test_analyze_policy_coverage(self, app, client, auth_header, monkeypatch):
+        from core.api.analyze import ANALYZE_POLICIES
+
+        routed = {
+            (rule.endpoint, method)
+            for rule in app.url_map.iter_rules()
+            if rule.endpoint.startswith("analyze.")
+            for method in rule.methods
+            if method != "HEAD" and not (method == "OPTIONS" and rule.provide_automatic_options)
+        }
+        assert routed == {(endpoint, method) for endpoint, actions in ANALYZE_POLICIES.items() for method in actions}
+
+        # Dropping even one method must close that route, including for an administrator.
+        monkeypatch.delitem(ANALYZE_POLICIES["analyze.report_types"], "GET")
+        response = client.get(self.concat_url("report-types"), headers=auth_header)
+        assert response.status_code == 403
+        assert response.json == {"error": "forbidden"}
+
+    def test_analyze_action_permissions(self, app, session, auth_header_user_permissions):
+        from core.model.permission import Permission
+        from core.model.role import Role
+
+        client = app.test_client(use_cookies=False)
+        url = self.concat_url("report-items")
+        assert client.head(url).status_code == 401
+        assert client.options(url).status_code == 200
+        assert client.patch(url).status_code == 405
+
+        role = Role.filter_by_name("User")
+        role.permissions = Permission.get_bulk(["ANALYZE_UPDATE"])
+        session.commit()
+        headers = auth_header_user_permissions
+        assert client.get(url, headers=headers).status_code == 403
+        assert client.head(url, headers=headers).status_code == 403
+        assert client.post(url, headers=headers, json={}).status_code == 403
+        assert client.post(f"{url}/missing/clone", headers=headers).status_code == 403
+        assert client.delete(f"{url}/missing", headers=headers).status_code == 403
+        assert client.post(f"{url}/missing/stories", headers=headers, json=[]).status_code == 404
+        assert client.post(f"{url}/botactions", headers=headers, json={}).status_code == 400
+        assert client.put(self.concat_url("reports"), headers=headers, json={}).status_code == 400
+
+        role.permissions = Permission.get_bulk(["ANALYZE_DELETE"])
+        session.commit()
+        assert client.delete(self.concat_url("reports"), headers=headers).status_code == 400
+        assert client.delete(self.concat_url("report/missing"), headers=headers).status_code == 404
+        assert client.post(f"{url}/botactions", headers=headers, json={}).status_code == 403
+
     def test_report_types_identify_when_guided_review_is_needed(self, client, auth_header):
         response = self.assert_get_ok(client, "report-types", auth_header)
 

@@ -912,7 +912,7 @@ class TestRBACAclBehavior:
         report = create_rbac_report_item("bot-action-read-only")
         user_role = Role.filter_by_name("User")
         assert user_role is not None
-        grant_acl(user_role, ItemType.REPORT_ITEM_TYPE, report.report_item_type_id, read_only=True)
+        acl = grant_acl(user_role, ItemType.REPORT_ITEM_TYPE, report.report_item_type_id, read_only=True)
         for permission in Permission.get_bulk(["ANALYZE_UPDATE"]):
             if permission not in user_role.permissions:
                 user_role.permissions.append(permission)
@@ -926,6 +926,20 @@ class TestRBACAclBehavior:
             json={"bot_id": "summary_bot", "report_ids": [report.id]},
         )
 
+        assert response.status_code == 403
+        assert response.json == {"error": "User does not have write access to all requested reports"}
+        blocked_enqueue.assert_not_called()
+
+        # A writable first entry must not authorize the rest of the batch.
+        restricted = create_rbac_report_item("bot-action-above-clearance", TLPLevel.AMBER)
+        user_role.tlp_level = TLPLevel.CLEAR
+        acl.read_only = False
+        db.session.commit()
+        response = client.post(
+            "/api/analyze/report-items/botactions",
+            headers=auth_header_user_permissions,
+            json={"bot_id": "summary_bot", "report_ids": [report.id, restricted.id]},
+        )
         assert response.status_code == 403
         assert response.json == {"error": "User does not have write access to all requested reports"}
         blocked_enqueue.assert_not_called()
@@ -1234,6 +1248,49 @@ class TestRBACAclBehavior:
         )
         assert response.status_code == 404
         assert ReportItem.get(new_report_id) is None
+
+    def test_analyze_scopes_pages_details_and_worker_reads(self, app, session, auth_header_user_permissions, api_header):
+        from core.model.permission import Permission
+        from core.model.report_item import AttributeType, ReportItem, ReportItemAttribute
+        from core.model.report_item_type import ReportItemType
+        from core.model.role import Role
+        from core.model.role_based_access import ItemType
+
+        client = app.test_client(use_cookies=False)
+        headers = auth_header_user_permissions
+        role = Role.filter_by_name("User")
+        role.permissions = Permission.get_bulk(["ANALYZE_ACCESS"])
+        role.tlp_level = TLPLevel.CLEAR
+        visible = create_rbac_report_item("scope1284 C")
+        second = create_rbac_report_item("scope1284 D")
+        high = create_rbac_report_item("scope1284 A")
+        high.attributes.append(ReportItemAttribute(attribute_type=AttributeType.TLP, value="red"))
+        other_type = ReportItemType(title="Restricted report type")
+        hidden = ReportItem(title="RBAC scope1284 B Report", report_item_type_id=other_type.id)
+        session.add_all([other_type, hidden])
+        session.commit()
+        grant_acl(role, ItemType.REPORT_ITEM_TYPE, visible.report_item_type_id, read_only=True)
+
+        for collection, detail in [("report-items", "report-items"), ("reports", "report")]:
+            params = {"search": "scope1284", "limit": 1, "order": "title_asc", "fetch_all": "true"}
+            for page, item in enumerate([visible, second], start=1):
+                response = client.get(f"/api/analyze/{collection}", query_string=params | {"page": page}, headers=headers)
+                assert response.status_code == 200
+                assert response.json["total_count"] == 2
+                assert [row["id"] for row in response.json["items"]] == [item.id]
+            assert client.get(f"/api/analyze/{detail}/{visible.id}", headers=headers).status_code == 200
+            for denied in [high, hidden]:
+                assert client.get(f"/api/analyze/{detail}/{denied.id}", headers=headers).status_code == 403
+
+        for suffix in ["revisions", "revisions/1"]:
+            assert client.get(f"/api/analyze/report-items/{high.id}/{suffix}", headers=headers).status_code == 403
+        worker_url = f"/api/worker/report-items/{high.id}"
+        assert client.get(worker_url, headers=headers).status_code == 401
+        worker_response = client.get(worker_url, headers=api_header)
+        assert worker_response.status_code == 200
+        assert worker_response.json["id"] == high.id
+        assert client.get(f"/api/analyze/report-items/{high.id}", headers=api_header).status_code == 401
+        assert client.get("/api/isalive").status_code == 200
 
     def test_report_stories_require_report_read_access(self, client, session, auth_header_user_permissions):
         from core.model.role import Role
