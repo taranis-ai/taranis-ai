@@ -22,6 +22,7 @@ Read for provider settings, Chat, LLM bots and health checks.
 
 - Pass provider values explicitly to `taranis-llm-bot`. Keep exception details in logs. Map transport, timeout and RQ deadline failures to retryable `bot_service_unavailable`, `llm_request_timeout` and `job_timeout`. Use `llm_invalid_output` or `llm_not_configured` for bad output or missing settings.
 - Sentiment saves validated categories and scores. [Topic classification](../../src/worker/README.md#shared-llm-settings) stores `classification` and JSON `classification_scores`. Recompute after edits or grouping, using `none` for unclassified stories. NER enables cybersecurity mode for security incident, vulnerability, threat intelligence, security policy and security news. Validate the whole batch before [tag uploads](bot-run-order-dag.md).
+- Successful bot runs record one `token_usage` row per provider call, including repair requests, in the run's commit. Core strips `token_usage` from task result reads and writes, keeping it behind `ADMIN_OPERATIONS`. Workers send each stage's raw usage, from result bodies for batches, with the configured endpoint and model. Failed runs and endpoint checks are not counted. Known gap: calls of a task interrupted before its checkpoint, such as by a job timeout, are not counted.
 - Use library prompts and schemas for summaries and titles. Change titles only for multi-item stories. See [clustering inputs](story-clustering.md).
 
 ## OpenRouter batch processing
@@ -29,7 +30,7 @@ Read for provider settings, Chat, LLM bots and health checks.
 - [Batch](https://openrouter.ai/docs/batch-quickstart) requires a supported model at `https://openrouter.ai/api/v1`. Chat must resolve to realtime even when disabled. Assign Chat explicitly before switching the default to batch.
 - Prepare all inputs before choosing sequential or batch execution. Submit API shape and model before inline requests to `/batches`. Split by output schema for Google. Assign positional `custom_id` values even for identical inputs. Cluster the full list in one request. Parse every result before applying changes. Only immediate inference permits a repair attempt.
 - The same RQ job retries every five minutes, deferring dependents without occupying a worker. Allow 25 hours per batch including grace, independent of execution deadlines. Retry polling transport errors. Fail on rejected polls, terminal failures or missing, duplicate or failed results. Record success only after completion.
-- [Checkpoints](bot-run-order-dag.md) contain content and credentials. Worker restarts resume jobs, [Redis restarts](redis-runtime-state.md) lose them. Avoid overlapping runs. Never resubmit after a lost response. Local cancellation leaves remote batches and provider retention intact.
+- [Checkpoints](bot-run-order-dag.md) contain content, credentials and token usage. Worker restarts resume jobs, [Redis restarts](redis-runtime-state.md) lose them. Avoid overlapping runs. Never resubmit after a lost response. Local cancellation leaves remote batches and provider retention intact.
 
 ## Endpoint checks
 

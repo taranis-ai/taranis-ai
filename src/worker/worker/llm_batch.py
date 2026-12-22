@@ -58,12 +58,14 @@ class BatchProcessor:
         if set(responses) != {str(index) for index in range(len(tasks))}:
             raise BatchExecutionError
         try:
-            return [task.parse_result(responses[str(index)], self.client) for index, task in enumerate(tasks)]
+            results = [task.parse_result(responses[str(index)], self.client) for index, task in enumerate(tasks)]
         except JobTimeoutException:
             raise
         except Exception:
             logger.exception("Invalid LLM batch output")
             raise BatchExecutionError from None
+        self.state["usage"] = [responses[str(index)].get("usage") for index in range(len(tasks))]
+        return results
 
     def submit(self, tasks: list[LLMTask]) -> None:
         # Google requires one output schema per batch; summary and title use different schemas.

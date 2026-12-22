@@ -15,6 +15,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         from core.model.news_item_attachment import NewsItemAttachment
         from core.model.story import Story
         from core.model.task import Task
+        from core.model.token_usage import TokenUsage
 
         completed = []
         task_changes = []
@@ -87,6 +88,8 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
                 "bot_type": "NLP_BOT",
                 "story_ids": [first.id, second.id],
                 "result": {first_item_id: {"CVE-2026-1234": "cves"}, second_item_id: {"CVE-2026-5678": "cves"}},
+                # Workers before llm_endpoint_id omit the key.
+                "token_usage": {"endpoint_name": "NER", "model": "ner-model", "api_format": "responses", "calls": [{}]},
             },
             {
                 "bot_id": bot_ids["STORY_BOT"],
@@ -105,8 +108,22 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
                         "item_attributes": {first_item_id: [{"key": "sentiment_category", "value": "positive"}]},
                     },
                 },
+                "token_usage": {
+                    "llm_endpoint_id": "endpoint-1",
+                    "endpoint_name": "Provider",
+                    "model": "summary-model",
+                    "api_format": "chat_completions",
+                    "calls": [{"prompt_tokens": 120, "completion_tokens": 30}, None],
+                },
             },
-            {"bot_id": bot_ids["IOC_BOT"], "bot_type": "IOC_BOT", "story_ids": [first.id], "result": {}},
+            {
+                "bot_id": bot_ids["IOC_BOT"],
+                "bot_type": "IOC_BOT",
+                "story_ids": [first.id],
+                "result": {},
+                # A bot without an LLM feature in Core ignores well-formed usage.
+                "token_usage": {"llm_endpoint_id": None, "endpoint_name": "Provider", "model": "m", "api_format": "responses", "calls": [{}]},
+            },
             {
                 "bot_id": caption_bot.id,
                 "bot_type": caption_bot.type.name,
@@ -131,6 +148,8 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         for invalid_stage in (
             stages[1] | {"result": {"changes": {"groups": [[first.id, "unknown"]]}}},
             stages[1] | {"story_ids": [unrelated.id]},
+            stages[1] | {"token_usage": {"endpoint_name": "Provider", "model": "m", "api_format": "responses", "calls": "invalid"}},
+            stages[2] | {"token_usage": stages[2]["token_usage"] | {"llm_endpoint_id": "x" * 37}},
         ):
             invalid_payload["result"] = {
                 "message": "Invalid run",
@@ -146,6 +165,7 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
 
         assert completed == []
         assert task_changes == []
+        assert isolated_commits.execute(select(TokenUsage)).scalars().all() == []
         committed = client.post("/api/tasks", json=payload, headers=api_header)
         assert committed.status_code == 200
         expected_events = [
@@ -186,8 +206,17 @@ def test_bot_pipeline_uses_one_snapshot_and_commits_only_complete_runs(app, clie
         stage_job_id = f"{payload['id']}:bot:{nlp_bot.id}"
         assert Task.get_by_job_id(stage_job_id).name == payload["name"]
         stage_task_id = Task.get_by_job_id(stage_job_id).id
+        usage = isolated_commits.execute(select(TokenUsage)).scalars().all()
+        assert {(row.feature, row.llm_endpoint_id, row.model, row.input_tokens, row.output_tokens) for row in usage} == {
+            ("summarization", "endpoint-1", "summary-model", 120, 30),
+            ("summarization", "endpoint-1", "summary-model", None, None),
+            ("ner", None, "ner-model", None, None),
+        }
+        summary_job_id = f"{payload['id']}:bot:{bot_ids['SUMMARY_BOT']}"
+        assert all("token_usage" not in Task.get_by_job_id(job_id).result for job_id in (payload["id"], summary_job_id))
         revision = merged.revision
         assert client.post("/api/tasks", json=payload, headers=api_header).status_code == 200
+        assert len(isolated_commits.execute(select(TokenUsage)).scalars().all()) == 3
         assert Story.get(first.id).revision == revision
         assert completed == expected_events
         assert task_changes == ["manual-user"]

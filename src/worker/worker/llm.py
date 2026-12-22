@@ -6,6 +6,7 @@ from typing import Any
 
 from llm_bot.client import LLMClient, UpstreamLLMError
 from llm_bot.decisions_client import DecisionsClient
+from llm_bot.schemas import ImageInput
 from llm_bot.tasks.decision_utils import DecisionsTask
 from llm_bot.tasks.llm_utils import InvalidLLMOutputError, LLMTask, MissingOutputTextError
 from models.hrag import ReasoningEffort
@@ -37,14 +38,27 @@ class LLMTaskError(RuntimeError):
         super().__init__(public_message)
 
 
-def get_llm_client(parameters: dict, reasoning_effort: ReasoningEffort | None = None) -> LLMClient:
+class UsageLLMClient(LLMClient):
+    """Collects the raw usage of every provider call, including repair requests."""
+
+    usage: list
+
+    async def create_response(
+        self, system_input: str, user_input: str | ImageInput, response_format: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        response = await super().create_response(system_input, user_input, response_format)
+        self.usage.append(response.get("usage"))
+        return response
+
+
+def get_llm_client(parameters: dict, reasoning_effort: ReasoningEffort | None = None) -> UsageLLMClient:
     endpoint = parameters.get("llm_endpoint")
     if not endpoint:
         raise LLMConfigurationError
     config = LLMEndpoint.model_validate(endpoint)
     if not config.enabled or config.is_decisions or config.api_format == "embeddings":
         raise LLMConfigurationError
-    client = LLMClient(
+    client = UsageLLMClient(
         base_url=config.base_url,
         api_key=config.api_key,
         model=config.model,
@@ -54,6 +68,7 @@ def get_llm_client(parameters: dict, reasoning_effort: ReasoningEffort | None = 
     )
     # The library treats an empty model as an environment fallback. Settings own it here.
     client.model = config.model
+    client.usage = []
     return client
 
 
@@ -86,11 +101,19 @@ def run_decisions_tasks[T](tasks: list[DecisionsTask[T]], client: DecisionsClien
             results.append(task.parse_response(responses[index]))
             continue
         saved = {}
+        usage = []
         recorded_task = replace(task, parse_response=partial(_record_response, parser=task.parse_response, saved=saved))
-        results.append(run_llm_task(_raise_invalid_decisions_output(recorded_task.run(client))))
+        results.append(run_llm_task(_raise_invalid_decisions_output(_run_decision(recorded_task, client, usage))))
         responses.append(saved["response"])
+        state.setdefault("usage", []).extend(usage)
         save_state()
     return results
+
+
+async def _run_decision[T](task: DecisionsTask[T], client: DecisionsClient, usage: list) -> T:
+    response = await client.create_decision_response(task.state, task.questions)
+    usage.append(response.get("usage"))
+    return task.parse_result(response, client)
 
 
 async def _raise_invalid_decisions_output[T](task: Coroutine[Any, Any, T]) -> T:
@@ -132,7 +155,7 @@ def _record_response[T](response: dict, parser: Callable[[dict], T], saved: dict
 
 
 def run_llm_tasks[T](
-    tasks: list[LLMTask[T]], client: LLMClient, parameters: dict, on_result: Callable[[int, T], None] | None = None
+    tasks: list[LLMTask[T]], client: UsageLLMClient, parameters: dict, on_result: Callable[[int, T], None] | None = None
 ) -> list[T] | Retry:
     state = parameters.get("_llm_batch_state", {})
     save_state = parameters.get("_save_llm_batch_state") or (lambda: None)
@@ -170,6 +193,8 @@ def run_llm_tasks[T](
         if on_result:
             on_result(index, result)
         responses.append(saved)
+        state.setdefault("usage", []).extend(client.usage)
+        client.usage.clear()
         save_state()
         results.append(result)
     return results

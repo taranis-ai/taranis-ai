@@ -4,8 +4,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 from models.news_image import image_caption
+from models.task import BotTokenUsage, TaskSubmission
 from models.task import Task as TaskResponseModel
-from models.task import TaskSubmission
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
@@ -19,6 +19,7 @@ from core.model.news_item_attribute import NewsItemAttribute
 from core.model.revision import advance_revisions
 from core.model.story import Story
 from core.model.task import Task
+from core.model.token_usage import TokenUsage
 from core.service.misp_auto_update import refresh_misp_auto_update_jobs
 
 
@@ -193,6 +194,26 @@ class BotPipelineService:
                         affected.add(item.story_id)
         return affected
 
+    @staticmethod
+    def _record_token_usage(bot: Bot, token_usage: Any) -> None:
+        """Add one row per provider call of a successful stage; the run's commit makes this exactly once."""
+        try:
+            stage_usage = BotTokenUsage.model_validate(token_usage)
+        except ValidationError:
+            raise InvalidBotRun from None
+        # The bot may have lost its LLM feature during the run, e.g. Image2Text switched to Media Miner.
+        if not (feature := bot.llm_feature):
+            return
+        for usage in stage_usage.calls:
+            TokenUsage.record(
+                feature,
+                stage_usage.llm_endpoint_id,
+                stage_usage.endpoint_name,
+                stage_usage.model,
+                stage_usage.api_format,
+                usage,
+            )
+
     @classmethod
     def _apply_stage(
         cls,
@@ -307,6 +328,9 @@ class BotPipelineService:
                 raise StaleBotRun
             if status != 200:
                 raise InvalidBotRun
+
+        if (token_usage := stage.get("token_usage")) is not None:
+            cls._record_token_usage(bot, token_usage)
 
         if bot_type == "INTEL_OWL_BOT":
             enrichments = result.get("enrichments", [])

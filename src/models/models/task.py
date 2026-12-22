@@ -53,6 +53,18 @@ class BotPipelineStoriesRequest(PydanticBaseModel):
     filters: dict[str, dict[str, Any]] = Field(min_length=1)
 
 
+class BotTokenUsage(PydanticBaseModel):
+    """Raw provider usage of one successful bot stage; Core normalizes each call by api_format."""
+
+    model_config = ConfigDict(strict=True)
+
+    llm_endpoint_id: str | None = Field(default=None, max_length=36)
+    endpoint_name: str
+    model: str
+    api_format: str
+    calls: list[Any]
+
+
 class TaskChangeNotice(TaranisBaseModel):
     """Owners whose task views changed; an empty list refreshes only the scheduler."""
 

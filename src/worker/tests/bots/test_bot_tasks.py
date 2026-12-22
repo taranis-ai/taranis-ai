@@ -133,10 +133,22 @@ class TestBotTask:
             json=[{"id": "story-1", "tags": {}, "news_items": [{"id": "item-1", "title": "Story", "content": "Content"}]}],
         )
         saved = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"message": "saved"})
-        client, method = (DecisionsClient, "create_decision") if uses_decisions else (LLMClient, "create_response")
+        client, method = (DecisionsClient, "create_decision_response") if uses_decisions else (LLMClient, "create_response")
         invalid_output = {
-            "cybersec_classifier_bot": {"category": {"invalid": "private invalid provider output"}},
-            "sentiment_analysis_bot": {"sentiment": {"positive": 2.0, "neutral": 0.0, "negative": 0.0}},
+            "cybersec_classifier_bot": {
+                "answers": {
+                    "category": {
+                        "type": "choice",
+                        "choice": "private invalid provider output",
+                        "probabilities": {"private invalid provider output": 1.0},
+                    }
+                }
+            },
+            "sentiment_analysis_bot": {
+                "answers": {
+                    "sentiment": {"type": "choice", "choice": "positive", "probabilities": {"positive": 2.0, "neutral": 0.0, "negative": 0.0}}
+                }
+            },
         }.get(bot_type, {"output_text": "private invalid provider output"})
         with (
             patch.object(client, method, autospec=True, side_effect=failure, return_value=invalid_output),
@@ -327,6 +339,7 @@ def test_pipeline_downloads_union_once_and_summary_sees_merged_items(current_job
                     "type": bot_type,
                     "parameters": {"REGULAR_EXPRESSION": "finding", "ATTRIBUTE_NAME": "CVE"} if bot_id == "analyst" else {},
                     "llm_endpoint": endpoint if bot_id == "ner" else batch_endpoint,
+                    "llm_endpoint_id": "endpoint-1",
                 },
             )
         )
@@ -359,22 +372,29 @@ def test_pipeline_downloads_union_once_and_summary_sees_merged_items(current_job
     submission = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"status": "SUCCESS"})
 
     uploads = requests_mock.put(f"{Config.TARANIS_CORE_URL}/worker/tags?replace=false", json={"message": "Tags updated"})
+
+    def usage(tokens):
+        return {"input_tokens": tokens, "output_tokens": 1}
+
     outputs = [
-        {"output_text": '{"Microsoft": "ORG"}'},
-        {"output_text": '{"Microsoft": "ORG"}'},
+        {"output_text": '{"Microsoft": "ORG"}', "usage": usage(1)},
+        {"output_text": '{"Microsoft": "ORG"}', "usage": usage(2)},
         {
+            "usage": usage(3),
             "output_text": json.dumps(
                 {
                     "cluster_ids": {"event_clusters": [[1, 2]]},
                     "cluster_reasons": [{"story_ids": [1, 2], "reason": "Same event"}],
                     "message": "Grouped",
                 }
-            )
+            ),
         },
-        {"output_text": '{"summary": "Combined summary"}'},
-        {"output_text": '{"title": "Combined title"}'},
+        {"output_text": '{"summary": "Combined summary"}', "usage": usage(4)},
+        {"output_text": '{"title": "Combined title"}', "usage": usage(5)},
     ]
-    with patch.object(LLMClient, "create_response", autospec=True, side_effect=outputs) as provider:
+    # Realtime summary output is invalid once, so its repair request is counted too.
+    provider_outputs = outputs if batch else [*outputs[:3], {"output_text": "not json", "usage": usage(9)}, *outputs[3:]]
+    with patch.object(LLMClient, "create_response", autospec=True, side_effect=provider_outputs) as provider:
         if batch:
             batches = requests_mock.post(
                 f"{endpoint['base_url']}/batches",
@@ -403,7 +423,7 @@ def test_pipeline_downloads_union_once_and_summary_sees_merged_items(current_job
             assert batches.call_count == 3
         else:
             result = bot_pipeline_task(list(bot_types), {"SOURCE": "source-1"})
-            assert provider.await_count == 5
+            assert provider.await_count == 6
             cluster_input = provider.call_args_list[2].args[2]
             summary_input = provider.call_args_list[3].args[2]
 
@@ -428,6 +448,19 @@ def test_pipeline_downloads_union_once_and_summary_sees_merged_items(current_job
         "SUMMARY_BOT",
     ]
     assert payload["result"]["data"]["story_revisions"] == {"story-1": 1, "story-2": 1}
+    stages = payload["result"]["data"]["bot_stages"]
+    assert stages[0]["token_usage"] == {
+        "llm_endpoint_id": "endpoint-1",
+        "endpoint_name": "Provider",
+        "model": "test-model",
+        "api_format": "responses",
+        "calls": [usage(1), usage(2)],
+    }
+    assert [(stage.get("token_usage") or {}).get("calls") for stage in stages[1:]] == [
+        None,
+        [usage(3)],
+        [usage(4), usage(5)] if batch else [usage(9), usage(4), usage(5)],
+    ]
     assert [stage["story_ids"] for stage in payload["result"]["data"]["bot_stages"]] == [
         ["story-1", "story-2"],
         ["story-1", "story-2"],

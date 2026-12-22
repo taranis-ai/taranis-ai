@@ -10887,7 +10887,8 @@ paths:
       description: >-
         Get bot configuration with effective parameters. For LLM bots,
         llm_endpoint contains the selected provider or feature/default fallback,
-        including its raw api_key, or null when unconfigured. Responses have
+        including its raw api_key, or null when unconfigured, and
+        llm_endpoint_id names that endpoint for token usage. Responses have
         Cache-Control no-store. Provider credentials must not be logged.
       operationId: worker.bot_info_worker.get
       responses:

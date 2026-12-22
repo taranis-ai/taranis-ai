@@ -242,8 +242,12 @@ def test_summary_bot_uses_library(stories, requests_mock, multiple_items):
         "timeout": 42,
     }
     with patch.object(LLMClient, "create_response", autospec=True) as provider:
-        provider.side_effect = [{"output_text": '{"summary": "Concise summary"}'}, {"output_text": '{"title": "Generated title"}'}]
-        result = bots.SummaryBot().execute({"llm_endpoint": endpoint})
+        provider.side_effect = [
+            {"output_text": '{"summary": "Concise summary"}', "usage": {"total_tokens": 1}},
+            {"output_text": '{"title": "Generated title"}', "usage": {"total_tokens": 2}},
+        ]
+        parameters = {"llm_endpoint": endpoint, "_llm_batch_state": {}}
+        result = bots.SummaryBot().execute(parameters)
         assert result["message"] == "Summarized 1 stories"
         assert provider.await_count == (2 if multiple_items else 1)
         client = provider.call_args.args[0]
@@ -259,6 +263,14 @@ def test_summary_bot_uses_library(stories, requests_mock, multiple_items):
         assert result["changes"] == {
             "story_updates": {story["id"]: expected},
         }
+        usage = [{"total_tokens": 1}, {"total_tokens": 2}][: provider.await_count]
+        assert parameters["_llm_batch_state"]["usage"] == usage
+        # A resumed run reuses the saved responses and adds no usage.
+        assert bots.SummaryBot().execute(parameters)["changes"] == result["changes"]
+        assert parameters["_llm_batch_state"]["usage"] == usage
+
+
+DECISIONS_USAGE = {"input_tokens": 80, "output_tokens": 1}
 
 
 def test_classification_bot(stories, requests_mock):
@@ -285,14 +297,18 @@ def test_classification_bot(stories, requests_mock):
     scores.update({"security incident": 0.4, "general news": 0.6})
     state = {}
     parameters = {"llm_endpoint": endpoint, "_llm_batch_state": state, "CLASSIFICATION_THRESHOLD": 0.99}
-    with patch.object(DecisionsClient, "create_decision", autospec=True) as provider:
-        provider.return_value = {"category": scores}
+    with patch.object(DecisionsClient, "create_decision_response", autospec=True) as provider:
+        provider.return_value = {
+            "answers": {"category": {"type": "choice", "choice": "general news", "probabilities": scores}},
+            "usage": DECISIONS_USAGE,
+        }
         result = bots.CyberSecClassifierBot().execute(parameters)
         assert provider.await_count == 3
         client = provider.call_args.args[0]
         assert (client.url, client.model, client.api_key, client.timeout) == (endpoint["base_url"], "classifier", "classification-key", 45)
         assert bots.CyberSecClassifierBot().execute(parameters) == result
         assert provider.await_count == 3
+    assert state["usage"] == [DECISIONS_USAGE] * 3
     assert result["message"] == "Classified 3 news items"
     assert result["changes"]["story_attributes"] == {selected[0]["id"]: [{"key": "classification", "value": "general news"}]}
     for item in items[:-1]:
@@ -430,7 +446,13 @@ def test_image2text_uses_the_selected_llm_endpoint(requests_mock, mock_job, monk
         "api_format": api_format,
         "processing_mode": "openrouter_batch" if batch else "realtime",
     }
-    config = {"id": "captions", "type": "image2text_bot", "parameters": {"ITEM_FILTER": "limit=0"}, "llm_endpoint": endpoint}
+    config = {
+        "id": "captions",
+        "type": "image2text_bot",
+        "parameters": {"ITEM_FILTER": "limit=0"},
+        "llm_endpoint": endpoint,
+        "llm_endpoint_id": "vision-id",
+    }
     requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/bots/captions", json=config)
     images = [
         {"id": "invalid-caption", "mime_type": "image/png"},
@@ -452,7 +474,7 @@ def test_image2text_uses_the_selected_llm_endpoint(requests_mock, mock_job, monk
     image = requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/images/diagram", content=png.getvalue())
     requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/images/invalid-caption", content=png.getvalue())
     requests_mock.get(f"{Config.TARANIS_CORE_URL}/worker/images/gone", status_code=404)
-    requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"status": "SUCCESS"})
+    submission = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"status": "SUCCESS"})
     caption = '{"description":" Caption "}'
     invalid = '{"description":""}'
     if batch:
@@ -466,7 +488,7 @@ def test_image2text_uses_the_selected_llm_endpoint(requests_mock, mock_job, monk
             json={
                 "status": "completed",
                 "results": [
-                    {"custom_id": key, "response": {"status_code": 200, "body": {"output_text": output}}}
+                    {"custom_id": key, "response": {"status_code": 200, "body": {"output_text": output, "usage": {"total_tokens": int(key)}}}}
                     for key, output in [("1", caption), ("0", invalid)]
                 ],
             },
@@ -476,7 +498,10 @@ def test_image2text_uses_the_selected_llm_endpoint(requests_mock, mock_job, monk
     else:
         upload = requests_mock.post(
             f"{endpoint['base_url']}/chat/completions",
-            [{"json": {"choices": [{"message": {"content": output}}]}} for output in (invalid, invalid, caption)],
+            [
+                {"json": {"choices": [{"message": {"content": output}}], "usage": {"total_tokens": index}}}
+                for index, output in enumerate((invalid, invalid, caption))
+            ],
         )
         result = bot_task("captions", filter={"story_id": "story", "missing_image_description": False})
         payload = upload.last_request.json()
@@ -487,3 +512,11 @@ def test_image2text_uses_the_selected_llm_endpoint(requests_mock, mock_job, monk
     assert image.call_count == 1
     assert result["changes"] == {"image_descriptions": {"diagram": "Caption"}}
     assert result["errors"] == ["invalid-caption", "gone"]
+    stage = submission.last_request.json()["result"]["data"]["bot_stages"][0]
+    assert stage["token_usage"] == {
+        "llm_endpoint_id": "vision-id",
+        "endpoint_name": "Vision",
+        "model": "vision-model",
+        "api_format": api_format,
+        "calls": [{"total_tokens": index} for index in range(2 if batch else 3)],
+    }

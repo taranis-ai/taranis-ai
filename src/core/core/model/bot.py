@@ -515,8 +515,10 @@ class Bot(BaseModel):
         data["parameters"] = effective_parameters(self.type, self.parameters)
         if feature := self.llm_feature:
             settings = Settings.get_settings()
-            endpoint = settings["llm_endpoints"].get(self.get_llm_endpoint_id(settings))
+            endpoint_id = self.get_llm_endpoint_id(settings)
+            endpoint = settings["llm_endpoints"].get(endpoint_id)
             data["llm_endpoint"] = LLMProvider.model_validate(endpoint).for_feature(feature) if endpoint else None
+            data["llm_endpoint_id"] = endpoint_id if endpoint else None
         return data
 
     def is_llm_endpoint_available(self, settings: dict | None = None) -> bool:

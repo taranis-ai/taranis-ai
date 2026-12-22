@@ -7,6 +7,7 @@ from functools import partial
 from typing import Any
 
 from models.llm import LLM_BOT_FEATURES
+from models.task import BotTokenUsage
 from models.types import TLPLevel
 from models.worker_parameters import effective_parameter_values
 from rq import Retry, get_current_job
@@ -112,7 +113,15 @@ def bot_task(bot_id: str, filter: dict | None = None, trigger_dependents: bool =
                     "bot_id": bot_id,
                     "filter": filter,
                     "trigger_dependents": trigger_dependents,
-                    "bot_stages": [_stage(bot_id, worker_type, bot_result, list(getattr(bot, "story_revisions", {})))],
+                    "bot_stages": [
+                        _stage(
+                            bot_id,
+                            worker_type,
+                            bot_result,
+                            list(getattr(bot, "story_revisions", {})),
+                            _token_usage(bot_config, batch_state),
+                        )
+                    ],
                     "story_revisions": getattr(bot, "story_revisions", {}),
                 },
                 merge_dict_data=False,
@@ -226,8 +235,25 @@ def _execute_by_config(bot_config: dict, filter: dict | None = None, bot=None, b
     return bot.execute(bot_params)
 
 
-def _stage(bot_id: str, bot_type: str, result: dict, story_ids: list[str]) -> dict:
-    return {"bot_id": bot_id, "bot_type": bot_type, "story_ids": story_ids, "result": result}
+def _stage(bot_id: str, bot_type: str, result: dict, story_ids: list[str], token_usage: dict | None = None) -> dict:
+    stage = {"bot_id": bot_id, "bot_type": bot_type, "story_ids": story_ids, "result": result}
+    if token_usage:
+        stage["token_usage"] = token_usage
+    return stage
+
+
+def _token_usage(config: dict, state: dict | None) -> dict | None:
+    endpoint = config.get("llm_endpoint")
+    calls = (state or {}).get("usage")
+    if not endpoint or not calls:
+        return None
+    return BotTokenUsage(
+        llm_endpoint_id=config.get("llm_endpoint_id"),
+        endpoint_name=endpoint["name"],
+        model=endpoint.get("model", ""),
+        api_format=endpoint.get("api_format", "responses"),
+        calls=calls,
+    ).model_dump()
 
 
 def _apply_context(stories: dict[str, dict], aliases: dict[str, str], bot_type: str, result: dict) -> None:
@@ -372,7 +398,9 @@ def bot_pipeline_task(bot_ids: list[str], filter: dict | None = None):
             if result is None:
                 raise RuntimeError("Bot returned no result")
             bot_type = config["type"].upper()
-            stages.append(_stage(bot_id, bot_type, result, [story["id"] for story in bot.pipeline_stories]))
+            stages.append(
+                _stage(bot_id, bot_type, result, [story["id"] for story in bot.pipeline_stories], _token_usage(config, batch_state))
+            )
             _apply_context(stories, aliases, bot_type, result)
             state["llm_batch"] = {}
             if job and "bot_pipeline" in job.meta:
