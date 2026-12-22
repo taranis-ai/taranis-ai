@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-17 15:15+0100\n"
+"POT-Creation-Date: 2026-12-22 10:28+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -39,6 +39,12 @@ msgstr ""
 msgid ""
 "Product details updated. Rendering was skipped because of restricted "
 "report content."
+msgstr ""
+
+#: frontend/filters.py:56
+msgid ""
+"The last render attempt failed. Check that the template fits the linked "
+"reports, then render again."
 msgstr ""
 
 #: frontend/i18n.py:107
@@ -77,7 +83,7 @@ msgstr ""
 #: frontend/templates/analyze/preview_panel.html:8
 #: frontend/templates/analyze/report.html:61
 #: frontend/templates/analyze/report.html:62
-#: frontend/templates/publish/product_preview.html:15
+#: frontend/templates/publish/product_preview.html:19
 msgid "Product preview"
 msgstr ""
 
@@ -137,8 +143,7 @@ msgstr ""
 #: frontend/templates/analyze/product_preview.html:25
 #: frontend/templates/analyze/product_preview.html:36
 #: frontend/templates/publish/product.html:79
-#: frontend/templates/publish/product_preview.html:53
-#: frontend/templates/publish/product_preview.html:64
+#: frontend/templates/publish/product_preview.html:57
 msgid "Render"
 msgstr ""
 
@@ -886,37 +891,32 @@ msgstr ""
 msgid "Save and Continue"
 msgstr ""
 
-#: frontend/templates/publish/product_preview.html:29
+#: frontend/templates/publish/product_preview.html:33
 msgid "Load preview"
 msgstr ""
 
-#: frontend/templates/publish/product_preview.html:33
+#: frontend/templates/publish/product_preview.html:37
 msgid "Download rendered product"
 msgstr ""
 
-#: frontend/templates/publish/product_preview.html:39
+#: frontend/templates/publish/product_preview.html:43
 msgid "PDF preview"
 msgstr ""
 
-#: frontend/templates/publish/product_preview.html:43
+#: frontend/templates/publish/product_preview.html:47
 #, python-format
 msgid "Preview for %(format)s is not supported. Please download the file instead."
 msgstr ""
 
-#: frontend/templates/publish/product_preview.html:47
-#: frontend/views/product_views.py:236
-msgid "Failed to render Product"
-msgstr ""
-
-#: frontend/templates/publish/product_preview.html:59
+#: frontend/templates/publish/product_preview.html:52
 msgid "No rendered Product Found"
 msgstr ""
 
-#: frontend/templates/publish/product_preview.html:67
+#: frontend/templates/publish/product_preview.html:60
 msgid "No Report selected"
 msgstr ""
 
-#: frontend/templates/publish/product_preview.html:68
+#: frontend/templates/publish/product_preview.html:61
 msgid "Please select at least one Report Item to render the Product."
 msgstr ""
 
@@ -1210,6 +1210,10 @@ msgstr ""
 
 #: frontend/views/product_views.py:234
 msgid "Render queued. Refresh to see the new output."
+msgstr ""
+
+#: frontend/views/product_views.py:236
+msgid "Failed to render Product"
 msgstr ""
 
 #: frontend/views/product_views.py:253

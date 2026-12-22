@@ -1302,6 +1302,89 @@ class TestWorkerTaskResults:
                 if Product.get(product_id):
                     Product.delete(product_id)
 
+    def test_worker_presenter_failure_is_reported_until_next_render(self, client, api_header, auth_header, app, cleanup_product, monkeypatch):
+        from core.managers import queue_manager
+        from core.managers.db_manager import db
+        from core.model.product import Product
+        from core.model.report_item import ReportItem
+        from core.model.task import Task
+
+        product_id = str(uuid.uuid7())
+        failed_task_id = f"presenter_task_{product_id}_1"
+        user_id = str(uuid.uuid4())
+        publish = Mock(return_value=True)
+        monkeypatch.setattr("core.service.task.realtime_publisher.product_rendered", publish)
+        monkeypatch.setattr(queue_manager.queue_manager, "enqueue_task", Mock(return_value=Mock()))
+        detail_url = f"/api/publish/products/{product_id}"
+
+        with app.app_context():
+            report = ReportItem(title="Render failure report", report_item_type_id=None)
+            db.session.add(report)
+            product = Product.add({**cleanup_product, "id": product_id})
+            product.update_render("b2xkIHJlbmRlcg==")
+            report_id = report.id
+
+        failure = {
+            "id": failed_task_id,
+            "task": "presenter_task",
+            "user_id": user_id,
+            "worker_id": product_id,
+            "result": {"message": "Template error: secret detail", "reason": "presenter_empty_result", "retryable": False},
+            "status": "FAILURE",
+        }
+
+        try:
+            assert client.post(self.base_uri, json=failure, headers=api_header).status_code == 200
+            publish.assert_called_once_with(product_id, user_id, "failed")
+            # Templates may need a report, so a failure without linked reports is not reported.
+            assert client.get(detail_url, headers=auth_header).get_json()["render_error"] is None
+
+            with app.app_context():
+                product = Product.get(product_id)
+                product.report_items = [ReportItem.get(report_id)]
+                db.session.commit()
+            detail = client.get(detail_url, headers=auth_header).get_json()
+            # The previous render stays available next to the static failure message.
+            assert detail["render_result"] == "b2xkIHJlbmRlcg=="
+            assert detail["render_error"] == Product.RENDER_FAILED_MESSAGE
+
+            # A queued render supersedes the earlier autopublish failure before the worker reports.
+            with app.app_context():
+                assert queue_manager.queue_manager.generate_product(product_id)[1] == 200
+                render_revision = Product.get(product_id).to_worker_dict()["render_revision"]
+            assert client.get(detail_url, headers=auth_header).get_json()["render_error"] is None
+
+            success = {
+                **failure,
+                "id": f"presenter_task_{product_id}",
+                "result": {
+                    "message": "ok",
+                    "retryable": False,
+                    "data": {"product_id": product_id, "render_result": "bmV3IHJlbmRlcg==", "render_revision": render_revision},
+                },
+                "status": "SUCCESS",
+            }
+            assert client.post(self.base_uri, json=success, headers=api_header).status_code == 200
+            detail = client.get(detail_url, headers=auth_header).get_json()
+            assert detail["render_result"] == "bmV3IHJlbmRlcg=="
+            assert detail["render_error"] is None
+
+            # A render that could not be queued is reported as the latest failed attempt.
+            monkeypatch.setattr(queue_manager.queue_manager, "enqueue_task", Mock(return_value=None))
+            with app.app_context():
+                assert queue_manager.queue_manager.generate_product(product_id)[1] != 200
+                assert Task.get(f"presenter_task_{product_id}").status == "FAILURE"
+            assert client.get(detail_url, headers=auth_header).get_json()["render_error"] == Product.RENDER_FAILED_MESSAGE
+        finally:
+            with app.app_context():
+                for task_id in (failed_task_id, f"presenter_task_{product_id}"):
+                    if Task.get(task_id):
+                        Task.delete(task_id)
+                if Product.get(product_id):
+                    Product.delete(product_id)
+                if ReportItem.get(report_id):
+                    ReportItem.delete(report_id)
+
     def test_worker_task_results_apply_bot_tags(self, client, stories, auth_header, api_header, app, wordlist_bot_result, monkeypatch):
         from core.model.task import Task
 

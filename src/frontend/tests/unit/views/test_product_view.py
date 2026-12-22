@@ -131,6 +131,28 @@ def test_product_view_replaces_render_with_hidden_story_warning(app, render_resu
     assert tree.xpath('//fieldset[@disabled]//button[contains(., "Manuell veröffentlichen")]')
 
 
+@pytest.mark.parametrize("render_result", [None, "b2xkIHJlbmRlcg=="])
+def test_product_preview_warns_about_failed_render(app, render_result):
+    product = Product.model_construct(
+        id="product-1",
+        title="Existing product",
+        product_type_id="product-type-1",
+        report_items=["report-1"],
+        render_result=render_result,
+        render_error="The last render attempt failed. Check that the template fits the linked reports, then render again.",
+        mime_type="application/pdf",
+    )
+
+    with app.test_request_context("/publish/product-1", headers={"Accept-Language": "de"}):
+        tree = html.fromstring(render_template("publish/product_preview.html", product=product))
+
+    warning = tree.xpath('//*[@data-testid="product-render-error"]')[0]
+    assert "Der letzte Versuch, die Ausgabe zu erstellen, ist fehlgeschlagen" in warning.text_content()
+    # An older render stays visible below the warning.
+    assert bool(tree.xpath(f'//iframe[contains(@src, "{render_result}")]')) == bool(render_result)
+    assert ("Keine Produktausgabe gefunden" in tree.text_content()) != bool(render_result)
+
+
 def test_product_download_streams_core_response(authenticated_client, responses_mock):
     product_id = "product-download-test"
     expected_content = b"binary-product" * 10000

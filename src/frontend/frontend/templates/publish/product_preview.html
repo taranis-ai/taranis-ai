@@ -1,9 +1,13 @@
 {% set rendered_product = product.render_result %}
 {% set rendered_mime_type = product.mime_type %}
 {% set render_access_warning = product.render_access_warning | default(none) %}
+{% set render_error = product.render_error | default(none) %}
 {% set selected_report_items = selected_report_items | default(product.report_items) %}
 
 <div class="border border-base-300 rounded-md p-3 bg-base-100 min-h-40 flex-1" id="preview" data-testid="product-render">
+  {% if render_error and not render_access_warning %}
+    <div class="alert alert-warning mb-3" role="alert" data-testid="product-render-error">{{ render_error | translate_product_message }}</div>
+  {% endif %}
   {% if render_access_warning %}
     <div class="alert alert-warning"
          role="note"
@@ -42,17 +46,6 @@
     {% else %}
       <div class="alert">{{ _("Preview for %(format)s is not supported. Please download the file instead.", format=rendered_mime_type) }}</div>
     {% endif %}
-  {% elif render_error %}
-    <div class="text-center">
-      <h2 class="text-xl mb-2">{{ _("Failed to render Product") }}</h2>
-      <pre class="bg-base-200 p-2 rounded">{{ render_error }}</pre>
-      {% if not report_preview %}
-        <button type="button"
-                class="btn btn-outline mt-4"
-                {% if report_access_warning %}disabled aria-describedby="product-report-access-warning"{% endif %}
-                @click="triggerAction('render')">{{ _("Render") }}</button>
-      {% endif %}
-    </div>
   {% else %}
     <div class="text-center">
       {% if selected_report_items %}
