@@ -71,15 +71,15 @@ def test_token_usage_page_renders_daily_chart_and_feature_table(authenticated_cl
     assert "2 calls without usage data" in response.get_data(as_text=True)
 
 
-def test_token_usage_chart_stacks_daily_input_and_output():
+def test_token_usage_chart_stacks_daily_tokens_by_feature():
     figure = build_chart_figure(TokenUsageSummary.model_validate(_summary(USAGE_BUCKETS)))
 
-    # Uncached + cached + output equals input + output per day; reasoning is not stacked.
+    # Each segment is input + output; cached input and reasoning are already part of them.
     assert {trace.name: (list(trace.x), [int(value) for value in trace.y]) for trace in figure.data} == {
-        "Uncached input": (["Dec 1", "Dec 2", "Dec 3"], [50600, 0, 1500]),
-        "Cached input": (["Dec 1", "Dec 2", "Dec 3"], [400, 0, 500]),
-        "Output": (["Dec 1", "Dec 2", "Dec 3"], [7300, 0, 100]),
+        "Story clustering": (["Dec 1", "Dec 3"], [57000, 2100]),
+        "Chat": (["Dec 1"], [1300]),
     }
+    assert list(figure.layout.xaxis.categoryarray) == ["Dec 1", "Dec 2", "Dec 3"]
     assert figure.layout.barmode == "relative"
 
 
