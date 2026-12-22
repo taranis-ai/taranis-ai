@@ -33,6 +33,6 @@ Invalid records, duplicate IDs or duplicate News Item hashes cancel the import. 
 
 By default, two files up to 512 MB each can be active, with one upload per user. Aim for under 49 MiB per record, including nested News Items. The 50 MiB buffer also counts whitespace and data read ahead.
 
-The default 24-hour lifetime starts when you begin an upload or request a Settings export. A Redis restart clears temporary files. Check **Assess** before retrying an uncertain import.
+The default 24-hour lifetime starts when you begin an upload or request a Settings export. Restarting the bundled Redis service clears temporary files. Check **Assess** before retrying an uncertain import.
 
 Use [backup and restore](../admin/backup-restore.md) to preserve attachments, votes, bookmarks, ordering and report links.
