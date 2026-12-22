@@ -1,7 +1,6 @@
 """Stage private uploads and persist worker-prepared inventory in bounded batches."""
 
 import hashlib
-from contextlib import suppress
 from datetime import timedelta
 from secrets import compare_digest
 
@@ -50,16 +49,27 @@ def accessible_upload(upload_id: str, user: User | None = None, worker_token: st
     return upload
 
 
+def _release_transfer(redis, file_id: str, user_id: str | None) -> None:
+    # A worker can claim a ready file once between the read and delete.
+    for attempt in range(2):
+        try:
+            FileTransfer.get(redis, file_id, "sbom", user_id).delete(redis)
+            return
+        except TransferError as exc:
+            if exc.status == 404:
+                return
+            if exc.status != 409 or attempt:
+                raise
+
+
 def fail_upload(upload: AssetSbomUpload, message: str = PREPARATION_FAILED) -> None:
     if upload.status in TERMINAL_STATUSES:
         return
     redis = queue_manager.queue_manager.redis
     if redis is not None:
         try:
-            FileTransfer.get(redis, upload.file_id, "sbom", upload.user_id).delete(redis)
-        except TransferError:
-            pass  # The worker may already have released it.
-        except RedisError:
+            _release_transfer(redis, upload.file_id, upload.user_id)
+        except (RedisError, TransferError):
             logger.exception("Could not release the SBOM transfer before expiry")
     upload.status, upload.error = "FAILED", message
     upload.partial_payload = None
@@ -116,9 +126,7 @@ def reserve_upload(data: SbomUploadRequest, user: User, target_id: str | None) -
         if moved or file.state != "writing":
             upload = db.session.scalar(db.select(AssetSbomUpload).filter_by(file_id=file.id, user_id=user.id).with_for_update())
             if not upload or upload.status in TERMINAL_STATUSES:
-                # A worker may have released the file since we listed it.
-                with suppress(TransferError):
-                    file.delete(redis)
+                _release_transfer(redis, file.id, user.id)
                 continue
             if moved:
                 fail_upload(upload, "Access to this SBOM upload is no longer available.")

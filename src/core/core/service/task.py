@@ -143,7 +143,13 @@ class TaskService:
             if upload and upload.status == "READY":
                 submission.status = "SUCCESS"
                 submission.result = TaskResult(message="SBOM preview ready")
-            elif upload and upload.status != "FAILED":
+            elif upload and upload.status == "FAILED":
+                # Preserve the worker's specific error when RQ reports the same failure.
+                existing = TaskModel.get_by_job_id(submission.id)
+                if existing and existing.status == "FAILURE" and existing.task == submission.task:
+                    validated = TaskResponseModel.model_validate(existing.to_dict())
+                    return validated.model_dump(mode="json", exclude_none=False), 200
+            elif upload:
                 try:
                     worker_file(upload, worker_token)
                 except TransferError:

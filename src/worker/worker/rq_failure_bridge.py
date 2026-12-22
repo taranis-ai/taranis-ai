@@ -20,9 +20,6 @@ TERMINAL_TASK_STATUSES = {"SUCCESS", "WARNING", "FAILURE", "NOT_MODIFIED", "PREV
 
 @http_session_scope()
 def rq_failure_exception_handler(job: Job, exc_type: type[BaseException], exc_value: BaseException, _traceback: Any) -> bool:
-    if _has_terminal_task_result(job):
-        return True
-
     reason = "job_timeout" if issubclass(exc_type, JobTimeoutException) else "job_failed"
     retryable = issubclass(exc_type, JobTimeoutException)
     message = "Background job exceeded its execution timeout" if retryable else "Background job failed"
@@ -39,9 +36,6 @@ def rq_failure_exception_handler(job: Job, exc_type: type[BaseException], exc_va
 
 @http_session_scope()
 def rq_work_horse_killed_handler(job: Job, retpid: int, ret_val: int, _rusage: Any) -> None:
-    if _has_terminal_task_result(job):
-        return
-
     _persist_failure(
         job,
         message="Worker process ended before the job completed",
@@ -78,6 +72,10 @@ def _persist_failure(job: Job, message: str, reason: str, retryable: bool, data:
 
     if not task_name:
         logger.warning(f"Skipping synthetic failure persistence for {job.id} because task identity is missing")
+        return
+
+    # Only Core can tell whether an SBOM upload reached READY or FAILED.
+    if task_name != "sbom_import_task" and _has_terminal_task_result(job):
         return
 
     api = CoreApi()
