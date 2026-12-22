@@ -1,5 +1,7 @@
 """User-scoped SBOM previews, confirmation and inventory replacement."""
 
+from contextlib import suppress
+
 from flask import Blueprint, current_app, request
 from flask.views import MethodView
 from flask_jwt_extended import current_user
@@ -89,7 +91,9 @@ class SbomUploadProgress(MethodView):
     @auth_required("ASSETS_CREATE")
     def get(self, upload_id: str):
         upload = accessible_upload(upload_id, current_user)
-        refresh_upload(upload)
+        # A broker outage still permits reading the last committed status.
+        with suppress(RedisError):
+            refresh_upload(upload)
         status = upload_status(upload)
         db.session.commit()
         return status, 200

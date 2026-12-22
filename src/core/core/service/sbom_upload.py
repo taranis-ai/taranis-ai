@@ -72,15 +72,15 @@ def refresh_upload(upload: AssetSbomUpload) -> None:
         return
     age = upload.utcnow() - upload.updated
     expired = age > timedelta(hours=24 if upload.status == "QUEUED" else 1)
-    # Allow for the commit-to-enqueue gap. A Redis restart can discard a queued job.
-    if upload.status == "QUEUED" and not expired and age > timedelta(minutes=1):
-        redis = queue_manager.queue_manager.redis
-        if redis is not None:
-            try:
+    redis = queue_manager.queue_manager.redis
+    if not expired and redis is not None:
+        try:
+            # The source can expire before its queued job, even during the enqueue grace period.
+            FileTransfer.get(redis, upload.file_id, "sbom", upload.user_id)
+            if upload.status == "QUEUED" and age > timedelta(minutes=1):
                 expired = queue_manager.active_job_status(redis, upload.id) is None
-            except RedisError:
-                # A broker outage does not prove that the queued job was lost.
-                pass
+        except TransferError:
+            expired = True
     if expired:
         fail_upload(upload)
 
@@ -105,11 +105,15 @@ def reserve_upload(data: SbomUploadRequest, user: User, target_id: str | None) -
     options = {
         "organization_id": user.organization_id,
         "target_asset_id": target_id,
-        "filename": secure_filename(data.filename) or "sbom.json",
+        "filename": secure_filename(data.filename)[:255] or "sbom.json",
     }
     # A retry replays the parts. Redis checks each part against its original digest.
     for file in FileTransfer.active(redis, user.id):
-        if file.purpose != "sbom" or file.options["organization_id"] != user.organization_id:
+        if file.purpose != "sbom":
+            continue
+        if file.options["organization_id"] != user.organization_id:
+            if file.state == "writing":
+                file.delete(redis)
             continue
         if file.state != "writing":
             upload = db.session.scalar(db.select(AssetSbomUpload).filter_by(file_id=file.id).with_for_update())
@@ -156,10 +160,12 @@ def stage_upload(file_id: str, user: User) -> AssetSbomUpload:
     # Serialize completion and deduplication, including the first upload for this user.
     db.session.execute(db.update(User).where(User.id == user.id).values(name=User.name))
     owned = db.select(AssetSbomUpload).filter_by(user_id=user.id, organization_id=user.organization_id)
-    upload = db.session.scalar(owned.filter_by(file_id=file_id))
+    upload = db.session.scalar(owned.filter_by(file_id=file_id).with_for_update())
     if upload:
         check_target(user, upload.target_asset_id)
         if upload.status != "QUEUED" or queue_manager.active_job_status(redis, upload.id):
+            refresh_upload(upload)
+            db.session.commit()
             return upload
     file = user_file(file_id, user)
     if file.size != file.expected or file.state != "writing":

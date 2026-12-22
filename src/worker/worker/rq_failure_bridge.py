@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from time import sleep
 from typing import Any
 
 from models.file_transfer import TOKEN_HEADER, FileTransfer, TransferError
@@ -80,19 +81,28 @@ def _persist_failure(job: Job, message: str, reason: str, retryable: bool, data:
         return
 
     api = CoreApi()
-    if task_name == "sbom_import_task" and job.args:
-        try:
-            file = FileTransfer.get(job.connection, job.args[0], "sbom", user_id)
-            api.headers[TOKEN_HEADER] = file.worker_token
-        except (TransferError, RedisError):
-            logger.warning("SBOM transfer unavailable while reporting job failure")
-    api.save_task_result(
-        job.id,
-        task_name,
-        "FAILURE",
-        user_id=user_id,
-        name=get_meta_string(meta, "name"),
-        worker_id=worker_id,
-        worker_type=worker_type,
-        result=build_failure_task_result(message, reason=reason, retryable=retryable, data=data),
-    )
+    result = build_failure_task_result(message, reason=reason, retryable=retryable, data=data)
+    sbom_file_id = job.args[0] if task_name == "sbom_import_task" and job.args else None
+    for attempt in range(3 if sbom_file_id else 1):
+        if attempt:
+            sleep(0.25 * attempt)
+        if sbom_file_id and TOKEN_HEADER not in api.headers:
+            try:
+                file = FileTransfer.get(job.connection, sbom_file_id, "sbom", user_id)
+                api.headers[TOKEN_HEADER] = file.worker_token
+            except TransferError:
+                pass  # Core can reconcile a transfer that has already been released.
+            except RedisError:
+                continue
+        if api.save_task_result(
+            job.id,
+            task_name,
+            "FAILURE",
+            user_id=user_id,
+            name=get_meta_string(meta, "name"),
+            worker_id=worker_id,
+            worker_type=worker_type,
+            result=result,
+        ):
+            return
+    logger.error(f"Could not persist failure for job {job.id}")
