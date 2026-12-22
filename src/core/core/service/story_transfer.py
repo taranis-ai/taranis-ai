@@ -65,7 +65,7 @@ def task_name(file: FileTransfer) -> str:
 
 
 def enqueue(file: FileTransfer, pipeline=None) -> None:
-    ttl = max(1, file.expires - int(time()))
+    remaining = max(1, file.expires - int(time()))
     job = queue_manager.queue_manager.enqueue_task(
         "misc",
         file.purpose,
@@ -73,10 +73,11 @@ def enqueue(file: FileTransfer, pipeline=None) -> None:
         job_id=file.id,
         pipeline=pipeline,
         meta={"task": file.purpose, "name": task_name(file), "user_id": file.owner, "transfer_ttl": Config.TRANSFER_TTL_SECONDS},
-        ttl=ttl,
-        job_timeout=ttl,
-        result_ttl=ttl,
-        failure_ttl=ttl,
+        # A late upload can expire before a worker runs. Keep its job ID long enough to report that.
+        ttl=Config.TRANSFER_TTL_SECONDS,
+        job_timeout=remaining,
+        result_ttl=remaining,
+        failure_ttl=remaining,
     )
     if not job:
         raise TransferError("Could not queue file transfer.", 503)

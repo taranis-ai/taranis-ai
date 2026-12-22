@@ -28,7 +28,7 @@ def job_file(job: Job, api: CoreApi) -> FileTransfer:
     return file
 
 
-def save_result(job: Job, status: str, result: TaskResult) -> None:
+def save_result(job: Job, status: str, result: TaskResult, import_may_have_started: bool = True) -> None:
     submission = TaskSubmission(
         id=job.id, task=job.meta["task"], user_id=job.meta["user_id"], name=job.meta["name"], status=status, result=result
     )
@@ -43,7 +43,7 @@ def save_result(job: Job, status: str, result: TaskResult) -> None:
             if error.status == 409:
                 # Another request advanced this file while we were handling the failure.
                 return
-            if error.status == 404 and submission.task == "story_import":
+            if error.status == 404 and submission.task == "story_import" and import_may_have_started:
                 # The file and its receipt may have expired after a successful commit.
                 submission.status = "WARNING"
                 submission.result = build_task_result(UNKNOWN_IMPORT)
@@ -100,9 +100,11 @@ def import_stories(file_id: str):
         raise RuntimeError("Missing import job")
     api = CoreApi()
     message = UNKNOWN_IMPORT
+    post_attempted = False
     try:
         job_file(job, api)
         # A dropped response can follow a successful commit. Never replay the POST.
+        post_attempted = True
         response = api.api_post_response(f"/worker/story-imports/{file_id}", timeout=max(1, (job.timeout or api.timeout) - 30))
         body = response.json()
         if response.status_code == 200 and isinstance(body.get("message"), str) and body["message"]:
@@ -115,4 +117,4 @@ def import_stories(file_id: str):
         message = error.public_message
     except (niquests.RequestException, ValueError, AttributeError):
         logger.exception("Unable to confirm story import")
-    save_result(job, "FAILURE", build_task_result(message))
+    save_result(job, "FAILURE", build_task_result(message), import_may_have_started=post_attempted)
