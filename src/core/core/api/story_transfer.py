@@ -1,10 +1,11 @@
 from secrets import compare_digest
 
-from flask import Blueprint, Flask, Response, request
+from flask import Blueprint, Flask, Response, jsonify, request
 from flask.views import MethodView
 from flask_jwt_extended import current_user
 from models.admin import ExportStoriesQuery
 from models.file_transfer import PART_SIZE, TOKEN_HEADER, FileTransfer, TransferError, UploadSize, transfer_result
+from models.task import UserTask
 from pydantic import ValidationError
 from redis.exceptions import RedisError
 
@@ -24,11 +25,13 @@ def unavailable(_error):
     return {"error": "Temporary file storage is unavailable."}, 503
 
 
-def upload_status(file: FileTransfer) -> dict:
-    return {"id": file.id, "part_size": PART_SIZE, "size": file.size, "checksums": file.checksums, "state": file.state}
+def upload_status(upload: FileTransfer | UserTask) -> Response:
+    if isinstance(upload, UserTask):
+        return jsonify(id=upload.id, state="finished", status=upload.status)
+    return jsonify(id=upload.id, part_size=PART_SIZE, size=upload.size, checksums=upload.checksums, state=upload.state)
 
 
-def upload_or_result(file_id: str) -> FileTransfer | dict:
+def upload_or_result(file_id: str) -> FileTransfer | UserTask:
     redis = transfers.connection()
     try:
         return FileTransfer.get(redis, file_id, transfers.IMPORT, current_user.id)
@@ -36,7 +39,7 @@ def upload_or_result(file_id: str) -> FileTransfer | dict:
         # Completion may have succeeded and released the bytes before the browser got its response.
         result = transfer_result(redis, current_user.id, file_id)
         if result and result.task == transfers.IMPORT:
-            return {"id": result.id, "state": "finished", "status": result.status}
+            return result
         raise
 
 
@@ -51,8 +54,7 @@ class BeginUpload(MethodView):
 class Upload(MethodView):
     @auth_required("ASSESS_CREATE")
     def get(self, file_id: str):
-        file = upload_or_result(file_id)
-        return upload_status(file) if isinstance(file, FileTransfer) else file
+        return upload_status(upload_or_result(file_id))
 
     @auth_required("ASSESS_CREATE")
     def delete(self, file_id: str):
@@ -77,8 +79,8 @@ class CompleteUpload(MethodView):
     @auth_required("ASSESS_CREATE")
     def post(self, file_id: str):
         file = upload_or_result(file_id)
-        if isinstance(file, dict):
-            return file
+        if isinstance(file, UserTask):
+            return upload_status(file)
         if file.state == "writing":
             transfers.finish_upload(file)
         return {"id": file.id, "message": "Story import queued."}, 202

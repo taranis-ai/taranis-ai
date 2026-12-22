@@ -858,8 +858,9 @@ def test_staged_story_import(
     task = client.get("/api/tasks/user", query_string={"search": file_id}, headers=auth_header).json["items"][0]
     assert task["status"] == "SUCCESS" and task["result"]["message"] == "Imported 1 story successfully"
     assert client.get(url, headers=auth_header_user_permissions).status_code == 404
-    assert client.get(url, headers=auth_header).json["state"] == "finished"
-    assert client.post(f"{url}/complete", headers=auth_header).json["status"] == "SUCCESS"
+    finished = {"id": file_id, "state": "finished", "status": "SUCCESS"}
+    assert client.get(url, headers=auth_header).json == finished
+    assert client.post(f"{url}/complete", headers=auth_header).json == finished
     assert redis_client.lrange("rq:queue:misc", 0, -1).count(file_id.encode()) == 1
     assert client.post(work, headers=api_header).status_code == 404
     assert not redis_client.exists(f"taranis:transfer:{file_id}")
