@@ -5,7 +5,7 @@ Core and the `misc` worker share [FileTransfer](../src/models/models/file_transf
 ## Store a file
 
 1. Authorize the owner in Core. Call `begin` with a purpose, limits and expected upload size.
-2. Upload with `append` from index zero. To retry, reload the file and resend the same bytes at the same index. For generated output, call `write` once.
+2. Call `append` from index zero with 8,000,000-byte parts. Only the last may be shorter. To retry, reload and resend identical bytes at the same index. For generated output, call `write` once.
 3. Call `finish` to publish. For uploads, its callback queues the job in the same Redis transaction.
 4. Load with `get` using the ID, purpose and owner. For [SBOM extraction](https://github.com/taranis-ai/taranis-ai/issues/1121), recheck organization and target access, `claim` once, stream `parts` and `delete` in `finally`.
 

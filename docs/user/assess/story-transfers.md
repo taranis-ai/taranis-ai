@@ -22,14 +22,16 @@ You need read access to every linked source and TLP clearance for every Story an
 
 Open **Assess → Create manual news item → Create from file** or **Admin → Settings → Import Stories**.
 
-- Upload a JSON export, a single Story or News Item, or an array of one type. Assess exports need exactly one `items` array.
+- Upload JSON from Assess (one `items` array) or Settings (a plain array). Single Stories, News Items and arrays of either type also work.
 - Keep the tab open. You can **Pause**, **Resume upload** or **Discard upload**. After a reload, select the unchanged file in the same tab.
-- Taranis queues the import after upload. You can leave and check **My Tasks** later. If you see **View earlier import**, check it before resubmitting.
+- After upload, track the queued import in **My Tasks**. If **View earlier import** appears, check it before resubmitting.
+
+Invalid records, duplicate IDs or duplicate News Item hashes cancel the import. Whole Stories preserve grouping. Standalone items each get a new Story. Unknown sources use the manual source.
 
 ## Transfer limits
 
-Invalid records, duplicate IDs or duplicate News Item hashes cancel the import. Import whole Stories to preserve grouping. Standalone items each get a new Story. Unknown sources default to the manual source.
+By default, two files up to 512 MB each can be active, with one upload per user. Aim for under 49 MiB per record, including nested News Items. The 50 MiB buffer also counts whitespace and data read ahead.
 
-By default, two files can be active, with one upload per user. Keep each record under 50 MiB, including nested News Items. Files expire after 24 hours or when Redis restarts. If the result is uncertain, check **Assess** before retrying.
+Files expire after 24 hours or when Redis restarts. Check **Assess** before retrying an uncertain import.
 
 Use [backup and restore](../admin/backup-restore.md) to preserve attachments, votes, bookmarks, ordering and report links.
