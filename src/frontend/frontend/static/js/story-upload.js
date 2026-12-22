@@ -1,6 +1,7 @@
 Alpine.data("storyUpload", () => {
   let activePart;
   let storageKey;
+  let reservationKey;
   let submittedFile;
   const hex = (bytes) =>
     Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -19,8 +20,9 @@ Alpine.data("storyUpload", () => {
       this.previousTask = "";
       this.progress = 0;
       if (!file) return;
-      storageKey =
-        `story-upload:${this.$root.dataset.owner}:${file.size}:${file.lastModified}`;
+      const owner = `story-upload:${this.$root.dataset.owner}`;
+      storageKey = `${owner}:${file.size}:${file.lastModified}`;
+      reservationKey = `${owner}:reservation`;
       this.id = sessionStorage.getItem(storageKey) || "";
       if (this.id) {
         this.message =
@@ -60,6 +62,9 @@ Alpine.data("storyUpload", () => {
           reject("Connection interrupted. Retry to continue.");
         xhr.onload = () => {
           if (xhr.status === 404) this.forget();
+          if (!path && [400, 413, 429].includes(xhr.status)) {
+            sessionStorage.removeItem(reservationKey);
+          }
           if (
             xhr.status === 204 ||
             (xhr.status >= 200 && xhr.status < 300 && xhr.response)
@@ -76,18 +81,29 @@ Alpine.data("storyUpload", () => {
       });
     },
 
-    reserve(size) {
-      // Remember the request before sending it. A lost response must not consume another slot.
-      const key = storageKey + ":reservation";
-      const reservation = sessionStorage.getItem(key) ||
-        hex(crypto.getRandomValues(new Uint8Array(16)));
-      sessionStorage.setItem(key, reservation);
-      return this.request("POST", "", JSON.stringify({ size, reservation }));
+    async reserve(size) {
+      // Until an ID comes back, the previous request is the only way to free its slot.
+      let body = sessionStorage.getItem(reservationKey);
+      if (body && JSON.parse(body).size !== size) {
+        const previous = await this.request("POST", "", body);
+        if (previous.state === "writing") {
+          await this.request("DELETE", "/" + previous.id);
+        }
+        body = null;
+      }
+      if (!body) {
+        const reservation = hex(crypto.getRandomValues(new Uint8Array(16)));
+        body = JSON.stringify({ size, reservation });
+        sessionStorage.setItem(reservationKey, body);
+      }
+      const state = await this.request("POST", "", body);
+      sessionStorage.setItem(storageKey, state.id);
+      sessionStorage.removeItem(reservationKey);
+      return state;
     },
 
     forget() {
       sessionStorage.removeItem(storageKey);
-      sessionStorage.removeItem(storageKey + ":reservation");
       submittedFile = undefined;
       this.id = "";
     },
@@ -145,7 +161,6 @@ Alpine.data("storyUpload", () => {
           ? await this.request("GET", "/" + this.id)
           : await this.reserve(file.size);
         this.id = state.id;
-        sessionStorage.setItem(storageKey, this.id);
         const tasks = new URL(this.$root.dataset.tasks, location.href);
         tasks.searchParams.set("search", state.id);
         if (state.state === "writing") {

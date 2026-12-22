@@ -134,7 +134,7 @@ class NewsItem(BaseModel):
                 self.osint_source = osint_source
             else:
                 logger.warning(f"OSINT Source {payload.osint_source_id} not found. Setting osint_source_id to manual.")
-                self.osint_source = OSINTSource.get_manual()
+                self.osint_source = OSINTSource.create_manual_source(commit=False)
         self.source = payload.source or ""
         self.link = payload.link or ""
         self.author = payload.author or ""

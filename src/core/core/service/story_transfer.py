@@ -166,12 +166,12 @@ def process_import(file: FileTransfer) -> dict:
 
 
 def import_committed(redis, file: FileTransfer, message: str) -> dict:
-    saved = finish_result(redis, file, "SUCCESS", message)
     try:
         invalidate_frontend_cache_on_success(200, full=True)
     except RedisError:
         logger.exception("Could not invalidate cache after story import")
     realtime_publisher.assess_changed()
+    saved = finish_result(redis, file, "SUCCESS", message)
     return {"message": message, "result_saved": saved}
 
 
