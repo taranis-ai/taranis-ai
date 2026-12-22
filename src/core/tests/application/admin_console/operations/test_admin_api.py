@@ -866,6 +866,19 @@ def test_staged_story_import(
     again = client.post(create, json={"size": 1}, headers=auth_header).json["id"]
     assert client.delete(f"{create}/{again}", headers=auth_header).status_code == 204
 
+    # Each part fits the request limit, but the single record spans both parts.
+    monkeypatch.setattr(Config, "MAX_CONTENT_LENGTH", PART_SIZE)
+    oversized = b'{"content":"' + b"x" * PART_SIZE + b'"}'
+    file_id = client.post(create, json={"size": len(oversized)}, headers=auth_header).json["id"]
+    url = f"{create}/{file_id}"
+    for index, part in enumerate((oversized[:PART_SIZE], oversized[PART_SIZE:])):
+        assert client.put(f"{url}/{index}", data=part, headers=auth_header).status_code == 200
+    assert client.post(f"{url}/complete", headers=auth_header).status_code == 202
+    file = FileTransfer.get(redis_client, file_id, "story_import")
+    response = client.post(f"/api/worker/story-imports/{file_id}", headers={**api_header, "X-Transfer-Token": file.worker_token})
+    assert response.status_code == 413
+    assert not redis_client.exists(file.key)
+
 
 def test_staged_import_rolls_back_invalid_tail(client, isolated_commits, redis_client, admin_user, auth_header, api_header):
     from models.file_transfer import FileTransfer
