@@ -422,9 +422,12 @@ class Product(BaseModel):
             product.default_publisher = data.get("default_publisher") or None
 
         db.session.commit()
-        queue_manager.queue_manager.generate_product(product.id, user_id=user.id if user else None)
-        # A new render was just requested, so an earlier failure no longer applies to this response.
-        return {"message": "Product updated", "id": product.id, "product": product.to_detail_dict(user=user) | {"render_error": None}}, 200
+        _, render_status = queue_manager.queue_manager.generate_product(product.id, user_id=user.id if user else None)
+        detail = product.to_detail_dict(user=user)
+        if render_status == 200:
+            # A new render was just queued, so an earlier failure no longer applies to this response.
+            detail["render_error"] = None
+        return {"message": "Product updated", "id": product.id, "product": detail}, 200
 
     @classmethod
     def get_for_worker(cls, item_id: str) -> tuple[dict[str, Any], int]:

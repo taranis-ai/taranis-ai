@@ -1354,6 +1354,11 @@ class TestWorkerTaskResults:
             assert response.status_code == 200
             assert response.get_json()["product"]["render_error"] is None
             assert client.get(detail_url, headers=auth_header).get_json()["render_error"] == Product.RENDER_FAILED_MESSAGE
+            # Without a queued render, the failure still applies.
+            with monkeypatch.context() as failed_enqueue:
+                failed_enqueue.setattr(queue_manager.queue_manager, "enqueue_task", Mock(return_value=None))
+                response = client.put(detail_url, json=update, headers=auth_header)
+            assert response.get_json()["product"]["render_error"] == Product.RENDER_FAILED_MESSAGE
             with app.app_context():
                 render_revision = Product.get(product_id).to_worker_dict()["render_revision"]
 
