@@ -25,9 +25,9 @@ See [taranis.ai/media](https://taranis.ai/media/) for a presentations about the 
 
 See [taranis.ai](https://taranis.ai/docs/) for documentation of user stories and deployment guides.
 
-For IntelOwl enrichment setup, see [docs/intelowl.md](docs/intelowl.md).
+For IntelOwl enrichment setup, see the [IntelOwl guide](https://taranis.ai/docs/admin/intelowl/).
 
-For Mastodon collection setup, including access-token HTTPS requirements and complete-versus-latest cursor modes, see [docs/mastodon.md](docs/mastodon.md).
+For Mastodon collection setup, including access-token HTTPS requirements and complete-versus-latest cursor modes, see the [Mastodon Collector guide](https://taranis.ai/docs/admin/collectors/mastodon-collector/).
 
 For maintainer release steps, see [docs/releasing.md](docs/releasing.md).
 
