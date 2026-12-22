@@ -146,7 +146,7 @@ def test_product_preview_warns_about_failed_render(app, render_result):
     with app.test_request_context("/publish/product-1", headers={"Accept-Language": "de"}):
         tree = html.fromstring(render_template("publish/product_preview.html", product=product))
 
-    warning = tree.xpath('//*[@data-testid="product-render-error"]')[0]
+    warning = tree.xpath('//*[@data-test-id="product-render-error"]')[0]
     assert "Der letzte Versuch, die Ausgabe zu erstellen, ist fehlgeschlagen" in warning.text_content()
     # An older render stays visible below the warning.
     assert bool(tree.xpath(f'//iframe[contains(@src, "{render_result}")]')) == bool(render_result)
