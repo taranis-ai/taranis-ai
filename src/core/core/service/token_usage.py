@@ -20,7 +20,7 @@ _USAGE_FIELDS = {
 
 # Values that do not fit the columns are treated as unreported.
 MAX_TOKENS = 2_147_483_647
-MAX_COST = Decimal("1e8")
+MAX_COST = Decimal(99_999_999)
 
 
 def _count(value: Any) -> int | None:
