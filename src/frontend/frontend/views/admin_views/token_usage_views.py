@@ -17,8 +17,16 @@ from frontend.log import logger
 from frontend.views.admin_views.admin_base_view import AdminBaseView
 
 
-# Fixed colors from the approved mock; readable in light and dark mode.
-TOKEN_USAGE_COLORS = {"Uncached input": "#257de0", "Cached input": "#f47230", "Output": "#00b894"}
+# One fixed color per feature in stacking order; readable in light and dark mode.
+FEATURE_COLORS = {
+    LLM_FEATURES["clustering"]: "#338ced",
+    LLM_FEATURES["summarization"]: "#e76624",
+    LLM_FEATURES["ner"]: "#00a888",
+    LLM_FEATURES["sentiment"]: "#d28e05",
+    LLM_FEATURES["classification"]: "#e24d8b",
+    LLM_FEATURES["chat"]: "#0aac23",
+    LLM_FEATURES["image2text"]: "#9887ef",
+}
 AXIS_COLOR = "#8b8f97"
 GRID_COLOR = "rgba(139, 143, 151, 0.2)"
 
@@ -30,7 +38,7 @@ def _sum(values: list[int | None]) -> int | None:
 
 
 def _uncached_input(bucket: TokenUsageBucket) -> int | None:
-    # Cached input is part of input; subtracting keeps the stacked bar equal to input + output.
+    # Cached input is part of input; subtracting keeps the table from counting it twice.
     if bucket.input_tokens is None:
         return None
     return max(bucket.input_tokens - (bucket.cached_input_tokens or 0), 0)
@@ -50,15 +58,27 @@ def _format_cost(value: float | None) -> str:
 
 def build_chart_figure(summary: TokenUsageSummary) -> go.Figure:
     days = [summary.start + timedelta(days=offset) for offset in range((summary.end - summary.start).days + 1)]
-    totals = {day: {"Uncached input": 0, "Cached input": 0, "Output": 0} for day in days}
-    for bucket in summary.buckets:
-        day_totals = totals[bucket.day]
-        day_totals["Uncached input"] += _uncached_input(bucket) or 0
-        day_totals["Cached input"] += bucket.cached_input_tokens or 0
-        day_totals["Output"] += bucket.output_tokens or 0
+    day_labels = {day: f"{day:%b} {day.day}" for day in days}
 
-    df = pd.DataFrame([{"day": f"{day:%b} {day.day}", **totals[day]} for day in days])
-    fig = px.bar(df, x="day", y=list(TOKEN_USAGE_COLORS), color_discrete_sequence=list(TOKEN_USAGE_COLORS.values()))
+    df = pd.DataFrame(
+        [
+            {
+                "day": day_labels[bucket.day],
+                "feature": LLM_FEATURES.get(bucket.key, bucket.key),
+                "tokens": (bucket.input_tokens or 0) + (bucket.output_tokens or 0),
+            }
+            for bucket in summary.buckets
+        ]
+    )
+    fig = px.bar(
+        df,
+        x="day",
+        y="tokens",
+        color="feature",
+        color_discrete_map=FEATURE_COLORS,
+        category_orders={"day": list(day_labels.values()), "feature": list(FEATURE_COLORS)},
+    )
+    fig.update_traces(hovertemplate="%{y:,}")
     fig.update_layout(
         height=320,
         margin={"l": 0, "r": 0, "t": 30, "b": 0},
@@ -67,7 +87,8 @@ def build_chart_figure(summary: TokenUsageSummary) -> go.Figure:
         font={"color": AXIS_COLOR},
         hovermode="x unified",
         legend={"title": None, "orientation": "h", "x": 0, "y": 1.02, "yanchor": "bottom"},
-        xaxis={"title": None},
+        # The explicit range also shows days without usage.
+        xaxis={"title": None, "range": [-0.5, len(days) - 0.5]},
         yaxis={"title": None, "gridcolor": GRID_COLOR},
     )
     return fig
