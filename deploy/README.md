@@ -20,6 +20,15 @@ Always required:
 - When multiple deployments share a domain, set a unique `JWT_COOKIE_SUFFIX` such as `_q` for each deployment and keep it aligned between core and frontend. Helm exposes the same setting as `config.jwtCookieSuffix`.
 - The raw manifest keeps the public realtime endpoint at `/sse`; ingress rewrites it to Centrifugo's `/connection/uni_sse`.
 
+## Asset ownership in multi-organization deployments
+
+Before upgrading, review assets in the seeded `Default` group. Older API
+clients that omitted the group could place assets from multiple organizations
+there. Verify ownership against local records and move each affected asset to
+a group in its own organization. The asset record alone cannot identify the
+original organization. After the upgrade, only members of the group's
+organization can access its assets. New defaults leave existing assets in place.
+
 ## Asset vulnerability updates
 
 Clients updating solved state must pass the reviewed link ID from the asset's

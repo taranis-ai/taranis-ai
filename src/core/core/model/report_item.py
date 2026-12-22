@@ -527,18 +527,22 @@ class ReportItem(BaseModel):
         return RoleBasedAccessService.filter_report_query_with_tlp(query, user)
 
     @classmethod
-    def get_by_cpe(cls, cpes):
-        values = cpe_lookup_values(cpes)
-        if not values:
-            return []
+    def cpe_query(cls):
         links = select(ReportItemCpe.report_item_id, ReportItemCpe.value)
         affected_systems = (
             select(ReportItemAttribute.report_item_id, ReportItemAttribute.value)
             .join(cls, cls.id == ReportItemAttribute.report_item_id)
             .where(cls.completed, ReportItemAttribute.attribute_type == AttributeType.CPE)
         )
+        return links.union_all(affected_systems)
+
+    @classmethod
+    def get_by_cpe(cls, cpes):
+        values = cpe_lookup_values(cpes)
+        if not values:
+            return []
         # Normalize both sides without changing the displayed identifiers.
-        stored = links.union_all(affected_systems).execution_options(yield_per=5000)
+        stored = cls.cpe_query().execution_options(yield_per=5000)
         matches = {report_id for report_id, value in db.session.execute(stored) if not values.isdisjoint(cpe_lookup_values([value]))}
         return [
             report

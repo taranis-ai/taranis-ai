@@ -1,7 +1,7 @@
 import hashlib
 import json
 from collections import defaultdict
-from itertools import batched
+from itertools import batched, groupby
 from typing import Any
 
 from models.asset import normalize_asset_tags
@@ -98,9 +98,8 @@ class Asset(BaseModel):
             if cls.get(asset_id):
                 return {"error": "Access Denied"}, 403
             return {"error": "Asset Not Found"}, 404
-        vulnerability = db.session.scalar(
-            db.select(AssetVulnerability).filter_by(asset_id=asset_id, id=vulnerability_id).where(AssetVulnerability.visible_to(user))
-        )
+        links = AssetVulnerability.visible_for_assets(user, [asset_id])
+        vulnerability = db.session.scalar(links.where(AssetVulnerability.id == vulnerability_id))
         if not vulnerability:
             return {"error": "Asset Vulnerability Not Found"}, 404
         if solved is not vulnerability.solved:
@@ -165,7 +164,8 @@ class Asset(BaseModel):
         filter_args = dict(filter_args or {})
         base_query = cls.get_filter_query(filter_args)
         if vulnerable := filter_args.get("vulnerable"):
-            unsolved = cls.vulnerabilities.any(AssetVulnerability.visible_to(user) & AssetVulnerability.solved.is_(False))
+            links = AssetVulnerability.visible_for_assets(user, base_query.with_only_columns(cls.id))
+            unsolved = cls.id.in_(links.where(AssetVulnerability.solved.is_(False)).with_only_columns(AssetVulnerability.asset_id))
             base_query = base_query.where(unsolved if vulnerable == "true" else ~unsolved)
         query = base_query if cls._should_fetch_all(filter_args) else cls._add_paging_to_query(filter_args, base_query)
         query = cls._add_sorting_to_query(filter_args, query)
@@ -186,8 +186,7 @@ class Asset(BaseModel):
         ).all()
         links = defaultdict(list)
         for ids in batched((asset.id for asset in assets), 500):
-            visible = db.select(AssetVulnerability).where(AssetVulnerability.asset_id.in_(ids), AssetVulnerability.visible_to(user))
-            for link in db.session.scalars(visible):
+            for link in db.session.scalars(AssetVulnerability.visible_for_assets(user, ids)):
                 links[link.asset_id].append(link)
         return [asset.to_dict(links[asset.id]) for asset in assets]
 
@@ -324,10 +323,38 @@ class AssetVulnerability(BaseModel):
             db.session.execute(db.select(lock(func.hashtextextended("taranis.asset.cpe", 0))))
 
     @classmethod
-    def visible_to(cls, user):
+    def visible_for_assets(cls, user, asset_ids) -> Select:
+        links = db.select(cls).where(cls.asset_id.in_(asset_ids))
         if not user or "ANALYZE_ACCESS" not in user.get_permissions():
-            return false()
-        return cls.report_item_id.in_(ReportItem.visible_query(user).with_only_columns(ReportItem.id))
+            return links.where(false())
+        links = links.where(cls.report_item_id.in_(ReportItem.visible_query(user).with_only_columns(ReportItem.id)))
+        # A report editor may lack authority to reconcile these assets.
+        automatic = links.join(cls.cpe_match).with_only_columns(cls.id, cls.asset_id, cls.report_item_id)
+        stale = set()
+        for batch in batched(db.session.execute(automatic.execution_options(yield_per=500)), 500):
+            stale.update(cls._stale_matches(batch))
+        return links.where(cls.id.not_in(stale)) if stale else links
+
+    @staticmethod
+    def _stale_matches(links) -> set[str]:
+        sources = ReportItem.cpe_query().subquery()
+        report_ids = {link.report_item_id for link in links}
+        reports = defaultdict(set)
+        for report_id, value in db.session.execute(db.select(sources).where(sources.c.report_item_id.in_(report_ids))):
+            reports[report_id].update(cpe_lookup_values([value]))
+
+        by_asset = defaultdict(list)
+        for link in links:
+            by_asset[link.asset_id].append(link)
+        stale = {link.id for link in links}
+        inventory = db.select(AssetCpe.asset_id, AssetCpe.value).where(AssetCpe.asset_id.in_(by_asset)).order_by(AssetCpe.asset_id)
+        rows = db.session.execute(inventory.execution_options(yield_per=5000))
+        for asset_id, items in groupby(rows, key=lambda row: row.asset_id):
+            installed = cpe_lookup_values(item.value for item in items)
+            for link in by_asset[asset_id]:
+                if not reports[link.report_item_id].isdisjoint(installed):
+                    stale.remove(link.id)
+        return stale
 
 
 class AssetCpeMatch(BaseModel):

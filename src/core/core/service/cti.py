@@ -10,7 +10,7 @@ from core.managers.db_manager import db
 from core.model.ioc import IOC
 from core.model.news_item import NewsItem
 from core.model.report_item import ReportItem
-from core.model.story import Story
+from core.model.story import ReportItemStory, Story
 from core.model.user import User
 
 
@@ -59,38 +59,31 @@ class CTIService:
 
     @classmethod
     def get_assets_cti(cls, user: User | None) -> tuple[dict, int]:
-        from core.model.asset import Asset, AssetVulnerability
+        from core.model.asset import Asset
 
         if not user:
             return {"error": "Asset not found"}, 404
-        asset_reports = selectinload(Asset.vulnerabilities).selectinload(AssetVulnerability.report_item)
-        query = Asset.get_filter_query({"organization": user.organization}).options(
-            selectinload(Asset.asset_observables),
-            asset_reports.selectinload(ReportItem.attributes),
-            asset_reports.selectinload(ReportItem.stories).selectinload(Story.news_items).selectinload(NewsItem.tags),
-        )
+        query = Asset.accessible_query(user.organization).options(selectinload(Asset.asset_observables))
         assets = Asset.get_filtered(query) or []
         return cls._asset_response("all", assets, user), 200
 
     @classmethod
     def _asset_response(cls, item_id: str, assets: Iterable[Any], user: User) -> dict:
-        seen_report_ids: set[str] = set()
-        story_ids: set[str] = set()
+        from core.model.asset import AssetVulnerability
+
+        asset_ids = []
         extra_iocs: set[tuple[CanonicalIOCType, str]] = set()
-        can_read_reports = "ANALYZE_ACCESS" in user.get_permissions()
         for asset in assets:
+            asset_ids.append(asset.id)
             for observable in asset.asset_observables:
                 if ioc_type := normalize_ioc_type(observable.ioc_type):
                     extra_iocs.add((ioc_type, normalize_ioc_value(observable.value, ioc_type)))
-            if not can_read_reports:
-                continue
-            for vulnerability in asset.vulnerabilities:
-                report = vulnerability.report_item
-                if not report or report.id in seen_report_ids:
-                    continue
-                seen_report_ids.add(report.id)
-                if report.access_allowed(user, False):
-                    story_ids.update(story.id for story in report.stories)
+
+        story_ids: set[str] = set()
+        for ids in batched(asset_ids, 500):
+            links = AssetVulnerability.visible_for_assets(user, ids)
+            reports = links.with_only_columns(AssetVulnerability.report_item_id)
+            story_ids.update(db.session.scalars(db.select(ReportItemStory.story_id).where(ReportItemStory.report_item_id.in_(reports))))
 
         news_items_by_id: dict[str, NewsItem] = {}
         for batch in batched(story_ids, 500):
