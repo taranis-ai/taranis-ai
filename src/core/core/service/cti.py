@@ -4,7 +4,7 @@ from itertools import batched
 from typing import Any, Literal
 
 from models.cti import CanonicalIOCType, CTIItem, CTIResponse, normalize_ioc_type, normalize_ioc_value
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 
 from core.managers.db_manager import db
 from core.model.ioc import IOC
@@ -88,8 +88,11 @@ class CTIService:
         news_items_by_id: dict[str, NewsItem] = {}
         for batch in batched(story_ids, 500):
             visible_stories, _ = Story.get_visible_bulk(list(batch), user)
-            for story in visible_stories:
-                news_items_by_id.update((item.id, item) for item in story.news_items)
+            if not visible_stories:
+                continue
+            items = db.select(NewsItem).where(NewsItem.story_id.in_([story.id for story in visible_stories]))
+            items = items.options(load_only(NewsItem.id), selectinload(NewsItem.tags))
+            news_items_by_id.update((item.id, item) for item in db.session.scalars(items))
         return cls._response("asset", item_id, news_items_by_id.values(), extra_iocs=extra_iocs)
 
     @classmethod
