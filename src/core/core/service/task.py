@@ -191,6 +191,10 @@ class TaskService:
                 submission.user_id,
                 submission.status,
             )
+        if task_kind == "presenter_task" and submission.status == "FAILURE" and submission.worker_id:
+            cache_invalidation_module.cache_invalidation_service.invalidate_model("product", submission.worker_id)
+            if submission.user_id:
+                realtime_publisher.product_rendered(submission.worker_id, submission.user_id, "failed")
         if submission.status in {"SUCCESS", "WARNING"} and submission.result is not None:
             cls._handle_success_result(submission)
         elif task_kind in {"collector_task", "bot_task"}:

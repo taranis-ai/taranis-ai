@@ -96,6 +96,7 @@ class Product(TaranisBaseModel):
     last_rendered: datetime | None = None
     last_published_url: str | None = None
     render_result: str | None = None
+    render_error: str | None = None
     mime_type: str | None = None
 
     @field_validator("last_published_url", mode="after")

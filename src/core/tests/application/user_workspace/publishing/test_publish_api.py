@@ -100,6 +100,7 @@ class TestPublishApi(BaseTest):
         metadata = self.assert_get_ok(client, f"product-metadata/{product_id}", auth_header).get_json()
         assert full.pop("render_result") == base64.b64encode(b"Old product render").decode()
         assert full.pop("render_access_warning") is None
+        assert full.pop("render_error") is None
         assert metadata == full
 
     def test_product_type_choices_filter_by_all_selected_reports(self, client, session, auth_header):

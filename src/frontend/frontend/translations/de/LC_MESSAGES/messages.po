@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-17 15:15+0100\n"
+"POT-Creation-Date: 2026-12-22 10:28+0100\n"
 "PO-Revision-Date: 2026-12-17 09:28+0100\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: de\n"
@@ -51,6 +51,15 @@ msgstr ""
 "Die Produktdetails wurden aktualisiert. Wegen eingeschränkter "
 "Zugriffsrechte auf Berichtsinhalte wurde keine neue Ausgabe erstellt."
 
+#: frontend/filters.py:56
+msgid ""
+"The last render attempt failed. Check that the template fits the linked "
+"reports, then render again."
+msgstr ""
+"Der letzte Versuch, die Ausgabe zu erstellen, ist fehlgeschlagen. Prüfe, "
+"ob die Vorlage zu den verknüpften Berichten passt, und erstelle die "
+"Ausgabe dann erneut."
+
 #: frontend/i18n.py:107
 msgid "English"
 msgstr "Englisch"
@@ -87,7 +96,7 @@ msgstr "Debug-Modus"
 #: frontend/templates/analyze/preview_panel.html:8
 #: frontend/templates/analyze/report.html:61
 #: frontend/templates/analyze/report.html:62
-#: frontend/templates/publish/product_preview.html:15
+#: frontend/templates/publish/product_preview.html:19
 msgid "Product preview"
 msgstr "Produktvorschau"
 
@@ -151,8 +160,7 @@ msgstr "Dieses Produkt enthält den Bericht nicht."
 #: frontend/templates/analyze/product_preview.html:25
 #: frontend/templates/analyze/product_preview.html:36
 #: frontend/templates/publish/product.html:79
-#: frontend/templates/publish/product_preview.html:53
-#: frontend/templates/publish/product_preview.html:64
+#: frontend/templates/publish/product_preview.html:57
 msgid "Render"
 msgstr "Ausgabe erstellen"
 
@@ -948,39 +956,34 @@ msgstr ""
 msgid "Save and Continue"
 msgstr "Speichern und fortfahren"
 
-#: frontend/templates/publish/product_preview.html:29
+#: frontend/templates/publish/product_preview.html:33
 msgid "Load preview"
 msgstr "Vorschau laden"
 
-#: frontend/templates/publish/product_preview.html:33
+#: frontend/templates/publish/product_preview.html:37
 msgid "Download rendered product"
 msgstr "Produktausgabe herunterladen"
 
-#: frontend/templates/publish/product_preview.html:39
+#: frontend/templates/publish/product_preview.html:43
 msgid "PDF preview"
 msgstr "PDF-Vorschau"
 
-#: frontend/templates/publish/product_preview.html:43
+#: frontend/templates/publish/product_preview.html:47
 #, python-format
 msgid "Preview for %(format)s is not supported. Please download the file instead."
 msgstr ""
 "Für %(format)s ist keine Vorschau verfügbar. Bitte lade die Datei "
 "herunter."
 
-#: frontend/templates/publish/product_preview.html:47
-#: frontend/views/product_views.py:236
-msgid "Failed to render Product"
-msgstr "Die Produktausgabe konnte nicht erstellt werden"
-
-#: frontend/templates/publish/product_preview.html:59
+#: frontend/templates/publish/product_preview.html:52
 msgid "No rendered Product Found"
 msgstr "Keine Produktausgabe gefunden"
 
-#: frontend/templates/publish/product_preview.html:67
+#: frontend/templates/publish/product_preview.html:60
 msgid "No Report selected"
 msgstr "Kein Bericht ausgewählt"
 
-#: frontend/templates/publish/product_preview.html:68
+#: frontend/templates/publish/product_preview.html:61
 msgid "Please select at least one Report Item to render the Product."
 msgstr "Wähle mindestens einen Bericht aus, um die Produktausgabe zu erstellen."
 
@@ -1285,6 +1288,10 @@ msgid "Render queued. Refresh to see the new output."
 msgstr ""
 "Rendering in Auftrag gegeben. Aktualisiere die Vorschau, um die neue "
 "Ausgabe zu sehen."
+
+#: frontend/views/product_views.py:236
+msgid "Failed to render Product"
+msgstr "Die Produktausgabe konnte nicht erstellt werden"
 
 #: frontend/views/product_views.py:253
 msgid "Failed to publish product"

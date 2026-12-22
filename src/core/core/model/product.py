@@ -19,6 +19,7 @@ from core.model.report_item import ReportItem
 from core.model.report_item_type import ReportItemType
 from core.model.role_based_access import ItemType
 from core.model.story import ReportItemStory, Story
+from core.model.task import Task
 from core.model.user import User
 from core.service.role_based_access import RBACQuery, RoleBasedAccessService
 
@@ -29,6 +30,7 @@ class Product(BaseModel):
     RESTRICTED_REPORTS_MESSAGE = "Some linked reports are restricted; only title and description can be edited."
     RESTRICTED_STORIES_MESSAGE = "Some linked reports contain stories you are not allowed to read; only title and description can be edited."
     RESTRICTED_RENDER_MESSAGE = "Some linked reports or stories are restricted, so the render can't be shown or downloaded."
+    RENDER_FAILED_MESSAGE = "The last render attempt failed. Check that the template fits the linked reports, then render again."
 
     id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), primary_key=True, default=BaseModel.uuid7_str)
     title: Mapped[str] = db.Column(db.String(), nullable=False)
@@ -139,6 +141,9 @@ class Product(BaseModel):
         if row is None:
             return None, self.get_access_restriction(user) or self.RESTRICTED_RENDER_MESSAGE
         return row[0], None
+
+    def get_latest_render_task(self) -> Task | None:
+        return Task.get_latest_matching(task_name="presenter_task", worker_id=self.id)
 
     def get_action_error(self, user_id: str | None) -> str | None:
         """Why the user may not act on this product."""
@@ -264,6 +269,8 @@ class Product(BaseModel):
         if include_render:
             data["render_result"], restriction = self.get_visible_render(user)
             data["render_access_warning"] = self.RESTRICTED_RENDER_MESSAGE if restriction else None
+            latest_task = None if restriction or not self.report_items else self.get_latest_render_task()
+            data["render_error"] = self.RENDER_FAILED_MESSAGE if latest_task and latest_task.status == "FAILURE" else None
         else:
             restriction = self.get_access_restriction(user)
         data["report_access_warning"] = restriction
@@ -415,8 +422,12 @@ class Product(BaseModel):
             product.default_publisher = data.get("default_publisher") or None
 
         db.session.commit()
-        queue_manager.queue_manager.generate_product(product.id, user_id=user.id if user else None)
-        return {"message": "Product updated", "id": product.id, "product": product.to_detail_dict(user=user)}, 200
+        _, render_status = queue_manager.queue_manager.generate_product(product.id, user_id=user.id if user else None)
+        detail = product.to_detail_dict(user=user)
+        if render_status == 200:
+            # A new render was just queued, so an earlier failure no longer applies to this response.
+            detail["render_error"] = None
+        return {"message": "Product updated", "id": product.id, "product": detail}, 200
 
     @classmethod
     def get_for_worker(cls, item_id: str) -> tuple[dict[str, Any], int]:

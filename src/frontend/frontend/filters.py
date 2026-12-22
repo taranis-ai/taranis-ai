@@ -53,6 +53,7 @@ _PRODUCT_ACCESS_MESSAGES = {
     N_("Some linked reports contain stories you are not allowed to read; only title and description can be edited."),
     N_("Some linked reports or stories are restricted, so the render can't be shown or downloaded."),
     N_("Product details updated. Rendering was skipped because of restricted report content."),
+    N_("The last render attempt failed. Check that the template fits the linked reports, then render again."),
 }
 
 

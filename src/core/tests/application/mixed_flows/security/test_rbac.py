@@ -400,6 +400,7 @@ class TestRBACAclBehavior:
         from core.model.report_item_type import ReportItemType
         from core.model.role import Role
         from core.model.role_based_access import ItemType
+        from core.model.task import Task
         from core.service.product import ProductService
 
         report = create_rbac_report_item(f"product-choice-{restriction}", TLPLevel.RED if restriction == "tlp" else TLPLevel.CLEAR)
@@ -449,9 +450,11 @@ class TestRBACAclBehavior:
         assert set(detail.json["report_items"]) == original_report_ids
         assert report.title not in str(detail.json["supported_reports"])
         assert {item["id"]: item["title"] for item in detail.json["supported_reports"]}[visible_report.id] == visible_report.title
+        Task.add({"id": f"presenter_task_{product.id}", "task": "presenter_task", "status": "FAILURE", "result": {}})
         full_detail = client.get(f"/api/publish/products/{product.id}", headers=auth_header_user_permissions)
         assert full_detail.json["render_result"] is None
         assert full_detail.json["render_access_warning"] == Product.RESTRICTED_RENDER_MESSAGE
+        assert full_detail.json["render_error"] is None
         download = client.get(f"/api/publish/products/{product.id}/render", headers=auth_header_user_permissions)
         assert download.status_code == 403
         assert download.json == {"error": Product.RESTRICTED_RENDER_MESSAGE}

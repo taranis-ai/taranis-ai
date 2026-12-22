@@ -28,11 +28,7 @@ class ProductService:
         if restriction:
             return {"error": Product.RESTRICTED_RENDER_MESSAGE}, 403
         if not render_result:
-            task = Task.get_latest_matching(
-                exact_ids={product.id, f"presenter_task_{product.id}"},
-                prefixes=[f"presenter_task_{product.id}_"],
-                task_name="presenter_task",
-            )
+            task = product.get_latest_render_task()
             if task and task.status in Task.SUCCESS_STATUSES:
                 # The presenter may have stored the render after the first read.
                 render_result, restriction = product.get_visible_render(user)
