@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import unquote, urlparse
 
@@ -277,11 +278,8 @@ class Stories(MethodView):
 class StoryExport(MethodView):
     @auth_required("ASSESS_ACCESS")
     def get(self):
-        try:
-            return StoryService.export_selected(request.args.getlist("story_ids"), current_user)
-        except Exception:
-            logger.exception("Failed to export selected stories")
-            return {"error": "Failed to export stories"}, 500
+        filename = f"stories_export_{datetime.now(UTC):%Y%m%d_%H%M%S}.json"
+        return StoryService.export_file(request.args.getlist("story_ids"), filename)
 
 
 class AnalystReviewSnapshot(MethodView):

@@ -1,9 +1,6 @@
-import io
-import json
 from datetime import UTC, datetime
-from typing import Any
 
-from flask import Response, send_file
+from flask.typing import ResponseReturnValue
 from models.admin import ExportStoriesQuery
 from pydantic import ValidationError
 from werkzeug.datastructures import MultiDict
@@ -20,22 +17,11 @@ class AdminService:
         return f"{prefix}_{timestamp:%Y%m%dT%H%M%SZ}.json"
 
     @classmethod
-    def export_stories(cls, request_args: MultiDict[str, str]) -> Response | tuple[dict[str, Any], int]:
+    def export_stories(cls, request_args: MultiDict[str, str]) -> ResponseReturnValue:
         try:
             query = ExportStoriesQuery.model_validate(request_args.to_dict())
         except ValidationError as exc:
             logger.warning("Invalid export stories query")
             return {"error": ExportStoriesQuery.format_validation_errors(exc)}, 400
 
-        try:
-            data = json.dumps(StoryService.export_page(query)).encode()
-        except Exception:
-            logger.exception("Failed to export stories")
-            return {"error": "Failed to export stories"}, 500
-
-        return send_file(
-            io.BytesIO(data),
-            download_name=cls.export_filename(metadata=query.metadata),
-            mimetype="application/json",
-            as_attachment=True,
-        )
+        return StoryService.export_file(query, cls.export_filename(metadata=query.metadata))

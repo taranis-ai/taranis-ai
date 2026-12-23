@@ -598,7 +598,7 @@ def test_export_stories_and_metadata(client, full_story, api_header, auth_header
     r = client.get("/api/settings/export-stories", headers=auth_header)
     assert r.status_code == 200
     assert r.mimetype.startswith("application/json")
-    r.direct_passthrough = False  # send_file response
+    assert r.content_length == len(r.data)
     data = json.loads(r.get_data(as_text=True))
 
     assert isinstance(data, list)
@@ -633,7 +633,6 @@ def test_export_stories_and_metadata(client, full_story, api_header, auth_header
     assert r.status_code == 200
     assert "story_export_metadata_" in r.headers["Content-Disposition"]
     assert r.mimetype.startswith("application/json")
-    r.direct_passthrough = False
     data = json.loads(r.get_data(as_text=True))
 
     assert isinstance(data, list)
@@ -764,9 +763,16 @@ def test_export_stories_rejects_future_datetime_filters(client, auth_header):
 
 
 def test_export_stories_allows_empty_datetime_filters(client, auth_header):
-    r = client.get("/api/settings/export-stories?timefrom=&timeto=", headers=auth_header)
-
-    assert r.status_code == 200
+    url = "/api/settings/export-stories?timefrom=&timeto="
+    with client.get(url, headers=auth_header) as download:
+        assert download.status_code == 200
+        assert client.get(url, headers=auth_header).status_code == 429
+    # Closing a partially consumed response releases the slot, including for HEAD.
+    with client.head(url, headers=auth_header) as response:
+        assert response.status_code == 200
+        assert not response.data
+    with client.get(url, headers=auth_header) as response:
+        assert response.status_code == 200
 
 
 def test_cache_invalidate_all_endpoint(client, auth_header, monkeypatch):

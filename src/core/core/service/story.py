@@ -1,18 +1,24 @@
+import json
+import os
 from collections.abc import Iterable, Iterator, Sequence
+from contextlib import ExitStack
 from datetime import timedelta
 from hashlib import sha256
-from itertools import groupby
+from itertools import batched, groupby
 from operator import itemgetter
-from typing import TYPE_CHECKING, Any
+from tempfile import TemporaryFile
+from threading import BoundedSemaphore
+from typing import TYPE_CHECKING, Any, BinaryIO
 
 from flask import Response, abort, jsonify
+from flask.typing import ResponseReturnValue
 from flask_jwt_extended import current_user
 from models.admin import ExportStoriesQuery, story_membership
 from models.assess import Story as StoryPayload
-from sqlalchemy import bindparam, func, select
+from sqlalchemy import bindparam, func, select, text
 from sqlalchemy.orm import joinedload, load_only, selectinload
 from sqlalchemy.sql import Select
-from werkzeug.exceptions import BadRequest
+from werkzeug.exceptions import BadRequest, NotFound
 
 from core.log import logger
 from core.managers.db_manager import TRANSACTION_ERRORS, db
@@ -27,6 +33,16 @@ from core.service.misp_auto_update import cancel_misp_auto_update_jobs, refresh_
 
 if TYPE_CHECKING:
     from core.model.report_item import ReportItem
+
+
+EXPORT_PAGE_SIZE = 100
+_export_slot = BoundedSemaphore(1)
+
+
+def check_temp_space(file: BinaryIO, required: int = 0) -> None:
+    space = os.fstatvfs(file.fileno())
+    if space.f_bavail * space.f_frsize < required + 256 * 1024 * 1024:
+        raise OSError("Insufficient temporary storage")
 
 
 class StoryService:
@@ -184,7 +200,7 @@ class StoryService:
         return digest.hexdigest()
 
     @classmethod
-    def export_page(cls, filters: ExportStoriesQuery, after: str | None = None, limit: int | None = None) -> list[dict]:
+    def export_page(cls, filters: ExportStoriesQuery, after: str | None, limit: int) -> list[dict]:
         # Limit the parent query so a page boundary cannot split a story's news items.
         query = cls._export_query(filters).where(Story.news_items.any()).limit(limit)
         if after:
@@ -213,20 +229,102 @@ class StoryService:
         return list(db.session.scalars(query).unique().all())
 
     @classmethod
-    def export_selected(cls, story_ids: list[str], user: User) -> Response | tuple[dict[str, str], int]:
-        story_ids = list(dict.fromkeys(story_ids))
-        if not story_ids or not all(story_ids):
-            return {"error": "Select at least one story to export"}, 400
-        query = Story.visible_query(user).where(Story.id.in_(story_ids)).execution_options(populate_existing=True)
-        stories_by_id = {story.id: story for story in cls._load_export_stories(query)}
-        if len(stories_by_id) != len(story_ids):
-            return {"error": "One or more selected stories are unavailable"}, 404
-        payload = [StoryPayload.model_validate(stories_by_id[story_id].to_export_dict()).to_core_dict() for story_id in story_ids]
-        response = jsonify({"total_count": len(payload), "items": payload})
-        timestamp = Story.utcnow().strftime("%Y%m%d_%H%M%S")
-        response.headers["Content-Disposition"] = f'attachment; filename="stories_export_{timestamp}.json"'
-        response.headers["Cache-Control"] = "no-store"
-        return response
+    def _export_records(cls, source: ExportStoriesQuery | list[str], user: User, revisions: dict[str, int]) -> Iterator[dict]:
+        if isinstance(source, ExportStoriesQuery):
+            after = None
+            while page := cls.export_page(source, after, EXPORT_PAGE_SIZE):
+                yield from page
+                if len(page) < EXPORT_PAGE_SIZE:
+                    break
+                after = page[-1]["id"]
+            return
+
+        for ids in batched(source, EXPORT_PAGE_SIZE):
+            query = Story.visible_query(user).where(Story.id.in_(ids)).execution_options(populate_existing=True)
+            stories = {story.id: story for story in cls._load_export_stories(query)}
+            if len(stories) != len(ids):
+                raise NotFound
+            for story_id in ids:
+                story = stories[story_id]
+                revisions[story_id] = story.revision
+                yield StoryPayload.model_validate(story.to_export_dict()).to_core_dict()
+
+    @classmethod
+    def export_file(cls, source: ExportStoriesQuery | list[str], filename: str) -> ResponseReturnValue:
+        if isinstance(source, list):
+            source = list(dict.fromkeys(source))
+            if not source or not all(source):
+                return {"error": "Select at least one story to export"}, 400
+            start, end = f'{{"total_count":{len(source)},"items":['.encode(), b"]}"
+            permission = "ASSESS_ACCESS"
+        else:
+            start, end = b"[", b"]"
+            permission = "ADMIN_OPERATIONS"
+        if not _export_slot.acquire(blocking=False):
+            return {"error": "Another export is in progress. Try again shortly."}, 429, {"Retry-After": "30"}
+
+        with ExitStack() as cleanup:
+            cleanup.callback(_export_slot.release)
+            try:
+                file = cleanup.enter_context(TemporaryFile())
+                check_temp_space(file)
+                owner_id = current_user.id
+                # End the auth read before taking one snapshot across all pages and relationship loads.
+                if db.engine.dialect.name == "postgresql":
+                    db.session.rollback()
+                    db.session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                elif not getattr(db.session.connection().connection.driver_connection, "in_transaction", False):
+                    db.session.execute(text("BEGIN"))
+
+                revisions: dict[str, int] = {}
+                file.write(start)
+                for index, record in enumerate(cls._export_records(source, current_user, revisions)):
+                    if index:
+                        file.write(b",")
+                    data = json.dumps(record, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+                    check_temp_space(file, len(data))
+                    file.write(data)
+                file.write(end)
+                file.flush()
+                db.session.commit()
+
+                # The snapshot cannot see access revoked while the export was being built.
+                user = User.get(owner_id)
+                if user is None or permission not in user.get_permissions():
+                    return {"error": "Access denied"}, 403
+                if revisions:
+                    visible = Story.visible_query(user).where(Story.id.in_(revisions)).with_only_columns(Story.id, Story.revision)
+                    if dict(db.session.execute(visible).all()) != revisions:
+                        raise NotFound
+
+                size = file.tell()
+                file.seek(0)
+            except NotFound:
+                return {"error": "One or more selected stories are unavailable"}, 404
+            except OSError:
+                return {"error": "Temporary storage unavailable. Try a smaller export."}, 507
+            except Exception:
+                logger.error("Failed to generate story export")
+                return {"error": "Failed to export stories"}, 500
+
+            def stream() -> Iterator[bytes]:
+                try:
+                    while chunk := file.read(64 * 1024):
+                        yield chunk
+                except OSError:
+                    logger.error("Could not finish reading story export")
+                finally:
+                    resources.close()
+
+            response = Response(stream(), mimetype="application/json")
+            response.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+            response.headers["Cache-Control"] = "private, no-store"
+            response.headers["X-Accel-Buffering"] = "no"
+            response.content_length = size
+            # HEAD and early disconnects can close a response without ever iterating it.
+            resources = cleanup.pop_all()
+            response.call_on_close(resources.close)
+            return response
 
     @classmethod
     def get_story_clusters(cls, days: int = 7, limit: int = 10):
