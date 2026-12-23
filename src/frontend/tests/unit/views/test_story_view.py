@@ -1606,6 +1606,10 @@ def test_story_upload_forwards_raw_bytes_and_handles_uncertain_reply(authenticat
     assert interrupted.status_code == 502 and "private transport error" not in interrupted.text
     assert "Check My Tasks" in interrupted.text
 
+    native = authenticated_client.post(url, data={"file": (BytesIO(content), "news.json")})
+    assert native.status_code == 303
+    assert native.location == url_for("user.tasks", search=attempt)
+
 
 def test_create_news_item_from_url_posts_simple_web_collector_payload(authenticated_client, responses_mock):
     fetch_id = "0e1cdd45-33ee-4720-bd82-505ca74b68e1"

@@ -1513,14 +1513,18 @@ class StoryView(BaseView):
     @classmethod
     @auth_required("ASSESS_CREATE")
     def import_stories(cls):
+        attempt = request.args.get("attempt", type=uuid.UUID)
+
         def failure(message: str, status: int, headers: dict | None = None):
             if is_htmx_request():
                 return cls.render_response_notification({"error": message}), status, headers or {}
             flash(message, "error")
+            if attempt and status in {409, 502, 503, 504}:
+                # A new form would lose the ID of an upload that may already have been accepted.
+                return redirect(url_for("user.tasks", search=attempt), code=303)
             target = "admin_settings.settings" if request.form.get("origin") == "admin_settings" else "assess.get_news_item"
             return redirect(url_for(target), code=303)
 
-        attempt = request.args.get("attempt", type=uuid.UUID)
         if request.mimetype == "application/octet-stream":
             if not attempt or request.content_encoding:
                 return failure("Invalid upload request.", 400)
