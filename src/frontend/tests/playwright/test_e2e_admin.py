@@ -458,6 +458,8 @@ class TestEndToEndAdmin(BaseE2ETest):
         expect(page.locator('input[name="parameters[XPATH]"]')).to_have_value("//article")
         page.get_by_role("button", name="Change creation method").click()
         page.get_by_role("button", name="From file", exact=True).click()
+        # The default 60-second HTMX timeout would interrupt a slow upload.
+        expect(page.locator("#stories-import-form")).to_have_attribute("hx-config", "timeout:0")
         file_input = page.locator('input[type="file"]')
         file_input.set_input_files({"name": "invalid.json", "mimeType": "application/json", "buffer": b""})
         with page.expect_response("**/story/import?attempt=*") as invalid:

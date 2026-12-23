@@ -118,7 +118,7 @@ All replicas still need the same published reports and editable presenter templa
 
 Budget disk per process for an import up to 512 MB plus your largest export, filesystem allocation, logs and headroom. Core checks for 256 MiB free beyond the next write. This guard cannot reserve space against other writers. Allow a database connection per active import and export during generation.
 
-Keep the ingress, frontend and Core versions in sync. Outer proxies must pass the upload length, allow 512,000,000 bytes on the [upload routes](../src/ingress/extras/default.conf.template) and stream both directions. Allow enough time to upload and at least 660 seconds for an export to start. Ordinary request bodies remain limited to 50 MiB.
+Keep the ingress, frontend and Core versions in sync. [Nginx](../src/ingress/extras/default.conf.template) streams requests up to 512,000,000 bytes. Flask retains its 50 MiB default for ordinary request bodies. Configure outer proxies to pass the upload length, stream both directions and allow enough time for uploads and export generation (660 seconds).
 
 Before restart or rollback, drain uploads and imports. Pull and restart matching images, check `/api/isalive`, `/api/ready` and `/api/health`, then verify a small transfer. After an interruption check **My Tasks** before resubmitting. No file migration or Redis flush is needed.
 

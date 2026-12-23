@@ -171,7 +171,7 @@ class SettingsView(AdminBaseView):
 
         if method == "download":
             try:
-                response = CoreApi().api_download(action_url)
+                response = CoreApi().api_download(action_url, read_timeout=600)
             except requests.Timeout:
                 view, _ = cls.static_view()
                 return cls.render_response_notification({"error": "Export timed out. Try a smaller date range."}) + view, 504

@@ -5,6 +5,7 @@
       action="{{ import_url }}"
       enctype="multipart/form-data"
       hx-post="{{ import_url }}"
+      hx-config="timeout:0"
       hx-target="#notification-bar"
       hx-swap="outerHTML"
       hx-status:400="target:#notification-bar"

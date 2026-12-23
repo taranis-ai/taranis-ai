@@ -154,10 +154,9 @@ class CoreApi:
             return None
         return payload if isinstance(payload, dict) else None
 
-    def api_download(self, endpoint: str, params: dict | None = None) -> requests.Response:
+    def api_download(self, endpoint: str, params: dict | None = None, read_timeout: int | None = None) -> requests.Response:
         url = f"{self.api_url}{endpoint}"
-        story_export = endpoint.partition("?")[0] in {"/assess/stories/export", "/settings/export-stories"}
-        timeout = (self.timeout[0], 600) if story_export else self.timeout
+        timeout = (self.timeout[0], read_timeout) if read_timeout else self.timeout
         # Downloads may outlive the request and therefore own a separate session.
         with ExitStack() as resources:
             session = resources.enter_context(self._new_session())
@@ -336,7 +335,7 @@ class CoreApi:
             stream(),
             status=response.status_code,
             content_type=response.headers.get("Content-Type", "application/octet-stream"),
-            headers={"Content-Disposition": disposition},
+            headers={"Content-Disposition": disposition, "X-Accel-Buffering": "no"},
         )
         # iter_content decodes compressed upstream bodies, changing their length.
         if response.headers.get("Content-Encoding", "identity") == "identity" and (length := response.headers.get("Content-Length")):

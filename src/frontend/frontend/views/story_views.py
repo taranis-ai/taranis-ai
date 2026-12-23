@@ -1830,7 +1830,7 @@ class StoryView(BaseView):
             return cls.render_response_notification({"error": "Failed to export stories."}), 400
 
         try:
-            response = CoreApi().api_download("/assess/stories/export", params={"story_ids": story_ids})
+            response = CoreApi().api_download("/assess/stories/export", params={"story_ids": story_ids}, read_timeout=600)
             if not response.ok:
                 return cls.render_response_notification(
                     {"error": "Failed to export stories. Reload and check your selection."}

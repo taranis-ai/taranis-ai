@@ -124,10 +124,7 @@ The automated workflow preserves profiles already set in `COMPOSE_PROFILES`.
 
 Setup nginx.
 Make sure the paths are correct. Some distributions use a different nginx configuration directory hierarchy and rely on `.conf` suffix.
-Existing installed nginx configurations are not updated automatically when `dev/nginx.conf` changes. Public product publishing requires the active server block to include the tracked `/reports` proxy; recopy or update the installed configuration before validating that route.
-Story uploads above 50 MiB and long exports need the dedicated locations in `dev/nginx.conf`. Merge them into any customized server block, run `nginx -t` and reload Nginx.
-
-Chat requires the tracked `/chat/` proxy with `proxy_read_timeout 660s` to cover the frontend's 600-second request timeout. Recopy the configuration and reload Nginx when updating an existing development setup.
+When updating an existing installation, recopy `dev/nginx.conf` or merge its settings into your server block. Keep the `/reports` proxy, the 512 MB body limit, request streaming and the 660-second read timeout for chat and exports. Run `nginx -t` and reload Nginx.
 
 For `IncompleteRead` or `ERR_CONTENT_LENGTH_MISMATCH`, check Nginx's error log for `proxy_temp` permission failures after mixing root/per-user instances. Match ownership to the worker shown by `ps -Ao user,comm | rg nginx`; for a Homebrew worker running as `nobody`, use `sudo chown -R nobody:admin "$(brew --prefix)/var/run/nginx/proxy_temp"`. Keep private permissions and proxy buffering enabled. No reload is needed; verify the failing response completes without new permission errors.
 

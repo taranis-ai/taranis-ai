@@ -15,7 +15,11 @@ server {
     server_name  _;
     server_tokens off;
 
-    client_max_body_size 50m;
+    client_max_body_size 512000000;
+    proxy_http_version 1.1;
+    proxy_request_buffering off;
+    # Let the frontend's 600-second chat and export requests finish.
+    proxy_read_timeout 660s;
 
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -23,44 +27,6 @@ server {
 
     location ${TARANIS_BASE_PATH} {
         proxy_pass http://frontendupstream;
-    }
-
-    location ${TARANIS_BASE_PATH}frontend {
-        proxy_pass http://frontendupstream;
-    }
-
-    # The raw file upload is the only request allowed above 50 MiB.
-    location ~ ^\Q${TARANIS_BASE_PATH}\E(?:frontend/)?story/import$ {
-        proxy_pass http://frontendupstream;
-        client_max_body_size 512000000;
-        client_body_timeout 120s;
-        proxy_send_timeout 120s;
-        proxy_request_buffering off;
-        proxy_http_version 1.1;
-        proxy_next_upstream off;
-    }
-
-    location = ${TARANIS_BASE_PATH}api/assess/imports {
-        proxy_pass http://coreupstream;
-        client_max_body_size 512000000;
-        client_body_timeout 120s;
-        proxy_send_timeout 120s;
-        proxy_request_buffering off;
-        proxy_http_version 1.1;
-        proxy_next_upstream off;
-    }
-
-    # Core finishes the JSON file before sending response headers.
-    location ~ ^\Q${TARANIS_BASE_PATH}\E(?:frontend/)?(?:admin/settings/export-stories|story/export)$ {
-        proxy_pass http://frontendupstream;
-        proxy_read_timeout 660s;
-        proxy_buffering off;
-    }
-
-    location ${TARANIS_BASE_PATH}chat/ {
-        proxy_pass http://frontendupstream;
-        # Allow the frontend's 600-second Chat timeout to return its response.
-        proxy_read_timeout 660s;
     }
 
     location ${TARANIS_BASE_PATH}api {
@@ -76,7 +42,6 @@ server {
 
     location = ${TARANIS_BASE_PATH}sse {
         proxy_pass http://realtimeupstream/connection/uni_sse;
-        proxy_http_version 1.1;
         proxy_set_header Connection '';
         proxy_set_header Cookie $http_cookie;
         proxy_set_header Origin $http_origin;

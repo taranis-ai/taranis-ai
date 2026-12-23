@@ -1,4 +1,5 @@
 import re
+import time
 from uuid import uuid4
 
 import pytest
@@ -108,8 +109,9 @@ class TestNoJavaScriptLayout:
             page.get_by_role("button", name="Create from file").click()
             expect(page.get_by_test_id("my-tasks-page")).to_be_visible()
             row = page.get_by_test_id("user-task-row")
-            if "Running" in row.inner_text():
-                page.reload()
+            deadline = time.monotonic() + 10
+            while "Running" in row.inner_text() and time.monotonic() < deadline:
+                page.get_by_role("link", name="Refresh", exact=True).click()
             expect(row).to_contain_text("Invalid JSON file or unsupported story data.")
         finally:
             page.close()
