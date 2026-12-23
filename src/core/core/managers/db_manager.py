@@ -60,6 +60,7 @@ def ensure_vector_storage(engine: Engine) -> bool:
 def initial_database_setup(engine: Engine, fresh: bool | None = None):
     from core.model.hrag import chunk_embeddings
 
+    import_module("core.model.asset_intelligence")
     import_module("core.model.asset_sbom")
     import_module("core.model.chat")
     import_module("core.model.ioc")

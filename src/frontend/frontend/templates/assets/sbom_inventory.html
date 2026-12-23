@@ -59,6 +59,7 @@
         <thead>
           <tr>
             <th>Component</th>
+            <th>{{ 'Suggested triggers' if preview else 'Matching rules' }}</th>
             <th>Version</th>
             <th>CPE coverage</th>
             <th>Occurrences</th>
@@ -72,6 +73,22 @@
                 <div>{{ component.type }}</div>
                 {% if component.purl %}<div class="text-xs break-all">{{ component.purl }}</div>{% endif %}
                 {% if component.suppliers %}<div>{{ component.suppliers | join(", ") }}</div>{% endif %}
+              </td>
+              <td class="break-words">
+                {% if preview %}
+                  {% for suggestion in component.suggestions %}
+                    <p>
+                      <strong>{{ suggestion.phrase }}</strong> · {{ suggestion.sources | join(", ") }}
+                      {% if suggestion.context %}· requires {{ suggestion.context | join(" or ") }}{% endif %}
+                      {% if not suggestion.enabled %}· off by default{% endif %}
+                    </p>
+                  {% else %}
+                    No suggestions
+                  {% endfor %}
+                {% else %}
+                  <a class="link"
+                     href="{{ url_for('assets.asset_triggers', asset_id=inventory.asset_id, component_id=component.id) }}">Review rules</a>
+                {% endif %}
               </td>
               <td>{{ component.version or 'Not supplied' }}</td>
               <td>
@@ -128,6 +145,19 @@
             x-on:submit="$el.elements.csrf_token.value = getCSRFToken() || ''"
             class="space-y-4 max-w-xl">
         <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
+        <label class="flex items-center gap-2">
+          <input type="checkbox"
+                 class="checkbox"
+                 name="enable_software_matching"
+                 {% if request.method != "POST" or "enable_software_matching" in request.form %}checked{% endif %}>
+          Enable suggested product names for new components
+        </label>
+        <p class="text-sm">
+          Components without a valid CPE can still match by name. Existing choices and shared edits take precedence.
+          {% if "ASSESS_ACCESS" in current_user.permissions and "ASSETS_ACCESS" in current_user.permissions %}
+            Enabled rules check incoming articles and scan the last 30 days on import.
+          {% endif %}
+        </p>
         {% if target_id %}
           <input type="hidden" name="expected_sha256" value="{{ inventory.comparison.expected_sha256 or '' }}">
           <button class="btn btn-primary" type="submit" data-test-id="sbom-update">Update asset</button>

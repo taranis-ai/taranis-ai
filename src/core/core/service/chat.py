@@ -10,7 +10,7 @@ from uuid import NAMESPACE_URL, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import requests
-from models.assess import AssessSearchFilters
+from models.assess import StorySearchFilters
 from redis.exceptions import LockError, RedisError
 from sqlalchemy import select
 
@@ -279,7 +279,7 @@ class ChatClient(ProviderTransport):
             "include": ["reasoning.encrypted_content"],
         }
         if search:
-            schema = AssessSearchFilters.model_json_schema()
+            schema = StorySearchFilters.model_json_schema()
             payload["tools"] = [
                 {
                     "type": "function",
@@ -852,9 +852,9 @@ class ChatService:
         ]
 
     @staticmethod
-    def _search_filters(arguments: Any, catalog: dict[str, Any], recent_story_ids: set[str]) -> AssessSearchFilters:
+    def _search_filters(arguments: Any, catalog: dict[str, Any], recent_story_ids: set[str]) -> StorySearchFilters:
         try:
-            filters = AssessSearchFilters.model_validate_json(arguments)
+            filters = StorySearchFilters.model_validate_json(arguments)
             for values, allowed in (
                 (filters.source, {item["id"] for item in catalog.get("sources", [])}),
                 (filters.group, {item["id"] for item in catalog.get("groups", [])}),
@@ -881,7 +881,7 @@ class ChatService:
         }
 
     @staticmethod
-    def _query_params(filters: AssessSearchFilters, timezone_name: str) -> dict[str, str | list[str]]:
+    def _query_params(filters: StorySearchFilters, timezone_name: str) -> dict[str, str | list[str]]:
         normalized = filters.model_copy(deep=True)
         for field_name in ("timefrom", "timeto"):
             if not (value := getattr(normalized, field_name)):

@@ -2,9 +2,10 @@
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, StringConstraints, field_validator
+from pydantic import BaseModel, Field, StrictBool, StringConstraints, field_validator
 
 from models.asset import AssetGroup, normalize_asset_tags
+from models.asset_intelligence import TriggerSuggestion
 from models.base import TaranisBaseModel
 from models.file_transfer import UploadSize
 
@@ -90,6 +91,10 @@ class SbomComparison(BaseModel):
     components_removed: int
 
 
+class InventoryComponent(SbomComponent):
+    suggestions: list[TriggerSuggestion] = Field(default_factory=list)
+
+
 class SbomInventory(TaranisBaseModel):
     _core_endpoint = "/assets"
 
@@ -99,7 +104,7 @@ class SbomInventory(TaranisBaseModel):
     sha256: str
     imported_at: str
     summary: SbomSummary
-    components: list[SbomComponent]
+    components: list[InventoryComponent]
     page: int
     pages: int
     comparison: SbomComparison | None = None
@@ -111,6 +116,7 @@ class SbomCreateAsset(BaseModel):
     asset_group_id: str = Field(min_length=1)
     description: str = Field(default="", max_length=10000)
     tags: list[str] = Field(default_factory=list)
+    enable_software_matching: StrictBool = True
 
     _normalize_tags = field_validator("tags")(normalize_asset_tags)
 
@@ -118,6 +124,7 @@ class SbomCreateAsset(BaseModel):
 class SbomReplaceAsset(BaseModel):
     import_id: str = Field(min_length=1)
     expected_sha256: str | None
+    enable_software_matching: StrictBool = True
 
 
 def component_identity(inventory: dict) -> tuple:

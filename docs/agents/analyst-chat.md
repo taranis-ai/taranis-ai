@@ -8,6 +8,8 @@ Chat defaults off. Set `CHAT_ENABLED=true` on Core and frontend. Each turn resol
 
 ## Contracts
 
+- Use StorySearchFilters for both the search tool schema and provider input. AssessSearchFilters adds private asset filters that the provider may neither see nor submit.
+
 - Require `ASSESS_ACCESS` and conversation ownership. History persists until deleted, including while Chat is disabled. Answers use the analyst’s saved English or German profile language.
 - General questions get plain text. Story questions call `search_stories` once, then disable tools. Responses uses `/responses` with `store: false` and continues with the initial output, encrypted reasoning and matching `function_call_output`. Chat Completions uses `/chat/completions`, system/user messages, nested function tools and the assistant’s original message followed by its matching tool response. Keep reasoning private.
 - Both formats stream. Chat Completions requests usage, assembles tool-call fragments and requires a successful finish reason and `[DONE]`. Only rejection before content permits one non-streaming retry. Invalid filters or incomplete streams fail the turn. A successful turn records each accepted call under its endpoint and feature (`chat`, `graph_planning` or `embedding`). Unreported usage fields stay NULL.

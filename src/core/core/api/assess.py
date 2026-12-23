@@ -36,6 +36,7 @@ from core.model.news_item_attachment import NewsItemAttachment
 from core.model.revision import check_edit_revision
 from core.model.story_conflict import StoryConflict
 from core.service.analyst_review import AnalystReviewService
+from core.service.assess_asset_matches import asset_filter_lists, story_asset_evidence
 from core.service.cache_invalidation import (
     SCOPE_ASSESS_VIEWS,
     SCOPE_REPORT_VIEWS,
@@ -216,6 +217,29 @@ class UpdateNewsItemTags(MethodView):
         return response, status
 
 
+class AssetFilterLists(MethodView):
+    @auth_required("ASSESS_ACCESS")
+    def get(self):
+        if "ASSETS_ACCESS" not in current_user.get_permissions() or not current_user.organization_id:
+            return {"error": "Asset access required"}, 403
+        return asset_filter_lists(current_user), 200
+
+
+class StoryAssetMatches(MethodView):
+    @auth_required("ASSESS_ACCESS")
+    def get(self, story_id: str):
+        if "ASSETS_ACCESS" not in current_user.get_permissions() or not current_user.organization_id:
+            return {"error": "Asset access required"}, 403
+        try:
+            filters = AssessSearchFilters.model_validate({k: v for k, v in request.args.items() if k.startswith("asset_")})
+        except ValidationError as exc:
+            return _validation_error_response(exc)
+        evidence = story_asset_evidence(current_user, story_id, filters.model_dump())
+        if not evidence:
+            return {"error": "No visible asset matches."}, 404
+        return {"items": evidence}, 200
+
+
 class Stories(MethodView):
     @auth_required("ASSESS_ACCESS")
     def get(self):
@@ -231,6 +255,8 @@ class Stories(MethodView):
                     raw_filters[key] = value
 
             filter_args: dict[str, Any] = AssessSearchFilters.model_validate(raw_filters).to_query_params()
+            if filter_args.get("asset_match") and ("ASSETS_ACCESS" not in current_user.get_permissions() or not current_user.organization_id):
+                return {"error": "Asset access required"}, 403
             filter_args.update({key: request.args[key] for key in ("no_count", "exclude_attr") if key in request.args})
 
             filter_args["limit"] = min(int(request.args.get("limit", 20)), 400)
@@ -673,6 +699,8 @@ class AssessImport(MethodView):
 def initialize(app: Flask):
     assess_bp = Blueprint("assess", __name__, url_prefix=f"{Config.APPLICATION_ROOT}api/assess")
 
+    assess_bp.add_url_rule("/asset-filter-lists", view_func=AssetFilterLists.as_view("asset_filter_lists"))
+    assess_bp.add_url_rule("/stories/<string:story_id>/asset-matches", view_func=StoryAssetMatches.as_view("story_asset_matches"))
     assess_bp.add_url_rule("/stories", view_func=Stories.as_view("stories"))
     assess_bp.add_url_rule("/stories/export", view_func=StoryExport.as_view("story_export"))
     assess_bp.add_url_rule("/analyst-review/snapshot", view_func=AnalystReviewSnapshot.as_view("analyst_review_snapshot"))

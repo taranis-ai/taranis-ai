@@ -172,6 +172,9 @@
   <section class="space-y-3">
     {% include "assess/sidebar/source_select.html" %}
     {% include "assess/sidebar/language_select.html" %}
+    {% if "ASSETS_ACCESS" in current_user.permissions %}
+      {% include "assess/sidebar/asset_filters.html" %}
+    {% endif %}
 
     {% for item in tri_state_filters if item.name != 'relevant' %}{{ tri_state_filter(item) }}{% endfor %}
     <details {% if changed_by_filter or classification_filter or relevant_filter %}open{% endif %}>

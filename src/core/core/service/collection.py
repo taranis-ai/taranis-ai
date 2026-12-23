@@ -22,6 +22,7 @@ from core.model.osint_source import OSINTSource
 from core.model.revision import advance_revision
 from core.model.settings import Settings
 from core.model.story import Story
+from core.service.asset_intelligence import match_news_items
 from core.service.misp_auto_update import refresh_misp_auto_update_jobs
 
 
@@ -288,5 +289,6 @@ class CollectionService:
         db.session.flush()
         Story.refresh_tag_summaries_for_news_items([item])
         story.update_status(change=actor)
+        match_news_items([item.id])
         story.record_revision(note=f"collection_{action}", number=number)
         return {"action": action, "story_id": story.id, "news_item_ids": [item.id]}, 200
