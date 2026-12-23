@@ -977,7 +977,9 @@ class TestAssessStoriesGrouping(BaseTest):
             "manual news item's last_change should be internal"
         )
 
-    def test_ungroup_story_assigned_to_report_uses_membership_table(self, app, client, cleanup_report_item, fake_source, auth_header):
+    def test_ungroup_and_delete_story_assigned_to_report_use_membership_table(
+        self, app, client, cleanup_report_item, fake_source, auth_header
+    ):
         from copy import deepcopy
 
         from core.managers.db_manager import db
@@ -1009,6 +1011,10 @@ class TestAssessStoriesGrouping(BaseTest):
                 f"{self.base_uri}/stories/ungroup", json=reviewed_stories(client, auth_header, story_id), headers=auth_header
             )
             assert response.status_code == 400
+            assert response.get_json()["error"] == "Story is assigned to a report"
+
+            response = client.delete(f"{self.base_uri}/story/{story_id}", headers=auth_header)
+            assert response.status_code == 409
             assert response.get_json()["error"] == "Story is assigned to a report"
         finally:
             with app.app_context():

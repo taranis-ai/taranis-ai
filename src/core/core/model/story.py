@@ -1117,7 +1117,7 @@ class Story(BaseModel):
 
         if cls.is_assigned_to_report([story_id]):
             logger.debug(f"Story with: {story_id} assigned to a report")
-            return {"error": "Story is assigned to a report"}, 500
+            return {"error": "Story is assigned to a report"}, 409
 
         for news_item in story.news_items[:]:
             if news_item.allowed_with_acl(user, True):
@@ -1135,6 +1135,12 @@ class Story(BaseModel):
 
     def delete(self, user):
         return self.delete_by_id(self.id, user)
+
+    @classmethod
+    def delete_all(cls) -> tuple[dict[str, Any], int]:
+        # Report links restrict story deletion, so remove them first.
+        db.session.execute(db.delete(ReportItemStory))
+        return super().delete_all()
 
     @classmethod
     def is_assigned_to_report(cls, story_ids: list) -> bool:
@@ -1383,7 +1389,7 @@ class Story(BaseModel):
                 }, 409
 
             advance_revisions(affected_stories)
-            # An emptied story is deleted, and ON DELETE CASCADE would drop its report links silently,
+            # An emptied story is deleted, and its report links restrict that deletion,
             # so detach it from its reports explicitly first, clearing its ID from report STORY attributes.
             for report in emptied_reports:
                 stories_to_detach = [story for story in emptied_stories if story in report.stories]
@@ -1470,6 +1476,13 @@ class Story(BaseModel):
 
     def remove_empty_story(self) -> bool:
         if len(self.news_items) == 0:
+            # Local import: core.model.report_item imports this module at module level.
+            from core.service.report_story_sync import ReportStorySyncService
+
+            # Reserve the loaded revision first: an attach committed since then makes this fail stale
+            # instead of the detach below silently removing the new link.
+            advance_revision(self)
+            ReportStorySyncService.detach_from_reports([self], "delete_empty_story")
             StoryOperationsService.delete_votes_for_story_ids([self.id])
             NewsItemTag.remove_by_story(self)
             db.session.delete(self)
@@ -1710,7 +1723,7 @@ class ReportItemStory(BaseModel):
     __tablename__ = "report_item_story"
 
     report_item_id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), db.ForeignKey("report_item.id", ondelete="CASCADE"), primary_key=True)
-    story_id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), db.ForeignKey("story.id", ondelete="CASCADE"), primary_key=True)
+    story_id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), db.ForeignKey("story.id", ondelete="RESTRICT"), primary_key=True)
 
     @classmethod
     def is_assigned(cls, story_id: str) -> bool:
