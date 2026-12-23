@@ -1,9 +1,11 @@
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
+from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
 from typing import Any, ClassVar
 
 from models.task import FAILURE_MESSAGES, TaskRunFilter, UserTaskFilter
-from sqlalchemy import String, column, func, or_, select, values
+from sqlalchemy import String, column, func, or_, select, update, values
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Mapped
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -15,6 +17,8 @@ from core.model.base_model import UUID_STR_LENGTH, BaseModel
 class Task(BaseModel):
     __tablename__ = "task"
 
+    STORY_IMPORT = "story_import"
+    IMPORT_PREFIX = "story-import-"
     SUCCESS_STATUSES = frozenset({"SUCCESS", "NOT_MODIFIED", "WARNING"})
     FAILURE_STATUSES = frozenset({"FAILURE"})
     USER_TASK_TERMINAL_STATUSES = SUCCESS_STATUSES | FAILURE_STATUSES | {"PREVIEW"}
@@ -63,6 +67,88 @@ class Task(BaseModel):
         if status in self.SUCCESS_STATUSES:
             self.last_success = self.utcnow()
         self.last_run = self.utcnow()
+
+    @classmethod
+    def register_story_import(cls, job_id: str, user_id: str) -> None:
+        # Unique insert only. A lost HTTP acknowledgement must never restart an existing import.
+        task = cls(
+            id=job_id,
+            user_id=user_id,
+            task=cls.STORY_IMPORT,
+            name="Import stories",
+            status="RUNNING",
+            result={"message": "Importing file. Check the result here before retrying."},
+        )
+        task.last_run = func.timezone("UTC", func.now()) if db.engine.dialect.name == "postgresql" else func.current_timestamp()
+        db.session.add(task)
+        db.session.commit()
+
+    @classmethod
+    def _running_import(cls):
+        return (cls.task == cls.STORY_IMPORT) & (cls.status == "RUNNING")
+
+    @classmethod
+    def claim_story_import(cls, job_id: str, user_id: str) -> bool:
+        """Hold this row until the import and its success receipt commit or roll back together."""
+        claim = (
+            update(cls)
+            .where(cls._running_import(), cls.job_id == job_id, cls.user_id == user_id)
+            .values(last_run=cls.utcnow())
+            .returning(cls.id)
+        )
+        return db.session.scalar(claim) is not None
+
+    @classmethod
+    def fail_story_imports(
+        cls,
+        user_id: str | None = None,
+        job_id: str | None = None,
+        message: str = "Import interrupted. No records were imported. Upload the file again.",
+    ) -> list[str]:
+        """Fail one rolled-back job, or reconcile unlocked imports on a task read or history cleanup."""
+        candidates = select(cls.id).where(cls._running_import())
+        if user_id is not None:
+            candidates = candidates.where(cls.user_id == user_id)
+        sqlite = db.engine.dialect.name == "sqlite"
+        if job_id is not None:
+            candidates = candidates.where(cls.job_id == job_id)
+        else:
+            # Allow the thread to start. Age alone never means the import was interrupted.
+            cutoff = func.datetime("now", "-30 seconds") if sqlite else func.timezone("UTC", func.now()) - timedelta(seconds=30)
+            candidates = candidates.where(cls.last_run < cutoff)
+
+        if sqlite:
+            if db.session.scalar(candidates.limit(1)) is None:
+                return []
+            # SQLite has a single writer and no SKIP LOCKED. Never wait behind a running import.
+            conn = db.session.connection()
+            timeout = conn.exec_driver_sql("PRAGMA busy_timeout").scalar_one()
+            try:
+                conn.exec_driver_sql("PRAGMA busy_timeout=0")
+                if not getattr(conn.connection.driver_connection, "in_transaction", False):
+                    conn.exec_driver_sql("BEGIN IMMEDIATE")
+            except OperationalError as error:
+                if getattr(error.orig, "sqlite_errorcode", 0) & 0xFF in (SQLITE_BUSY, SQLITE_LOCKED):
+                    return []
+                raise
+            finally:
+                conn.exec_driver_sql(f"PRAGMA busy_timeout={timeout}")
+        else:
+            candidates = candidates.with_for_update(skip_locked=True)
+
+        failed = (
+            update(cls)
+            .where(cls._running_import(), cls.id.in_(candidates))
+            .values(status="FAILURE", result=cls._serialize_result({"message": message}), last_run=cls.utcnow())
+            .returning(cls.user_id)
+        )
+        owners = {owner for owner in db.session.scalars(failed) if owner}
+        db.session.commit()
+        return list(owners)
+
+    @classmethod
+    def get_filter_query(cls, filter_args: dict):
+        return super().get_filter_query(filter_args).where(cls.task.is_distinct_from(cls.STORY_IMPORT))
 
     @classmethod
     def add_or_update(cls, entry_data, commit: bool = True):
@@ -203,9 +289,12 @@ class Task(BaseModel):
     def get_completed_runs_for_api(
         cls, filters: UserTaskFilter, user_id: str | None = None, offset: int | None = None
     ) -> tuple[dict[str, Any], int]:
-        query = db.select(cls).where(cls.status.in_(cls.USER_TASK_TERMINAL_STATUSES), cls.last_run.is_not(None))
+        completed = cls.status.in_(cls.USER_TASK_TERMINAL_STATUSES)
+        query = db.select(cls).where(cls.last_run.is_not(None))
         if user_id is not None:
-            query = query.where(cls.user_id == user_id)
+            query = query.where(cls.user_id == user_id, completed | cls._running_import())
+        else:
+            query = query.where(completed, cls.task.is_distinct_from(cls.STORY_IMPORT))
         if isinstance(filters, TaskRunFilter):
             if filters.status:
                 query = query.where(cls.status == filters.status)
@@ -383,7 +472,7 @@ class Task(BaseModel):
                 ]
             )
 
-        latest_rows = db.select(*columns).where(group_filter).subquery()
+        latest_rows = db.select(*columns).where(group_filter, cls.task.is_distinct_from(cls.STORY_IMPORT)).subquery()
 
         stmt_columns = [
             latest_rows.c.task_type,
@@ -520,6 +609,11 @@ class Task(BaseModel):
 
     @classmethod
     def delete_older_than_last_run(cls, cutoff: datetime) -> int:
-        result = db.session.execute(db.delete(cls).where(or_(cls.last_run < cutoff, cls.last_run.is_(None))))
+        result = db.session.execute(
+            db.delete(cls).where(
+                or_(cls.last_run < cutoff, cls.last_run.is_(None)),
+                or_(cls.task.is_distinct_from(cls.STORY_IMPORT), cls.status.is_distinct_from("RUNNING")),
+            )
+        )
         db.session.commit()
         return int(getattr(result, "rowcount", 0) or 0)

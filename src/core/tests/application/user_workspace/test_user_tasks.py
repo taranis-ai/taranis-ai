@@ -121,6 +121,44 @@ def test_story_task_lifecycle_is_visible_only_to_its_owner(
     assert client.get("/api/tasks/user", query_string={"search": job.id}, headers=auth_header_user_permissions).json["total_count"] == 1
 
 
+def test_only_interrupted_story_imports_fail_on_owner_refresh(app, client, auth_header, auth_header_user_permissions, api_header):
+    from core.managers.db_manager import db
+    from core.model.task import Task
+    from core.model.user import User
+
+    job_id = f"story-import-{uuid.uuid4()}"
+    query = {"search": job_id}
+    try:
+        with app.app_context():
+            owner = User.find_by_name("user").id
+            Task.register_story_import(job_id, owner)
+            receipt = Task.get_by_job_id(job_id)
+            receipt_id = receipt.id
+            receipt.last_run = Task.utcnow() - timedelta(days=1)
+            db.session.commit()
+
+        assert not client.get("/api/tasks/user", query_string=query, headers=auth_header).json["items"]
+        for key in (job_id, receipt_id):
+            assert client.get(f"/api/tasks/{key}", headers=api_header).status_code == 404
+            assert client.delete(f"/api/tasks/{key}", headers=api_header).status_code == 404
+        assert client.post("/api/tasks", headers=api_header, json=_task_payload(job_id, owner)).status_code == 403
+        with app.app_context():
+            assert Task.claim_story_import(job_id, owner)
+            # A different database connection must leave even an old running import alone.
+            with app.app_context():
+                response = client.get("/api/tasks/user", query_string=query, headers=auth_header_user_permissions)
+                assert response.json["items"][0]["status"] == "RUNNING"
+            db.session.rollback()
+
+        result = client.get("/api/tasks/user", query_string=query, headers=auth_header_user_permissions).json["items"][0]
+        assert result["status"] == "FAILURE" and "interrupted" in result["result"]["message"]
+        assert not client.get("/api/tasks/runs", headers=api_header, query_string=query).json["items"]
+        with app.app_context():
+            assert not Task.claim_story_import(job_id, owner)
+    finally:
+        _delete_tasks(app, [job_id])
+
+
 def test_user_tasks_page_live_jobs_together_with_history(app, client, session, redis_client, auth_header_user_permissions):
     from core.model.task import Task
     from core.model.user import User
