@@ -39,6 +39,7 @@ Read matching memories before planning or editing application behavior. Code and
 - [Bot Run Order DAG](bot-run-order-dag.md): bot dependencies and scheduling.
 - [Story Clustering](story-clustering.md): direct worker library integration, reduced input, and provider configuration.
 - [IntelOwl Enrichment](intelowl-enrichment.md): IOC persistence, CTI aggregation, and analyzer setup.
+- [Runtime Evidence](runtime-evidence.md) covers ScanMate identities, sightings and history.
 - [MISP Auto-Update](misp-auto-update.md): worker imports, conflict review, scheduled pushes, proposals, and feedback prevention.
 - [Worker Parameters](worker-parameters.md): registry, configuration semantics, secrets, and migration.
 - [Worker Task Notifications](worker-task-notifications.md): queue priority, results, and My Tasks.
