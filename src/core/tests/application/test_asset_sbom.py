@@ -10,13 +10,19 @@ from models.sbom_parser import SbomValidationError, parse_sbom
 from core.managers import queue_manager
 from core.managers.db_manager import db
 from core.model.asset import Asset, AssetCpe, AssetGroup, AssetObservable, AssetTag, AssetVulnerability
+from core.model.asset_intelligence import AssetMatchRun
 from core.model.asset_sbom import AssetSbomComponent, AssetSbomImport, AssetSbomUpload
 from core.model.attribute import AttributeType
+from core.model.news_item_attribute import NewsItemAttribute
 from core.model.organization import Organization
+from core.model.permission import Permission
 from core.model.report_item import ReportItem, ReportItemAttribute, ReportItemCpe
 from core.model.report_item_type import ReportItemType
-from core.model.role import Role
+from core.model.role import Role, TLPLevel
+from core.model.role_based_access import ItemType
 from core.model.user import User
+from tests.application.support.builders import build_news_item_payload, create_osint_source, create_story
+from tests.application.support.rbac import grant_acl
 
 
 FIXTURE = Path(__file__).resolve().parents[1] / "test_data/sbom/software.cdx.json"
@@ -564,3 +570,177 @@ def test_inventory_retains_independent_links_and_follows_completed_reports(
     )
     assert asset.vulnerabilities == [link] and link.solved and asset.vulnerabilities_count == 0
     assert other.vulnerabilities == [foreign_link] and foreign_link.solved
+
+
+def test_component_trigger_review_collection_and_explainable_matches(client, auth_header, api_header, isolated_commits):
+    source = create_osint_source(rank=0)
+    original = build_news_item_payload(source.id, title="OpenSSL advisory", content="Python requests and OpenSSL are discussed.")
+    assert client.post("/api/worker/news-items", headers=api_header, json=[original]).status_code == 200
+    document = json.loads(FIXTURE.read_bytes())
+    document["components"].extend(
+        {"name": "requests", "type": "library", "version": version, "purl": f"pkg:pypi/requests@{version}"}
+        for version in ("2.32.0", "2.32.1")
+    )
+    document["components"].append(document["components"][0] | {"bom-ref": "vendor-openssl", "purl": "pkg:generic/vendor/openssl@3.0.2"})
+    preview = upload(client, auth_header, api_header, document).json
+    assert any(s["phrase"] == "openssl" and s["enabled"] for c in preview["components"] for s in c["suggestions"])
+    asset_id = client.post(
+        f"/api/assets/sbom-imports/{preview['id']}",
+        headers=auth_header,
+        json={"name": "Intelligence portal", "asset_group_id": AssetGroup.get_default_group().id},
+    ).json["id"]
+    base = f"/api/assets/{asset_id}"
+    triggers = client.get(base + "/triggers", headers=auth_header).json["items"]
+    assert not next(t for t in triggers if t["phrase"] == "ruby-lang")["enabled"]
+    requests = next(t for t in triggers if t["phrase"] == "requests")
+    assert requests["enabled"] and requests["context"] == ["Python"] and not requests["has_cpe"]
+    openssl = [t for t in triggers if t["phrase"] == "openssl"]
+    assert len(openssl) == 3
+    assert all(t["enabled"] for t in openssl)
+    assert set(openssl[0]["sources"]) == {"sbom", "cpe"}
+    url = f"/api/assess/stories?asset_id={asset_id}"
+    assert client.get(url, headers=auth_header).json["items"] == []
+
+    selected = [requests["id"], *[t["id"] for t in openssl]]
+    scan = client.get(base + "/match-runs", headers=auth_header).json["run"]
+    assert scan["status"] == "QUEUED" and scan["days"] == 30
+    batch_url = f"/api/worker/asset-match-runs/{scan['id']}/batch"
+    assert client.post(batch_url, headers=api_header, json={}).json["status"] == "COMPLETED"
+    assert client.post(batch_url, headers=api_header, json={}).json["status"] == "COMPLETED"
+
+    stories = client.get(url, headers=auth_header).json
+    assert stories["counts"]["total_count"] == 1
+    evidence_url = f"/api/assess/stories/{stories['items'][0]['id']}/asset-matches"
+    matches = client.get(evidence_url, headers=auth_header).json["items"]
+    assert {m["article_id"] for m in matches} == {original["id"]}
+    assert len({m["purl"] for m in matches}) == 5
+    assert next(m for m in matches if m["component"] == "requests")["reasons"][0]["context"] == ["Python"]
+    assert any(r["field"] == "title" and r["matched_text"] == "OpenSSL" for m in matches for r in m["reasons"])
+
+    unrelated = build_news_item_payload(source.id, title="Feature requests", content='<p>OpenSSLish requests</p><a title="Python">Plans</a>')
+    assert client.post("/api/worker/news-items", headers=api_header, json=[unrelated]).status_code == 200
+    assert client.get(url, headers=auth_header).json["counts"]["total_count"] == 1
+    arriving = build_news_item_payload(source.id, title="Python update", content="<b>Requests</b> advisory")
+    assert client.post("/api/worker/news-items", headers=api_header, json=[arriving]).status_code == 200
+    assert client.get(url, headers=auth_header).json["counts"]["total_count"] == 2
+    arriving["content"] = "Unrelated correction"
+    assert client.post("/api/worker/news-items", headers=api_header, json=[arriving]).status_code == 200
+    assert client.get(url, headers=auth_header).json["counts"]["total_count"] == 1
+
+    assert client.post(base + "/triggers/selection", headers=auth_header, json={"enabled": False, "trigger_ids": selected}).status_code == 200
+    assert not client.get(url, headers=auth_header).json["items"]
+    assert client.get(evidence_url, headers=auth_header).status_code == 404
+
+
+def test_asset_rule_sharing_and_replacement(client, auth_header, api_header, isolated_commits, monkeypatch):
+    document = json.loads(FIXTURE.read_bytes())
+    assets = []
+    for name in ("Site A", "Site B"):
+        document["metadata"]["component"]["name"] = name
+        preview = upload(client, auth_header, api_header, document).json
+        created = client.post(
+            f"/api/assets/sbom-imports/{preview['id']}",
+            headers=auth_header,
+            json={"name": name, "asset_group_id": "default", "enable_software_matching": name == "Site A", "tags": [name]},
+        )
+        assets.append(created.json["id"])
+    a, b = (f"/api/assets/{asset_id}" for asset_id in assets)
+    trigger = client.get(a + "/triggers?search=internal", headers=auth_header).json["items"][0]
+    changes = {"phrase": "Updated module", "context": ["Advisory"], "enabled": False}
+    assert client.put(b + "/triggers/" + trigger["id"], headers=auth_header, json=changes).status_code == 404
+    assert client.put(a + "/triggers/" + trigger["id"], headers=auth_header, json=changes).status_code == 200
+    alias = {"component_id": trigger["component_id"], "phrase": "Extra module", "enabled": True}
+    assert client.post(a + "/triggers", headers=auth_header, json=alias).status_code == 201
+    other = client.get(b + "/triggers?search=module", headers=auth_header).json["items"]
+    assert len(other) == 2 and not any(t["enabled"] for t in other)
+    assert client.get(b + "/match-runs", headers=auth_header).json["run"] is None
+    create_story(news_items=[build_news_item_payload(title="Extra module announcement")])
+    query = "/api/assess/stories?asset_tag="
+    assert len(client.get(query + "site a", headers=auth_header).json["items"]) == 1
+    assert not client.get(query + "site b", headers=auth_header).json["items"]
+    choices = client.get("/api/assess/asset-filter-lists", headers=auth_header).json
+    assert {"site a", "site b"}.issubset(choices["tags"])
+    assert set(assets).issubset({asset["id"] for asset in choices["assets"]})
+
+    document["components"][3]["version"] = "2.0"
+    replacement = upload(client, auth_header, api_header, document, target=assets[0]).json
+    body = {"import_id": replacement["id"], "expected_sha256": replacement["comparison"]["expected_sha256"]}
+    monkeypatch.setattr(queue_manager.queue_manager, "enqueue_task", lambda *args, **kwargs: False)
+    assert client.put(a + "/sbom", headers=auth_header, json=body).status_code == 200
+    assert client.get(a + "/match-runs", headers=auth_header).json["run"]["status"] == "FAILED"
+    rules = client.get(a + "/triggers?search=module", headers=auth_header).json["items"]
+    assert [(r["phrase"], r["enabled"], r["versions"]) for r in rules] == [
+        ("Extra module", True, ["2.0"]),
+        ("Updated module", False, ["2.0"]),
+    ]
+    assert rules[1]["context"] == ["Advisory"] and "analyst" in rules[1]["sources"]
+    assert not client.get(query + "site a", headers=auth_header).json["items"]
+
+
+def test_historical_matching_batches_and_current_visibility(client, auth_header, auth_header_user_permissions, api_header, isolated_commits):
+    preview = upload(client, auth_header, api_header).json
+    asset_id = client.post(
+        f"/api/assets/sbom-imports/{preview['id']}",
+        headers=auth_header,
+        json={"name": "Scoped intelligence", "asset_group_id": AssetGroup.get_default_group().id},
+    ).json["id"]
+    base = f"/api/assets/{asset_id}"
+    triggers = client.get(base + "/triggers?search=openssl", headers=auth_header).json["items"]
+    assert (
+        client.post(
+            base + "/triggers/selection", headers=auth_header, json={"trigger_ids": [t["id"] for t in triggers], "enabled": False}
+        ).status_code
+        == 200
+    )
+    trigger = triggers[0]
+    assert (
+        client.put(base + f"/triggers/{trigger['id']}", headers=auth_header, json={"phrase": "OpenSSL", "enabled": True}).status_code == 200
+    )
+    source = create_osint_source(rank=0)
+    story = create_story(news_items=[build_news_item_payload(source.id, title=f"OpenSSL notice {i}") for i in range(201)])
+    role = Role.filter_by_name("User")
+    role.tlp_level = TLPLevel.CLEAR
+    role.permissions.extend(p for p in Permission.get_bulk(["ASSETS_ACCESS", "ASSETS_CREATE"]) if p not in role.permissions)
+    acl = grant_acl(role, ItemType.OSINT_SOURCE, source.id, read_only=True)
+    scan = client.post(base + "/match-runs", headers=auth_header_user_permissions, json={"days": 30})
+    assert scan.status_code == 202, scan.json
+    batch_url = f"/api/worker/asset-match-runs/{scan.json['id']}/batch"
+    first = client.post(batch_url, headers=api_header, json={}).json
+    assert first["status"] == "RUNNING" and first["processed"] == 200
+    final = client.post(batch_url, headers=api_header, json={}).json
+    assert final["status"] == "COMPLETED" and final["processed"] == 201
+    assert client.get(base + "/match-runs", headers=auth_header).json["run"]["id"] != scan.json["id"]
+    evidence_url = f"/api/assess/stories/{story.id}/asset-matches"
+    assert len(client.get(evidence_url, headers=auth_header_user_permissions).json["items"]) == 201
+    assess_url = "/api/assess/stories?asset_match=true"
+    assert client.get(assess_url, headers=auth_header_user_permissions).json["counts"]["total_count"] == 1
+    acl.item_id = "unavailable"
+    db.session.commit()
+    assert client.get(evidence_url, headers=auth_header_user_permissions).status_code == 404
+    assert client.get(assess_url, headers=auth_header_user_permissions).json["items"] == []
+    acl.item_id = source.id
+    story.upsert_attribute(NewsItemAttribute(key="TLP", value="red"))
+    db.session.commit()
+    assert client.get(evidence_url, headers=auth_header_user_permissions).status_code == 404
+    assert client.get(assess_url, headers=auth_header_user_permissions).json["items"] == []
+    story.upsert_attribute(NewsItemAttribute(key="TLP", value="clear"))
+    story.news_items[0].upsert_attribute(NewsItemAttribute(key="TLP", value="red"))
+    db.session.commit()
+    assert client.get(evidence_url, headers=auth_header_user_permissions).status_code == 404
+    # A scan must recheck permissions when the worker runs, not only when it was queued.
+    scan = client.post(base + "/match-runs", headers=auth_header_user_permissions, json={"days": 0})
+    role.permissions = [p for p in role.permissions if p.code != "ASSESS_ACCESS"]
+    db.session.commit()
+    batch_url = f"/api/worker/asset-match-runs/{scan.json['id']}/batch"
+    assert client.post(batch_url, headers=api_header, json={}).json["status"] == "FAILED"
+    assert db.session.get(AssetMatchRun, scan.json["id"]).processed == 0
+    assert (
+        client.get("/api/assess/stories", query_string={"asset_id": base.rsplit("/", 1)[1]}, headers=auth_header_user_permissions).status_code
+        == 403
+    )
+    if Permission.get("ASSESS_ACCESS") not in role.permissions:
+        role.permissions.append(Permission.get("ASSESS_ACCESS"))
+    role.permissions = [permission for permission in role.permissions if permission.code != "ASSETS_ACCESS"]
+    db.session.commit()
+    assert client.get(assess_url, headers=auth_header_user_permissions).status_code == 403
+    assert client.get("/api/assess/stories?asset_match=false", headers=auth_header_user_permissions).status_code == 200

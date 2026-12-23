@@ -13,7 +13,7 @@ Read matching memories before planning or editing application behavior. Code and
 
 ## Feature Memories
 
-- [Asset SBOM Import](asset-sbom-import.md) covers CycloneDX uploads, private previews, inventory replacement and classification tags.
+- [Asset SBOM Import](asset-sbom-import.md) covers CycloneDX uploads, private previews, inventory replacement, classification tags, software triggers and historical matching.
 - [Redis Runtime State](redis-runtime-state.md): disposable Redis/RQ state, persistence settings, and restart recovery.
 - [Taranis AI Connector](taranis-connector.md): publication, enrichment and pull cursors.
 - [Story Export](story-export.md): Settings and Assess downloads, metadata, import contracts, dates, and access checks.

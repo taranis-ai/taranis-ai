@@ -4,6 +4,8 @@ Load for: News-item fingerprints, collection identity, URL updates, fuzzy groupi
 
 ## Contracts
 
+- Collection changes, manual imports and article edits refresh software matches on the article in the same transaction. Assess resolves current story membership at read time, so regrouping needs no matching job.
+
 - `CollectionService` owns worker news-item ingestion. Identity is the sanitized URL within the source. Missing URLs use exact source/title/body identity. Manual submissions check the indexed hash before falling back to fields. A titleless submission matches by URL when supplied, or by exact body among items without a URL. Content-only hashes have a `content:` prefix outside the digest so they cannot collide with title/URL hashes.
 - [MISP imports](misp-auto-update.md) use only the producer hash. Request Tracker attachments share a ticket link, so use source, ticket URL and `rt_attachment_id`. Older workers omit the ID. Only an exact source, ticket URL and body match can identify a legacy attachment without an ID. The next identified import saves its ID in the same revision.
 - Other worker story imports match the stored hash first, including the older title/link hash for linked items. Only hash misses with a nonempty link use an exact URL lookup. Never match by producer ID, title or body independently. Ambiguous matches fail closed. Same-source corrections preserve analyst fields and advance newer publication dates even on unchanged text. Changes to manual or analyst-edited text require review.

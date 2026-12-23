@@ -14,7 +14,9 @@ from werkzeug.http import parse_content_range_header
 from core.managers.auth_manager import api_key_required, auth_required
 from core.managers.db_manager import db
 from core.model.asset import Asset
+from core.model.asset_intelligence import AssetTrigger
 from core.model.asset_sbom import AssetSbomUpload
+from core.service.asset_intelligence import asset_triggers, start_match_run
 from core.service.asset_sbom import SbomImportError, apply_import, asset_inventory, inventory_page, owned_import
 from core.service.cache_invalidation import invalidate_frontend_cache_on_success
 from core.service.sbom_upload import (
@@ -37,6 +39,10 @@ from core.service.sbom_upload import (
 def applied_response(asset: Asset, changed: bool, status: int):
     if changed:
         invalidate_frontend_cache_on_success(status, models=("asset",), object_ids={"asset": asset.id})
+        if {"ASSETS_ACCESS", "ASSESS_ACCESS"}.issubset(current_user.get_permissions()) and db.session.scalar(
+            asset_triggers(asset.id).where(AssetTrigger.enabled.is_(True)).limit(1)
+        ):
+            start_match_run(asset.id, current_user)
     return {"id": asset.id, "message": "SBOM applied." if changed else "This SBOM has already been applied."}, status if changed else 200
 
 
@@ -195,6 +201,7 @@ class AssetSbomInventory(MethodView):
                 current_user,
                 asset_id=asset_id,
                 expected_sha256=data.expected_sha256,
+                enable_software_matching=data.enable_software_matching,
             )
             return applied_response(asset, changed, 200)
         except ValidationError:

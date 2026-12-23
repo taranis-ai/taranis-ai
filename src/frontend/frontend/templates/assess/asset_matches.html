@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block content %}
+  <main class="p-4 space-y-4 max-w-4xl">
+    <a class="link" href="{{ assess_return_url or url_for('assess.assess', asset_match='true') }}">Back to matching stories</a>
+    <h1 class="text-2xl font-bold">Software matches</h1>
+    <p>These mentions may be relevant to your assets. They do not confirm a vulnerability.</p>
+    {% if error %}<p role="alert" class="alert alert-error">{{ error }}</p>{% endif %}
+    {% if data %}
+      {% for article_id, matches in data['items'] | groupby('article_id') %}
+        <section class="card bg-base-200 p-4 space-y-3 break-words">
+          <h2 class="text-lg font-semibold">
+            <a class="link"
+               href="{{ url_for('assess.story', story_id=story_id, assess_url=assess_return_url, _anchor='news-item-card-' ~ article_id) }}">{{ matches[0].article or 'Open supporting story' }}</a>
+          </h2>
+          {% for match in matches %}
+            <div class="space-y-1">
+              <h3>
+                <a class="link font-semibold"
+                   href="{{ url_for('assets.asset_triggers', asset_id=match.asset_id, search=match.phrase) }}">{{ match.asset }}</a>
+                · {{ match.component }} {{ match.version }}
+              </h3>
+              {% if match.purl %}<p class="text-sm break-all">{{ match.purl }}</p>{% endif %}
+              {% for reason in match.reasons %}
+                <p>Matched “<strong>{{ reason.matched_text }}</strong>” in the article {{ reason.field }}{% if reason.context %} with {{ reason.context | join(", ") }} in the same article{% endif %}.</p>
+                <blockquote class="border-l-2 pl-3">
+                  {{ reason.excerpt }}
+                </blockquote>
+              {% endfor %}
+            </div>
+          {% endfor %}
+        </section>
+      {% endfor %}
+    {% endif %}
+  </main>
+{% endblock content %}

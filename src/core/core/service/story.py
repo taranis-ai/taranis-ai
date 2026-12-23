@@ -17,6 +17,7 @@ from core.model.news_item_attribute import NewsItemAttribute
 from core.model.revision import StoryRevision
 from core.model.story import Story
 from core.model.user import User
+from core.service.asset_intelligence import match_news_items
 from core.service.cache_invalidation import invalidate_frontend_cache_on_success
 from core.service.misp_auto_update import cancel_misp_auto_update_jobs, refresh_misp_auto_update_jobs
 
@@ -353,6 +354,7 @@ class StoryService:
                 story = Story.from_dict(story_data)
                 db.session.add(story)
                 story.record_revision(user, note="created")
+                match_news_items([item.id for item in story.news_items])
                 imported_stories.append(story)
             db.session.commit()
             invalidate_frontend_cache_on_success(200, full=True)
@@ -374,6 +376,7 @@ class StoryService:
                 story = Story(title=news_item.title, news_items=[news_item])
                 db.session.add(story)
                 story.record_revision(user, note="created")
+                match_news_items([item.id for item in story.news_items])
                 imported_news_items.append(news_item)
             db.session.commit()
             invalidate_frontend_cache_on_success(200, full=True)

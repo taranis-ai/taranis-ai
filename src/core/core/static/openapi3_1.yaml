@@ -1761,6 +1761,59 @@ paths:
           $ref: '#/components/responses/404NotFound'
         '500':
           description: review action failed
+  /assess/asset-filter-lists:
+    get:
+      security:
+      - UserAuth: []
+      tags: [assess]
+      operationId: assess.asset_filter_lists.get
+      description: Current accessible asset, group and classification-tag choices. Requires ASSESS_ACCESS and ASSETS_ACCESS. Never cached.
+      responses:
+        '200':
+          description: Accessible choices, independent of active story filters.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssessAssetFilterLists'
+        '403':
+          description: Assess and Assets access required.
+  /assess/stories/{story_id}/asset-matches:
+    get:
+      security:
+      - UserAuth: []
+      tags: [assess]
+      operationId: assess.story_asset_matches.get
+      description: Explain current software matches in an accessible story. Requires ASSESS_ACCESS and ASSETS_ACCESS.
+      parameters:
+      - name: story_id
+        in: path
+        required: true
+        schema: {type: string}
+      - name: asset_id
+        in: query
+        schema: {type: string, maxLength: 36}
+      - name: asset_group_id
+        in: query
+        schema: {type: string, maxLength: 36}
+      - name: asset_tag
+        in: query
+        schema: {type: string, maxLength: 200}
+      responses:
+        '200':
+          description: Matches grouped by article in the frontend.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AssessAssetEvidence'
+        '403':
+          description: Missing permission
+        '404':
+          description: No visible matches
   /assess/stories:
     get:
       security:
@@ -1770,6 +1823,19 @@ paths:
       description: get stories by filters
       operationId: assess.stories.get
       parameters:
+      - name: asset_match
+        in: query
+        description: Require a software match on a visible article. Asset, group or tag selection implies this filter. Requires ASSETS_ACCESS.
+        schema: {type: boolean, default: false}
+      - name: asset_id
+        in: query
+        schema: {type: string, maxLength: 36}
+      - name: asset_group_id
+        in: query
+        schema: {type: string, maxLength: 36}
+      - name: asset_tag
+        in: query
+        schema: {type: string, maxLength: 200}
       - name: search
         in: query
         description: Filter search string
@@ -8185,6 +8251,308 @@ paths:
           description: Unavailable
         '409':
           description: Inventory changed or incomplete
+  /assets/{asset_id}/triggers:
+    get:
+      security:
+      - UserAuth: []
+      tags:
+      - assets
+      operationId: AssetTriggers.get
+      description: List organization-shared software rules grouped across installed versions with the same local enabled state. Each item includes rule_id, can_edit_rule, versions, component_ids, phrase, context and provenance. Requires
+        ASSETS_ACCESS and current asset-group access. Paginates 50 review groups.
+      parameters:
+      - name: asset_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: page
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+      - name: search
+        in: query
+        schema:
+          type: string
+      - name: component_id
+        in: query
+        schema:
+          type: string
+      - name: enabled
+        in: query
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful operation.
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          description: Request rejected.
+        '401':
+          description: Request rejected.
+        '403':
+          description: Request rejected.
+        '404':
+          description: Request rejected.
+    post:
+      security:
+      - UserAuth: []
+      tags:
+      - assets
+      operationId: AssetTriggers.post
+      description: Add a shared analyst phrase across existing and future installations of a package in the importing organization.
+        The alias starts disabled on all other assets. Requires ASSETS_ACCESS and ASSETS_CREATE, current asset-group access,
+        and membership in the importing organization.
+      parameters:
+      - name: asset_id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '409':
+          description: An identical rule already exists for this package.
+        '201':
+          description: Successful operation.
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          description: Request rejected.
+        '401':
+          description: Request rejected.
+        '403':
+          description: Request rejected.
+        '404':
+          description: Request rejected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TriggerCreate'
+  /assets/{asset_id}/triggers/{trigger_id}:
+    put:
+      security:
+      - UserAuth: []
+      tags:
+      - assets
+      operationId: AssetTriggerEdit.put
+      description: Replace phrase, optional context (any phrase in the same article)
+        across the importing organization’s installations of this package, and activation state only across the displayed asset/package-version group. Only the importing organization may edit shared wording. Shared wording changes remove evidence across all installations using the rule. Scan history
+        to refresh. Requires ASSETS_ACCESS and ASSETS_CREATE.
+      parameters:
+      - name: asset_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: trigger_id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful operation.
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          description: Request rejected.
+        '401':
+          description: Request rejected.
+        '403':
+          description: Request rejected.
+        '404':
+          description: Request rejected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TriggerInput'
+  /assets/{asset_id}/triggers/selection:
+    post:
+      security:
+      - UserAuth: []
+      tags:
+      - assets
+      operationId: AssetTriggerSelection.post
+      description: Enable or disable up to 100 selected rules belonging to this asset, independently of other assets sharing their phrase/context.
+        Disabling removes evidence. Requires ASSETS_ACCESS and ASSETS_CREATE.
+      parameters:
+      - name: asset_id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful operation.
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          description: Request rejected.
+        '401':
+          description: Request rejected.
+        '403':
+          description: Request rejected.
+        '404':
+          description: Request rejected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TriggerSelection'
+  /assets/{asset_id}/triggers/suggestions:
+    post:
+      security:
+      - UserAuth: []
+      tags:
+      - assets
+      operationId: AssetTriggerSuggestions.post
+      description: Generate disabled suggestions for an inventory with no rules. Requires ASSETS_ACCESS and ASSETS_CREATE.
+      parameters:
+      - name: asset_id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful operation.
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          description: Request rejected.
+        '401':
+          description: Request rejected.
+        '403':
+          description: Request rejected.
+        '404':
+          description: Request rejected.
+  /assets/{asset_id}/match-runs:
+    get:
+      security:
+      - UserAuth: []
+      tags:
+      - assets
+      operationId: AssetMatchRuns.get
+      description: Read the requesting user's latest scan status, accessible processed
+        article count, or null. Requires ASSETS_ACCESS and ASSESS_ACCESS.
+      parameters:
+      - name: asset_id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful operation.
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          description: Request rejected.
+        '401':
+          description: Request rejected.
+        '403':
+          description: Request rejected.
+        '404':
+          description: Request rejected.
+    post:
+      security:
+      - UserAuth: []
+      tags:
+      - assets
+      operationId: AssetMatchRuns.post
+      description: Queue historical matching of articles collected in the last N days
+        (default 30, 0 for all history). Requires ASSETS_ACCESS, ASSETS_CREATE and ASSESS_ACCESS. Worker
+        batches recheck requesting user access.
+      parameters:
+      - name: asset_id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '202':
+          description: Successful operation.
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          description: Request rejected.
+        '401':
+          description: Request rejected.
+        '403':
+          description: Request rejected.
+        '404':
+          description: Request rejected.
+        '503':
+          description: Request rejected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MatchRunInput'
+  /worker/asset-match-runs/{run_id}/batch:
+    post:
+      security:
+      - APIKey: []
+      tags:
+      - assets
+      operationId: asset_match_batch.post
+      description: Process up to 200 historical articles and persist the scan cursor
+        atomically. Requires worker API key. Terminal runs are idempotent. Sending failed=true
+        records a curated failure.
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful operation.
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          description: Request rejected.
+        '401':
+          description: Request rejected.
+        '403':
+          description: Request rejected.
+        '404':
+          description: Request rejected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                failed:
+                  type: boolean
+                  default: false
   /assets/tags:
     get:
       security:
@@ -14102,6 +14470,107 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/osint_source_group.export'
+    AssessAssetFilterLists:
+      type: object
+      required: [assets, groups, tags]
+      properties:
+        assets:
+          type: array
+          items:
+            type: object
+            required: [id, name, group_id]
+            properties:
+              id: {type: string}
+              name: {type: string}
+              group_id: {type: string}
+        groups:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: string}
+              name: {type: string}
+        tags:
+          type: array
+          items: {type: string}
+    AssessAssetEvidence:
+      type: object
+      properties:
+        asset_id: {type: string}
+        asset: {type: string}
+        article_id: {type: string}
+        article: {type: string}
+        component: {type: string}
+        version: {type: string}
+        purl: {type: string}
+        phrase: {type: string}
+        sources:
+          type: array
+          items: {type: string}
+        reasons:
+          type: array
+          items:
+            type: object
+            properties:
+              field: {type: string, enum: [title, content]}
+              matched_text: {type: string}
+              excerpt: {type: string}
+              context:
+                type: array
+                items: {type: string}
+    TriggerInput:
+      type: object
+      required: [phrase]
+      properties:
+        phrase: {type: string, minLength: 1, maxLength: 200}
+        context:
+          type: array
+          maxItems: 10
+          items: {type: string, maxLength: 200}
+        enabled: {type: boolean, default: false}
+    TriggerCreate:
+      allOf:
+      - $ref: '#/components/schemas/TriggerInput'
+      - type: object
+        required: [component_id]
+        properties:
+          component_id: {type: string, minLength: 1, maxLength: 36}
+    TriggerSuggestion:
+      allOf:
+      - $ref: '#/components/schemas/TriggerInput'
+      - type: object
+        required: [sources]
+        properties:
+          sources:
+            type: array
+            items: {type: string}
+    TriggerSelection:
+      properties:
+        trigger_ids:
+          items:
+            type: string
+          maxItems: 100
+          minItems: 1
+          title: Trigger Ids
+          type: array
+        enabled:
+          title: Enabled
+          type: boolean
+      required:
+      - trigger_ids
+      - enabled
+      title: TriggerSelection
+      type: object
+    MatchRunInput:
+      properties:
+        days:
+          default: 30
+          maximum: 36500
+          minimum: 0
+          title: Days
+          type: integer
+      title: MatchRunInput
+      type: object
     SbomComparison:
       properties:
         asset_id:
@@ -14178,6 +14647,10 @@ components:
       type: object
     SbomCreateAsset:
       properties:
+        enable_software_matching:
+          type: boolean
+          default: true
+          description: Enable suggested product rules for new components. Retain prior choices on replacement.
         name:
           maxLength: 255
           minLength: 1
@@ -14218,7 +14691,14 @@ components:
           $ref: '#/components/schemas/SbomSummary'
         components:
           items:
-            $ref: '#/components/schemas/SbomComponent'
+            allOf:
+            - $ref: '#/components/schemas/SbomComponent'
+            - type: object
+              properties:
+                suggestions:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/TriggerSuggestion'
           type: array
         page:
           type: integer
@@ -14265,6 +14745,10 @@ components:
       type: object
     SbomReplaceAsset:
       properties:
+        enable_software_matching:
+          type: boolean
+          default: true
+          description: Enable suggested product rules for new components. Retain prior choices on replacement.
         import_id:
           minLength: 1
           type: string

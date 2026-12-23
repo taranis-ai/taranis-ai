@@ -146,6 +146,23 @@ class StoryView(BaseView):
         if request.headers.get("HX-Target", "").split("#")[-1] != "story-list":
             base_context["bookmark_collections"] = cls._get_bookmark_bar_collections()
         base_context["assess_bookmark_bar_limit"] = ASSESS_BOOKMARK_BAR_LIMIT
+        base_context["asset_filters"] = AssessSearchFilters.model_validate(cls._normalize_assess_filter_payload(assess_request_args))
+        base_context["asset_filter_lists"] = {"assets": [], "groups": [], "tags": []}
+        needs_sidebar = not is_htmx_request() or request.headers.get("HX-Refresh-Sidebar") == "true"
+        if (
+            request.endpoint == "assess.assess"
+            and "ASSETS_ACCESS" in current_user.permissions
+            and (needs_sidebar or base_context["asset_filters"].asset_match)
+        ):
+            try:
+                response = CoreApi().api_get_response("/assess/asset-filter-lists")
+                if response.ok:
+                    base_context["asset_filter_lists"] = response.json()
+                else:
+                    base_context["asset_filter_error"] = "Unable to load asset filter choices."
+            except RequestException, ValueError:
+                logger.exception("Asset filter choices unavailable")
+                base_context["asset_filter_error"] = "Unable to load asset filter choices."
         base_context["source_filter_select"] = cls._build_source_filter_select(filter_lists, assess_request_args)
         base_context["language_filter_select"] = cls._build_language_filter_select(filter_lists, assess_request_args)
         time_presets = dict(ASSESS_TIME_PRESETS)
@@ -168,6 +185,10 @@ class StoryView(BaseView):
             "in_report": "In reports",
             "relevant": "Relevant",
             "changed_by": "Changed by",
+            "asset_match": "Software matches",
+            "asset_id": "Asset",
+            "asset_group_id": "Asset group",
+            "asset_tag": "Asset tag",
             "classification": "Classification",
             "tags": "Tag",
             "source": "Source",
@@ -176,6 +197,8 @@ class StoryView(BaseView):
         }
         names = {source.id: source.name for source in filter_lists.sources}
         names.update({cls._get_group_field(group, "id"): cls._get_group_field(group, "name") for group in filter_lists.groups})
+        assets = base_context["asset_filter_lists"]
+        names.update({a["id"]: a["name"] for a in assets["assets"] + assets["groups"]})
         choices = {"true": "Yes", "false": "No", "me": "Me", **time_presets}
         for key, values in assess_request_args.items():
             if key not in labels:
@@ -184,11 +207,13 @@ class StoryView(BaseView):
                 if not value:
                     continue
                 remaining = {name: list(items) for name, items in assess_request_args.items() if name not in {"page", "offset"}}
+                if key == "asset_match":
+                    remaining = {name: items for name, items in remaining.items() if not name.startswith("asset_")}
                 remaining[key] = [item for item in values if item != value]
                 remaining = {name: items for name, items in remaining.items() if items}
                 label = (
                     choices.get(value, value)
-                    if key in {"read", "important", "in_report", "relevant", "range", "changed_by"}
+                    if key in {"read", "important", "in_report", "relevant", "range", "changed_by", "asset_match"}
                     else names.get(value, value)
                 )
                 chips.append(
@@ -977,8 +1002,10 @@ class StoryView(BaseView):
         request_params: dict[str, list[str]],
         selected_story_ids: list[str] | None = None,
     ):
+        asset_match = cls._normalize_assess_filter_payload(request_params).get("asset_match") == "true"
         try:
-            items = DataPersistenceLayer().get_objects(cls.model, paging_data=paging_data)
+            cache_options = {"use_cache": False} if asset_match else {}
+            items = DataPersistenceLayer().get_objects(cls.model, paging_data=paging_data, **cache_options)
         except HTTPException:
             raise
         except Exception:
@@ -1030,6 +1057,43 @@ class StoryView(BaseView):
         if notification and status < 400:
             return make_response(notification + table, status)
         return make_response(table, status)
+
+    @classmethod
+    def _refresh_asset_filtered_assess(cls, notification: str) -> Response | None:
+        if cls._get_current_url_path() != url_for("assess.assess"):
+            return None
+        params = parse_qs(urlparse(request.headers.get("HX-Current-URL", "")).query)
+        if cls._normalize_assess_filter_payload(params).get("asset_match") != "true":
+            return None
+        response = make_response(cls.rerender_list(notification))
+        target = "#assess" if response.status_code < 400 else "#notification-bar"
+        response.headers.update({"HX-Retarget": target, "HX-Reselect": target, "HX-Reswap": "outerHTML"})
+        return response
+
+    @classmethod
+    @auth_required("ASSESS_ACCESS")
+    def asset_matches(cls, story_id: str):
+        assess_return_url = cls._get_assess_return_url()
+        params = parse_qs(urlparse(assess_return_url or "").query)
+        params = {key: values for key, values in params.items() if key in ASSESS_FILTER_KEYS}
+        data, error, status = None, None, 200
+        try:
+            response = CoreApi().api_get_response(f"/assess/stories/{story_id}/asset-matches", params)
+            status = response.status_code
+            if response.ok:
+                data = response.json()
+            else:
+                error = "Unable to load asset matches."
+        except RequestException, ValueError:
+            logger.exception("Unable to load asset matches")
+            error, status = "Unable to load asset matches. Please try again.", 502
+        return render_template(
+            "assess/asset_matches.html",
+            data=data,
+            error=error,
+            story_id=story_id,
+            assess_return_url=assess_return_url,
+        ), status
 
     @classmethod
     def list_view(cls) -> ResponseReturnValue:
@@ -1779,6 +1843,8 @@ class StoryView(BaseView):
                     # The confirmed ungroup emptied and deleted the story, so there is no card left to refresh.
                     return cls._after_story_removed(response)
                 notification_html = cls.get_notification_from_response(response)
+                if response.ok and (refreshed := cls._refresh_asset_filtered_assess(notification_html)) is not None:
+                    return refreshed
                 content = cls._get_action_response_content(story_id)
                 return make_response(notification_html + content, 200)
             except HTTPException:
@@ -1890,6 +1956,8 @@ class StoryView(BaseView):
 
         notification_html = cls.get_notification_from_response(response)
 
+        if response.ok and (refreshed := cls._refresh_asset_filtered_assess(notification_html)) is not None:
+            return refreshed
         content = cls._get_action_response_content(story_id)
         return make_response(notification_html + content, 200)
 

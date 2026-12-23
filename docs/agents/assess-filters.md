@@ -4,6 +4,8 @@ Load for: Assess sidebar/search/default filters, `/assess`, `/api/assess/filter-
 
 ## Contracts
 
+- Software matches use asset_match, optionally scoped by asset_id, asset_group_id and asset_tag. Core filters visible stories by article membership before pagination and counts. Evidence requires current asset and story access, including ACL and TLP. Fetch asset options and filtered results without caching.
+
 - `classification` uses the eight llm-bot categories in `models/classification.py` across sidebar, saved filters, Chat, and `classification:`/`topic:` omnisearch (quote spaces). Rerun classification and replace binary filters manually. `CYBERSEC_CLASSIFIER_BOT` retains bot IDs/schedules.
 
 - Assess removes empty GET parameter values before rendering. Native navigation redirects to the clean Assess URL; HTMX normalizes request arguments in place and returns `HX-Push-Url` so filters stay asynchronous. Preserve repeated non-empty values and explicit values such as `false` and `0`.

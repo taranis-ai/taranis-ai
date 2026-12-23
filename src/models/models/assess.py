@@ -11,6 +11,7 @@ from bs4 import BeautifulSoup, MarkupResemblesLocatorWarning
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationInfo, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
+from models.asset import normalize_asset_tags
 from models.base import TaranisBaseModel
 from models.classification import Classification
 from models.news_image import IMAGE_MIME_TYPES, MAX_IMAGE_CANDIDATES
@@ -166,7 +167,7 @@ def validate_bcp47(value: str | None) -> str | None:
 BCP47 = Annotated[str | None, BeforeValidator(validate_bcp47)]
 
 
-class AssessSearchFilters(TaranisBaseModel):
+class StorySearchFilters(TaranisBaseModel):
     model_config = ConfigDict(extra="forbid")
 
     search: str | None = Field(default=None, max_length=500)
@@ -208,6 +209,24 @@ class AssessSearchFilters(TaranisBaseModel):
             for key, value in self.model_dump(mode="json", exclude_unset=True, exclude_defaults=True, exclude_none=True).items()
             if value not in ([], "")
         }
+
+
+class AssessSearchFilters(StorySearchFilters):
+    asset_match: bool = False
+    asset_id: str | None = Field(default=None, max_length=36)
+    asset_group_id: str | None = Field(default=None, max_length=36)
+    asset_tag: str | None = None
+
+    @field_validator("asset_tag")
+    @classmethod
+    def normalize_asset_tag(cls, value: str | None) -> str | None:
+        return normalize_asset_tags([value])[0] if value else None
+
+    @model_validator(mode="after")
+    def select_asset_matches(self) -> Self:
+        if self.asset_id or self.asset_group_id or self.asset_tag:
+            self.asset_match = True
+        return self
 
 
 ASSESS_FILTER_KEYS = frozenset(AssessSearchFilters.model_fields)

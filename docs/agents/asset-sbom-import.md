@@ -1,6 +1,6 @@
 # Asset SBOM Import
 
-Load for CycloneDX uploads, asset inventory, classification tags, or snapshot replacement.
+Load for CycloneDX uploads, asset inventory, classification tags, snapshot replacement, software rules or intelligence matching.
 
 ## Preparation
 
@@ -19,5 +19,13 @@ Load for CycloneDX uploads, asset inventory, classification tags, or snapshot re
 - Confirmation atomically projects valid CPEs into existing report associations. Replacement drops the old snapshot, removes only CPEs recorded in `projected_cpe_ids` that are no longer installed, and refreshes report links. Normalize report and inventory CPE bindings for comparison while retaining the original identifiers. Report edits reconcile completed Affected Systems entries only for editors with `ASSETS_CREATE` and only within their organization. `asset_cpe_match` identifies automatically created links. Only these links can be retired when a match disappears. PostgreSQL takes a shared transaction advisory lock for inventory and solved-state changes and the corresponding exclusive lock for report reconciliation before reading matches. Asset reads, filters, CTI and solved updates recheck automatic matches against current report CPEs without changing stored links. Manual links still require report visibility. Inventory reads require `ASSETS_ACCESS` and current group access. Pages contain up to 50 components.
 - Use `vulnerability_reports` to match visible link IDs from the asset's `vulnerabilities` array to reports. Send the reviewed link ID and a JSON boolean for `solved`. A missing or non-boolean `solved` returns 400. An obsolete link returns 404. If reconciliation removes a link, a later match gets a new ID.
 - Classification tags never grant access. Trim and lowercase each name, remove duplicates and blanks, and limit each normalized name to 200 characters. Omitting `tags` preserves assignments on update and an empty list clears them. The edit form supplies an `edit_token` covering manual fields to detect conflicting changes (409). The asset list uses exact `tag` filtering and reads the tag catalog without caching.
+
+## Software matching
+
+- Preview derives phrases from names, package URLs, CPE products, vendors and suppliers. Components without CPEs still contribute names. Vendor-only and broad terms start disabled. PyPI requests requires Python in the same article. No external lookup runs.
+- Confirmation installs rules for the importing organization. Versions of one package share a phrase and optional context. Activation applies to this asset only. Replacement copies activation for retained rules and retires old matches with the previous inventory. Generate disabled suggestions on demand for inventories that predate matching.
+- Matching rules lets analysts edit shared wording or add aliases. Editing wording clears affected matches across the organization. Disabling clears this asset’s matches. Scan existing articles after edits on each affected asset.
+- With asset and Assess access, confirmation queues a 30-day scan when any rule is enabled. A manual lookback of zero scans all history. The misc worker advances the Core cursor by 200 visible articles per transaction. Core rechecks the requester and asset each time. Replacement supersedes pending runs. A queue failure leaves the confirmed inventory available.
+- Matching stories opens [Assess](assess-filters.md) for the asset. A mention indicates possible relevance. It never creates a vulnerability or report link.
 
 See [Worker Task Notifications](worker-task-notifications.md) and [Architecture and Boundaries](architecture-and-boundaries.md). The end-to-end workflow lives in `src/frontend/tests/playwright/test_e2e_asset_sbom.py`.

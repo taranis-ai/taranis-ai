@@ -422,6 +422,12 @@ class Story(BaseModel):
         )
         query = db.select(cls)
 
+        if filter_args.get("asset_match"):
+            from core.service.assess_asset_matches import matching_articles
+
+            matches = matching_articles(filter_args.get("_user"), filter_args)
+            query = query.where(cls.id.in_(matches.with_only_columns(NewsItem.story_id)))
+
         if "image_max_tlp" in filter_args:
             query = query.where(cls.within_tlp_limit(filter_args["image_max_tlp"]))
         if str(filter_args.get("missing_image_description", "")).lower() == "true":
@@ -749,6 +755,9 @@ class Story(BaseModel):
         self.refresh_tag_summaries_for_news_items(self.news_items)
         self.update_status(refresh_timestamps=False)
         self.record_revision(user, note="created")
+        from core.service.asset_intelligence import match_news_items
+
+        match_news_items([item.id for item in self.news_items])
         return {
             "message": "Story added successfully",
             "story_id": self.id,

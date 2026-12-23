@@ -9,6 +9,7 @@ from core.model.report_item import ReportItem
 from core.model.revision import advance_revision
 from core.model.story import Story
 from core.model.user import User
+from core.service.asset_intelligence import match_news_items
 from core.service.misp_auto_update import refresh_misp_auto_update_jobs
 from core.service.report_story_sync import ReportStorySyncService
 
@@ -29,6 +30,7 @@ class NewsItemService:
             return response, status
 
         if story := Story.get(news_item.story_id):
+            match_news_items([news_item.id])
             story.record_revision(user, note="update_news_item")
             db.session.commit()
             refresh_misp_auto_update_jobs([story.id])

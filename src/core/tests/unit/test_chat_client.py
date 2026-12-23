@@ -19,6 +19,11 @@ from core.service.chat import ChatClient, ChatProviderError, ChatProviderTimeout
 from tests.application.support.builders import build_news_item_payload, create_story
 
 
+def test_chat_search_does_not_expose_asset_membership():
+    with pytest.raises(ChatProviderError):
+        ChatService._search_filters('{"asset_match":true}', {}, set())
+
+
 def _response(payload: dict, status: int = 200) -> requests.Response:
     response = requests.Response()
     response.status_code = status

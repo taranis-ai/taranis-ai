@@ -1,0 +1,28 @@
+<div class="space-y-2" x-data="{ enabled: {{ 'true' if asset_filters.asset_match else 'false' }} }">
+  <label class="flex items-center gap-2">
+    <input type="checkbox"
+           class="checkbox checkbox-sm"
+           name="asset_match"
+           value="true"
+           {% if asset_filters.asset_match %}checked{% endif %}
+           @change="enabled = $el.checked; $refs.scope.disabled = !enabled">
+    Software matches
+  </label>
+  <fieldset x-ref="scope" x-show="enabled" {% if not asset_filters.asset_match %}disabled{% endif %} class="space-y-2">
+    <legend class="sr-only">Limit software matches</legend>
+    {% if asset_filter_error %}<p role="alert">{{ asset_filter_error }}</p>{% endif %}
+    {% for name, label, options in [('asset_id', 'Asset', asset_filter_lists.assets), ('asset_group_id', 'Asset group', asset_filter_lists.groups), ('asset_tag', 'Asset tag', asset_filter_lists.tags)] %}
+      <label class="block text-sm">
+        {{ label }}
+        <select name="{{ name }}" class="select select-sm w-full">
+          <option value="">All</option>
+          {% for item in options %}
+            {% set value = item if name == 'asset_tag' else item.id %}
+            <option value="{{ value }}"
+                    {% if asset_filters[name] == value %}selected{% endif %}>{{ item if name == 'asset_tag' else item.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    {% endfor %}
+  </fieldset>
+</div>

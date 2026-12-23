@@ -180,6 +180,11 @@
               <em>No summary available.</em>
             {% endif %}
           </div>
+          {% if asset_filters and asset_filters.asset_match and not detail_view %}
+            <a class="link link-primary text-sm"
+               @click.stop
+               href="{{ url_for('assess.asset_matches', story_id=story_id, assess_url=assess_return_url) }}">Why this matched</a>
+          {% endif %}
           {% if compact_view %}{{ story_tags(story, compact_view=true, selected_tags=active_tag_filters | default([])) }}{% endif %}
         </section>
 

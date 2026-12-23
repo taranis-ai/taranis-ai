@@ -13,6 +13,7 @@ def init(app: Flask):
     assess_bp = Blueprint("assess", __name__, url_prefix=f"{app.config['APPLICATION_ROOT']}")
 
     assess_bp.add_url_rule("/assess", view_func=StoryView.as_view("assess"))
+    assess_bp.add_url_rule("/story/<string:story_id>/asset-matches", view_func=StoryView.asset_matches, endpoint="asset_matches")
     assess_bp.add_url_rule("/assess/display", view_func=StoryView.display_preferences, methods=["POST"], endpoint="display_preferences")
     assess_bp.add_url_rule("/assess/attachments/<uuid:attachment_id>", view_func=StoryView.news_attachment, endpoint="news_attachment")
     assess_bp.add_url_rule("/assess/sources/<string:source_id>/icon", view_func=StoryView.source_icon, endpoint="source_icon")

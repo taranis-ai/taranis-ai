@@ -8,6 +8,7 @@ from core.managers.db_manager import db
 from core.model.asset import Asset, AssetCpe, AssetGroup, AssetVulnerability
 from core.model.asset_sbom import AssetSbomComponent, AssetSbomImport, AssetSbomUpload
 from core.model.user import User
+from core.service.asset_intelligence import install_triggers, trigger_suggestions
 
 
 class SbomImportError(ValueError):
@@ -74,7 +75,7 @@ def inventory_page(record: AssetSbomImport, user: User, page: int, target_id: st
         sha256=record.sha256,
         imported_at=record.serialize_datetime(record.confirmed or record.created),
         summary=record.summary,
-        components=[{**c.inventory, "id": c.id} for c in components],
+        components=[{**c.inventory, "id": c.id, "suggestions": trigger_suggestions(c.inventory)} for c in components],
         page=page,
         pages=pages,
         comparison=comparison,
@@ -110,6 +111,7 @@ def apply_import(
     create: SbomCreateAsset | None = None,
     asset_id: str | None = None,
     expected_sha256: str | None = None,
+    enable_software_matching: bool = True,
 ) -> tuple[Asset, bool]:
     """Apply a complete preview in one transaction, rejecting stale replacements."""
     AssetVulnerability.lock_matching(inventory=True)
@@ -156,6 +158,7 @@ def apply_import(
     added = [AssetCpe(value) for value in sorted(installed - retained)]
     record.projected_cpe_ids = [c.id for c in asset.asset_cpes if c.id in managed_ids] + [c.id for c in added]
     asset.asset_cpes.extend(added)
+    install_triggers(record, previous, create.enable_software_matching if create else enable_software_matching)
     if previous:
         db.session.delete(previous)
         db.session.flush()

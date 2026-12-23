@@ -10,6 +10,8 @@
       {% for key, label, href, available in [
         ('details', 'Asset details', url_for('assets.asset', asset_id=asset_id), can_read),
         ('inventory', 'Software inventory', url_for('assets.asset_sbom', asset_id=asset_id), can_read),
+        ('rules', 'Matching rules', url_for('assets.asset_triggers', asset_id=asset_id), can_read),
+        ('matches', 'Matching stories', url_for('assess.assess', asset_match='true', asset_id=asset_id), can_read and 'ASSESS_ACCESS' in current_user.permissions),
         ('cti', 'CTI information', url_for('assets.asset_cti', asset_id=asset_id), can_read),
         ('update', 'Update SBOM', url_for('assets.sbom_upload', asset_id=asset_id), 'ASSETS_CREATE' in current_user.permissions)
       ] %}

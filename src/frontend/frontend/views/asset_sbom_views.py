@@ -90,6 +90,7 @@ def preview_sbom(import_id: str):
                     f"/assets/{target_id}/sbom",
                     {
                         "import_id": import_id,
+                        "enable_software_matching": "enable_software_matching" in request.form,
                         "expected_sha256": request.form.get("expected_sha256") or None,
                     },
                 )
@@ -97,6 +98,7 @@ def preview_sbom(import_id: str):
                 response = persistence.api.api_post(
                     f"/assets/sbom-imports/{import_id}",
                     {
+                        "enable_software_matching": "enable_software_matching" in request.form,
                         "name": request.form.get("name", ""),
                         "asset_group_id": request.form.get("asset_group_id", ""),
                         "description": request.form.get("description", ""),
