@@ -14,7 +14,7 @@ from flask_jwt_extended import current_user
 from models.admin import ExportStoriesQuery
 from models.assess import Story as StoryPayload
 from sqlalchemy import bindparam, func, select, text
-from sqlalchemy.orm import joinedload, load_only, selectinload
+from sqlalchemy.orm import load_only, selectinload
 from sqlalchemy.sql import Select
 from werkzeug.exceptions import BadRequest, NotFound
 
@@ -184,26 +184,21 @@ class StoryService:
             refresh_misp_auto_update_jobs(story_ids)
         return result
 
-    @staticmethod
-    def _export_query(filters: ExportStoriesQuery) -> Select[Story]:
-        query = select(Story).order_by(Story.id)
+    @classmethod
+    def _export_page(cls, filters: ExportStoriesQuery, after: str | None) -> list[dict]:
+        # Page the parents and fetch their items separately. A join repeats the full ordering list for every item.
+        query = select(Story).where(Story.news_items.any()).order_by(Story.id).limit(EXPORT_PAGE_SIZE)
         if filters.timefrom is not None:
             query = query.where(Story.created >= filters.timefrom)
         if filters.timeto is not None:
             query = query.where(Story.created <= filters.timeto)
-        return query
-
-    @classmethod
-    def _export_page(cls, filters: ExportStoriesQuery, after: str | None) -> list[dict]:
-        # Limit the parent query so a page boundary cannot split a story's news items.
-        query = cls._export_query(filters).where(Story.news_items.any()).limit(EXPORT_PAGE_SIZE)
         if after:
             query = query.where(Story.id > after)
         if filters.metadata:
             return [story.to_export_dict() for story in cls._load_export_stories(query)]
         query = query.options(
             load_only(Story.id, Story.created, Story.news_item_order),
-            joinedload(Story.news_items).load_only(NewsItem.id, NewsItem.title, NewsItem.content),
+            selectinload(Story.news_items).load_only(NewsItem.id, NewsItem.title, NewsItem.content),
         )
         return [
             {
@@ -211,16 +206,16 @@ class StoryService:
                 "created": Story.serialize_datetime(story.created),
                 "news_items": [{"id": item.id, "title": item.title, "content": item.content} for item in story.ordered_news_items],
             }
-            for story in db.session.scalars(query).unique()
+            for story in db.session.scalars(query)
         ]
 
     @staticmethod
     def _load_export_stories(query: Select) -> list[Story]:
-        items = joinedload(Story.news_items)
+        items = selectinload(Story.news_items)
         query = query.options(
             selectinload(Story.attributes), selectinload(Story.misp_auto_update), items.joinedload(NewsItem.osint_source)
         ).options(items.selectinload(NewsItem.attributes), items.selectinload(NewsItem.tags), items.selectinload(NewsItem.attachments))
-        return list(db.session.scalars(query).unique().all())
+        return list(db.session.scalars(query))
 
     @classmethod
     def _export_records(cls, source: ExportStoriesQuery | list[str], user: User, revisions: dict[str, int]) -> Iterator[dict]:
