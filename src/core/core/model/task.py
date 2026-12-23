@@ -117,9 +117,11 @@ class Task(BaseModel):
             cutoff = func.datetime("now", "-30 seconds") if sqlite else func.timezone("UTC", func.now()) - timedelta(seconds=30)
             candidates = candidates.where(cls.last_run < cutoff)
 
+        # A normal My Tasks read should not write or commit the caller's session.
+        ids = db.session.scalars(candidates.with_for_update(skip_locked=True)).all()
+        if not ids:
+            return []
         if sqlite:
-            if db.session.scalar(candidates.limit(1)) is None:
-                return []
             # SQLite has a single writer and no SKIP LOCKED. Never wait behind a running import.
             conn = db.session.connection()
             timeout = conn.exec_driver_sql("PRAGMA busy_timeout").scalar_one()
@@ -133,12 +135,10 @@ class Task(BaseModel):
                 raise
             finally:
                 conn.exec_driver_sql(f"PRAGMA busy_timeout={timeout}")
-        else:
-            candidates = candidates.with_for_update(skip_locked=True)
 
         failed = (
             update(cls)
-            .where(cls._running_import(), cls.id.in_(candidates))
+            .where(cls._running_import(), cls.id.in_(ids))
             .values(status="FAILURE", result=cls._serialize_result({"message": message}), last_run=cls.utcnow())
             .returning(cls.user_id)
         )
