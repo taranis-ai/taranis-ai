@@ -10,7 +10,7 @@ Load for sharing, [admin health](frontend-development.md#rendering-and-state), w
 
 ## Dashboard library
 
-- Profiles configure Overview. [Personal dashboards](../dashboard-roadmap.md) store ordered card keys. Edits and deletes require the original revision. SQLAlchemy checks it at write time. Only the owner can request prior layouts with `history=1`.
+- Profiles configure Overview. [Personal dashboards](../user/dashboard/_index.md#personal-dashboards) store ordered card keys. Edits and deletes require the original revision. SQLAlchemy checks it at write time. Only the owner can request prior layouts with `history=1`.
 - Sync directory changes and remove deleted search keys from dashboards in the source transaction. Profile imports can reuse IDs. Lock the owner before the bookmark when both rows change.
 - On every item and card read, `DashboardLibraryService` checks [sharing rules](../user/dashboard/_index.md#sharing-and-pinning), card membership and `ASSESS_ACCESS` for searches and collections. Require active shares for other owners’ cards. Filter bookmark counts and Stories by viewer ACL/TLP.
 - Library reads go directly to Core. If a shared search has no valid criteria, return 404 to avoid opening the reader's default search.

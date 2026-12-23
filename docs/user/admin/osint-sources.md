@@ -60,3 +60,32 @@ Select **Export** to download a JSON file. If sources are selected, only those s
 ## Collect from sources
 
 Use **Collect** to collect one source, or **Collect All** to collect all enabled sources. Collection is worker-backed; if the job is queued but does not run, verify worker health in [Background Jobs](../getting-started/07_background-jobs.md).
+
+Source details show the lifetime number of collected items and the items collected in the last 24 hours, 7 days (default) or 30 days. Changing the period leaves the lifetime total unchanged.
+
+## Deleting sources
+
+Deleting a source also discards pending story and article reviews that contain incoming articles from it. This removes the whole review, even when it includes other sources. If the source has saved articles, deletion requires **Force** and removes those articles and any stories left empty.
+
+## Collection updates and fuzzy grouping
+
+When a collector fetches an article whose URL the source already has, Taranis AI updates the existing news item instead of adding a copy. Changed title, body, author or language appear with their before and after values in the story's **History**, and the story is marked unread again. Analyst edits, tags and story membership are kept.
+
+A new article from the same source joins an existing story when its text is similar enough to an article collected within the lookback window. Articles with different URLs always stay separate items, even with identical text. Set both values in **Admin Settings → Collection Similarity Matching**; changes apply to the next collection.
+
+| Setting | Default | Range | Meaning |
+| --- | --- | --- | --- |
+| `collection_group_threshold` | 85 | 1–100 | Minimum similarity for grouping |
+| `collection_lookback_days` | 30 | 1–36500 | How far back to look for similar articles |
+
+Only bodies of at least 256 bytes are compared. Short RSS summaries and shared boilerplate can group unrelated articles; raise the threshold if that happens. Raising `collection_lookback_days` later does not make older articles comparable: only articles inside the original window were fingerprinted during the upgrade.
+
+## News-item images
+
+Enable **Collect images (experimental)** on RSS, Simple Web, or Mastodon sources. Only new or changed articles trigger capture. Image-only changes are skipped.
+
+- Collectors try up to eight candidates per item. RSS tries enclosures first, then images in article order. On decode failure the collector tries any fallback, reports skipped images, and saves the article.
+- **Admin Settings → Limits & retention → Images per news item** keeps 1–8 distinct files (default 8). Lowering it preserves existing images. Static JPEG, PNG, and WebP files may each use up to 5 MiB and 20 megapixels.
+- Requests use source proxies and applicable cookies and can reach private hosts. Restrict worker egress. Database backups include original attachments. Story JSON exports omit file bytes.
+
+See [Assess image search](../assess/_index.md#news-item-images) and [Image2Text captioning](bots.md#image-descriptions).

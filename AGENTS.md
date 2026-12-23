@@ -4,11 +4,11 @@ Agent name: jipitiii. taranis.ai is an OSINT application; see [README.md](README
 
 ## Required Reading
 
-- Before application edits or validation: [Development Workflow](docs/agents/development-workflow.md).
-- Before component, model, API, queue, persistence, or datetime edits: [Architecture and Boundaries](docs/agents/architecture-and-boundaries.md).
-- **Never migrate SQLite.** Follow the [database migration policy](docs/agents/architecture-and-boundaries.md#database-migrations) when planning or reviewing schema changes and data backfills.
-- Before any `src/frontend` edit: [Frontend Development](docs/agents/frontend-development.md).
-- Before planning or editing application behavior: inspect [Agent Memory](docs/agents/README.md) and read every matching memory. Code remains authoritative; update memories when contracts, paths, caching, or validation change. Add and index substantial recurring workflows.
+- Before application edits or validation: [Development Workflow](docs/dev/development-workflow.md).
+- Before component, model, API, queue, persistence, or datetime edits: [Architecture and Boundaries](docs/dev/architecture-and-boundaries.md).
+- **Never migrate SQLite.** Follow the [database migration policy](docs/dev/architecture-and-boundaries.md#database-migrations) when planning or reviewing schema changes and data backfills.
+- Before any `src/frontend` edit: [Frontend Development](docs/dev/frontend-development.md).
+- Before planning or editing application behavior: inspect the [developer documentation index](docs/dev/README.md) and read every matching memory. Code remains authoritative; update memories when contracts, paths, caching, or validation change. Add and index substantial recurring workflows.
 
 ## Security and Git
 
@@ -31,4 +31,4 @@ Use the human contributor's known membership or explicit statement, never reposi
 - Add coverage only for uncovered behavior or material risks. Prefer extending existing tests; remove duplicates and mock-only tests. Zero new tests is appropriate when coverage suffices.
 - **No new tests, fixtures, helpers, or browser steps for cosmetic changes** (copy, labels, tooltips, icons, colors, spacing, layout). Update affected selectors/assertions only; use existing checks and brief browser inspection.
 - Skip frontend E2E and local signoff for documentation-only changes (including Markdown anywhere) and development tooling changes such as scripts under `dev/` that leave application behavior and the E2E harness unchanged. Check the affected docs or tools directly. Use `./dev/testpipeline.sh --skip-e2e` when audits, lint, and unit tests are relevant.
-- For changes to application behavior, service integration, or the E2E harness, commit and follow the [full signoff loop](docs/agents/development-workflow.md#feature-signoff-loop). Apply this rule to mixed changes too.
+- For changes to application behavior, service integration, or the E2E harness, commit and follow the [full signoff loop](docs/dev/development-workflow.md#feature-signoff-loop). Apply this rule to mixed changes too.

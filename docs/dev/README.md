@@ -1,6 +1,6 @@
-# Agent Memory
+# Developer Documentation
 
-Read matching memories before planning or editing application behavior. Code and tests are authoritative. Operational references own shared rules; feature memories own distinct contracts and pitfalls.
+Documentation for human and agent developers. Read matching memories before planning or editing application behavior. Code and tests are authoritative. Operational references own shared rules; feature memories own distinct contracts and pitfalls.
 
 ## Operational References
 
@@ -10,6 +10,12 @@ Read matching memories before planning or editing application behavior. Code and
 - [Test Design](test-design.md): coverage and fixture conventions. Required before test changes.
 - [Frontend E2E Harness](frontend-e2e-harness.md): isolated Compose stacks, service selection, and diagnostics.
 - [Release Gate Tests](release-gate-tests.md): validation against published images.
+
+## Maintainer References
+
+- [Creating a Release](releasing.md): release checklist, tagging and attestation checks.
+- [Software Bills of Materials](sbom.md): image and Python dependency SBOM scope.
+- [Threat Model](threat-model.md): trust boundaries, security controls and deployment risks. Linked from `.github/SECURITY.md`.
 
 ## Feature Memories
 
@@ -38,12 +44,14 @@ Read matching memories before planning or editing application behavior. Code and
 - [Mastodon Collector](mastodon-collector.md): timelines, pagination, tokens, and cursors.
 - [Bot Run Order DAG](bot-run-order-dag.md): bot dependencies and scheduling.
 - [Story Clustering](story-clustering.md): direct worker library integration, reduced input, and provider configuration.
+- [Deleting Stories and Reports](story-report-deletion.md): report links, deletion paths, revisions, and 409 races.
 - [IntelOwl Enrichment](intelowl-enrichment.md): IOC persistence, CTI aggregation, and analyzer setup.
 - [MISP Auto-Update](misp-auto-update.md): worker imports, conflict review, scheduled pushes, proposals, and feedback prevention.
 - [Worker Parameters](worker-parameters.md): registry, configuration semantics, secrets, and migration.
 - [Worker Task Notifications](worker-task-notifications.md): queue priority, results, and My Tasks.
 - [Scheduler Dashboard](scheduler-dashboard.md): RQ lists, refresh, failures, and history.
 - [Realtime Events](realtime-events.md): Centrifugo, authentication, reconnects, broadcasts, and presence.
+- [Realtime Architecture Decision](realtime-decision.md): why Centrifugo, targets, non-goals, failure behavior, and deferred options.
 - [Notification Center](notification-center.md): tab-session notification history.
 - [Public Product Publishing](public-product-publishing.md): copying, rendering, and public files.
 - [RBAC ACL Behavior](rbac-acl.md): content ACLs, TLP, and admin isolation.

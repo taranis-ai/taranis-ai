@@ -1,6 +1,6 @@
 # Security Policy
 
-The [Taranis AI threat model](../docs/security/threat-model.md) describes trust boundaries, security controls and deployment risks.
+The [Taranis AI threat model](../docs/dev/threat-model.md) describes trust boundaries, security controls and deployment risks.
 
 ## Supported Versions
 

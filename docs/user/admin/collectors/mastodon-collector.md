@@ -38,6 +38,7 @@ See Mastodon's API documentation for the [hashtag and home timeline endpoints](h
 |---|---|---|
 | `INSTANCE_URL` | Yes | Origin of the Mastodon instance, for example `https://chaos.social`. Do not include credentials, a path, query, or fragment. |
 | `TIMELINE` | Yes | One of `hashtag`, `home`, or `account`. |
+| `COLLECTION_MODE` | No | `complete` (default) or `latest`. See [Collection modes](#collection-modes). |
 | `HASHTAG` | Hashtag mode | Hashtag with or without a leading `#`, for example `curl` or `#curl`. Letters, numbers, and underscores are accepted. |
 | `ACCOUNT` | Account mode | Account handle without a URL, for example `alice@example.social`. A leading `@` is optional. |
 | `ACCESS_TOKEN` | Home and account modes; sometimes hashtag mode | User access token created on the same Mastodon instance as `INSTANCE_URL`. |
@@ -47,7 +48,7 @@ See Mastodon's API documentation for the [hashtag and home timeline endpoints](h
 | `TLP_LEVEL` | No | TLP level assigned to imported News Items. |
 | `REFRESH_INTERVAL` | No | Five-field cron schedule. If empty, the global collector interval applies. See [collector scheduling](../bots.md#common-settings). |
 
-The global **Collector Entry Limit** in [Administration → Settings](../settings.md) limits the number of posts processed during each run.
+The RSS **Collector Entry Limit** does not apply to Mastodon sources. The collection mode decides how many posts a run imports.
 
 ### Example: `#curl` on `chaos.social`
 
@@ -94,11 +95,16 @@ Mastodon's developer documentation describes [user tokens](https://docs.joinmast
 
 The collector polls Mastodon's REST API; it does not open a long-lived streaming connection and does not update Mastodon timeline markers.
 
-On the first successful run, Taranis imports the newest posts up to the global Collector Entry Limit. Later runs request posts newer than the saved cursor. The cursor is stored with the latest collector task result and advances only after the collected News Items are published successfully. A failed Mastodon request or failed publication does not advance it.
+On the first successful run, Taranis imports the newest page of posts (up to 40) in either mode. Later runs request posts newer than the saved cursor, as described under [Collection modes](#collection-modes). The cursor is stored with the latest collector task result and advances only after the collected News Items are published successfully. A failed Mastodon request or failed publication does not advance it.
 
-Cursor state is intentionally best-effort. Deleting task history, retaining no task result for an inactive source, or restoring a database without recent task results can remove it. The next run then starts again from the newest posts. Core deduplication makes replay safe, but posts older than the entry limit may be skipped after such a reset.
+Cursor state is intentionally best-effort. Deleting task history, retaining no task result for an inactive source, or restoring a database without recent task results can remove it. The next run then starts again from the newest page. Core deduplication makes replay safe, but older posts may be skipped after such a reset.
 
-Changing the instance, timeline mode, hashtag, token owner, or target account establishes a new timeline identity and starts a new cursor. Preview ignores the cursor and never changes collection progress.
+Changing the instance, timeline mode, hashtag, token owner, or target account establishes a new timeline identity and starts a new cursor. Changing only the collection mode keeps the cursor. Preview ignores the cursor and never changes collection progress.
+
+### Collection modes
+
+- **`complete`** (default) collects every post newer than the cursor and follows as many API pages as needed until the source is caught up. It keeps continuity, but a run after a long downtime can make many API requests, use a lot of worker memory, and hit the instance's rate limit.
+- **`latest`** collects only the newest page of up to 40 posts. It keeps collection current and bounded. When older posts were skipped to stay current, the task result shows a warning. Those posts are skipped permanently: switching from `latest` to `complete` cannot recover them.
 
 ### Mapping and deduplication
 

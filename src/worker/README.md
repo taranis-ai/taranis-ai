@@ -8,7 +8,7 @@ RSS sources expose collection health through their persisted task status. Respon
 
 Collectors using the shared HTTP request helper (including RSS, Simple Web, and RT) report guidance for connection failures and timeouts to check worker-container DNS, network access, and `PROXY_SERVER`. Read timeouts can occur after a connection succeeds. Technical exception details stay in worker logs at ERROR level, with tracebacks available at DEBUG level. Connection and timeout diagnostics remain HTTP request exceptions, preserving RT’s existing per-item error handling. This does not add automatic retries; see [deployment troubleshooting](../../deploy/README.md#collector-network-errors).
 
-On initial collection, collectors prefer feed/RT images, then declared website icons (Apple touch icons first), then conventional root icons. Downloads share a five-second budget and four request slots; failures do not fail collection. Core validates accepted images, and existing icons are not automatically refreshed. Icon requests honor source proxies and private hosts, while stripping source credentials across origins. See [HTTP client contracts](../../docs/agents/http-clients.md) for network and discovery limits.
+On initial collection, collectors prefer feed/RT images, then declared website icons (Apple touch icons first), then conventional root icons. Downloads share a five-second budget and four request slots; failures do not fail collection. Core validates accepted images, and existing icons are not automatically refreshed. Icon requests honor source proxies and private hosts, while stripping source credentials across origins. See [HTTP client contracts](../../docs/dev/http-clients.md) for network and discovery limits.
 
 Email, FTP, and SFTP publishers use `NETWORK_TIMEOUT` (default: 30 seconds) for network inactivity. Saving a preset rejects explicit or default values above half a positive core `RQ_DEFAULT_JOB_TIMEOUT` (900 seconds with the default 1800-second job timeout); errors show the maximum and required job timeout. Execution also caps the effective value at half the actual job timeout, including existing presets.
 
@@ -57,10 +57,10 @@ Topic classification saves eight probabilities and the highest-scoring topic per
 ## Bot execution
 
 - Automatic runs skip completed bot types on changed stories. Manual selections force a rerun.
-- [Pipelines](../../docs/agents/bot-run-order-dag.md) commit stages together except immediate tag uploads. Uploaded tags survive later failures.
-- `REQUESTS_TIMEOUT` overrides network timeouts. `EXECUTION_TIMEOUT` controls each attempt. [Batch polling](../../docs/agents/llm-endpoints.md#openrouter-batch-processing) waits separately.
+- [Pipelines](../../docs/dev/bot-run-order-dag.md) commit stages together except immediate tag uploads. Uploaded tags survive later failures.
+- `REQUESTS_TIMEOUT` overrides network timeouts. `EXECUTION_TIMEOUT` controls each attempt. [Batch polling](../../docs/dev/llm-endpoints.md#openrouter-batch-processing) waits separately.
 - Pipelines and queued LLM/tagging jobs resume from Redis after execution timeouts. Redis restarts lose checkpoints. Check My Tasks for outcomes and worker logs for attempts.
 
 ## Architecture
 
-See [Architecture and Boundaries](../../docs/agents/architecture-and-boundaries.md).
+See [Architecture and Boundaries](../../docs/dev/architecture-and-boundaries.md).

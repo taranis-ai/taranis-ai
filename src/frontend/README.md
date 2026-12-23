@@ -160,4 +160,4 @@ pytest
 
 There are [e2e tests](./tests/playwright/README.md) using Playwright, including the browser suite and the RQ/Redis integration e2e suite.
 
-[Story editor updates](../../docs/agents/realtime-events.md#story-editor-ai-results) use SSE and HTMX to refresh only the fields a bot changed. Generated values replace drafts in those fields. Other edits and open tag drafts survive. Cancel and reopen a tag editor to see saved tags. Reload after a missed event or when realtime is off.
+[Story editor updates](../../docs/dev/realtime-events.md#story-editor-ai-results) use SSE and HTMX to refresh only the fields a bot changed. Generated values replace drafts in those fields. Other edits and open tag drafts survive. Cancel and reopen a tag editor to see saved tags. Reload after a missed event or when realtime is off.
