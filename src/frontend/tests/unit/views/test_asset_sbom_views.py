@@ -1,7 +1,7 @@
 import json
 
 from lxml import html
-from models.sbom import SbomComponent, SbomInventory, SbomSummary
+from models.sbom import InventoryComponent, SbomInventory, SbomSummary
 
 from frontend.cache import add_user_to_cache
 from frontend.config import Config
@@ -25,7 +25,7 @@ def test_confirmation_preserves_asset_details_after_error(authenticated_client, 
             components_with_cpes=1,
             invalid_cpe_count=0,
         ),
-        components=[SbomComponent(type="library", name="openssl", cpes=["cpe:/a:openssl:openssl"])],
+        components=[InventoryComponent(type="library", name="openssl", cpes=["cpe:/a:openssl:openssl"])],
         page=1,
         pages=1,
     )
@@ -37,8 +37,10 @@ def test_confirmation_preserves_asset_details_after_error(authenticated_client, 
     assert response.status_code == 403
     submitted = json.loads(next(call.request.body for call in responses_mock.calls if call.request.method == "POST"))
     assert submitted["tags"] == ["Production", "Web"]
+    assert submitted["enable_software_matching"] is False
     tree = html.fromstring(response.text)
     assert tree.xpath('//input[@name="name"]/@value') == ["Portal"]
+    assert tree.xpath('//input[@name="enable_software_matching" and not(@checked)]')
     assert tree.xpath('//textarea[@name="tags_text"]/text()') == [form["tags_text"]]
     assert tree.xpath('//textarea[@name="description"]/text()') == [form["description"]]
     assert tree.xpath('//select[@name="asset_group_id"]/option[@selected]/@value') == ["default"]

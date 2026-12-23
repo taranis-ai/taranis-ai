@@ -10,7 +10,7 @@
         <section class="card bg-base-200 p-4 space-y-3 break-words">
           <h2 class="text-lg font-semibold">
             <a class="link"
-               href="{{ url_for('assess.story', story_id=story_id, assess_url=assess_return_url) }}">{{ matches[0].article or 'Open supporting story' }}</a>
+               href="{{ url_for('assess.story', story_id=story_id, assess_url=assess_return_url, _anchor='news-item-card-' ~ article_id) }}">{{ matches[0].article or 'Open supporting story' }}</a>
           </h2>
           {% for match in matches %}
             <div class="space-y-1">

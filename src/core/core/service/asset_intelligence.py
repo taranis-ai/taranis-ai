@@ -209,11 +209,14 @@ def match_evidence(rule: SoftwareMatchRule, fields: dict[str, str]) -> list[dict
     reasons = []
     for field, text in fields.items():
         if match := phrase_pattern(rule.phrase).search(text):
+            start = max(0, match.start() - 80)
+            end = match.end() + 80
+            excerpt = ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
             reasons.append(
                 {
                     "field": field,
                     "matched_text": match.group(),
-                    "excerpt": text[max(0, match.start() - 80) : match.end() + 80],
+                    "excerpt": excerpt,
                     "context": context,
                 }
             )

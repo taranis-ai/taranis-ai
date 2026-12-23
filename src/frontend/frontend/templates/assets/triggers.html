@@ -14,7 +14,7 @@
               class="flex flex-wrap gap-3 items-end">
           <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
           <label>
-            Collected in the last N days (0 = all history)
+            Days to look back (0 for all history)
             <input name="days" type="number" min="0" max="36500" value="30" required class="input input-bordered w-24">
           </label>
           <button class="btn btn-primary" type="submit">Scan existing articles</button>
@@ -22,10 +22,10 @@
       {% endif %}
     {% endif %}
     {% if data %}
-      <p>Software-name phrases and optional context used to match collected articles. Import choices set defaults for new rules. Enable, disable, or refine them here. Broad vendor, supplier, and ambiguous terms start disabled.</p>
-      <p>Matching phrases and context are shared across assets in the importing organization, including future imports of the same software. Enabled choices apply only to this asset’s listed versions.</p>
-      <p>Shared phrase edits remove old evidence on every participating asset. Scan existing articles on those assets to refresh historical results.</p>
-      <p>Phrases match whole words, ignoring case. Optional context requires at least one context phrase in the same article. Installed versions are shown for reference and need not appear in the article.</p>
+      <div class="space-y-1 max-w-4xl">
+        <p>Enable rules for this asset. Phrases match whole words in an article’s title or body, regardless of case or installed version.</p>
+        <p><strong>Shared edits</strong> change the phrase or context for every asset using this package in your organization. Scan each affected asset again to refresh past matches.</p>
+      </div>
       <form method="get" class="flex flex-wrap gap-2 items-end">
         {% if request.args.get("component_id") %}
           <input type="hidden" name="component_id" value="{{ request.args['component_id'] }}">
@@ -90,10 +90,10 @@
               <h2 class="font-bold">{{ trigger.phrase }}</h2>
               <span class="badge {{ 'badge-success' if trigger.enabled else 'badge-ghost' }}">{{ 'Enabled' if trigger.enabled else 'Disabled' }}</span>
             </div>
-            <p>Component: {{ trigger.component }} · Versions: {{ trigger.versions | join(", ") }} · Sources: {{ trigger.sources | join(", ") }}</p>
+            <p>{{ trigger.component }} {{ trigger.versions | join(", ") }} · {{ trigger.sources | map("upper") | join(" + ") }}</p>
             {% if trigger.purl %}<p class="text-xs break-all">{{ trigger.purl }}</p>{% endif %}
-            {% if not trigger.has_cpe %}<p class="text-warning">Review this component name carefully because it has no valid CPE.</p>{% endif %}
-            {% if trigger.context %}<p>Requires any context: {{ trigger.context | join(", ") }}</p>{% endif %}
+            {% if not trigger.has_cpe %}<p class="text-sm">No valid CPE. Review the component name before relying on this rule.</p>{% endif %}
+            {% if trigger.context %}<p>Requires {{ trigger.context | join(" or ") }} in the same article</p>{% endif %}
             {% if can_edit and trigger.can_edit_rule %}
               {% for action, label, key, value in [('edit', 'Edit rule', 'trigger_id', trigger.id), ('create', 'Add alternative matching phrase', 'component_id', trigger.component_id)] %}
                 {% set editing = action == 'edit' %}
