@@ -3,7 +3,7 @@ from functools import wraps
 from hmac import compare_digest
 
 from flask import Flask, Response, g, make_response, request
-from flask_jwt_extended import JWTManager, current_user, get_jwt, get_jwt_identity, verify_jwt_in_request
+from flask_jwt_extended import JWTManager, current_user, get_jwt_identity, verify_jwt_in_request
 from flask_jwt_extended.exceptions import JWTExtendedException
 from jwt.exceptions import PyJWTError
 
@@ -125,13 +125,13 @@ def _has_valid_api_key(log_failures: bool = False) -> bool:
 def _jwt_authorize(permissions_set: set[str]) -> tuple[dict[str, str], int] | None:
     try:
         verify_jwt_in_request()
-    except (JWTExtendedException, PyJWTError) as ex:
-        logger.exception(str(ex))
+    except (JWTExtendedException, PyJWTError):
+        logger.warning("JWT verification failed")
         return AUTH_ERROR
 
     user_name = get_jwt_identity()
     if not user_name:
-        logger.store_auth_error_activity(f"Missing identity in JWT: {get_jwt()}")
+        logger.store_auth_error_activity("Missing identity in JWT")
         return AUTH_ERROR
 
     permission_claims = current_user.get_permissions()
