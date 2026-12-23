@@ -54,7 +54,7 @@ For manual imports, enable **From URL → Collect images (experimental)**. Use *
 
 ### Story import and export
 
-Use **Share → Export to JSON** for one or more stories. Import Assess or Admin exports via **Create manual news item → Create from file** or **Admin → Settings → Import Stories**. Standalone items each get a new story. [Transfers](story-transfers.md) never overwrite existing content.
+[Share selected Stories or import a JSON file](story-transfers.md).
 
 Stories from a [Taranis AI connector](../admin/connectors.md#taranis-ai-connector) use local permissions. Edits, grouping, votes and flags stay local.
 

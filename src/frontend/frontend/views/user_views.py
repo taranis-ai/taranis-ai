@@ -157,7 +157,8 @@ class UserTaskView(MethodView):
                 order=filters.order,
             )
             template = "user_tasks/table.html" if is_htmx_request() else "user_tasks/index.html"
-            return render_template(template, tasks=tasks, live_tasks_available=result.live_tasks_available), 200
+            importing = any(task.task == "story_import" and task.status == "RUNNING" for task in result.items)
+            return render_template(template, tasks=tasks, live_tasks_available=result.live_tasks_available, importing=importing), 200
         except HTTPException:
             raise
         except Exception:

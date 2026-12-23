@@ -38,6 +38,7 @@ dependencies = [
     "sentry-sdk[flask]",
     "fuzzbite",
     "taranis-llm-bot==0.2.0",
+    "ijson>=3.6.0",
 ]
 dynamic = ["version"]
 

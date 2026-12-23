@@ -50,7 +50,8 @@ def test_settings_export_error_returns_oob_notification(app, monkeypatch):
             return {"error": "Failed to export stories."}
 
     class FakeCoreApi:
-        def api_download(self, action_url):
+        def api_download(self, action_url, read_timeout):
+            assert read_timeout == 600
             assert action_url == "/settings/export-stories"
             return FakeResponse()
 

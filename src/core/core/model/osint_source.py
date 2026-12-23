@@ -220,11 +220,11 @@ class OSINTSource(BaseModel):
         return None
 
     @classmethod
-    def create_manual_source(cls) -> "OSINTSource":
+    def create_manual_source(cls, commit: bool = True) -> "OSINTSource":
         if existing_manual := cls.get_by_key("manual"):
             return existing_manual
 
-        return cls.add(
+        source = cls.from_dict(
             {
                 "id": "manual",
                 "name": "Manual",
@@ -234,6 +234,12 @@ class OSINTSource(BaseModel):
                 "parameters": {},
             }
         )
+        db.session.add(source)
+        if commit:
+            db.session.commit()
+        else:
+            db.session.flush()
+        return source
 
     @classmethod
     def get_manual(cls) -> "OSINTSource":

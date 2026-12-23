@@ -112,7 +112,8 @@ class Logger(TaranisLogger):
         return request.full_path[: fp_len - 1] if request.full_path[fp_len - 1] == "?" else request.full_path
 
     def resolve_data(self):
-        if "application/json" not in request.headers.get("Content-Type", ""):
+        # Never read or log rejected imports, even when labelled JSON.
+        if request.endpoint in {"assess.import", "assess.import_file"} or "application/json" not in request.headers.get("Content-Type", ""):
             return ""
         if request.data is None:
             return ""

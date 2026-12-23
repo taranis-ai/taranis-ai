@@ -1,8 +1,6 @@
-import io
 from datetime import UTC, datetime
-from typing import Any
 
-from flask import Response, send_file
+from flask.typing import ResponseReturnValue
 from models.admin import ExportStoriesQuery
 from pydantic import ValidationError
 from werkzeug.datastructures import MultiDict
@@ -13,36 +11,12 @@ from core.service.story import StoryService
 
 class AdminService:
     @staticmethod
-    def _build_export_filename() -> str:
-        timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-        return f"story_export_{timestamp}.json"
-
-    @classmethod
-    def export_stories(cls, request_args: MultiDict[str, str]) -> Response | tuple[dict[str, Any], int]:
+    def export_stories(request_args: MultiDict[str, str]) -> ResponseReturnValue:
         try:
             query = ExportStoriesQuery.model_validate(request_args.to_dict())
         except ValidationError as exc:
             logger.warning("Invalid export stories query")
             return {"error": ExportStoriesQuery.format_validation_errors(exc)}, 400
 
-        try:
-            export_method = StoryService.export_with_metadata if query.metadata else StoryService.export
-            data = export_method(query.timefrom, query.timeto)
-        except Exception:
-            logger.exception("Failed to export stories")
-            return {"error": "Failed to export stories"}, 500
-
-        if data is None:
-            logger.error("Story export returned no data")
-            return {"error": "Unable to export"}, 400
-
-        if not isinstance(data, (bytes, bytearray)):
-            logger.error(f"Story export returned invalid payload type: {type(data)}")
-            return {"error": "Failed to export stories"}, 500
-
-        return send_file(
-            io.BytesIO(bytes(data)),
-            download_name=cls._build_export_filename(),
-            mimetype="application/json",
-            as_attachment=True,
-        )
+        prefix = "story_export_metadata" if query.metadata else "story_export"
+        return StoryService.export_file(query, f"{prefix}_{datetime.now(UTC):%Y%m%dT%H%M%SZ}.json")

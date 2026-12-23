@@ -1,5 +1,6 @@
 import json
 import os
+import time
 import uuid
 from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlparse
@@ -59,6 +60,21 @@ def start_admin_onboarding_from_dashboard(page: Page):
     expect(page.locator("#onboarding-root")).to_have_count(1)
     page.get_by_role("link", name="Admin Dashboard").click()
     expect_driver_step(page, "Admin Dashboard")
+
+
+def expect_finished_transfer(page: Page):
+    expect(page.get_by_test_id("my-tasks-page")).to_be_visible()
+    refresh = page.locator("#user-tasks-refresh")
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            expect(page.get_by_test_id("user-task-row")).to_contain_text("Success", timeout=1000)
+            return
+        except AssertionError:
+            if time.monotonic() >= deadline:
+                raise
+        if refresh.is_visible():
+            refresh.click()
 
 
 def remove_tz(date_time: str) -> str:
@@ -442,12 +458,14 @@ class TestEndToEndAdmin(BaseE2ETest):
         expect(page.locator('input[name="parameters[XPATH]"]')).to_have_value("//article")
         page.get_by_role("button", name="Change creation method").click()
         page.get_by_role("button", name="From file", exact=True).click()
+        # The default 60-second HTMX timeout would interrupt a slow upload.
+        expect(page.locator("#stories-import-form")).to_have_attribute("hx-config", "timeout:0")
         file_input = page.locator('input[type="file"]')
-        file_input.set_input_files({"name": "invalid.json", "mimeType": "application/json", "buffer": b"invalid JSON"})
-        with page.expect_response(create_news_item_url) as response_info:
+        file_input.set_input_files({"name": "invalid.json", "mimeType": "application/json", "buffer": b""})
+        with page.expect_response("**/story/import?attempt=*") as invalid:
             page.get_by_role("button", name="Create from file", exact=True).click()
-        assert response_info.value.status == 400
-        expect(page.locator("#notification-bar")).to_contain_text("Invalid JSON file.")
+        assert invalid.value.status == 400
+        expect(page.locator("#notification-bar")).to_contain_text("Select a nonempty file.")
         expect(file_input).to_be_visible()
         assert file_input.evaluate("input => input.files[0].name") == "invalid.json"
         page.get_by_role("button", name="Change creation method").click()
@@ -1655,24 +1673,21 @@ class TestEndToEndAdmin(BaseE2ETest):
             if destination == "create":
                 page.goto(url_for("assess.get_news_item", news_item_id="0", _external=True))
                 page.get_by_role("button", name="From file", exact=True).click()
-                form = page.locator("form").filter(has=page.get_by_role("button", name="Create from file", exact=True))
-                submit_url = url_for("assess.create_news_item", _external=True)
             else:
                 page.goto(url_for("admin_settings.settings", _external=True))
-                form = page.locator("#stories-import-form")
-                submit_url = url_for("assess.import_stories", _external=True)
-            form.locator('input[type="file"]').set_input_files(
-                {"name": "export.json", "mimeType": "application/json", "buffer": json.dumps(exported).encode()}
+            form = page.locator("#stories-import-form")
+            encoding = "utf-16" if export_kind == "news_item" else "utf-8"
+            content = json.dumps(exported).encode(encoding)
+            form.locator('input[type="file"]').set_input_files({"name": "export.json", "mimeType": "application/json", "buffer": content})
+            submit = form.get_by_test_id("settings-story-import-submit")
+            with page.expect_response("**/story/import?attempt=*") as uploaded:
+                submit.click()
+            assert uploaded.value.status == 202
+            assert uploaded.value.request.headers["content-type"] == "application/octet-stream"
+            expect_finished_transfer(page)
+            expect(page.get_by_test_id("user-task-row")).to_contain_text(
+                "Imported 1 news item successfully" if export_kind == "news_item" else "Imported 1 story successfully"
             )
-            with page.expect_response(submit_url) as response_info:
-                form.get_by_role("button", name="Create from file" if destination == "create" else "Import Stories", exact=True).click()
-            assert response_info.value.ok
-            if destination == "create":
-                expect(page).to_have_url(url_for("assess.assess", _external=True))
-            else:
-                expect(
-                    page.get_by_text("Imported 1 news item successfully" if export_kind == "news_item" else "Imported 1 story successfully")
-                ).to_be_visible()
             page.goto(url_for("assess.assess", search=title, _external=True))
             card = page.locator("article", has=page.get_by_test_id("story-title").filter(has_text=title)).first
             expect(card).to_be_visible()
@@ -1702,7 +1717,6 @@ class TestEndToEndAdmin(BaseE2ETest):
         news_conflict_input = settings_form.get_by_test_id("settings-default-news-item-conflict-retention").first
         onboarding_switch = settings_form.locator("#settings-onboarding-enabled").first
         settings_submit = settings_form.get_by_test_id("settings-submit").first
-        stories_import_url = url_for("assess.import_stories", _external=True)
 
         def go_to_admin_settings():
             page.goto(url_for("admin_settings.settings", _external=True))
@@ -1898,12 +1912,10 @@ class TestEndToEndAdmin(BaseE2ETest):
                 news_item["osint_source_id"] = "manual"
                 news_item.pop("hash", None)
 
-            export_file.write_text(json.dumps([story_to_import]), encoding="utf-8")
-
-            with page.expect_response(stories_import_url) as response_info:
-                page.get_by_test_id("settings-story-import-file").set_input_files(str(export_file))
-                page.get_by_test_id("settings-story-import-submit").click()
-            assert response_info.value.ok, f"Expected 2xx status, but got {response_info.value.status}"
+            export_file.write_bytes(json.dumps([story_to_import]).encode())
+            page.get_by_test_id("settings-story-import-file").set_input_files(export_file)
+            page.get_by_test_id("settings-story-import-submit").click()
+            expect_finished_transfer(page)
 
             page.goto(url_for("assess.assess", _external=True))
             expect(page.get_by_test_id("assess")).to_be_visible()

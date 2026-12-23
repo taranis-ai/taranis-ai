@@ -5,7 +5,6 @@ import hashlib
 import uuid
 from collections import Counter
 from collections.abc import Callable
-from json import JSONDecodeError
 from typing import Any, cast
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
@@ -15,6 +14,7 @@ from flask_jwt_extended import current_user
 from models.assess import (
     ASSESS_FILTER_KEYS,
     ASSESS_FILTER_MULTI_KEYS,
+    STORY_IMPORT_MAX_BYTES,
     AssessSearchFilters,
     AssessSource,
     BulkAction,
@@ -35,9 +35,9 @@ from models.revision_diff import build_story_revision_diff_payload
 from models.user import ProfileSettings
 from models.worker_parameters import SimpleWebCollectorParameters, normalize_parameter_values
 from pydantic import ValidationError
-from requests import RequestException
+from requests import RequestException, Timeout
 from requests import Response as RequestsResponse
-from werkzeug.datastructures import FileStorage, ImmutableMultiDict
+from werkzeug.datastructures import ImmutableMultiDict
 from werkzeug.exceptions import Forbidden, HTTPException
 
 from frontend.auth import auth_required, update_current_user_cache
@@ -1347,7 +1347,9 @@ class StoryView(BaseView):
             else NewsItem.model_construct(id="", osint_source_id="manual")
         )
         status = CoreApi().get_collector_status() if news_item_id == "0" else {}
-        return render_template("assess/news_item_create.html", news_item=news_item, collectors_stopped=status.get("stopped"))
+        return render_template(
+            "assess/news_item_create.html", news_item=news_item, collectors_stopped=status.get("stopped"), story_import_id=uuid.uuid4()
+        )
 
     @classmethod
     @auth_required()
@@ -1408,8 +1410,8 @@ class StoryView(BaseView):
             form_data = parse_formdata(request.form)
             return cls._create_news_item_from_url(url, form_data.get("parameters", {}))
 
-        if upload_file := request.files.get("file"):
-            return cls._create_news_item_from_file(upload_file)
+        if "file" in request.files:
+            return cls.import_stories()
 
         item_data = parse_formdata(request.form)
         item_data["collected"] = datetime.datetime.now(datetime.UTC).isoformat()
@@ -1509,63 +1511,62 @@ class StoryView(BaseView):
         return render_template("assess/news_item_card_fragment.html", news_item=news_item, story=story, edit_tags=True)
 
     @classmethod
-    def _create_news_item_from_file(cls, file: FileStorage):
-        if file.filename == "":
-            return make_response(cls.render_response_notification({"error": "No file selected for upload."}), 400)
-        try:
-            json_data = json.loads(file.read())
-            core_response = CoreApi().api_post("/assess/import", json_data=json_data)
-        except JSONDecodeError, UnicodeDecodeError:
-            return make_response(cls.render_response_notification({"error": "Invalid JSON file."}), 400)
-        except HTTPException:
-            raise
-        except Exception:
-            logger.exception("Failed to create news item from file.")
-            return make_response(cls.render_response_notification({"error": "Failed to create news item from file."}), 500)
-
-        if not core_response.ok:
-            return make_response(cls.get_notification_from_response(core_response), core_response.status_code)
-        flash("File imported successfully", "success")
-        return cls.redirect_htmx(url_for("assess.assess"))
-
-    @classmethod
-    @auth_required()
+    @auth_required("ASSESS_CREATE")
     def import_stories(cls):
-        if not (upload_file := request.files.get("file")):
-            return make_response(cls.render_response_notification({"error": "No file selected for import."}), 400)
+        attempt = request.args.get("attempt", type=uuid.UUID)
 
-        if upload_file.filename == "":
-            return make_response(cls.render_response_notification({"error": "No file selected for import."}), 400)
+        def failure(message: str, status: int, headers: dict | None = None):
+            if is_htmx_request():
+                return cls.render_response_notification({"error": message}), status, headers or {}
+            flash(message, "error")
+            if attempt and status in {409, 502, 503, 504}:
+                # A new form would lose the ID of an upload that may already have been accepted.
+                return redirect(url_for("user.tasks", search=attempt), code=303)
+            target = "admin_settings.settings" if request.form.get("origin") == "admin_settings" else "assess.get_news_item"
+            return redirect(url_for(target), code=303)
+
+        if request.mimetype == "application/octet-stream":
+            if not attempt or request.content_encoding:
+                return failure("Invalid upload request.", 400)
+            request.max_content_length = STORY_IMPORT_MAX_BYTES
+            size = request.content_length
+            if size is None:
+                return failure("File size is required.", 411)
+            if size > STORY_IMPORT_MAX_BYTES:
+                return failure("Select a JSON file up to 512 MB.", 413)
+            stream = request.stream
+        else:
+            # Native multipart forms retain the ordinary request limit and CSRF form field.
+            upload = request.files.get("file")
+            if not upload:
+                return failure("Select a file to import.", 400)
+            stream = upload.stream
+            size = stream.seek(0, 2)
+            stream.seek(0)
+            attempt = attempt or uuid.uuid4()
+        if not size:
+            return failure("Select a nonempty file.", 400)
 
         try:
-            json_data = json.loads(upload_file.read())
-            core_response = CoreApi().api_post("/assess/import", json_data=json_data)
-        except JSONDecodeError:
-            logger.warning("Failed to decode story import JSON payload.")
-            return make_response(cls.render_response_notification({"error": "Invalid JSON file."}), 400)
-        except HTTPException:
-            raise
-        except Exception:
-            logger.exception("Failed to import stories.")
-            return make_response(cls.render_response_notification({"error": "Failed to import stories."}), 500)
+            response = CoreApi().upload_stories(stream, size, str(attempt))
+        except RequestException:
+            return failure("Could not confirm upload. Check My Tasks before retrying.", 502)
 
-        if not getattr(core_response, "ok", False):
-            status_code = getattr(core_response, "status_code", 500) or 500
-            try:
-                notification_html = cls.get_notification_from_response(core_response)
-            except Exception:
-                notification_html = cls.render_response_notification({"error": "Failed to import stories."})
-            return make_response(notification_html, status_code)
-
-        result = core_response.json()
-        imported_count = len(result.get("imported_stories", result.get("imported_news_items", [])))
-        singular, plural = ("story", "stories") if "imported_stories" in result else ("news item", "news items")
-        kind = singular if imported_count == 1 else plural
-        flash(f"Imported {imported_count} {kind} successfully", "success")
-
-        response = make_response("", 204)
-        response.headers["HX-Refresh"] = "true"
-        return response
+        if response.status_code == 202:
+            destination = url_for("user.tasks", search=attempt)
+            if is_htmx_request():
+                return "", 202, {"HX-Redirect": destination}
+            return redirect(destination, code=303)
+        if response.status_code == 429:
+            return failure("Another import is in progress. Try again shortly.", 429, {"Retry-After": "30"})
+        message = {
+            400: "Invalid upload request.",
+            403: "Permission to import stories denied.",
+            409: "Import already submitted. Check My Tasks.",
+            413: "Select a JSON file up to 512 MB.",
+            507: "Temporary storage unavailable. Try again later.",
+        }.get(response.status_code, "Could not confirm upload. Check My Tasks before retrying.")
+        return failure(message, response.status_code if response.status_code >= 400 else 502)
 
     @staticmethod
     def _build_simple_web_collector_payload(url: str, parameters: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1833,7 +1834,7 @@ class StoryView(BaseView):
             return cls.render_response_notification({"error": "Failed to export stories."}), 400
 
         try:
-            response = CoreApi().api_download("/assess/stories/export", params={"story_ids": story_ids})
+            response = CoreApi().api_download("/assess/stories/export", params={"story_ids": story_ids}, read_timeout=600)
             if not response.ok:
                 return cls.render_response_notification(
                     {"error": "Failed to export stories. Reload and check your selection."}
@@ -1841,11 +1842,10 @@ class StoryView(BaseView):
             download = CoreApi.stream_proxy(response, "stories_export.json")
             download.headers["Cache-Control"] = "no-store"
             return download
-        except HTTPException:
-            raise
-        except Exception:
-            logger.exception("Failed to export stories.")
-            return cls.render_response_notification({"error": "Failed to export stories."}), 500
+        except Timeout:
+            return cls.render_response_notification({"error": "Export timed out. Select fewer stories and try again."}), 504
+        except RequestException:
+            return cls.render_response_notification({"error": "Failed to export stories."}), 502
 
     @classmethod
     @auth_required()

@@ -97,6 +97,7 @@ spec:
             requests:
               cpu: "2"
               memory: 1Gi
+              ephemeral-storage: 3Gi
       volumes:
         - name: core
           persistentVolumeClaim:

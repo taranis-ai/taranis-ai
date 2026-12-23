@@ -112,6 +112,16 @@ Core uses its installed package version as the build identifier. Give each chang
 
 All replicas still need the same published reports and editable presenter templates in `core_data`. The default Kubernetes ReadWriteOnce volume restricts the pods to one node. For multiple nodes, use storage writable from each node. Allow PostgreSQL connections for concurrent starters and for the migration and seed connections in addition to the serving pools. See [PostgreSQL tuning](#postgresql-tuning).
 
+### Story transfers
+
+[Story transfers](../docs/story-exports.md) use private files in Core's writable, disk-backed temporary directory. Keep it outside `core_data`. Each Granian process accepts one import and one export at a time. A busy process can return 429 even if a different replica is idle.
+
+Budget disk per process for an import up to 512 MB plus your largest export, filesystem allocation, logs and headroom. Core checks for 256 MiB free beyond the next write. This guard cannot reserve space against other writers. Allow a database connection per active import and export during generation.
+
+Keep the ingress, frontend and Core versions in sync. [Nginx](../src/ingress/extras/default.conf.template) streams requests up to 512,000,000 bytes. Flask retains its 50 MiB default for ordinary request bodies. Configure outer proxies to pass the upload length, stream both directions and allow enough time for uploads and export generation (660 seconds).
+
+Before restart or rollback, drain uploads and imports. Pull and restart matching images, check `/api/isalive`, `/api/ready` and `/api/health`, then verify a small transfer. After an interruption check **My Tasks** before resubmitting. No file migration or Redis flush is needed.
+
 ### Redis without persistence
 
 All bundled Redis services disable RDB snapshots (`save ""`) and the append-only

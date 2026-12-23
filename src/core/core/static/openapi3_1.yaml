@@ -3086,6 +3086,8 @@ paths:
                       const: Preview superseded.
         '400':
           description: invalid payload
+        '403':
+          description: Story import job IDs and results are reserved for Core
         '409':
           description: Story revisions changed before a bot run could commit
         '401':
@@ -6962,6 +6964,43 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+  /assess/imports:
+    post:
+      operationId: assess.import_file.post
+      tags: [assess]
+      security: [{UserAuth: []}]
+      description: Upload one uncompressed JSON file up to 512000000 bytes with Content-Length. Requires ASSESS_CREATE. Check /tasks/user for the final outcome.
+      parameters:
+      - name: X-Import-ID
+        in: header
+        required: true
+        description: A new UUID per attempt. Reuse it if the acknowledgement was lost.
+        schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary}
+      responses:
+        '202':
+          description: File staged and handed to the importing thread
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: {type: string, description: Job ID in My Tasks}
+        '400': {description: Empty or incomplete body or missing import UUID}
+        '401': {$ref: '#/components/responses/401Unauthorized'}
+        '403': {description: Forbidden}
+        '409': {description: Attempt already registered. Check My Tasks.}
+        '411': {description: Content-Length required}
+        '413': {description: File exceeds the upload limit}
+        '415': {description: Unsupported media type or encoding}
+        '429': {description: Another import is in progress}
+        '503': {description: Import could not be confirmed. Check My Tasks.}
+        '507': {description: Insufficient temporary storage}
   /assess/import:
     post:
       security:
@@ -7335,6 +7374,8 @@ paths:
           description: One or more selected stories are missing or inaccessible.
         '500':
           description: Export failed.
+        '429': {description: Another story export is in progress}
+        '507': {description: Insufficient temporary storage}
   /assess/stories/{story_id}:
     parameters:
     - name: story_id
@@ -10255,6 +10296,8 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+        '429': {description: Another story export is in progress}
+        '507': {description: Insufficient temporary storage}
   /settings/rebuild-story-search-vectors:
     post:
       security:

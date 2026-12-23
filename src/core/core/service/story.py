@@ -1,14 +1,22 @@
 import json
-from collections.abc import Sequence
-from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+import os
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import ExitStack
+from datetime import timedelta
+from itertools import batched
+from tempfile import TemporaryFile
+from threading import BoundedSemaphore
+from typing import TYPE_CHECKING, Any, BinaryIO
 
 from flask import Response, abort, jsonify
+from flask.typing import ResponseReturnValue
 from flask_jwt_extended import current_user
+from models.admin import ExportStoriesQuery
 from models.assess import Story as StoryPayload
-from sqlalchemy import Row, bindparam, func
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy import bindparam, func, select, text
+from sqlalchemy.orm import load_only, selectinload
 from sqlalchemy.sql import Select
+from werkzeug.exceptions import BadRequest, NotFound
 
 from core.log import logger
 from core.managers.db_manager import TRANSACTION_ERRORS, db
@@ -23,6 +31,22 @@ from core.service.misp_auto_update import cancel_misp_auto_update_jobs, refresh_
 
 if TYPE_CHECKING:
     from core.model.report_item import ReportItem
+
+
+EXPORT_PAGE_SIZE = 100
+_export_slot = BoundedSemaphore(1)
+
+
+def check_temp_space(file: BinaryIO, required: int) -> None:
+    space = os.fstatvfs(file.fileno())
+    if space.f_bavail * space.f_frsize < required + 256 * 1024 * 1024:
+        raise OSError("Insufficient temporary storage")
+
+
+def write_temp(file: BinaryIO, data: bytes) -> None:
+    check_temp_space(file, len(data))
+    if file.write(data) != len(data):
+        raise OSError("Incomplete temporary file write")
 
 
 class StoryService:
@@ -161,78 +185,132 @@ class StoryService:
         return result
 
     @classmethod
-    def extract_stories(cls, result: Sequence[Row]) -> list[dict]:
-        stories: dict[str, dict] = {}
-
-        for row in result:
-            data = row._mapping
-            if data.get("news_item_id") is None:
-                continue
-            story = stories.setdefault(data["id"], {"id": data["id"], "created": Story.serialize_datetime(data["created"]), "news_items": []})
-
-            story["news_items"].append(
-                {
-                    "id": data["news_item_id"],
-                    "title": data["news_item_title"],
-                    "content": data["news_item_content"],
-                }
-            )
-
-        return list(stories.values())
-
-    @classmethod
-    def export(cls, time_from: datetime | None, time_to: datetime | None) -> bytes:
-        query = db.select(
-            Story.id,
-            Story.created,
-            NewsItem.id.label("news_item_id"),
-            NewsItem.title.label("news_item_title"),
-            NewsItem.content.label("news_item_content"),
-        ).outerjoin(NewsItem, NewsItem.story_id == Story.id)
-
-        if time_from is not None:
-            query = query.where(Story.created >= time_from)
-        if time_to is not None:
-            query = query.where(Story.created <= time_to)
-
-        result = db.session.execute(query).all()
-        stories = cls.extract_stories(result)
-        return json.dumps(stories).encode("utf-8")
-
-    @classmethod
-    def export_with_metadata(cls, time_from: datetime | None, time_to: datetime | None) -> bytes:
-        query = db.select(Story).where(Story.news_items.any())
-
-        if time_from is not None:
-            query = query.where(Story.created >= time_from)
-        if time_to is not None:
-            query = query.where(Story.created <= time_to)
-        payload = [story.to_export_dict() for story in cls._load_export_stories(query)]
-        return json.dumps(payload).encode("utf-8")
+    def _export_page(cls, filters: ExportStoriesQuery, after: str | None) -> list[dict]:
+        # Page the parents and fetch their items separately. A join repeats the full ordering list for every item.
+        query = select(Story).where(Story.news_items.any()).order_by(Story.id).limit(EXPORT_PAGE_SIZE)
+        if filters.timefrom is not None:
+            query = query.where(Story.created >= filters.timefrom)
+        if filters.timeto is not None:
+            query = query.where(Story.created <= filters.timeto)
+        if after:
+            query = query.where(Story.id > after)
+        if filters.metadata:
+            return [story.to_export_dict() for story in cls._load_export_stories(query)]
+        query = query.options(
+            load_only(Story.id, Story.created, Story.news_item_order),
+            selectinload(Story.news_items).load_only(NewsItem.id, NewsItem.title, NewsItem.content),
+        )
+        return [
+            {
+                "id": story.id,
+                "created": Story.serialize_datetime(story.created),
+                "news_items": [{"id": item.id, "title": item.title, "content": item.content} for item in story.ordered_news_items],
+            }
+            for story in db.session.scalars(query)
+        ]
 
     @staticmethod
     def _load_export_stories(query: Select) -> list[Story]:
-        items = joinedload(Story.news_items)
+        items = selectinload(Story.news_items)
         query = query.options(
             selectinload(Story.attributes), selectinload(Story.misp_auto_update), items.joinedload(NewsItem.osint_source)
         ).options(items.selectinload(NewsItem.attributes), items.selectinload(NewsItem.tags), items.selectinload(NewsItem.attachments))
-        return list(db.session.scalars(query).unique().all())
+        return list(db.session.scalars(query))
 
     @classmethod
-    def export_selected(cls, story_ids: list[str], user: User) -> Response | tuple[dict[str, str], int]:
-        story_ids = list(dict.fromkeys(story_ids))
-        if not story_ids or not all(story_ids):
-            return {"error": "Select at least one story to export"}, 400
-        query = Story.visible_query(user).where(Story.id.in_(story_ids)).execution_options(populate_existing=True)
-        stories_by_id = {story.id: story for story in cls._load_export_stories(query)}
-        if len(stories_by_id) != len(story_ids):
-            return {"error": "One or more selected stories are unavailable"}, 404
-        payload = [StoryPayload.model_validate(stories_by_id[story_id].to_export_dict()).to_core_dict() for story_id in story_ids]
-        response = jsonify({"total_count": len(payload), "items": payload})
-        timestamp = Story.utcnow().strftime("%Y%m%d_%H%M%S")
-        response.headers["Content-Disposition"] = f'attachment; filename="stories_export_{timestamp}.json"'
-        response.headers["Cache-Control"] = "no-store"
-        return response
+    def _export_records(cls, source: ExportStoriesQuery | list[str], user: User, revisions: dict[str, int]) -> Iterator[dict]:
+        if isinstance(source, ExportStoriesQuery):
+            after = None
+            while page := cls._export_page(source, after):
+                yield from page
+                if len(page) < EXPORT_PAGE_SIZE:
+                    break
+                after = page[-1]["id"]
+            return
+
+        for ids in batched(source, EXPORT_PAGE_SIZE):
+            query = Story.visible_query(user).where(Story.id.in_(ids)).execution_options(populate_existing=True)
+            stories = {story.id: story for story in cls._load_export_stories(query)}
+            if len(stories) != len(ids):
+                raise NotFound
+            for story_id in ids:
+                story = stories[story_id]
+                revisions[story_id] = story.revision
+                yield StoryPayload.model_validate(story.to_export_dict()).to_core_dict()
+
+    @classmethod
+    def export_file(cls, source: ExportStoriesQuery | list[str], filename: str) -> ResponseReturnValue:
+        if isinstance(source, list):
+            source = list(dict.fromkeys(source))
+            if not source or not all(source):
+                return {"error": "Select at least one story to export"}, 400
+            start, end = f'{{"total_count":{len(source)},"items":['.encode(), b"]}"
+            permission = "ASSESS_ACCESS"
+        else:
+            start, end = b"[", b"]"
+            permission = "ADMIN_OPERATIONS"
+        if not _export_slot.acquire(blocking=False):
+            return {"error": "Another export is in progress. Try again shortly."}, 429, {"Retry-After": "30"}
+
+        with ExitStack() as cleanup:
+            cleanup.callback(_export_slot.release)
+            try:
+                file = cleanup.enter_context(TemporaryFile(buffering=0))
+                owner_id = current_user.id
+                # End the auth read before taking one snapshot across all pages and relationship loads.
+                if db.engine.dialect.name == "postgresql":
+                    db.session.rollback()
+                    db.session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                elif not getattr(db.session.connection().connection.driver_connection, "in_transaction", False):
+                    db.session.execute(text("BEGIN"))
+
+                revisions: dict[str, int] = {}
+                write_temp(file, start)
+                for index, record in enumerate(cls._export_records(source, current_user, revisions)):
+                    if index:
+                        write_temp(file, b",")
+                    data = json.dumps(record, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+                    write_temp(file, data)
+                write_temp(file, end)
+                db.session.commit()
+
+                # The snapshot cannot see access revoked while the export was being built.
+                user = User.get(owner_id)
+                if user is None or permission not in user.get_permissions():
+                    return {"error": "Access denied"}, 403
+                if revisions:
+                    visible = Story.visible_query(user).where(Story.id.in_(revisions)).with_only_columns(Story.id, Story.revision)
+                    if dict(db.session.execute(visible).all()) != revisions:
+                        raise NotFound
+
+                size = file.tell()
+                file.seek(0)
+            except NotFound:
+                return {"error": "One or more selected stories are unavailable"}, 404
+            except OSError:
+                return {"error": "Temporary storage unavailable. Try a smaller export."}, 507
+            except Exception:
+                logger.error("Failed to generate story export")
+                return {"error": "Failed to export stories"}, 500
+
+            def stream() -> Iterator[bytes]:
+                try:
+                    while chunk := file.read(64 * 1024):
+                        yield chunk
+                except OSError:
+                    logger.error("Could not finish reading story export")
+                finally:
+                    resources.close()
+
+            response = Response(stream(), mimetype="application/json")
+            response.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+            response.headers["Cache-Control"] = "private, no-store"
+            response.headers["X-Accel-Buffering"] = "no"
+            response.content_length = size
+            # HEAD and early disconnects can close a response without ever iterating it.
+            resources = cleanup.pop_all()
+            response.call_on_close(resources.close)
+            return response
 
     @classmethod
     def get_story_clusters(cls, days: int = 7, limit: int = 10):
@@ -340,84 +418,56 @@ class StoryService:
         refresh_misp_auto_update_jobs([story.id])
 
     @staticmethod
-    def _import_story_list(json_data: list[dict[str, Any]], user: User) -> Response:
-        """
-        Import a list of stories from JSON data.
-        """
-        imported_stories = []
-        try:
-            for story_data in json_data:
-                story_data = {
-                    "title": next((item.get("title") for item in story_data["news_items"] if item.get("title")), ""),
-                    **story_data,
-                    "news_items": [{"osint_source_id": "manual", **item} for item in story_data["news_items"]],
-                }
-                story = Story.from_dict(story_data)
-                db.session.add(story)
-                story.record_revision(user, note="created")
-                imported_stories.append(story)
-            db.session.commit()
-            invalidate_frontend_cache_on_success(200, full=True)
-        except Exception:
-            db.session.rollback()
-            logger.exception("Failed to import stories")
-            abort(400, description="Failed to import stories")
-        return jsonify({"imported_stories": [story.to_dict() for story in imported_stories]})
-
-    @staticmethod
-    def _import_news_item_list(json_data: list[dict[str, Any]], user: User) -> Response:
-        """
-        Import a list of news items from JSON data.
-        """
-        imported_news_items = []
-        try:
-            for news_item_data in json_data:
-                news_item = NewsItem.from_dict({"osint_source_id": "manual", **news_item_data, "story_id": None})
-                story = Story(title=news_item.title, news_items=[news_item])
-                db.session.add(story)
-                story.record_revision(user, note="created")
-                imported_news_items.append(news_item)
-            db.session.commit()
-            invalidate_frontend_cache_on_success(200, full=True)
-        except Exception:
-            db.session.rollback()
-            logger.exception("Failed to import news items")
-            abort(400, description="Failed to import news items")
-        return jsonify({"imported_news_items": [news_item.to_dict() for news_item in imported_news_items]})
-
-    @staticmethod
-    def _get_import_payload_kind(item: Any) -> str | None:
-        if not isinstance(item, dict):
-            return None
-
-        has_story_fields = "news_items" in item
-        has_news_item_fields = "source" in item or "title" in item or "content" in item
-        if has_story_fields:
-            return "story"
-        return "news_item" if has_news_item_fields else None
+    def import_records(records: Iterable[dict], user: User) -> Iterator[Story | NewsItem]:
+        """Stage a homogeneous stream. The caller commits only after exhausting the input."""
+        importing_stories = None
+        for data in records:
+            if not isinstance(data, dict):
+                abort(400, description="Invalid JSON data for import.")
+            is_story = "news_items" in data
+            if not is_story and not {"source", "title", "content"}.intersection(data):
+                abort(400, description="Invalid JSON data for import.")
+            if importing_stories is not None and importing_stories != is_story:
+                abort(400, description="Cannot mix story and news item imports.")
+            importing_stories = is_story
+            if is_story:
+                story = Story.from_dict(
+                    {
+                        "title": next((item.get("title") for item in data["news_items"] if item.get("title")), ""),
+                        **data,
+                        "news_items": [{"osint_source_id": "manual", **item} for item in data["news_items"]],
+                    }
+                )
+                record = story
+            else:
+                record = NewsItem.from_dict({"osint_source_id": "manual", **data, "story_id": None})
+                story = Story(title=record.title, news_items=[record])
+            db.session.add(story)
+            story.record_revision(user, note="created")
+            yield record
+        if importing_stories is None:
+            abort(400, description="Invalid JSON data for import.")
 
     @staticmethod
     def import_stories(json_data: dict[str, Any] | list[dict[str, Any]], user: User) -> Response:
-        """
-        Import stories or news items from JSON data. Could be either a single story or a list of stories as well as a single news item or a list of news items.
-        """
         if isinstance(json_data, dict) and "items" in json_data:
             json_data = json_data["items"]
             if not isinstance(json_data, list):
                 abort(400, description="Invalid JSON data for import.")
-        if not isinstance(json_data, list):
-            json_data = [json_data]
-        if not json_data:
-            abort(400, description="Invalid JSON data for import.")
-
-        payload_kinds = {StoryService._get_import_payload_kind(item) for item in json_data}
-        if payload_kinds == {"story"}:
-            return StoryService._import_story_list(json_data=json_data, user=user)
-        if payload_kinds == {"news_item"}:
-            return StoryService._import_news_item_list(json_data=json_data, user=user)
-        if None in payload_kinds:
-            abort(400, description="Invalid JSON data for import.")
-        abort(400, description="Cannot mix story and news item imports.")
+        records = json_data if isinstance(json_data, list) else [json_data]
+        try:
+            imported = list(StoryService.import_records(records, user))
+            db.session.commit()
+        except BadRequest:
+            db.session.rollback()
+            raise
+        except Exception:
+            db.session.rollback()
+            logger.error("Failed to import stories")
+            abort(400, description="Failed to import stories")
+        invalidate_frontend_cache_on_success(200, full=True)
+        key = "imported_stories" if isinstance(imported[0], Story) else "imported_news_items"
+        return jsonify({key: [item.to_dict() for item in imported]})
 
     @staticmethod
     def _serialize_revision(revision: StoryRevision, include_data: bool = False) -> dict[str, Any]:

@@ -1,5 +1,7 @@
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import unquote, urlparse
+from uuid import UUID
 
 from flask import Blueprint, Flask, Response, request
 from flask.views import MethodView
@@ -7,6 +9,7 @@ from flask_jwt_extended import current_user
 from models.assess import (
     ASSESS_FILTER_KEYS,
     ASSESS_FILTER_MULTI_KEYS,
+    STORY_IMPORT_MAX_BYTES,
     AnalystReviewActionPayload,
     AssessSearchFilters,
     NewsItemUngroupPayload,
@@ -35,6 +38,7 @@ from core.model.filter_data import FilterData
 from core.model.news_item_attachment import NewsItemAttachment
 from core.model.revision import check_edit_revision
 from core.model.story_conflict import StoryConflict
+from core.model.task import Task
 from core.service.analyst_review import AnalystReviewService
 from core.service.cache_invalidation import (
     SCOPE_ASSESS_VIEWS,
@@ -47,6 +51,7 @@ from core.service.cti import CTIService
 from core.service.news_item import NewsItemService
 from core.service.simple_web_collector import get_simple_web_collector_url
 from core.service.story import StoryService
+from core.service.story_file_import import start_import
 
 
 def _validation_error_response(exc: ValidationError) -> tuple[dict[str, str], int]:
@@ -277,11 +282,8 @@ class Stories(MethodView):
 class StoryExport(MethodView):
     @auth_required("ASSESS_ACCESS")
     def get(self):
-        try:
-            return StoryService.export_selected(request.args.getlist("story_ids"), current_user)
-        except Exception:
-            logger.exception("Failed to export selected stories")
-            return {"error": "Failed to export stories"}, 500
+        filename = f"stories_export_{datetime.now(UTC):%Y%m%d_%H%M%S}.json"
+        return StoryService.export_file(request.args.getlist("story_ids"), filename)
 
 
 class AnalystReviewSnapshot(MethodView):
@@ -658,6 +660,26 @@ class StoryRevisionData(MethodView):
         return StoryService.get_story_revision_data(story_id, revision_number)
 
 
+class StoryFileImport(MethodView):
+    @auth_required("ASSESS_CREATE")
+    def post(self):
+        if request.mimetype != "application/octet-stream" or request.content_encoding:
+            return {"error": "Upload an uncompressed binary file."}, 415
+        size = request.content_length
+        if size is None:
+            return {"error": "Content-Length is required."}, 411
+        if not size:
+            return {"error": "Select a nonempty file."}, 400
+        if size > STORY_IMPORT_MAX_BYTES:
+            return {"error": "File exceeds the import size limit."}, 413
+        try:
+            attempt = UUID(request.headers.get("X-Import-ID", ""))
+        except ValueError:
+            return {"error": "An import UUID is required."}, 400
+        request.max_content_length = STORY_IMPORT_MAX_BYTES
+        return start_import(request.stream, size, current_user.id, f"{Task.IMPORT_PREFIX}{attempt}")
+
+
 class AssessImport(MethodView):
     @auth_required("ASSESS_CREATE")
     @validate_json
@@ -694,6 +716,7 @@ def initialize(app: Flask):
     assess_bp.add_url_rule("/osint-sources-list", view_func=OSINTSourcesList.as_view("osint_sources_list"))
     assess_bp.add_url_rule("/taglist", view_func=StoryTagList.as_view("taglist"))
     assess_bp.add_url_rule("/filter-lists", view_func=FilterLists.as_view("filter_lists"))
+    assess_bp.add_url_rule("/imports", view_func=StoryFileImport.as_view("import_file"))
     assess_bp.add_url_rule("/import", view_func=AssessImport.as_view("import"))
     assess_bp.add_url_rule("/news-items", view_func=NewsItems.as_view("news_items"))
     assess_bp.add_url_rule("/attachments/<string:attachment_id>", view_func=AttachmentContent.as_view("attachment_content"))

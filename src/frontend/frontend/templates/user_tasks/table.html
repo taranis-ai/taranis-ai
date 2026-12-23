@@ -32,13 +32,16 @@
      class="table-container space-y-4"
      data-refresh-url="{{ base_url }}{{ request.query_string.decode() and '?' ~ request.query_string.decode() }}"
      hx-sync:inherited="#my-tasks-page:replace">
-  <div {% if live_tasks_available %}data-realtime-fallback{% endif %} class="flex flex-wrap items-center gap-3">
-    {% if live_tasks_available %}
+  <div {% if live_tasks_available and not importing %}data-realtime-fallback{% endif %} class="flex flex-wrap items-center gap-3">
+    {% if importing %}
+      <p class="text-sm text-base-content/70">You can leave this page. Refresh to check the import result.</p>
+    {% elif live_tasks_available %}
       <p class="text-sm text-base-content/70">Live updates are unavailable. Refresh to load the latest status.</p>
     {% else %}
       <p class="text-sm text-warning" role="status">Live task status is unavailable. Refresh to try again.</p>
     {% endif %}
-    <button id="user-tasks-refresh" type="button" class="btn btn-sm" @click="$dispatch('tasks:refresh')">Refresh</button>
+    <noscript><a class="link" href="{{ request.full_path }}">Refresh</a></noscript>
+    <button id="user-tasks-refresh" type="button" class="btn btn-sm noscript:hidden" @click="$dispatch('tasks:refresh')">Refresh</button>
   </div>
   {{ table_search_bar(container_id, base_url, preserve_params=['limit', 'order'], sync_target='#my-tasks-page') }}
   <div class="overflow-x-auto">

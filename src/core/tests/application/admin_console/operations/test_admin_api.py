@@ -598,7 +598,7 @@ def test_export_stories_and_metadata(client, full_story, api_header, auth_header
     r = client.get("/api/settings/export-stories", headers=auth_header)
     assert r.status_code == 200
     assert r.mimetype.startswith("application/json")
-    r.direct_passthrough = False  # send_file response
+    assert r.content_length == len(r.data)
     data = json.loads(r.get_data(as_text=True))
 
     assert isinstance(data, list)
@@ -631,8 +631,8 @@ def test_export_stories_and_metadata(client, full_story, api_header, auth_header
     # Export with metadata
     r = client.get("/api/settings/export-stories?metadata=true", headers=auth_header)
     assert r.status_code == 200
+    assert "story_export_metadata_" in r.headers["Content-Disposition"]
     assert r.mimetype.startswith("application/json")
-    r.direct_passthrough = False
     data = json.loads(r.get_data(as_text=True))
 
     assert isinstance(data, list)
@@ -710,6 +710,15 @@ def test_export_import_round_trip(client, auth_header, export_kind):
     payload = {"id": story_id, "title": "Transfer story", "news_items": news_items}
     response = client.post("/api/assess/import", json=payload, headers=auth_header)
     assert response.status_code == 200
+    original = sorted(item["id"] for item in news_items)
+    ordered = original[::-1]
+    revision = response.get_json()["imported_stories"][0]["revision"]
+    response = client.put(
+        f"/api/assess/stories/{story_id}/news-item-order",
+        json={"news_item_ids": ordered, "expected_news_item_ids": original, "revision": revision},
+        headers=auth_header,
+    )
+    assert response.status_code == 200
     if export_kind in ("assess", "news_item"):
         response = client.get("/api/assess/stories/export", query_string={"story_ids": [story_id]}, headers=auth_header)
     else:
@@ -718,11 +727,15 @@ def test_export_import_round_trip(client, auth_header, export_kind):
         )
     assert response.status_code == 200
     exported = response.get_json()
-    if export_kind == "news_item":
-        exported = exported["items"][0]["news_items"][0]
-        news_items = [exported]
-    elif export_kind.startswith("admin"):
+    if export_kind.startswith("admin"):
         exported = [item for item in exported if item["id"] == story_id]
+        story = exported[0]
+    else:
+        story = exported["items"][0]
+    assert [item["id"] for item in story["news_items"]] == ordered
+    if export_kind == "news_item":
+        exported = story["news_items"][0]
+        news_items = [exported]
     assert client.delete(f"/api/assess/stories/{story_id}", headers=auth_header).status_code == 200
     response = client.post("/api/assess/import", json=exported, headers=auth_header)
     assert response.status_code == 200, response.get_json()
@@ -763,9 +776,16 @@ def test_export_stories_rejects_future_datetime_filters(client, auth_header):
 
 
 def test_export_stories_allows_empty_datetime_filters(client, auth_header):
-    r = client.get("/api/settings/export-stories?timefrom=&timeto=", headers=auth_header)
-
-    assert r.status_code == 200
+    url = "/api/settings/export-stories?timefrom=&timeto="
+    with client.get(url, headers=auth_header) as download:
+        assert download.status_code == 200
+        assert client.get(url, headers=auth_header).status_code == 429
+    # Closing a partially consumed response releases the slot, including for HEAD.
+    with client.head(url, headers=auth_header) as response:
+        assert response.status_code == 200
+        assert not response.data
+    with client.get(url, headers=auth_header) as response:
+        assert response.status_code == 200
 
 
 def test_cache_invalidate_all_endpoint(client, auth_header, monkeypatch):
@@ -791,3 +811,96 @@ def test_cache_invalidate_scope_endpoint_rejects_unknown_scope(client, auth_head
 
     assert response.status_code == 400
     assert response.get_json()["error"] == "Unknown scope"
+
+
+def test_staged_story_import(client, app, auth_header, monkeypatch):
+    from threading import Event, current_thread
+
+    from core.model.story import Story
+    from core.model.task import Task
+    from core.service.story import StoryService
+
+    staged, finish = Event(), Event()
+    original = StoryService.import_records
+    threads = []
+
+    def pause_before_commit(records, user):
+        threads.append(current_thread())
+        yield from original(records, user)
+        staged.set()
+        assert finish.wait(10)
+
+    monkeypatch.setattr(StoryService, "import_records", pause_before_commit)
+    story_id = str(uuid.uuid4())
+    data = json.dumps({"items": [{"id": story_id, "news_items": [{"title": f"File {story_id}"}]}], "items.item": None}).encode("utf-16")
+    url = "/api/assess/imports"
+    headers = {**auth_header, "Content-type": "application/octet-stream", "X-Import-ID": str(uuid.uuid4())}
+    with client.post(url, data=data, headers=headers) as response:
+        assert response.status_code == 202
+        job_id = response.json["id"]
+    try:
+        assert staged.wait(5)
+        tasks = client.get("/api/tasks/user", query_string={"search": job_id}, headers=auth_header).json
+        assert tasks["items"][0]["status"] == "RUNNING"
+        with app.app_context():
+            assert Story.get(story_id) is None
+        assert client.post(url, data=data, headers=headers).status_code == 429
+    finally:
+        finish.set()
+        for thread in threads:
+            thread.join(10)
+    try:
+        assert client.post(url, data=data, headers=headers).status_code == 409
+        with app.app_context():
+            story = Story.get(story_id)
+            assert story and story.revision == 1
+            task = Task.get_by_job_id(job_id)
+            assert task and task.status == "SUCCESS"
+            assert not Task.fail_story_imports(task.user_id, job_id)
+        result = client.get("/api/tasks/user", query_string={"search": job_id}, headers=auth_header).json["items"][0]
+        assert result["status"] == "SUCCESS" and result["result"]["message"] == "Imported 1 story successfully"
+    finally:
+        client.delete(f"/api/assess/stories/{story_id}", headers=auth_header)
+        with app.app_context():
+            Task.delete(job_id)
+
+
+@pytest.mark.parametrize("failure", ["tail", "conflict", "record_limit", "start"])
+def test_failed_story_file_leaves_only_failure_receipt(client, app, auth_header, monkeypatch, failure, caplog):
+    from threading import Thread
+
+    from core.config import Config
+    from core.model.news_item import NewsItem
+    from core.model.task import Task
+    from core.service import story_file_import
+
+    news_id = str(uuid.uuid4())
+    record = {"id": news_id, "title": f"Private {news_id}"}
+    data = json.dumps([record, {**record, "id": str(uuid.uuid4())}] if failure == "conflict" else [record]).encode()
+    threads = []
+
+    def capture_thread(**kwargs):
+        if failure == "start":
+            raise RuntimeError("Private thread error")
+        threads.append(Thread(**kwargs))
+        return threads[-1]
+
+    monkeypatch.setattr(story_file_import, "Thread", capture_thread)
+    if failure == "tail":
+        data += b" trailing"
+    elif failure == "record_limit":
+        monkeypatch.setattr(Config, "MAX_CONTENT_LENGTH", len(data) - 1)
+    attempt = str(uuid.uuid4())
+    headers = {**auth_header, "Content-type": "application/octet-stream", "X-Import-ID": attempt}
+    response = client.post("/api/assess/imports", data=data, headers=headers)
+    for thread in threads:
+        thread.join(10)
+    assert response.status_code == (503 if failure == "start" else 202)
+    with app.app_context():
+        task = Task.get_by_job_id(f"story-import-{attempt}")
+        try:
+            assert task and task.status == "FAILURE"
+            assert "Private" not in response.text + caplog.text + task.result
+            assert NewsItem.get(news_id) is None
+        finally:
+            Task.delete(f"story-import-{attempt}")

@@ -169,7 +169,8 @@ class TestRBAC:
             target.upsert_attribute(NewsItemAttribute(key="TLP", value="clear"))
             db.session.commit()
 
-        assert client.get(endpoint, headers=auth_header_user_permissions, query_string={"story_ids": story.id}).status_code == 200
+        with client.get(endpoint, headers=auth_header_user_permissions, query_string={"story_ids": story.id}) as response:
+            assert response.status_code == 200
 
     @pytest.mark.parametrize("resource", ["report", "product"])
     def test_delete_requires_object_write_access(self, client, session, auth_header_user_permissions, resource):

@@ -15,7 +15,7 @@ Read matching memories before planning or editing application behavior. Code and
 
 - [Redis Runtime State](redis-runtime-state.md): disposable Redis/RQ state, persistence settings, and restart recovery.
 - [Taranis AI Connector](taranis-connector.md): publication, enrichment and pull cursors.
-- [Story Export](story-export.md): Settings and Assess downloads, metadata, import contracts, dates, and access checks.
+- [Story transfers](story-export.md) for Settings, Assess selection, local file handling and import receipts.
 - [Telemetry](telemetry.md): Sentry initialization, OTLP traces and metrics, RQ trace propagation, and the optional Grafana LGTM Compose profile.
 - [Analyst Chat](analyst-chat.md): provider calls, Assess search, private history and HRAG indexing and retrieval.
 - [LLM Endpoints](llm-endpoints.md): shared provider settings, feature assignments, secrets, and worker execution.

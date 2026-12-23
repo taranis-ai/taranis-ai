@@ -1,4 +1,5 @@
 import re
+import time
 from uuid import uuid4
 
 import pytest
@@ -100,6 +101,18 @@ class TestNoJavaScriptLayout:
             page.wait_for_url("**/bookmarks/**", wait_until="domcontentloaded")
             expect(page.get_by_test_id("bookmark-detail")).to_be_visible()
             expect(page.locator("#assess-top-bar")).to_be_hidden()
+
+            page.goto(url_for("assess.get_news_item", _external=True))
+            picker = page.get_by_test_id("settings-story-import-file")
+            expect(picker).to_be_visible()
+            picker.set_input_files({"name": "invalid.json", "mimeType": "application/json", "buffer": b"{"})
+            page.get_by_role("button", name="Create from file").click()
+            expect(page.get_by_test_id("my-tasks-page")).to_be_visible()
+            row = page.get_by_test_id("user-task-row")
+            deadline = time.monotonic() + 10
+            while "Running" in row.inner_text() and time.monotonic() < deadline:
+                page.get_by_role("link", name="Refresh", exact=True).click()
+            expect(row).to_contain_text("Invalid JSON file or unsupported story data.")
         finally:
             page.close()
             context.close()

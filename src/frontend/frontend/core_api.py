@@ -1,5 +1,7 @@
+from collections.abc import Iterator
 from contextlib import ExitStack
-from typing import Any
+from dataclasses import dataclass
+from typing import IO, Any
 
 import requests
 from flask import Flask, Response, request
@@ -19,6 +21,26 @@ def close_sessions(_error: BaseException | None = None) -> None:
             cleanup.callback(resource.close)
         for session in request.environ.pop("taranis.core_sessions", {}).values():
             cleanup.callback(session.close)
+
+
+@dataclass
+class _StoryUpload:
+    """Give Requests a known length without buffering or adding chunked framing."""
+
+    stream: IO[bytes]
+    size: int
+
+    def __len__(self) -> int:
+        return self.size
+
+    def __iter__(self) -> Iterator[bytes]:
+        remaining = self.size
+        while remaining:
+            block = self.stream.read(min(remaining, 64 * 1024))
+            if not block:
+                raise requests.RequestException("Incomplete upload")
+            remaining -= len(block)
+            yield block
 
 
 class CoreApi:
@@ -88,6 +110,15 @@ class CoreApi:
             json_data = {}
         return self.session.put(url=f"{self.api_url}{endpoint}", headers=self.headers, json=json_data, timeout=self.timeout)
 
+    def upload_stories(self, stream: IO[bytes], size: int, attempt: str) -> requests.Response:
+        return self.session.post(
+            url=f"{self.api_url}/assess/imports",
+            headers={"Content-Type": "application/octet-stream", "X-Import-ID": attempt},
+            data=_StoryUpload(stream, size),
+            timeout=self.timeout,
+            allow_redirects=False,
+        )
+
     def api_post(self, endpoint: str, json_data=None, timeout: float | tuple[float, float] | None = None) -> requests.Response:
         if json_data is None:
             json_data = {}
@@ -123,12 +154,13 @@ class CoreApi:
             return None
         return payload if isinstance(payload, dict) else None
 
-    def api_download(self, endpoint: str, params: dict | None = None) -> requests.Response:
+    def api_download(self, endpoint: str, params: dict | None = None, read_timeout: int | None = None) -> requests.Response:
         url = f"{self.api_url}{endpoint}"
+        timeout = (self.timeout[0], read_timeout) if read_timeout else self.timeout
         # Downloads may outlive the request and therefore own a separate session.
         with ExitStack() as resources:
             session = resources.enter_context(self._new_session())
-            response = resources.enter_context(session.get(url=url, timeout=self.timeout, params=params, stream=True))
+            response = resources.enter_context(session.get(url=url, timeout=timeout, params=params, stream=True))
             request.environ.setdefault("taranis.core_downloads", {})[id(response)] = resources.pop_all()
             return response
 
@@ -303,8 +335,11 @@ class CoreApi:
             stream(),
             status=response.status_code,
             content_type=response.headers.get("Content-Type", "application/octet-stream"),
-            headers={"Content-Disposition": disposition},
+            headers={"Content-Disposition": disposition, "X-Accel-Buffering": "no"},
         )
+        # iter_content decodes compressed upstream bodies, changing their length.
+        if response.headers.get("Content-Encoding", "identity") == "identity" and (length := response.headers.get("Content-Length")):
+            proxied.headers["Content-Length"] = length
         proxied.call_on_close(resources.close)
         return proxied
 

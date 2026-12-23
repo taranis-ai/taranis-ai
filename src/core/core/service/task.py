@@ -26,7 +26,7 @@ TAGGING_BOTS = {"WORDLIST_BOT", "IOC_BOT", "NLP_BOT", "TAGGING_BOT"}
 class TaskService:
     @staticmethod
     def get_task(task_id: str) -> tuple[dict[str, Any], int]:
-        if result := TaskModel.get(task_id):
+        if (result := TaskModel.get(task_id)) and result.task != TaskModel.STORY_IMPORT:
             validated = TaskResponseModel.model_validate(result.to_dict())
             return validated.model_dump(mode="json", exclude_none=False), 200
         return {"status": "PENDING"}, 404
@@ -45,6 +45,8 @@ class TaskService:
     def get_user_tasks(user_id: str, filters: UserTaskFilter) -> tuple[dict[str, Any], int]:
         from core.managers import queue_manager
 
+        if owners := TaskModel.fail_story_imports(user_id):
+            notify_task_change(owners)
         live_tasks = queue_manager.queue_manager.get_user_live_tasks(user_id)
         live_tasks_available = live_tasks is not None
         live_tasks = live_tasks or []
@@ -92,6 +94,8 @@ class TaskService:
     @staticmethod
     def delete_task(task_id: str) -> tuple[dict[str, Any], int]:
         task = TaskModel.get(task_id)
+        if task_id.startswith(TaskModel.IMPORT_PREFIX) or (task and task.task == TaskModel.STORY_IMPORT):
+            return {"error": "Task not found"}, 404
         task_kind = TaskService._resolve_task_kind(task.job_id, task.task) if task else None
         worker_id = task.worker_id if task else None
         user_id = task.user_id if task else None
@@ -107,6 +111,8 @@ class TaskService:
 
     @staticmethod
     def cleanup_history() -> tuple[dict[str, Any], int]:
+        if owners := TaskModel.fail_story_imports():
+            notify_task_change(owners)
         retention_days = Config.TASK_HISTORY_RETENTION_DAYS
         cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=retention_days)
         user_ids = list(
@@ -126,6 +132,8 @@ class TaskService:
 
     @classmethod
     def save_task_result(cls, submission: TaskSubmission) -> tuple[dict[str, Any], int]:
+        if submission.task == TaskModel.STORY_IMPORT or submission.id.startswith(TaskModel.IMPORT_PREFIX):
+            return {"error": "Story import results cannot be submitted through the task API."}, 403
         if submission.task == "collector_preview" and not OSINTSource.accepts_preview_result(submission.id, submission.worker_id):
             return {"message": "Preview superseded."}, 200
         task_kind = cls._resolve_task_kind(submission.id, submission.task)
