@@ -1,15 +1,16 @@
 # Story transfers
 
-Start with the [API and permissions](../story-exports.md), [user workflows](../user/assess/story-transfers.md) and [Redis lifecycle](../large-file-transfers.md).
+Start with the [API and permissions](../story-exports.md), [user workflows](../user/assess/story-transfers.md) and [deployment limits](../../docker/README.md#story-transfers).
 
 ## Contracts
 
 - **Assess** bypasses list pagination and caches. Preserve selection order. Return a generic 404 if any Story, News Item or linked source fails [access checks](rbac-acl.md).
-- **Settings** converts profile-local dates to UTC. Apply inclusive bounds to `Story.created`. Only the owner with current admin permission can download or delete a ready file.
+- **Settings** converts profile-local dates to UTC. Apply inclusive bounds to `Story.created`. Instance exports require `ADMIN_OPERATIONS` and bypass Assess ACLs.
 - **Metadata and selection exports** use [`Story.to_export_dict()`](../../src/core/core/model/story.py) and batched relationships. Keep worker maps separate. Omit report counts, [comments](../../src/core/core/model/comment.py), file bytes and local ordering fields.
-- **Import** shares [record validation](../../src/core/core/service/story.py) across both APIs. The staged parser limits UTF-8 input between records, including read-ahead. Roll back the batch on error.
-- **Browser uploads** use the multipart form up to 1 MB or without JavaScript. For larger files, HTMX posts control requests to [StoryView](../../src/frontend/frontend/views/story_views.py). The [browser](../../src/frontend/frontend/static/js/story-upload.js) keeps the reservation per user and tab, verifies saved parts, and sends binary PUTs. Recover a lost reservation before changing sizes. Matching file metadata alone cannot prove a retry.
+- **Both downloads** finish a local temporary file in one read snapshot, then recheck access and selected revisions. Keep the 100-story keyset pages, export slot through response close and route-specific frontend and Nginx timeouts.
+- **Both forms** use [one upload](../../src/frontend/frontend/templates/assess/story_import_form.html). HTMX sends a File with the existing CSRF header. The native multipart fallback keeps the ordinary request limit. The frontend streams both to `POST /api/assess/imports`. Preserve synchronous `POST /api/assess/import` and shared [record validation](../../src/core/core/service/story.py).
+- **File imports** run in a [fresh Core app context](../../src/core/core/service/story_file_import.py). The [Task](../../src/core/core/model/task.py) claim holds a row lock through import and SUCCESS. Roll back before conditional FAILURE. Owner reads and cleanup skip locked rows, allowing 30 seconds for handoff. Age alone cannot prove interruption. Never replay a job after a lost reply.
 
 ## Checks
 
-[Staging and dates](../../src/core/tests/application/admin_console/operations/test_admin_api.py) · [Permissions](../../src/core/tests/application/mixed_flows/security/test_rbac.py) · [Settings and imports](../../src/frontend/tests/playwright/test_e2e_admin.py) · [Assess selection](../../src/frontend/tests/playwright/test_e2e_user.py)
+[Staging and dates](../../src/core/tests/application/admin_console/operations/test_admin_api.py) · [Receipts](../../src/core/tests/application/user_workspace/test_user_tasks.py) · [Permissions](../../src/core/tests/application/mixed_flows/security/test_rbac.py) · [Settings and imports](../../src/frontend/tests/playwright/test_e2e_admin.py) · [Assess selection](../../src/frontend/tests/playwright/test_e2e_user.py)

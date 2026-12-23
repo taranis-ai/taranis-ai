@@ -114,18 +114,13 @@ All replicas still need the same published reports and editable presenter templa
 
 ### Story transfers
 
-[Background transfers](../docs/large-file-transfers.md) need Redis, `QUEUE_ENABLED=true` and a worker with `Misc` in `WORKER_TYPES`. Allow 8,000,000-byte parts through the proxy, frontend and Core.
+[Story transfers](../docs/story-exports.md) use private files in Core's writable, disk-backed temporary directory. Keep it outside `core_data`. Each Granian process accepts one import and one export at a time. A busy process can return 429 even if a different replica is idle.
 
-Set the same limits on all Core replicas.
+Budget disk per process for an import up to 512 MB plus your largest export, filesystem allocation, logs and headroom. Core checks for 256 MiB free beyond the next write. This guard cannot reserve space against other writers. Allow a database connection per active import and export during generation.
 
-| Setting | Default | Scope |
-| --- | --- | --- |
-| `TRANSFER_MAX_FILES` | 2 | Shared slots, including ready downloads |
-| `TRANSFER_MAX_BYTES` | 512,000,000 | Bytes per file |
-| `TRANSFER_TTL_SECONDS` | 86,400 | File lifetime from creation |
-| `MAX_CONTENT_LENGTH` | 50 MiB | Request and import record limit, including parser read-ahead |
+Keep the ingress, frontend and Core versions in sync. Outer proxies must pass the upload length, allow 512,000,000 bytes on the [upload routes](../src/ingress/extras/default.conf.template) and stream both directions. Allow enough time to upload and at least 660 seconds for an export to start. Ordinary request bodies remain limited to 50 MiB.
 
-Budget over 1.024 GB of Redis memory at these defaults. Leave room for queues, caches and overhead. To reduce delays for other jobs, run more `misc` workers than transfer slots. Deploy matching images together and finish transfers before rollback.
+Before restart or rollback, drain uploads and imports. Pull and restart matching images, check `/api/isalive`, `/api/ready` and `/api/health`, then verify a small transfer. After an interruption check **My Tasks** before resubmitting. No file migration or Redis flush is needed.
 
 ### Redis without persistence
 
@@ -140,8 +135,7 @@ empty, retries through Redis/Core outages, and resumes from the next scheduled
 run. If Redis retains its data through a connection outage, unchanged schedules
 keep their saved run times and cron can process jobs that became due. Endpoint
 checks and empty word-list downloads are refreshed. Frontend caches
-refill on demand. PostgreSQL retains token revocations and ordinary task results.
-[Transfer files and results](../docs/large-file-transfers.md#recovery) expire in Redis.
+refill on demand; completed task results and token revocations remain in PostgreSQL.
 
 After a collector stop, Resume checks that Redis confirms the stop and that active
 runs have ended. If Redis lost its data, verify all earlier collector workers have

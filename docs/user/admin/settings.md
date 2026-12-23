@@ -51,11 +51,11 @@ This value is used for `REFRESH_INTERVAL` for all collectors (OSINT Sources) whe
 
 ## Export options
 
-[Export Stories](../assess/story-transfers.md#export-from-settings) prepares an instance-wide JSON file. Download it from **My Tasks**.
+[Export Stories](../assess/story-transfers.md#export-from-settings) downloads an instance-wide JSON array. Use the date range to limit large downloads.
 
 ## Import Stories
 
-Follow the [same upload steps as Assess](../assess/story-transfers.md#import-a-file).
+Follow the [same upload steps as Assess](../assess/story-transfers.md#import-a-file) and check **My Tasks** for the result.
 
 ## Danger Zone
 

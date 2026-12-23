@@ -20,6 +20,12 @@ Always required:
 - When multiple deployments share a domain, set a unique `JWT_COOKIE_SUFFIX` such as `_q` for each deployment and keep it aligned between core and frontend. Helm exposes the same setting as `config.jwtCookieSuffix`.
 - The raw manifest keeps the public realtime endpoint at `/sse`; ingress rewrites it to Centrifugo's `/connection/uni_sse`.
 
+## Large story files
+
+Before enabling [large transfers](../docker/README.md#story-transfers), check the outer ingress body limit, buffering and timeouts. [Traefik's entry point](https://doc.traefik.io/traefik/reference/install-configuration/entrypoints/) defaults to a 60-second `transport.respondingTimeouts.readTimeout` for the whole request. At 10 Mbit/s a 512 MB upload takes about 410 seconds. Allow for slower clients on the serving entry point and at least 660 seconds for export response headers.
+
+Core needs writable local temporary storage. The 3 GiB scheduling request covers two processes with roughly 512 MiB each for import and export plus headroom. Adjust `resources.core.requests.ephemeral-storage` in Helm or the Core manifest for larger exports, logs and additional processes. Check node capacity and any eviction limits before rollout.
+
 ## Enabling the Taranis AI connector
 
 Upgrade Core and workers together. Drain old collection and bot jobs before [enabling Provider](../docs/user/admin/connectors.md#taranis-ai-connector) to avoid incomplete snapshots. Before rollback to a version without the connector, switch it **Off** and delete it to revoke credentials.

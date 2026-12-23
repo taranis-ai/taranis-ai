@@ -12,7 +12,7 @@ Manual entries require a title on create and edit. Blank Published defaults to n
 
 On 202, track the owner-scoped import ID. Read task history or retained RQ results on load, realtime events or **Check status**. Show partial warnings, open the first saved story and retain the draft if none saved. See [image capture](news-item-images.md).
 
-[File imports](../user/assess/story-transfers.md#import-a-file) share the [Settings form](../../src/frontend/frontend/templates/assess/story_import_form.html). HTMX swaps only the result so the selected file survives errors. See [Story transfers](story-export.md) for reservation and retry rules.
+[File imports](../user/assess/story-transfers.md#import-a-file) share the [Settings form](../../src/frontend/frontend/templates/assess/story_import_form.html). HTMX retains the selected file and attempt ID on upload errors. On acceptance, redirect to [My Tasks](story-export.md) for the result.
 
 ## Code and Tests
 

@@ -4,8 +4,7 @@ Load for: Redis configuration, persistence, restart recovery, RQ durability, or 
 
 ## Contracts
 
-- [Transfer files and results](../large-file-transfers.md) expire in Redis. Ready downloads occupy [shared slots](../../docker/README.md#story-transfers). Never replay imports after Redis loss.
-- PostgreSQL owns application data, source/bot schedules, ordinary completed task results,
+- PostgreSQL owns application data, source/bot schedules, completed task results,
   and token revocations. Redis holds disposable caches, coordination leases,
   endpoint health, RQ jobs/registries/dependencies, and materialized cron state.
 - Bundled Compose Redis disables both RDB (`save ""`) and AOF (`appendonly no`)

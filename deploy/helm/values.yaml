@@ -107,6 +107,7 @@ resources:
     requests:
       cpu: "2"
       memory: 1Gi
+      ephemeral-storage: 3Gi
   frontend:
     limits:
       cpu: "1"
