@@ -710,6 +710,15 @@ def test_export_import_round_trip(client, auth_header, export_kind):
     payload = {"id": story_id, "title": "Transfer story", "news_items": news_items}
     response = client.post("/api/assess/import", json=payload, headers=auth_header)
     assert response.status_code == 200
+    original = sorted(item["id"] for item in news_items)
+    ordered = original[::-1]
+    revision = response.get_json()["imported_stories"][0]["revision"]
+    response = client.put(
+        f"/api/assess/stories/{story_id}/news-item-order",
+        json={"news_item_ids": ordered, "expected_news_item_ids": original, "revision": revision},
+        headers=auth_header,
+    )
+    assert response.status_code == 200
     if export_kind in ("assess", "news_item"):
         response = client.get("/api/assess/stories/export", query_string={"story_ids": [story_id]}, headers=auth_header)
     else:
@@ -718,11 +727,15 @@ def test_export_import_round_trip(client, auth_header, export_kind):
         )
     assert response.status_code == 200
     exported = response.get_json()
-    if export_kind == "news_item":
-        exported = exported["items"][0]["news_items"][0]
-        news_items = [exported]
-    elif export_kind.startswith("admin"):
+    if export_kind.startswith("admin"):
         exported = [item for item in exported if item["id"] == story_id]
+        story = exported[0]
+    else:
+        story = exported["items"][0]
+    assert [item["id"] for item in story["news_items"]] == ordered
+    if export_kind == "news_item":
+        exported = story["news_items"][0]
+        news_items = [exported]
     assert client.delete(f"/api/assess/stories/{story_id}", headers=auth_header).status_code == 200
     response = client.post("/api/assess/import", json=exported, headers=auth_header)
     assert response.status_code == 200, response.get_json()
