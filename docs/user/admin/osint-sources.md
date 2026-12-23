@@ -69,24 +69,16 @@ Deleting a source also discards pending story and article reviews that contain i
 
 ## Collection updates and fuzzy grouping
 
-For worker collection, Core matches the sanitized URL within a source regardless of age or text length. The newest collected legacy duplicate wins. Without a URL, only exact source, title and body matches count as repeats. Manual entry, file imports and MISP/RT sync use separate rules.
+When a collector fetches an article whose URL the source already has, Taranis AI updates the existing news item instead of adding a copy. Changed title, body, author or language appear with their before and after values in the story's **History**, and the story is marked unread again. Analyst edits, tags and story membership are kept.
 
-- **Known URL** — Update changed title, body, author or language. Keep omitted fields, item ID, collection date, analyst edits, tags and memberships. Supply at least a title or body. History shows before and after values.
-- **Publication date** — Skip older versions and process equal dates in arrival order. A newer date alone changes only the publication date.
-- **New item** — Keep distinct URLs even at 100% similarity. Append to the strongest qualifying same-source story. Ties across stories start a new one. RT-managed stories cannot receive updates or automatic additions.
+A new article from the same source joins an existing story when its text is similar enough to an article collected within the lookback window. Articles with different URLs always stay separate items, even with identical text. Set both values in **Admin Settings → Collection Similarity Matching**; changes apply to the next collection.
 
-Changes and grouping record revisions, mark stories unread and refresh MISP. Shift uses publication dates. Published products stay unchanged. Items commit individually. Results include created, updated, grouped, unchanged and stale counts plus saved IDs on partial failure. Bots run once for affected stories. Check scheduling warnings. Unchanged or stale runs return `NOT_MODIFIED`.
+| Setting | Default | Range | Meaning |
+| --- | --- | --- | --- |
+| `collection_group_threshold` | 85 | 1–100 | Minimum similarity for grouping |
+| `collection_lookback_days` | 30 | 1–36500 | How far back to look for similar articles |
 
-Set these controls in **Admin Settings → Collection Similarity Matching**, the settings API or `PRE_SEED_SETTINGS`. Changes apply on the next collection.
-
-| Setting | Default | Range |
-| --- | --- | --- |
-| `collection_group_threshold` | 85 | 1–100 |
-| `collection_lookback_days` | 30 | 1–36500 |
-
-Core compares fingerprints of normalized bodies of at least 256 UTF-8 bytes within the collection window. Short summaries and boilerplate can mislead. The PostgreSQL upgrade backfills only the initial window. Increasing it later leaves older items unindexed.
-
-Only fetched articles are checked. Feed validators apply to the feed alone. A 304 or entry limit can prevent revisits.
+Only bodies of at least 256 bytes are compared. Short RSS summaries and shared boilerplate can group unrelated articles; raise the threshold if that happens. Raising `collection_lookback_days` later does not make older articles comparable: only articles inside the original window were fingerprinted during the upgrade.
 
 ## News-item images
 
