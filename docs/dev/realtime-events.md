@@ -1,6 +1,6 @@
 # Realtime Events
 
-Load for: Centrifugo/SSE, `/sse`, connect proxy, `REALTIME_ENABLED`, reconnects, broadcasts/presence, preview/render completion, or report locks.
+Load for: Centrifugo/SSE, `/sse`, connect proxy, `REALTIME_ENABLED`, reconnects, broadcasts/presence, or preview/render completion. Design reasoning: [Realtime Architecture Decision](realtime-decision.md).
 
 ## Transport and Security
 
@@ -55,20 +55,16 @@ Coverage extends the bot-pipeline transaction test and the Assess browser workfl
 
 Producer and consumer: `src/core/core/service/chat.py`, `src/frontend/frontend/static/js/chat.js`.
 
-## Broadcasts, Presence, and Locks
+## Broadcasts and Presence
 
 - `ADMIN_OPERATIONS` may broadcast up to 500 characters on `global:events`. Render the exact message as text until dismissed and record it in [Notification Center](notification-center.md). Its audience is every connected user; never include restricted content.
 - Presence is enabled only on `global`. Core queries `global:events`, resolves IDs to usernames, and returns client/unique-user counts to Admin Notifications. Do not grant client presence access or attach profile metadata; presence adds work proportional to connections.
-- Report locks remain process-local, serialized with a thread lock; they provide no distributed leases, expiry, ownership tokens, or lost-update protection.
 
 ## Code and Tests
 
-**Important note (17.11.2026, by lebe1):** The API call `src/core/core/managers/report_item_lock_service.py` and the according test `src/core/tests/unit/test_report_item_lock_service.py` have been removed in the [PR #1291](https://github.com/taranis-ai/taranis-ai/pull/1291).
+Core: `src/core/core/managers/realtime_publisher.py`, `src/core/core/api/realtime.py`. Browser: `src/frontend/frontend/static/js/realtime.js`, `src/frontend/frontend/templates/partials/realtime_notices.html`. Deployment: `src/ingress/extras/default.conf.template`, `dev/nginx.conf`, `docker/compose.yml`, `deploy/kubernetes/`, `deploy/helm/`.
 
-
-Core: `src/core/core/managers/realtime_publisher.py`, `src/core/core/api/realtime.py`, `src/core/core/managers/report_item_lock_service.py`. Browser: `src/frontend/frontend/static/js/realtime.js`, `src/frontend/frontend/templates/partials/realtime_notices.html`. Deployment: `src/ingress/extras/default.conf.template`, `dev/nginx.conf`, `docker/compose.yml`, `deploy/kubernetes/`, `deploy/helm/`.
-
-Tests: `src/core/tests/unit/test_realtime_publisher.py`, `src/core/tests/unit/test_report_item_lock_service.py`, `src/core/tests/application/mixed_flows/security/test_realtime_connect.py`, `src/core/tests/application/worker_pipeline/test_worker_api.py`, `src/core/tests/application/user_workspace/assessment/test_assess_api.py`, `src/core/tests/test_schema.py`, `src/frontend/tests/unit/views/test_admin_notification_view.py`, `src/frontend/tests/playwright/test_realtime_js.py`.
+Tests: `src/core/tests/unit/test_realtime_publisher.py`, `src/core/tests/application/mixed_flows/security/test_realtime_connect.py`, `src/core/tests/application/worker_pipeline/test_worker_api.py`, `src/core/tests/application/user_workspace/assessment/test_assess_api.py`, `src/core/tests/test_schema.py`, `src/frontend/tests/unit/views/test_admin_notification_view.py`, `src/frontend/tests/playwright/test_realtime_js.py`.
 
 `src/worker/tests/unit/test_task_events.py` also exercises the actual SpawnWorker child and delayed-job promotion against disposable Redis and a local HTTP notice receiver. The browser transport tests cover recovery from internal disconnects and continuous event throttling with its final refresh.
 
