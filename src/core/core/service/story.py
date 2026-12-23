@@ -37,10 +37,16 @@ EXPORT_PAGE_SIZE = 100
 _export_slot = BoundedSemaphore(1)
 
 
-def check_temp_space(file: BinaryIO, required: int = 0) -> None:
+def check_temp_space(file: BinaryIO, required: int) -> None:
     space = os.fstatvfs(file.fileno())
     if space.f_bavail * space.f_frsize < required + 256 * 1024 * 1024:
         raise OSError("Insufficient temporary storage")
+
+
+def write_temp(file: BinaryIO, data: bytes) -> None:
+    check_temp_space(file, len(data))
+    if file.write(data) != len(data):
+        raise OSError("Incomplete temporary file write")
 
 
 class StoryService:
@@ -254,8 +260,7 @@ class StoryService:
         with ExitStack() as cleanup:
             cleanup.callback(_export_slot.release)
             try:
-                file = cleanup.enter_context(TemporaryFile())
-                check_temp_space(file)
+                file = cleanup.enter_context(TemporaryFile(buffering=0))
                 owner_id = current_user.id
                 # End the auth read before taking one snapshot across all pages and relationship loads.
                 if db.engine.dialect.name == "postgresql":
@@ -265,15 +270,13 @@ class StoryService:
                     db.session.execute(text("BEGIN"))
 
                 revisions: dict[str, int] = {}
-                file.write(start)
+                write_temp(file, start)
                 for index, record in enumerate(cls._export_records(source, current_user, revisions)):
                     if index:
-                        file.write(b",")
+                        write_temp(file, b",")
                     data = json.dumps(record, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
-                    check_temp_space(file, len(data))
-                    file.write(data)
-                file.write(end)
-                file.flush()
+                    write_temp(file, data)
+                write_temp(file, end)
                 db.session.commit()
 
                 # The snapshot cannot see access revoked while the export was being built.

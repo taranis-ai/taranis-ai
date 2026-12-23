@@ -28,7 +28,7 @@ from core.model.story import Story
 from core.model.task import Task
 from core.model.user import User
 from core.service.cache_invalidation import invalidate_frontend_cache_on_success
-from core.service.story import StoryService, check_temp_space
+from core.service.story import StoryService, check_temp_space, write_temp
 from core.service.task_events import notify_task_change
 
 
@@ -186,27 +186,31 @@ def _read_upload(stream: IO[bytes], remaining: int) -> Iterator[bytes]:
         yield block
 
 
+def _discard_upload(blocks: Iterator[bytes]) -> None:
+    # Closing an unread upload can turn a 429 or 507 into a reset/502 at Nginx.
+    for _ in blocks:
+        pass
+
+
 def start_import(stream: IO[bytes], size: int, owner: str, job_id: str) -> ResponseReturnValue:
     # Release the connection used for authentication during the potentially slow body read.
     db.session.rollback()
     blocks = _read_upload(stream, size)
     if not _import_slot.acquire(blocking=False):
-        # Closing an unread upload can turn the 429 into a reset/502 at Nginx.
-        for _ in blocks:
-            pass
+        _discard_upload(blocks)
         return {"error": "Another import is in progress. Try again shortly."}, 429, {"Retry-After": "30"}
 
     with ExitStack() as cleanup:
         cleanup.callback(_import_slot.release)
         try:
-            file = cleanup.enter_context(TemporaryFile())
+            file = cleanup.enter_context(TemporaryFile(buffering=0))
             check_temp_space(file, size)
             for block in blocks:
-                check_temp_space(file, len(block))
-                file.write(block)
-            file.flush()
+                write_temp(file, block)
             file.seek(0)
         except OSError:
+            cleanup.close()
+            _discard_upload(blocks)
             return {"error": "Temporary storage unavailable. Try again later."}, 507
 
         try:
