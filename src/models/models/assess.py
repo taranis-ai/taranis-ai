@@ -18,6 +18,9 @@ from models.product import validate_linkable_url
 from models.types import CONNECTOR_TYPES, TLPLevel
 
 
+STORY_IMPORT_MAX_BYTES = 512_000_000
+
+
 def article_link(value: str | None) -> str | None:
     """Keep only absolute HTTP(S) links for imported and displayed articles."""
     if not isinstance(value, str) or not value or value.startswith("/") or re.search(r"\s", value):

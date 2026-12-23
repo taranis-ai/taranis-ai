@@ -20,7 +20,6 @@ def initialize(app):
     app.register_error_handler(404, handle_not_found)
 
     core_api.settings.initialize(app)
-    core_api.story_transfer.initialize(app)
     core_api.analyze.initialize(app)
     core_api.assess.initialize(app)
     core_api.assets.initialize(app)

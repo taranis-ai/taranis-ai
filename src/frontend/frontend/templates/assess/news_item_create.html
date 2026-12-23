@@ -2,10 +2,6 @@
 {% set item_id = news_item.id %}
 {% set is_edit = item_id not in ['0', '', none, 0] if item_id else False %}
 
-{% block head %}
-  {% if not is_edit %}<script src="{{ url_for('static', filename='js/story-upload.js') }}" defer></script>{% endif %}
-{% endblock head %}
-
 {% block content %}
   {% set title = news_item.title or '' %}
   {% set review = news_item.review or '' %}

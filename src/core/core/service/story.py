@@ -465,7 +465,7 @@ class StoryService:
             raise
         except Exception:
             db.session.rollback()
-            logger.exception("Failed to import stories")
+            logger.error("Failed to import stories")
             abort(400, description="Failed to import stories")
         invalidate_frontend_cache_on_success(200, full=True)
         key = "imported_stories" if isinstance(imported[0], Story) else "imported_news_items"

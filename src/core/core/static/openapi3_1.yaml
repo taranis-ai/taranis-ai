@@ -2870,33 +2870,6 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
-  /worker/story-imports/{file_id}:
-    post:
-      operationId: story_transfer.process_import.post
-      tags: [worker]
-      security: [{APIKey: [], TransferToken: []}]
-      description: Claim and import a completed upload in one transaction. Never retry after an unknown outcome.
-      parameters:
-      - $ref: '#/components/parameters/TransferId'
-      responses:
-        '200':
-          description: Import complete
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [message, result_saved]
-                properties:
-                  message: {type: string}
-                  result_saved: {type: boolean, description: Whether Core saved the result in Redis}
-        '400': {description: Invalid or duplicate data}
-        '401': {$ref: '#/components/responses/401Unauthorized'}
-        '403': {description: Forbidden}
-        '404': {$ref: '#/components/responses/404NotFound'}
-        '409': {description: Incomplete or already claimed}
-        '410': {description: Missing or damaged part}
-        '413': {description: A JSON record exceeds the import limit}
-        '503': {description: Transfers unavailable}
   /worker/stories:
     get:
       security:
@@ -3114,7 +3087,7 @@ paths:
         '400':
           description: invalid payload
         '403':
-          description: Story transfer task names and transfer IDs are reserved
+          description: Story import job IDs and results are reserved for Core
         '409':
           description: Story revisions changed before a bot run could commit
         '401':
@@ -6993,90 +6966,41 @@ paths:
           $ref: '#/components/responses/404NotFound'
   /assess/imports:
     post:
-      operationId: story_transfer.begin_upload.post
+      operationId: assess.import_file.post
       tags: [assess]
       security: [{UserAuth: []}]
-      description: Reserve storage for a story upload. Requires ASSESS_CREATE.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [size]
-              properties:
-                size: {type: integer, minimum: 1, description: File length in bytes}
-                reservation: {type: string, format: uuid, description: Reuse this value to retry an active reservation for the same file.}
-      responses:
-        '201': {$ref: '#/components/responses/UploadStatus'}
-        '400': {description: Invalid file size or reservation}
-        '401': {$ref: '#/components/responses/401Unauthorized'}
-        '403': {description: Forbidden}
-        '409': {description: Reservation size changed}
-        '413': {description: File too large}
-        '429': {description: Owner or instance transfer limit reached}
-        '503': {description: Transfers unavailable}
-  /assess/imports/{file_id}:
-    parameters:
-    - $ref: '#/components/parameters/TransferId'
-    get:
-      operationId: story_transfer.upload.get
-      tags: [assess]
-      security: [{UserAuth: []}]
-      responses:
-        '200': {$ref: '#/components/responses/UploadStatus'}
-        '401': {$ref: '#/components/responses/401Unauthorized'}
-        '403': {description: Forbidden}
-        '404': {$ref: '#/components/responses/404NotFound'}
-        '503': {description: Transfers unavailable}
-    delete:
-      operationId: story_transfer.upload.delete
-      tags: [assess]
-      security: [{UserAuth: []}]
-      responses:
-        '204': {description: Unfinished upload discarded}
-        '401': {$ref: '#/components/responses/401Unauthorized'}
-        '403': {description: Forbidden}
-        '404': {$ref: '#/components/responses/404NotFound'}
-        '409': {description: Upload changed or import already queued}
-        '503': {description: Transfers unavailable}
-  /assess/imports/{file_id}/{index}:
-    put:
-      operationId: story_transfer.upload_part.put
-      tags: [assess]
-      security: [{UserAuth: []}]
-      description: Send consecutive binary parts. Only the last part may be shorter than part_size. An identical retry is safe.
+      description: Upload one uncompressed JSON file up to 512000000 bytes with Content-Length. Requires ASSESS_CREATE. Check /tasks/user for the final outcome.
       parameters:
-      - $ref: '#/components/parameters/TransferId'
-      - {name: index, in: path, required: true, schema: {type: integer, minimum: 0}}
+      - name: X-Import-ID
+        in: header
+        required: true
+        description: A new UUID per attempt. Reuse it if the acknowledgement was lost.
+        schema: {type: string, format: uuid}
       requestBody:
         required: true
         content:
           application/octet-stream:
             schema: {type: string, format: binary}
       responses:
-        '200': {$ref: '#/components/responses/UploadStatus'}
+        '202':
+          description: File staged and handed to the importing thread
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: {type: string, description: Job ID in My Tasks}
+        '400': {description: Empty or incomplete body or missing import UUID}
         '401': {$ref: '#/components/responses/401Unauthorized'}
         '403': {description: Forbidden}
-        '404': {$ref: '#/components/responses/404NotFound'}
-        '409': {description: Conflicting or out-of-order part}
-        '413': {description: Invalid part size}
-        '503': {description: Transfers unavailable}
-  /assess/imports/{file_id}/complete:
-    post:
-      operationId: story_transfer.complete.post
-      tags: [assess]
-      security: [{UserAuth: []}]
-      parameters:
-      - $ref: '#/components/parameters/TransferId'
-      responses:
-        '200': {$ref: '#/components/responses/UploadStatus'}
-        '202': {$ref: '#/components/responses/QueuedTransfer'}
-        '401': {$ref: '#/components/responses/401Unauthorized'}
-        '403': {description: Forbidden}
-        '404': {$ref: '#/components/responses/404NotFound'}
-        '409': {description: Incomplete or changed upload}
-        '503': {description: Transfers unavailable}
+        '409': {description: Attempt already registered. Check My Tasks.}
+        '411': {description: Content-Length required}
+        '413': {description: File exceeds the upload limit}
+        '415': {description: Unsupported media type or encoding}
+        '429': {description: Another import is in progress}
+        '503': {description: Import could not be confirmed. Check My Tasks.}
+        '507': {description: Insufficient temporary storage}
   /assess/import:
     post:
       security:
@@ -14283,17 +14207,7 @@ components:
       type: apiKey
       in: header
       name: X-Realtime-Proxy-Key
-    TransferToken:
-      type: apiKey
-      in: header
-      name: X-Transfer-Token
-      description: Temporary token from the assigned Redis file
   parameters:
-    TransferId:
-      name: file_id
-      in: path
-      required: true
-      schema: {type: string, pattern: '^transfer-[0-9a-f]{32}$'}
     DashboardItemId:
       name: item_id
       in: path
@@ -14305,28 +14219,6 @@ components:
       required: false
       schema: {type: integer, minimum: 1}
   responses:
-    UploadStatus:
-      description: Upload progress or the finished task after the file is released. Verify checksums before resuming at the next zero-based part.
-      content:
-        application/json:
-          schema:
-            type: object
-            properties:
-              id: {type: string, pattern: '^transfer-[0-9a-f]{32}$'}
-              part_size: {type: integer}
-              size: {type: integer}
-              state: {type: string, enum: [writing, ready, processing, finished]}
-              status: {type: string, description: Result of a finished import in My Tasks.}
-              checksums: {type: array, items: {type: string}}
-    QueuedTransfer:
-      description: The file ID is also the job ID in My Tasks.
-      content:
-        application/json:
-          schema:
-            type: object
-            properties:
-              id: {type: string, pattern: '^transfer-[0-9a-f]{32}$'}
-              message: {type: string}
     DashboardListing:
       description: Success
       content:

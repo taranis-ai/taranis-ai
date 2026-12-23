@@ -1,6 +1,7 @@
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import requests
@@ -58,6 +59,7 @@ class SettingsView(AdminBaseView):
         base_context["llm_form"] = getattr(g, "llm_form", None)
         base_context["llm_editing_endpoint"] = getattr(g, "llm_editing_endpoint", None)
         base_context["timezone_options"] = get_timezone_options()
+        base_context["story_import_id"] = uuid4()
         base_context["export_timezone"] = select_timezone()
         base_context["export_max_datetime"] = datetime.now(ZoneInfo(base_context["export_timezone"])).strftime("%Y-%m-%dT%H:%M")
         if current_app.config.get("CHAT_ENABLED") and current_app.config.get("HRAG_ENABLED"):

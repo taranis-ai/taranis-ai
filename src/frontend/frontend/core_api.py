@@ -1,5 +1,7 @@
+from collections.abc import Iterator
 from contextlib import ExitStack
-from typing import Any
+from dataclasses import dataclass
+from typing import IO, Any
 
 import requests
 from flask import Flask, Response, request
@@ -19,6 +21,26 @@ def close_sessions(_error: BaseException | None = None) -> None:
             cleanup.callback(resource.close)
         for session in request.environ.pop("taranis.core_sessions", {}).values():
             cleanup.callback(session.close)
+
+
+@dataclass
+class _StoryUpload:
+    """Give Requests a known length without buffering or adding chunked framing."""
+
+    stream: IO[bytes]
+    size: int
+
+    def __len__(self) -> int:
+        return self.size
+
+    def __iter__(self) -> Iterator[bytes]:
+        remaining = self.size
+        while remaining:
+            block = self.stream.read(min(remaining, 64 * 1024))
+            if not block:
+                raise requests.RequestException("Incomplete upload")
+            remaining -= len(block)
+            yield block
 
 
 class CoreApi:
@@ -88,9 +110,13 @@ class CoreApi:
             json_data = {}
         return self.session.put(url=f"{self.api_url}{endpoint}", headers=self.headers, json=json_data, timeout=self.timeout)
 
-    def api_upload_part(self, endpoint: str, data: bytes) -> requests.Response:
-        return self.session.put(
-            url=f"{self.api_url}{endpoint}", headers={"Content-Type": "application/octet-stream"}, data=data, timeout=self.timeout
+    def upload_stories(self, stream: IO[bytes], size: int, attempt: str) -> requests.Response:
+        return self.session.post(
+            url=f"{self.api_url}/assess/imports",
+            headers={"Content-Type": "application/octet-stream", "X-Import-ID": attempt},
+            data=_StoryUpload(stream, size),
+            timeout=self.timeout,
+            allow_redirects=False,
         )
 
     def api_post(self, endpoint: str, json_data=None, timeout: float | tuple[float, float] | None = None) -> requests.Response:

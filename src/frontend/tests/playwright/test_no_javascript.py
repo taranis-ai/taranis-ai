@@ -106,8 +106,11 @@ class TestNoJavaScriptLayout:
             expect(picker).to_be_visible()
             picker.set_input_files({"name": "invalid.json", "mimeType": "application/json", "buffer": b"{"})
             page.get_by_role("button", name="Create from file").click()
-            expect(page.locator("#notification-bar")).to_contain_text("Invalid JSON file.")
-            expect(picker).to_be_visible()
+            expect(page.get_by_test_id("my-tasks-page")).to_be_visible()
+            row = page.get_by_test_id("user-task-row")
+            if "Running" in row.inner_text():
+                page.reload()
+            expect(row).to_contain_text("Invalid JSON file or unsupported story data.")
         finally:
             page.close()
             context.close()

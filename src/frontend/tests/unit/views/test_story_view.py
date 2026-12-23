@@ -707,7 +707,7 @@ def test_news_item_creation_forms_route_htmx_errors_to_notification_bar(authenti
     assert response.status_code == 200
 
     tree = html.fromstring(response.text)
-    for selector in ('@id="news-item-form"', '@id="news-item-create-from-url-form"'):
+    for selector in ('@id="news-item-form"', '@id="stories-import-form"', '@id="news-item-create-from-url-form"'):
         forms = tree.xpath(f"//form[{selector}]")
         assert len(forms) == 1
         for status in ("400", "4xx", "5xx"):
@@ -1581,43 +1581,30 @@ def test_table_search_bar_uses_form_level_search_trigger(app):
     assert search_input.get("hx-trigger") is None
 
 
-@pytest.mark.parametrize(
-    "content, status",
-    [
-        (b'{"content": "Imported news"}', 204),
-        (b"\xff\xfe\x00", 400),
-    ],
-)
-def test_create_news_item_from_file_validates_json_content(authenticated_client, responses_mock, htmx_header, content, status):
-    if status == 204:
-        endpoint = f"{Config.TARANIS_CORE_URL}/assess/imports"
-        responses_mock.post(endpoint, status=201, json={"id": "test-upload"})
-        responses_mock.put(f"{endpoint}/test-upload/0", json={"size": len(content)})
-        responses_mock.post(f"{endpoint}/test-upload/complete", status=202, json={"id": "test-upload"})
+def test_story_upload_forwards_raw_bytes_and_handles_uncertain_reply(authenticated_client, auth_user, responses_mock, htmx_header):
+    user = auth_user.model_copy(update={"permissions": ["ASSESS_CREATE"]})
+    add_user_to_cache(user.model_dump(mode="json"))
+    endpoint = f"{Config.TARANIS_CORE_URL}/assess/imports"
+    attempt = "0e1cdd45-33ee-4720-bd82-505ca74b68e1"
+    url = url_for("assess.import_stories", attempt=attempt)
+    content = b" " * 65536 + b'{"content": "Imported news"}'
 
-    response = authenticated_client.post(
-        url_for("assess.create_news_item"),
-        data={"file": (BytesIO(content), "news.json", "application/octet-stream")},
-        headers=htmx_header,
-    )
+    def accept(request):
+        assert request.headers["X-Import-ID"] == attempt
+        assert request.headers["Content-Type"] == "application/octet-stream"
+        assert request.headers["Content-Length"] == str(len(content))
+        assert "Transfer-Encoding" not in request.headers
+        assert b"".join(request.body) == content
+        return 202, {}, json.dumps({"id": f"story-import-{attempt}"})
 
-    assert response.status_code == status
-    if status == 204:
-        assert response.headers["HX-Redirect"] == url_for("user.tasks", search="test-upload")
-        assert responses_mock.calls[1].request.body == content
-        responses_mock.put(f"{endpoint}/test-upload/0", body=RequestException("private transport error"))
-        responses_mock.delete(f"{endpoint}/test-upload", status=204)
-        interrupted = authenticated_client.post(
-            url_for("assess.create_news_item"), data={"file": (BytesIO(content), "news.json")}, headers=htmx_header
-        )
-        assert interrupted.status_code == 502 and "private transport error" not in interrupted.text
-        assert responses_mock.calls[-1].request.method == "DELETE"
-        responses_mock.post(endpoint, status=429, json={"error": "No space"})
-        full = authenticated_client.post(url_for("assess.create_news_item"), data={"file": (BytesIO(content), "news.json")})
-        assert full.status_code == 303 and full.location == url_for("assess.get_news_item")
-    else:
-        assert "Invalid JSON file." in response.text
-        assert not responses_mock.calls
+    responses_mock.add_callback("POST", endpoint, callback=accept)
+    response = authenticated_client.post(url, data=content, content_type="application/octet-stream", headers=htmx_header)
+    assert response.status_code == 202
+    assert response.headers["HX-Redirect"] == url_for("user.tasks", search=attempt)
+    responses_mock.post(endpoint, body=RequestException("private transport error"))
+    interrupted = authenticated_client.post(url, data={"file": (BytesIO(content), "news.json")}, headers=htmx_header)
+    assert interrupted.status_code == 502 and "private transport error" not in interrupted.text
+    assert "Check My Tasks" in interrupted.text
 
 
 def test_create_news_item_from_url_posts_simple_web_collector_payload(authenticated_client, responses_mock):

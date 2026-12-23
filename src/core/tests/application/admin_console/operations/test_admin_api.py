@@ -800,109 +800,94 @@ def test_cache_invalidate_scope_endpoint_rejects_unknown_scope(client, auth_head
     assert response.get_json()["error"] == "Unknown scope"
 
 
-def test_staged_story_import(
-    client, isolated_commits, redis_client, admin_user, auth_header, auth_header_user_permissions, api_header, monkeypatch, caplog
-):
-    from models.file_transfer import PART_SIZE, FileTransfer
-    from rq.job import Job
+def test_staged_story_import(client, app, auth_header, monkeypatch):
+    from threading import Event, current_thread
+
+    from core.model.story import Story
+    from core.model.task import Task
+    from core.service.story import StoryService
+
+    staged, finish = Event(), Event()
+    original = StoryService.import_records
+    threads = []
+
+    def pause_before_commit(records, user):
+        threads.append(current_thread())
+        yield from original(records, user)
+        staged.set()
+        assert finish.wait(10)
+
+    monkeypatch.setattr(StoryService, "import_records", pause_before_commit)
+    story_id = str(uuid.uuid4())
+    data = json.dumps({"items": [{"id": story_id, "news_items": [{"title": f"File {story_id}"}]}], "items.item": None}).encode("utf-16")
+    url = "/api/assess/imports"
+    headers = {**auth_header, "Content-type": "application/octet-stream", "X-Import-ID": str(uuid.uuid4())}
+    with client.post(url, data=data, headers=headers) as response:
+        assert response.status_code == 202
+        job_id = response.json["id"]
+    try:
+        assert staged.wait(5)
+        tasks = client.get("/api/tasks/user", query_string={"search": job_id}, headers=auth_header).json
+        assert tasks["items"][0]["status"] == "RUNNING"
+        with app.app_context():
+            assert Story.get(story_id) is None
+        assert client.post(url, data=data, headers=headers).status_code == 429
+    finally:
+        finish.set()
+        for thread in threads:
+            thread.join(10)
+    try:
+        assert client.post(url, data=data, headers=headers).status_code == 409
+        with app.app_context():
+            story = Story.get(story_id)
+            assert story and story.revision == 1
+            task = Task.get_by_job_id(job_id)
+            assert task and task.status == "SUCCESS"
+            assert not Task.fail_story_imports(task.user_id, job_id)
+        result = client.get("/api/tasks/user", query_string={"search": job_id}, headers=auth_header).json["items"][0]
+        assert result["status"] == "SUCCESS" and result["result"]["message"] == "Imported 1 story successfully"
+    finally:
+        client.delete(f"/api/assess/stories/{story_id}", headers=auth_header)
+        with app.app_context():
+            Task.delete(job_id)
+
+
+@pytest.mark.parametrize("failure", ["tail", "conflict", "record_limit", "start"])
+def test_failed_story_file_leaves_only_failure_receipt(client, app, auth_header, monkeypatch, failure, caplog):
+    from threading import Thread
 
     from core.config import Config
-    from core.model.story import Story
-
-    monkeypatch.setattr(Config, "TRANSFER_MAX_FILES", 2)
-    story_id = str(uuid.uuid4())
-    data = json.dumps({"items": [{"id": story_id, "news_items": [{"title": f"Part {story_id}"}]}], "items.item": None}).encode()
-    first = b"\xef\xbb\xbf" + b" " * (PART_SIZE - 6) + data[:3]
-    create = "/api/assess/imports"
-    size = {"size": len(first) + len(data) - 3}
-    with monkeypatch.context() as limits:
-        limits.setattr(Config, "MAX_CONTENT_LENGTH", PART_SIZE - 1)
-        assert client.post(create, json=size, headers=auth_header).status_code == 413
-    reservation = {**size, "reservation": str(uuid.uuid4())}
-    response = client.post(create, json=reservation, headers=auth_header)
-    assert response.status_code == 201
-    file_id = response.json["id"]
-    url = f"{create}/{file_id}"
-    assert client.post(create, json=reservation, headers=auth_header).json["id"] == file_id
-    assert client.post(create, json=size, headers=auth_header).status_code == 429
-    assert client.get(url, headers=auth_header_user_permissions).status_code == 404
-    other = client.post(create, json=size, headers=auth_header_user_permissions)
-    assert other.status_code == 201
-    assert client.delete(f"{create}/{other.json['id']}", headers=auth_header_user_permissions).status_code == 204
-    assert client.put(f"{url}/1", data=data[3:], headers=auth_header).status_code == 409
-    for _ in range(2):
-        assert client.put(f"{url}/0", data=first, headers=auth_header).json["size"] == PART_SIZE
-    assert client.put(f"{url}/0", data=b"conflict", headers=auth_header).status_code == 409
-    assert client.post(f"{url}/complete", headers=auth_header).status_code == 409
-    assert not Job.exists(file_id, connection=redis_client)
-    assert client.put(f"{url}/1", data=data[3:], headers=auth_header).status_code == 200
-    for _ in range(2):
-        assert client.post(f"{url}/complete", headers=auth_header).status_code == 202
-    assert redis_client.lrange("rq:queue:misc", 0, -1).count(file_id.encode()) == 1
-    job = Job.fetch(file_id, connection=redis_client)
-    assert job.args == (file_id,) and job.meta["user_id"] == admin_user.id
-    assert Story.get(story_id) is None
-    work = f"/api/worker/story-imports/{file_id}"
-    assert client.post(work, headers=auth_header, json={"content": "private-transfer-content"}).status_code == 401
-    assert "private-transfer-content" not in caplog.text
-    assert client.post(work, headers=api_header).status_code == 403
-    file = FileTransfer.get(redis_client, file_id, "story_import")
-    assigned = {**api_header, "X-Transfer-Token": file.worker_token}
-    assert client.post(work, headers=assigned).json == {"message": "Imported 1 story successfully", "result_saved": True}
-    assert Story.get(story_id).news_items[0].osint_source.key == "manual"
-    forged_result = {
-        "id": file_id,
-        "user_id": admin_user.id,
-        "task": "story_import",
-        "status": "SUCCESS",
-        "result": {"message": "Fake success"},
-    }
-    assert client.post("/api/tasks", headers=api_header, json=forged_result).status_code == 403
-    forged_result["task"] = "scheduler_test"
-    assert client.post("/api/tasks", headers=api_header, json=forged_result).status_code == 403
-    task = client.get("/api/tasks/user", query_string={"search": file_id}, headers=auth_header).json["items"][0]
-    assert task["status"] == "SUCCESS" and task["result"]["message"] == "Imported 1 story successfully"
-    assert client.get(url, headers=auth_header_user_permissions).status_code == 404
-    finished = {"id": file_id, "state": "finished", "status": "SUCCESS"}
-    assert client.get(url, headers=auth_header).json == finished
-    assert client.post(f"{url}/complete", headers=auth_header).json == finished
-    assert redis_client.lrange("rq:queue:misc", 0, -1).count(file_id.encode()) == 1
-    assert client.post(work, headers=api_header).status_code == 404
-    assert not redis_client.exists(f"taranis:transfer:{file_id}")
-    again = client.post(create, json={"size": 1}, headers=auth_header).json["id"]
-    assert client.delete(f"{create}/{again}", headers=auth_header).status_code == 204
-
-    # Each part fits the request limit, but the single record spans both parts.
-    monkeypatch.setattr(Config, "MAX_CONTENT_LENGTH", PART_SIZE)
-    oversized = b'{"content":"' + b"x" * PART_SIZE + b'"}'
-    file_id = client.post(create, json={"size": len(oversized)}, headers=auth_header).json["id"]
-    url = f"{create}/{file_id}"
-    for index, part in enumerate((oversized[:PART_SIZE], oversized[PART_SIZE:])):
-        assert client.put(f"{url}/{index}", data=part, headers=auth_header).status_code == 200
-    assert client.post(f"{url}/complete", headers=auth_header).status_code == 202
-    file = FileTransfer.get(redis_client, file_id, "story_import")
-    response = client.post(f"/api/worker/story-imports/{file_id}", headers={**api_header, "X-Transfer-Token": file.worker_token})
-    assert response.status_code == 413
-    assert not redis_client.exists(file.key)
-
-
-def test_staged_import_rolls_back_invalid_tail(client, isolated_commits, redis_client, admin_user, auth_header, api_header):
-    from models.file_transfer import FileTransfer
-
     from core.model.news_item import NewsItem
     from core.model.task import Task
+    from core.service import story_file_import
 
     news_id = str(uuid.uuid4())
-    data = json.dumps([{"id": news_id, "title": f"Incomplete {news_id}"}]).encode() + b" trailing"
-    create = "/api/assess/imports"
-    file_id = client.post(create, json={"size": len(data)}, headers=auth_header).json["id"]
-    assert client.put(f"{create}/{file_id}/0", data=data, headers=auth_header).status_code == 200
-    assert client.post(f"{create}/{file_id}/complete", headers=auth_header).status_code == 202
-    file = FileTransfer.get(redis_client, file_id, "story_import")
-    failure = client.post(f"/api/worker/story-imports/{file_id}", headers={**api_header, "X-Transfer-Token": file.worker_token})
-    assert failure.status_code == 400
-    assert NewsItem.get(news_id) is None
-    task = client.get("/api/tasks/user", query_string={"search": file_id}, headers=auth_header).json["items"][0]
-    assert task["status"] == "FAILURE" and not Task.get(file_id)
-    assert task["result"]["message"] == failure.json["error"]
-    assert redis_client.ttl(f"taranis:transfer-results:{admin_user.id}") > 0
+    record = {"id": news_id, "title": f"Private {news_id}"}
+    data = json.dumps([record, {**record, "id": str(uuid.uuid4())}] if failure == "conflict" else [record]).encode()
+    threads = []
+
+    def capture_thread(**kwargs):
+        if failure == "start":
+            raise RuntimeError("Private thread error")
+        threads.append(Thread(**kwargs))
+        return threads[-1]
+
+    monkeypatch.setattr(story_file_import, "Thread", capture_thread)
+    if failure == "tail":
+        data += b" trailing"
+    elif failure == "record_limit":
+        monkeypatch.setattr(Config, "MAX_CONTENT_LENGTH", len(data) - 1)
+    attempt = str(uuid.uuid4())
+    headers = {**auth_header, "Content-type": "application/octet-stream", "X-Import-ID": attempt}
+    response = client.post("/api/assess/imports", data=data, headers=headers)
+    for thread in threads:
+        thread.join(10)
+    assert response.status_code == (503 if failure == "start" else 202)
+    with app.app_context():
+        task = Task.get_by_job_id(f"story-import-{attempt}")
+        try:
+            assert task and task.status == "FAILURE"
+            assert "Private" not in response.text + caplog.text + task.result
+            assert NewsItem.get(news_id) is None
+        finally:
+            Task.delete(f"story-import-{attempt}")

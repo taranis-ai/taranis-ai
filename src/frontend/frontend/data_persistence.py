@@ -159,13 +159,13 @@ class DataPersistenceLayer:
         if cached_object is not None:
             return cached_object
 
-        try:
-            health = CoreHealth.model_validate(self.api.get_health())
-        except ValidationError:
-            logger.warning("Core health information is unavailable")
-            return None
-        cache.set(key=cache_key, value=health.model_dump(mode="json"), timeout=CoreHealth._cache_timeout)
-        return health
+        result = self.api.get_health()
+        if isinstance(result, dict):
+            health = CoreHealth(**result)
+            cache.set(key=cache_key, value=health.model_dump(mode="json"), timeout=CoreHealth._cache_timeout)
+            return health
+        logger.warning(f"Failed to fetch object from: {CoreHealth._core_endpoint}")
+        return None
 
     def invalidate_cache(self, suffix: str | None = None) -> Response:
         if not suffix:

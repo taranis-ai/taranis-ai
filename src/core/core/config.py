@@ -105,9 +105,6 @@ class Settings(BaseSettings):
     SENTRY_ENABLE_DB_QUERY_SOURCE: bool = False
     DISABLE_PPN_COLLECTOR: bool = True
     MAX_CONTENT_LENGTH: int = 50 * 1024 * 1024
-    TRANSFER_MAX_BYTES: int = Field(default=512_000_000, gt=0)
-    TRANSFER_MAX_FILES: int = Field(default=2, gt=0)
-    TRANSFER_TTL_SECONDS: int = Field(default=86_400, gt=0)
     OSINT_SOURCE_ICON_MAX_BYTES: int = 5 * 1024 * 1024
     OSINT_SOURCE_ICON_PIXELS: int = 64
     OSINT_SOURCE_ICON_FORMAT: str = "PNG"

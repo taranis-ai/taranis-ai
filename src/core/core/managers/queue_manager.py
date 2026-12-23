@@ -100,7 +100,6 @@ TASK_MAP = {
     "gather_word_list": "worker.misc.misc_tasks.gather_word_list",
     "cleanup_token_blacklist": "worker.misc.misc_tasks.cleanup_token_blacklist",
     "cleanup_task_history": "worker.misc.misc_tasks.cleanup_task_history",
-    "story_import": "worker.misc.story_transfer.import_stories",
     "fetch_single_news_item": "worker.collectors.collector_tasks.fetch_single_news_item",
 }
 
@@ -509,15 +508,11 @@ class QueueManager:
 
     def clear_queues(self):
         """Clear pending jobs for an explicit administrator reset."""
-        from core.service.story_transfer import recover_transfers
-
         if self.error:
             return
         try:
             for queue in self._queues.values():
                 queue.empty()
-            if self.redis is not None:
-                recover_transfers(self.redis)
             logger.info("All queues cleared")
         except Exception as e:
             logger.error(f"Failed to clear queues: {e}")

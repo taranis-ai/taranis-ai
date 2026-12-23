@@ -1,25 +1,20 @@
-{% set import_url = url_for('assess.import_stories') %}
+{% set import_url = url_for('assess.import_stories', attempt=story_import_id) %}
 <form id="stories-import-form"
       class="mt-1 flex flex-1 flex-col gap-3"
       method="post"
       action="{{ import_url }}"
       enctype="multipart/form-data"
       hx-post="{{ import_url }}"
-      hx-target="#story-import-result"
-      hx-select="#story-import-result"
+      hx-target="#notification-bar"
       hx-swap="outerHTML"
-      hx-status:400="swap:outerHTML"
-      hx-status:4xx="swap:outerHTML"
-      hx-status:5xx="swap:outerHTML"
-      data-owner="{{ current_user.id }}"
-      x-data="storyUpload($el.dataset.owner)"
+      hx-status:400="target:#notification-bar"
+      hx-status:4xx="target:#notification-bar"
+      hx-status:5xx="target:#notification-bar"
+      x-data="{ busy: false, interrupted: false }"
       x-effect="$dispatch('story-upload-busy', busy)"
-      @htmx:config:request="prepare($event.detail.ctx.request)"
-      @htmx:before:request="requesting = true"
-      @htmx:finally:request="requesting = false"
-      @htmx:error="error = 'Connection interrupted. Check My Tasks before retrying.'"
-      @story-upload-clear="forget()"
-      @story-upload-retry="forget(); $nextTick(() => $el.requestSubmit())">
+      @htmx:before:request="busy = true; interrupted = false; $event.detail.ctx.request.body = $refs.file.files[0]; $event.detail.ctx.request.headers['Content-Type'] = 'application/octet-stream'"
+      @htmx:finally:request="busy = false"
+      @htmx:error="interrupted = true">
   <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
   <input type="hidden" name="origin" value="{{ request.blueprint }}">
   {% include "assess/story_import_help.html" %}
@@ -32,27 +27,14 @@
            data-testid="settings-story-import-file"
            x-ref="file"
            :disabled="busy"
-           @change="select($event.target.files[0])"
            required>
   </label>
-  <div role="status" class="space-y-1 text-sm">
-    {% include "assess/story_import_result.html" %}
-    <p x-cloak x-show="requesting">Submitting…</p>
-    <p x-cloak x-show="id && !busy && !error">Previous upload found. Resume to verify the file and continue.</p>
-    <p x-cloak x-show="error" x-text="error" class="text-error"></p>
-    <p x-cloak x-show="uploading && !xhr">Verifying previous upload…</p>
-    <div x-cloak x-show="xhr" class="flex items-center gap-2">
-      <progress class="progress progress-primary flex-1" :value="progress" max="100" aria-label="Upload progress"></progress>
-      <span x-text="progress + '%'"></span>
-      <button type="button" class="btn btn-sm" @click="xhr.abort()">Pause</button>
-    </div>
+  <div role="status" class="text-sm">
+    <p x-cloak x-show="busy">Uploading… Keep this page open.</p>
+    <p x-cloak x-show="interrupted" class="text-error">Upload interrupted. Check My Tasks before retrying.</p>
   </div>
-  <div class="mt-auto flex flex-wrap gap-2">
-    <button type="submit" class="btn btn-outline flex-1" :disabled="busy" data-testid="settings-story-import-submit">
-      <span x-show="!id || busy">{{ import_label }}</span>
-      <span x-cloak x-show="id && !busy">Resume upload</span>
-    </button>
-    <button type="submit" name="operation" value="discard" class="btn btn-ghost" x-cloak x-show="id && !busy">Discard upload</button>
-    <button type="submit" name="operation" value="complete" x-ref="complete" hidden></button>
-  </div>
+  <button type="submit"
+          class="btn btn-outline mt-auto"
+          :disabled="busy"
+          data-testid="settings-story-import-submit">{{ import_label }}</button>
 </form>
