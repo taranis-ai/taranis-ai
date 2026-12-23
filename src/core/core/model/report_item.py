@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
+from itertools import batched
 from typing import Any, ClassVar, Literal
 
-from sqlalchemy import func, inspect, or_
+from models.sbom_parser import cpe_lookup_values
+from sqlalchemy import func, inspect, or_, select
 from sqlalchemy.orm import Mapped, joinedload, lazyload, relationship, selectinload
 from sqlalchemy.sql import Select
 from sqlalchemy.sql.expression import false
@@ -367,6 +369,7 @@ class ReportItem(BaseModel):
 
         new_report = report.clone_report(user=user)
         new_report.record_revision(user, note="cloned")
+        new_report.sync_asset_links(user)
         db.session.commit()
         return {
             "message": "Report cloned",
@@ -403,6 +406,7 @@ class ReportItem(BaseModel):
         if stories := list(report_item.stories):
             ReportStorySyncService.sync_report_membership(report_item, stories, "attach", user=user)
         report_item.record_revision(user, note="created")
+        report_item.sync_asset_links(user)
         db.session.commit()
         ReportStorySyncService.refresh_auto_update_jobs(stories)
         return report_item, 200
@@ -523,10 +527,28 @@ class ReportItem(BaseModel):
         return RoleBasedAccessService.filter_report_query_with_tlp(query, user)
 
     @classmethod
+    def cpe_query(cls):
+        links = select(ReportItemCpe.report_item_id, ReportItemCpe.value)
+        affected_systems = (
+            select(ReportItemAttribute.report_item_id, ReportItemAttribute.value)
+            .join(cls, cls.id == ReportItemAttribute.report_item_id)
+            .where(cls.completed, ReportItemAttribute.attribute_type == AttributeType.CPE)
+        )
+        return links.union_all(affected_systems)
+
+    @classmethod
     def get_by_cpe(cls, cpes):
-        query = db.select(cls).distinct().join(ReportItemCpe, ReportItem.id == ReportItemCpe.report_item_id)
-        query = query.filter(ReportItemCpe.value.in_(cpes))
-        return cls.get_filtered(query)
+        values = cpe_lookup_values(cpes)
+        if not values:
+            return []
+        # Normalize both sides without changing the displayed identifiers.
+        stored = cls.cpe_query().execution_options(yield_per=5000)
+        matches = {report_id for report_id, value in db.session.execute(stored) if not values.isdisjoint(cpe_lookup_values([value]))}
+        return [
+            report
+            for batch in batched(matches, 5000)
+            for report in db.session.scalars(db.select(cls).where(cls.id.in_(batch)).options(lazyload(cls.attributes)))
+        ]
 
     @classmethod
     def get_for_write(cls, report_id: str, user: User) -> tuple[ReportItem | None, dict, int]:
@@ -622,13 +644,19 @@ class ReportItem(BaseModel):
 
         number = advance_revision(report_item)
         completed = data.get("completed")
-        content_changed = renamed or (completed is not None and completed != report_item.completed)
+        completion_changed = completed is not None and completed != report_item.completed
+        content_changed = renamed or completion_changed
         if renamed:
             report_item.title = title
         if completed is not None:
             report_item.completed = completed
 
+        cpe_changed = False
         if attributes_data := data.get("attributes"):
+            cpe_changed = any(
+                attr.attribute_type == AttributeType.CPE and attributes_data.get(str(attr.id), attr.value) != attr.value
+                for attr in report_item.attributes
+            )
             if report_item.update_attributes(attributes_data):
                 content_changed = True
             if not report_item._allowed_with_tlp(user):
@@ -648,9 +676,25 @@ class ReportItem(BaseModel):
         if content_changed or removed or added:
             ReportStorySyncService.clear_product_renders([report_item])
         report_item.record_revision(user, note="update", number=number)
+        if completion_changed or cpe_changed:
+            report_item.sync_asset_links(user)
         db.session.commit()
         ReportStorySyncService.refresh_auto_update_jobs([*affected, *added])
         return report_item.to_detail_dict(), 200
+
+    def sync_asset_links(self, user: User | None, deleting: bool = False) -> None:
+        from core.managers.asset_manager import sync_report_assets
+
+        cpes = set()
+        if not deleting:
+            if not user or not user.organization or "ASSETS_CREATE" not in user.get_permissions():
+                return
+            cpes.update(item.value for item in self.report_item_cpes)
+            if not cpes and not any(attr.attribute_type == AttributeType.CPE for attr in self.attributes):
+                return
+            if self.completed:
+                cpes.update(attr.value for attr in self.attributes if attr.attribute_type == AttributeType.CPE and attr.value)
+        sync_report_assets(self.id, cpes, user.organization if user else None, deleting=deleting)
 
     def update_attributes(self, attributes_data: dict, commit=False) -> bool:
         changed = False
@@ -682,6 +726,7 @@ class ReportItem(BaseModel):
         revisions = ReportStorySyncService.advance_story_revisions(affected_stories)
         report.stories = []
         ReportStorySyncService.sync_report_membership(report, affected_stories, "detach", user=user, revisions=revisions)
+        report.sync_asset_links(None, deleting=True)
         db.session.delete(report)
         db.session.commit()
         ReportStorySyncService.refresh_auto_update_jobs(affected_stories)
@@ -697,6 +742,7 @@ class ReportItem(BaseModel):
             report_stories = list(report.stories)
             report.stories = []
             ReportStorySyncService.sync_report_membership(report, report_stories, "detach", revisions=revisions)
+            report.sync_asset_links(None, deleting=True)
             db.session.delete(report)
 
         db.session.commit()

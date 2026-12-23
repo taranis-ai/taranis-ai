@@ -7,6 +7,7 @@ Load for: Redis configuration, persistence, restart recovery, RQ durability, or 
 - PostgreSQL owns application data, source/bot schedules, completed task results,
   and token revocations. Redis holds disposable caches, coordination leases,
   endpoint health, RQ jobs/registries/dependencies, and materialized cron state.
+- SBOM uploads use temporary Redis files with a fixed expiry. Restarting an empty Redis loses unfinished transfers. The user can upload again. PostgreSQL keeps preparation status, ready previews and installed inventories. See [Asset SBOM Import](asset-sbom-import.md).
 - Bundled Compose Redis disables both RDB (`save ""`) and AOF (`appendonly no`)
   and mounts `/data` as `tmpfs`. Kubernetes/Helm/ArgoCD retain external Redis;
   operators must apply the same policy at the server and prevent old RDB loading.

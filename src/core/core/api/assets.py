@@ -2,8 +2,10 @@ from flask import Flask, jsonify, request
 from flask.views import MethodView
 from flask_jwt_extended import current_user
 
+from core.api import asset_sbom
 from core.config import Config
 from core.managers.auth_manager import auth_required
+from core.managers.db_manager import db
 from core.managers.decorators import extract_args
 from core.model import asset
 from core.service.cache_invalidation import invalidate_frontend_cache_on_success
@@ -50,12 +52,15 @@ class AssetGroups(MethodView):
 
 class Assets(MethodView):
     @auth_required("ASSETS_ACCESS")
-    @extract_args("search", "vulnerable", "group", "page", "limit", "order", "fetch_all")
+    @extract_args("search", "vulnerable", "group", "tag", "page", "limit", "order", "fetch_all")
     def get(self, asset_id=None, filter_args=None):
         if asset_id:
-            return asset.Asset.get_for_api(asset_id, current_user.organization)
+            return asset.Asset.get_for_api(asset_id, current_user)
         filter_args = filter_args or {}
         filter_args["organization"] = current_user.organization
+        # The stored count includes reports hidden by ACLs and TLP.
+        if filter_args.get("order", "").rsplit("_", 1)[0] == "vulnerabilities_count":
+            filter_args.pop("order")
         return asset.Asset.get_all_for_api(filter_args=filter_args, with_count=True, user=current_user)
 
     @auth_required("ASSETS_CREATE")
@@ -83,6 +88,19 @@ class Assets(MethodView):
         return response, status
 
 
+class AssetTags(MethodView):
+    @auth_required("ASSETS_ACCESS")
+    def get(self):
+        names = (
+            asset.Asset.get_filter_query({"organization": current_user.organization})
+            .join(asset.Asset.asset_tags)
+            .with_only_columns(asset.AssetTag.name)
+            .distinct()
+            .order_by(asset.AssetTag.name)
+        )
+        return {"tags": list(db.session.scalars(names))}, 200
+
+
 class AssetCTI(MethodView):
     @auth_required("ASSETS_ACCESS")
     def get(self, asset_id: str):
@@ -98,16 +116,18 @@ class AssetsCTI(MethodView):
 class AssetVulnerability(MethodView):
     @auth_required("ASSETS_CREATE")
     def put(self, asset_id, vulnerability_id):
-        data = request.json or {}
-        if "solved" not in data:
-            return {"message": "Missing solved field"}, 400
-        response, status = asset.Asset.solve_vulnerability(current_user.organization, asset_id, vulnerability_id, data["solved"])
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or not isinstance(data.get("solved"), bool):
+            return {"message": "Provide a boolean solved field."}, 400
+        response, status = asset.Asset.solve_vulnerability(current_user, asset_id, vulnerability_id, data["solved"])
         invalidate_frontend_cache_on_success(status, models=("asset",), object_ids={"asset": asset_id})
         return response, status
 
 
 def initialize(app: Flask):
     base_route = f"{Config.APPLICATION_ROOT}api"
+    app.add_url_rule(f"{base_route}/assets/tags", view_func=AssetTags.as_view("asset_tags"))
+    asset_sbom.initialize(app, base_route)
     app.add_url_rule(f"{base_route}/assets", view_func=Assets.as_view("assets"))
     app.add_url_rule(f"{base_route}/assets/cti", view_func=AssetsCTI.as_view("assets_cti"))
     app.add_url_rule(f"{base_route}/assets/<string:asset_id>", view_func=Assets.as_view("asset"), methods=["GET", "PUT", "DELETE"])

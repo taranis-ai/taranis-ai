@@ -1,8 +1,14 @@
+import hashlib
+import json
+from collections import defaultdict
+from itertools import batched, groupby
 from typing import Any
 
+from models.asset import normalize_asset_tags
 from models.cti import normalize_ioc_type, normalize_ioc_value
-from sqlalchemy import or_
-from sqlalchemy.orm import Mapped, relationship
+from models.sbom_parser import cpe_lookup_values
+from sqlalchemy import false, func, or_
+from sqlalchemy.orm import Mapped, relationship, selectinload
 from sqlalchemy.sql import Select
 
 from core.log import logger
@@ -23,6 +29,8 @@ class Asset(BaseModel):
     asset_group_id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), db.ForeignKey("asset_group.id"))
     asset_group: Mapped["AssetGroup"] = relationship("AssetGroup")
 
+    asset_tags: Mapped[list["AssetTag"]] = relationship("AssetTag", cascade="all, delete-orphan", back_populates="asset")
+
     asset_cpes: Mapped[list["AssetCpe"]] = relationship("AssetCpe", cascade="all, delete-orphan", back_populates="asset")
     asset_observables: Mapped[list["AssetObservable"]] = relationship("AssetObservable", cascade="all, delete-orphan", back_populates="asset")
 
@@ -31,8 +39,12 @@ class Asset(BaseModel):
     )
     vulnerabilities_count: Mapped[int] = db.Column(db.Integer, default=0)
 
-    def __init__(self, name, serial, description, group=None, asset_cpes=None, asset_observables=None, vulnerabilities=None, id=None):
+    def __init__(
+        self, name, serial, description, group=None, asset_cpes=None, asset_observables=None, vulnerabilities=None, id=None, tags=None
+    ):
         self.id = self.normalize_uuid_id(id)
+        if tags is not None:
+            self.set_tags(normalize_asset_tags(tags))
         self.name = name
         self.serial = serial
         self.description = description
@@ -43,6 +55,10 @@ class Asset(BaseModel):
         self.asset_cpes = [a for a in (AssetCpe.get(cpe) for cpe in asset_cpes) if a] if asset_cpes else []
         self.asset_observables = self._load_observables(asset_observables)
         self.vulnerabilities = [v for v in (AssetVulnerability.get(vuln) for vuln in vulnerabilities) if v] if vulnerabilities else []
+
+    def set_tags(self, names: list[str]) -> None:
+        existing = {tag.name: tag for tag in self.asset_tags}
+        self.asset_tags = [existing[name] if name in existing else AssetTag(name) for name in names]
 
     @staticmethod
     def _load_observables(observables: list[dict[str, Any]] | None) -> list["AssetObservable"]:
@@ -59,69 +75,56 @@ class Asset(BaseModel):
         return list(loaded.values())
 
     @classmethod
-    def get_by_cpe(cls, cpes):
-        if len(cpes) <= 0:
-            return []
+    def ids_by_cpe(cls, cpes, asset_ids: Select) -> set[str]:
+        values = cpe_lookup_values(cpes)
+        if not values:
+            return set()
+        stored = db.select(AssetCpe.asset_id, AssetCpe.value).where(AssetCpe.asset_id.in_(asset_ids)).execution_options(yield_per=5000)
+        return {asset_id for asset_id, value in db.session.execute(stored) if not values.isdisjoint(cpe_lookup_values([value]))}
 
-        return cls.get_filtered(
-            db.select(cls).join(AssetCpe, cls.id == AssetCpe.asset_id).filter(db.or_(*[AssetCpe.value.like(cpe) for cpe in cpes])).distinct()
-        )
-
-    @classmethod
-    def remove_vulnerability(cls, report_item_id):
-        vulnerabilities = AssetVulnerability.get_by_report(report_item_id)
-        if not vulnerabilities:
-            return
-        for vulnerability in vulnerabilities:
-            vulnerability.asset.vulnerabilities_count -= 1
-            db.session.delete(vulnerability)
-
-    def add_vulnerability(self, report_item):
-        for vulnerability in self.vulnerabilities:
-            if vulnerability.report_item.id == report_item.id:
-                return
-
-        vulnerability = AssetVulnerability(self.id, report_item.id)
-        db.session.add(vulnerability)
-        self.vulnerabilities_count += 1
-
-    def update_vulnerabilities(self):
-        cpes = [cpe.value for cpe in self.asset_cpes if cpe]
-        report_item_ids = ReportItem.get_by_cpe(cpes)
-        if not report_item_ids:
-            return
-
-        solved = [vulnerability.report_item_id for vulnerability in self.vulnerabilities if vulnerability.solved is True]
-        self.vulnerabilities = []
-        self.vulnerabilities_count = 0
-        for report_item_id in report_item_ids:
-            vulnerability = AssetVulnerability(self.id, report_item_id)
-            if report_item_id in solved:
-                vulnerability.solved = True
-            else:
-                self.vulnerabilities_count += 1
-            self.vulnerabilities.append(vulnerability)
+    def update_vulnerabilities(self) -> None:
+        """Retire only automatic links. Keep manual associations and surviving decisions intact."""
+        matches = {report.id for report in ReportItem.get_by_cpe(cpe.value for cpe in self.asset_cpes)}
+        self.vulnerabilities = [link for link in self.vulnerabilities if not link.cpe_match or link.report_item_id in matches]
+        missing = matches.difference(link.report_item_id for link in self.vulnerabilities)
+        self.vulnerabilities.extend(AssetVulnerability(self.id, report_id, automatic=True) for report_id in missing)
+        self.vulnerabilities_count = sum(not link.solved for link in self.vulnerabilities)
 
     @classmethod
-    def solve_vulnerability(cls, organization: Organization, asset_id, report_item_id, solved) -> tuple[dict, int]:
-        asset = cls.get(asset_id)
+    def solve_vulnerability(cls, user, asset_id, vulnerability_id, solved) -> tuple[dict, int]:
+        AssetVulnerability.lock_matching(inventory=True)
+        asset = cls.lock_for_update(asset_id, user.organization)
         if not asset:
+            if cls.get(asset_id):
+                return {"error": "Access Denied"}, 403
             return {"error": "Asset Not Found"}, 404
-        if not AssetGroup.access_allowed(organization, asset.asset_group_id):
-            return {"error": "Access Denied"}, 403
+        links = AssetVulnerability.visible_for_assets(user, [asset_id])
+        vulnerability = db.session.scalar(links.where(AssetVulnerability.id == vulnerability_id))
+        if not vulnerability:
+            return {"error": "Asset Vulnerability Not Found"}, 404
+        if solved is not vulnerability.solved:
+            asset.vulnerabilities_count += -1 if solved else 1
+            vulnerability.solved = solved
+            db.session.commit()
+        return {"message": "Asset vulnerability updated"}, 200
 
-        for vulnerability in asset.vulnerabilities:
-            if vulnerability.report_item_id == report_item_id:
-                if solved is not vulnerability.solved:
-                    if solved:
-                        asset.vulnerabilities_count -= 1
-                    else:
-                        asset.vulnerabilities_count += 1
-                vulnerability.solved = solved
-                db.session.commit()
-                return {"message": "Asset vulnerability updated"}, 200
+    @classmethod
+    def accessible_query(cls, organization: Organization | None) -> Select:
+        if not organization:
+            return db.select(cls).where(false())
+        return db.select(cls).join(AssetGroup).where(AssetGroup.organization_id == organization.id)
 
-        return {"error": "Asset Vulnerability Not Found"}, 404
+    @classmethod
+    def lock_for_update(cls, asset_id: str, organization: Organization) -> "Asset | None":
+        # A write serializes tag and inventory changes on SQLite, where FOR UPDATE is ignored.
+        visible_ids = cls.accessible_query(organization).with_only_columns(cls.id)
+        return db.session.scalar(
+            db.update(cls)
+            .where(cls.id == asset_id, cls.id.in_(visible_ids))
+            .values(name=cls.name)
+            .returning(cls)
+            .execution_options(populate_existing=True)
+        )
 
     @classmethod
     def get_filter_query(cls, filter_args: dict) -> Select:
@@ -144,36 +147,83 @@ class Asset(BaseModel):
                 .distinct()
             )
 
+        if tag := filter_args.get("tag", "").strip().lower():
+            query = query.filter(Asset.asset_tags.any(AssetTag.name == tag))
+
         if group_id := filter_args.get("group"):
             query = query.filter(Asset.asset_group_id == group_id)
 
-        if vulnerable := filter_args.get("vulnerable"):
-            if vulnerable == "true":
-                query = query.filter(Asset.vulnerabilities_count > 0)
-            else:
-                query = query.filter(Asset.vulnerabilities_count == 0)
-
-        if organization := filter_args.get("organization"):
-            query = query.join(AssetGroup, Asset.asset_group_id == AssetGroup.id).filter(AssetGroup.organization == organization)
+        if "organization" in filter_args:
+            organization = filter_args["organization"]
+            query = query.join(AssetGroup).where(AssetGroup.organization == organization if organization else false())
 
         return query
 
-    def to_dict(self):
+    @classmethod
+    def get_all_for_api(cls, filter_args: dict[str, Any] | None, with_count: bool = False, user=None) -> tuple[dict[str, Any], int]:
+        filter_args = dict(filter_args or {})
+        base_query = cls.get_filter_query(filter_args)
+        if vulnerable := filter_args.get("vulnerable"):
+            links = AssetVulnerability.visible_for_assets(user, base_query.with_only_columns(cls.id))
+            unsolved = cls.id.in_(links.where(AssetVulnerability.solved.is_(False)).with_only_columns(AssetVulnerability.asset_id))
+            base_query = base_query.where(unsolved if vulnerable == "true" else ~unsolved)
+        query = base_query if cls._should_fetch_all(filter_args) else cls._add_paging_to_query(filter_args, base_query)
+        query = cls._add_sorting_to_query(filter_args, query)
+        response: dict[str, Any] = {"items": cls.for_display(query, user)}
+        if with_count:
+            response["total_count"] = cls.get_filtered_count(base_query)
+        return response, 200
+
+    @classmethod
+    def for_display(cls, query: Select, user) -> list[dict[str, Any]]:
+        # Keep the complete relationship intact for writes. Only serialize readable report links.
+        assets = db.session.scalars(
+            query.options(
+                selectinload(cls.asset_tags),
+                selectinload(cls.asset_cpes).load_only(AssetCpe.id),
+                selectinload(cls.asset_observables),
+            )
+        ).all()
+        links = defaultdict(list)
+        for ids in batched((asset.id for asset in assets), 500):
+            for link in db.session.scalars(AssetVulnerability.visible_for_assets(user, ids)):
+                links[link.asset_id].append(link)
+        return [asset.to_dict(links[asset.id]) for asset in assets]
+
+    def edit_token(self) -> str:
+        # Inventory and report changes do not conflict with manual detail edits.
+        tags = sorted(tag.name for tag in self.asset_tags)
+        observables = sorted((item.ioc_type, item.value) for item in self.asset_observables)
+        fields = [self.name, self.serial, self.description, self.asset_group_id, tags, observables]
+        return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+    def to_dict(self, vulnerabilities=None):
+        if vulnerabilities is None:
+            vulnerabilities = self.vulnerabilities
         data = super().to_dict()
+        data["tags"] = sorted(tag.name for tag in self.asset_tags)
+        data["edit_token"] = self.edit_token()
         data["asset_cpes"] = [asset_cpe.id for asset_cpe in self.asset_cpes if asset_cpe]
         data["asset_observables"] = [observable.to_dict() for observable in self.asset_observables]
-        data["vulnerabilities"] = [vulnerability.id for vulnerability in self.vulnerabilities]
+        data["vulnerability_reports"] = {link.id: link.report_item_id for link in vulnerabilities}
+        data["vulnerabilities"] = list(data["vulnerability_reports"])
+        data["vulnerabilities_count"] = sum(not vulnerability.solved for vulnerability in vulnerabilities)
         return data
 
     @classmethod
-    def get_for_api(cls, item_id, organization: Organization) -> tuple[dict[str, Any], int]:
-        if (item := cls.get(item_id)) and AssetGroup.access_allowed(organization, item.asset_group_id):
-            return item.to_dict(), 200
+    def get_for_api(cls, item_id, user) -> tuple[dict[str, Any], int]:
+        items = cls.for_display(cls.accessible_query(user.organization).where(cls.id == item_id), user)
+        if items:
+            return items[0], 200
         return {"error": f"{cls.__name__} not found"}, 404
 
     @classmethod
     def add(cls, organization: Organization, data) -> tuple[dict, int]:
+        if not organization:
+            return {"error": "Access Denied"}, 403
         try:
+            if not data.get("group"):
+                data = {**data, "group": AssetGroup.default_for_organization(organization, allow_other=True)}
             asset = cls.from_dict(data)
         except ValueError:
             logger.exception("Failed to add asset")
@@ -182,28 +232,37 @@ class Asset(BaseModel):
             return {"error": "Access Denied"}, 403
 
         db.session.add(asset)
-        asset.update_vulnerabilities()
+        if asset.asset_cpes:
+            AssetVulnerability.lock_matching(inventory=True)
+            asset.update_vulnerabilities()
         db.session.commit()
         return {"message": "Asset added", "id": asset.id}, 201
 
     @classmethod
     def update(cls, organization: Organization, asset_id, data) -> tuple[dict, int]:
-        asset = cls.get(asset_id)
+        if not isinstance(data, dict):
+            return {"error": "Invalid asset data"}, 400
+        asset = cls.lock_for_update(asset_id, organization)
         if not asset:
+            if cls.get(asset_id):
+                return {"error": "Access Denied"}, 403
             return {"error": "Asset Not Found"}, 404
-
-        if not AssetGroup.access_allowed(organization, asset.asset_group_id):
+        if "asset_group_id" in data and not AssetGroup.access_allowed(organization, data["asset_group_id"]):
             return {"error": "Access Denied"}, 403
+        if "edit_token" in data and data["edit_token"] != asset.edit_token():
+            return {"error": "Asset details changed. Reload the asset before applying your changes."}, 409
         try:
-            for key, value in data.items():
-                if key == "asset_observables":
-                    asset.asset_observables = cls._load_observables(value)
-                elif hasattr(asset, key) and key != "id":
-                    setattr(asset, key, value)
+            if "tags" in data:
+                asset.set_tags(normalize_asset_tags(data["tags"]))
+            if "asset_observables" in data:
+                asset.asset_observables = cls._load_observables(data["asset_observables"])
+            for key in ("name", "serial", "description", "asset_group_id"):
+                if key in data:
+                    setattr(asset, key, data[key])
         except ValueError:
+            db.session.rollback()
             logger.exception("Failed to update asset")
             return {"error": "Invalid asset data"}, 400
-        asset.update_vulnerabilities()
         db.session.commit()
         return {"message": "Asset updated", "id": asset.id}, 201
 
@@ -221,6 +280,19 @@ class Asset(BaseModel):
         return {"message": "Asset deleted", "id": asset.id}, 200
 
 
+class AssetTag(BaseModel):
+    """Classification labels owned by an asset; membership does not grant access."""
+
+    __tablename__ = "asset_tag"
+
+    asset_id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), db.ForeignKey("asset.id", ondelete="CASCADE"), primary_key=True)
+    name: Mapped[str] = db.Column(db.String(200), primary_key=True)
+    asset: Mapped["Asset"] = relationship("Asset", back_populates="asset_tags")
+
+    def __init__(self, name: str):
+        self.name = name
+
+
 class AssetVulnerability(BaseModel):
     __tablename__ = "asset_vulnerability"
 
@@ -233,14 +305,64 @@ class AssetVulnerability(BaseModel):
     report_item_id: Mapped[str] = db.Column(db.String(UUID_STR_LENGTH), db.ForeignKey("report_item.id"))
     report_item: Mapped["ReportItem"] = relationship("ReportItem")
 
-    def __init__(self, asset_id, report_item_id):
+    cpe_match: Mapped["AssetCpeMatch | None"] = relationship("AssetCpeMatch", cascade="all, delete-orphan", lazy="joined")
+
+    def __init__(self, asset_id, report_item_id, automatic=False):
         self.id = self.uuid7_str()
         self.asset_id = asset_id
         self.report_item_id = report_item_id
+        if automatic:
+            self.cpe_match = AssetCpeMatch()
+
+    @staticmethod
+    def lock_matching(inventory: bool) -> None:
+        # A new match may have no common row to lock. Take this before asset locks
+        # so each report writer sees committed inventories and vice versa.
+        if db.session.get_bind().dialect.name == "postgresql":
+            lock = func.pg_advisory_xact_lock_shared if inventory else func.pg_advisory_xact_lock
+            db.session.execute(db.select(lock(func.hashtextextended("taranis.asset.cpe", 0))))
 
     @classmethod
-    def get_by_report(cls, report_id):
-        return cls.get_filtered(db.select(cls).filter_by(report_item_id=report_id))
+    def visible_for_assets(cls, user, asset_ids) -> Select:
+        links = db.select(cls).where(cls.asset_id.in_(asset_ids))
+        if not user or "ANALYZE_ACCESS" not in user.get_permissions():
+            return links.where(false())
+        links = links.where(cls.report_item_id.in_(ReportItem.visible_query(user).with_only_columns(ReportItem.id)))
+        # A report editor may lack authority to reconcile these assets.
+        automatic = links.join(cls.cpe_match).with_only_columns(cls.id, cls.asset_id, cls.report_item_id)
+        stale = set()
+        for batch in batched(db.session.execute(automatic.execution_options(yield_per=500)), 500):
+            stale.update(cls._stale_matches(batch))
+        return links.where(cls.id.not_in(stale)) if stale else links
+
+    @staticmethod
+    def _stale_matches(links) -> set[str]:
+        sources = ReportItem.cpe_query().subquery()
+        report_ids = {link.report_item_id for link in links}
+        reports = defaultdict(set)
+        for report_id, value in db.session.execute(db.select(sources).where(sources.c.report_item_id.in_(report_ids))):
+            reports[report_id].update(cpe_lookup_values([value]))
+
+        by_asset = defaultdict(list)
+        for link in links:
+            by_asset[link.asset_id].append(link)
+        stale = {link.id for link in links}
+        inventory = db.select(AssetCpe.asset_id, AssetCpe.value).where(AssetCpe.asset_id.in_(by_asset)).order_by(AssetCpe.asset_id)
+        rows = db.session.execute(inventory.execution_options(yield_per=5000))
+        for asset_id, items in groupby(rows, key=lambda row: row.asset_id):
+            installed = cpe_lookup_values(item.value for item in items)
+            for link in by_asset[asset_id]:
+                if not reports[link.report_item_id].isdisjoint(installed):
+                    stale.remove(link.id)
+        return stale
+
+
+class AssetCpeMatch(BaseModel):
+    """Only links created by CPE matching may be removed when a match disappears."""
+
+    __tablename__ = "asset_cpe_match"
+
+    id: Mapped[str] = db.Column(db.ForeignKey("asset_vulnerability.id", ondelete="CASCADE"), primary_key=True)
 
 
 class AssetObservable(BaseModel):
@@ -287,12 +409,30 @@ class AssetGroup(BaseModel):
         self.organization = Organization.get(organization) if isinstance(organization, str) else organization
 
     @classmethod
-    def access_allowed(cls, organization: Organization, group_id: str) -> bool:
-        if (default_group := cls.get_by_key("default")) and group_id == default_group.id:
-            return True
+    def access_allowed(cls, organization: Organization | None, group_id: str) -> bool:
+        if not organization:
+            return False
         if group := cls.get(group_id):
             return group.organization == organization
         return False
+
+    @classmethod
+    def default_for_organization(cls, organization: Organization, allow_other: bool = False) -> "AssetGroup | None":
+        groups = db.select(cls).filter_by(organization_id=organization.id)
+        if allow_other:
+            groups = groups.order_by((cls.key == "default").desc().nulls_last())
+        groups = groups.order_by((cls.name == "Default").desc(), cls.name, cls.id).limit(1)
+        group = db.session.scalar(groups)
+        if not group:
+            # Serialize first-group creation across ordinary assets and SBOM confirmations.
+            db.session.execute(db.update(Organization).where(Organization.id == organization.id).values(name=Organization.name))
+            group = db.session.scalar(groups)
+        if group:
+            return group if allow_other or group.name == "Default" else None
+        group = cls("Default", "Default group for uncategorized assets", organization)
+        db.session.add(group)
+        db.session.flush()
+        return group
 
     @classmethod
     def get_default_group(cls) -> "AssetGroup":
@@ -351,8 +491,9 @@ class AssetGroup(BaseModel):
                 )
             )
 
-        if organization := filter_args.get("organization"):
-            query = query.filter_by(organization_id=organization.id)
+        if "organization" in filter_args:
+            organization = filter_args["organization"]
+            query = query.where(cls.organization == organization if organization else false())
 
         return query.order_by(db.asc(AssetGroup.name))
 

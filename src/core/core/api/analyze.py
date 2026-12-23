@@ -5,7 +5,7 @@ from flask_jwt_extended import current_user
 from core.api.utils import request_id_list
 from core.config import Config
 from core.log import logger
-from core.managers import asset_manager, queue_manager
+from core.managers import queue_manager
 from core.managers.auth_manager import auth_required
 from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.managers.realtime_publisher import realtime_publisher
@@ -90,9 +90,8 @@ class ReportItem(MethodView):
         if status == 401:
             return abort(401, "Unauthorized")
         if status == 200 and new_report_item:
-            asset_manager.report_item_changed(new_report_item)
             realtime_publisher.report_item_changed(new_report_item.id, current_user.organization_id, "created")
-            invalidate_frontend_cache_on_success(status, scopes=(SCOPE_REPORT_VIEWS,))
+            invalidate_frontend_cache_on_success(status, scopes=(SCOPE_REPORT_VIEWS,), models=("asset",))
 
         return make_response(
             jsonify({"message": "New report item created", "id": new_report_item.id, "report": new_report_item.to_detail_dict()}),
@@ -115,6 +114,7 @@ class ReportItem(MethodView):
         invalidate_frontend_cache_on_success(
             status,
             scopes=(SCOPE_REPORT_VIEWS, SCOPE_PUBLISH_VIEWS),
+            models=("asset",),
             object_ids={"report": report_item_id},
         )
 
@@ -137,6 +137,7 @@ class ReportItem(MethodView):
             invalidate_frontend_cache_on_success(
                 code,
                 scopes=(SCOPE_REPORT_VIEWS,),
+                models=("asset",),
                 object_ids={"report": report_item_id},
             )
         return make_response(jsonify(result), code)
@@ -179,7 +180,7 @@ class ReportBotActions(MethodView):
             filter={"report_ids": report_ids},
             user_id=current_user.id,
         )
-        invalidate_frontend_cache_on_success(code, scopes=(SCOPE_REPORT_VIEWS,))
+        invalidate_frontend_cache_on_success(code, scopes=(SCOPE_REPORT_VIEWS,), models=("asset",))
         return response, code
 
 
@@ -193,7 +194,7 @@ class CloneReportItem(MethodView):
             return {"error": "Error cloning report item"}, 400
         if status == 200:
             realtime_publisher.report_item_changed(result["id"], current_user.organization_id, "created")
-            invalidate_frontend_cache_on_success(status, scopes=(SCOPE_REPORT_VIEWS,))
+            invalidate_frontend_cache_on_success(status, scopes=(SCOPE_REPORT_VIEWS,), models=("asset",))
 
         return make_response(jsonify(result), status)
 

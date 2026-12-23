@@ -63,7 +63,8 @@
       </li>
     {% endif %}
     <li>
-      <a href="{{ url_for('assets.assets') }}" class="whitespace-nowrap">
+      {% set import_only = current_user and 'ASSETS_CREATE' in current_user.permissions and 'ASSETS_ACCESS' not in current_user.permissions %}
+      <a href="{{ url_for('assets.sbom_upload' if import_only else 'assets.assets') }}" class="whitespace-nowrap">
         {{ heroicon_outline("document-chart-bar") }}
         <span class="sr-only 2xl:not-sr-only">{{ _("Assets") }}</span>
       </a>

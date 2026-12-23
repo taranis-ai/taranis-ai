@@ -3063,6 +3063,12 @@ paths:
       - config
       operationId: tasks.tasks.post
       description: submit a worker task result
+      parameters:
+      - name: X-Transfer-Token
+        in: header
+        description: Required to report failure for an active SBOM transfer.
+        schema:
+          type: string
       security:
       - APIKey: []
       requestBody:
@@ -3086,8 +3092,12 @@ paths:
                       const: Preview superseded.
         '400':
           description: invalid payload
+        '403':
+          description: Invalid transfer token
         '409':
           description: Story revisions changed before a bot run could commit
+        '503':
+          description: Temporary storage unavailable
         '401':
           $ref: '#/components/responses/401Unauthorized'
     get:
@@ -7702,6 +7712,507 @@ paths:
           description: forbidden
         "404":
           $ref: "#/components/responses/404NotFound"
+  /assets/sbom-uploads/{upload_id}:
+    get:
+      security:
+      - UserAuth: []
+      tags:
+      - assets
+      operationId: sbom.sbom_upload_progress.get
+      description: Private processing status for the importing user and organization. Requires ASSETS_CREATE and current target
+        access.
+      parameters:
+      - name: upload_id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Queued, processing, ready or failed preparation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SbomUploadStatus'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Forbidden
+        '404':
+          description: Upload unavailable
+  /worker/sbom-uploads/{upload_id}/{action}:
+    post:
+      security:
+      - APIKey: []
+      tags:
+      - worker
+      operationId: sbom.worker_sbom_upload.post
+      description: Start a claimed transfer before reading the source. Send its SHA-256 and summary,
+        then ordered batches of up to 100 components. For JSON over 50 MiB, send consecutive
+        byte ranges of up to 50 MiB to the same action. Complete only after all components arrive.
+        Failure discards the partial preview.
+      parameters:
+      - name: upload_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: X-Transfer-Token
+        in: header
+        required: true
+        schema:
+          type: string
+      - name: action
+        in: path
+        required: true
+        schema:
+          type: string
+          enum:
+          - start
+          - begin
+          - components
+          - complete
+          - failure
+      - name: Content-Range
+        in: header
+        description: Byte range within a single UTF-8 JSON summary or component batch, e.g. bytes 0-52428799/56000189.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+          application/json:
+            schema:
+              anyOf:
+              - type: object
+                required: [summary, sha256]
+                properties:
+                  summary:
+                    $ref: '#/components/schemas/SbomSummary'
+                  sha256:
+                    type: string
+                    pattern: '^[0-9a-f]{64}$'
+              - $ref: '#/components/schemas/SbomComponentBatch'
+              - type: object
+                properties:
+                  public_message:
+                    type: string
+                    maxLength: 500
+                additionalProperties: false
+            examples:
+              components:
+                value:
+                  offset: 0
+                  items:
+                  - name: openssl
+                    type: library
+                    version: '3.0'
+              failure:
+                value: {}
+      responses:
+        '200':
+          description: Current preparation status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SbomUploadStatus'
+        '400':
+          description: Invalid prepared data
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '404':
+          description: Upload unavailable
+        '403':
+          description: Invalid transfer token
+        '409':
+          description: Incomplete or out-of-order preparation
+        '503':
+          description: Temporary storage unavailable
+  /assets/sbom-imports:
+    post:
+      security:
+      - UserAuth: []
+      tags:
+      - assets
+      operationId: sbom.reserve.post
+      description: Reserve a private CycloneDX 1.5–1.7 JSON upload or retry a matching transfer.
+        Requires ASSETS_CREATE and current target access. The server may configure a lower size limit.
+      parameters:
+      - name: asset_id
+        in: query
+        description: Target an accessible asset for replacement.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [filename, size]
+              properties:
+                filename:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                size:
+                  type: integer
+                  minimum: 1
+                  maximum: 262144000
+      responses:
+        '200':
+          description: Retry a matching transfer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SbomReservation'
+        '201':
+          description: Transfer reserved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SbomReservation'
+        '400':
+          description: Invalid file metadata
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Forbidden
+        '404':
+          description: Target asset unavailable
+        '409':
+          description: Finish or discard an unfinished upload
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  unfinished_id:
+                    type: string
+        '413':
+          description: File exceeds the configured limit
+        '429':
+          description: No upload slot available
+        '503':
+          description: Temporary storage or processing unavailable
+  /assets/sbom-uploads/{file_id}/parts/{index}:
+    put:
+      security:
+      - UserAuth: []
+      tags:
+      - assets
+      operationId: sbom.upload_part.put
+      description: Send sequential parts of the reserved size, with a shorter final part if needed.
+        Replaying a part with identical bytes is safe.
+      parameters:
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: index
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 0
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '204':
+          description: Part accepted
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Forbidden
+        '404':
+          description: Transfer or target unavailable
+        '409':
+          description: Conflicting, incomplete or out-of-order part
+        '413':
+          description: File or part exceeds its limit
+        '503':
+          description: Temporary storage or processing unavailable
+  /assets/sbom-uploads/{file_id}/parts:
+    delete:
+      security:
+      - UserAuth: []
+      tags:
+      - assets
+      operationId: sbom.discard_unfinished.delete
+      description: Discard a private, unfinished upload and free its temporary storage.
+      parameters:
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '204':
+          description: Upload discarded
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Forbidden
+        '404':
+          description: Transfer or target unavailable
+        '409':
+          description: Upload already queued or changed
+        '503':
+          description: Temporary storage or processing unavailable
+  /assets/sbom-uploads/{file_id}/complete:
+    post:
+      security:
+      - UserAuth: []
+      tags:
+      - assets
+      operationId: sbom.complete.post
+      description: Queue the complete file for preparation. Poll the returned upload ID until READY or FAILED.
+      parameters:
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Preparation finished
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SbomUploadStatus'
+        '202':
+          description: Preparation queued or in progress
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SbomUploadStatus'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Forbidden
+        '404':
+          description: Transfer or target unavailable
+        '409':
+          description: Incomplete or changed transfer
+        '503':
+          description: Temporary storage or processing unavailable
+  /assets/sbom-imports/{import_id}:
+    get:
+      security:
+      - UserAuth: []
+      tags:
+      - assets
+      operationId: sbom.sbom_preview.get
+      description: Read an owned preview with current organization access. Requires ASSETS_CREATE.
+        New asset previews include destination group IDs and names.
+      responses:
+        '200':
+          description: Preview inventory
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SbomInventory'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Forbidden
+        '404':
+          description: Unavailable
+        '409':
+          description: The preview is still being prepared or has changed.
+      parameters:
+      - name: import_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: page
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+        description: Page of 50 grouped components.
+      - name: asset_id
+        in: query
+        required: false
+        description: For replacements, supply the asset ID used at upload. Omit for new assets.
+        schema:
+          type: string
+    post:
+      security:
+      - UserAuth: []
+      tags:
+      - assets
+      operationId: sbom.sbom_preview.post
+      description: Create one asset from an owned preview staged without an asset ID. Repeated confirmation returns the existing
+        asset. Requires ASSETS_CREATE.
+      responses:
+        '200':
+          description: Already confirmed
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - id
+                - message
+                properties:
+                  id:
+                    type: string
+                  message:
+                    type: string
+        '201':
+          description: Asset created
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - id
+                - message
+                properties:
+                  id:
+                    type: string
+                  message:
+                    type: string
+        '400':
+          description: Invalid request
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Forbidden
+        '404':
+          description: Unavailable
+        '409':
+          description: The preview is still being prepared or has changed.
+      parameters:
+      - name: import_id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SbomCreateAsset'
+  /assets/{asset_id}/sbom:
+    get:
+      security:
+      - UserAuth: []
+      tags:
+      - assets
+      operationId: sbom.asset_sbom.get
+      description: Read saved SBOM inventory. Requires ASSETS_ACCESS and current asset-group access.
+      responses:
+        '200':
+          description: Saved inventory
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SbomInventory'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Forbidden
+        '404':
+          description: Unavailable
+      parameters:
+      - name: asset_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: page
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+        description: Page of 50 grouped components.
+    put:
+      security:
+      - UserAuth: []
+      tags:
+      - assets
+      operationId: sbom.asset_sbom.put
+      description: Replace the inventory from a preview staged for this asset. Requires ASSETS_CREATE and current asset access. Supply the
+        current SHA-256 or null for an asset without inventory. Stale updates return 409. Repeated application preserves the
+        same inventory.
+      parameters:
+      - name: asset_id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SbomReplaceAsset'
+      responses:
+        '200':
+          description: Snapshot applied or already applied
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  message:
+                    type: string
+        '400':
+          description: Invalid request
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: Forbidden
+        '404':
+          description: Unavailable
+        '409':
+          description: Inventory changed or incomplete
+  /assets/tags:
+    get:
+      security:
+      - UserAuth: []
+      tags:
+      - assets
+      operationId: asset_tags.get
+      description: List distinct sorted classification tags on assets in the current organization. Requires ASSETS_ACCESS.
+      responses:
+        '200':
+          description: Accessible asset tags
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - tags
+                properties:
+                  tags:
+                    type: array
+                    items:
+                      type: string
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          description: forbidden
   /assets:
     get:
       security:
@@ -7710,6 +8221,11 @@ paths:
       - assets
       description: get assets
       operationId: assets.get
+      parameters:
+      - name: tag
+        in: query
+        description: Exact classification tag, trimmed and lowercased.
+        schema: {type: string}
       responses:
         '200':
           description: success
@@ -7736,6 +8252,9 @@ paths:
           application/json:
             schema:
               type: object
+              properties:
+                tags:
+                  $ref: '#/components/schemas/asset/properties/tags'
       responses:
         '200':
           description: success
@@ -7866,8 +8385,13 @@ paths:
           application/json:
             schema:
               type: object
+              properties:
+                tags:
+                  $ref: '#/components/schemas/asset/properties/tags'
+                edit_token:
+                  $ref: '#/components/schemas/asset/properties/edit_token'
       responses:
-        '200':
+        '201':
           description: success
           content:
             application/json:
@@ -7881,6 +8405,8 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
+        '409':
+          description: Asset details changed since the edit began.
     delete:
       security:
       - UserAuth: []
@@ -7938,6 +8464,7 @@ paths:
     - name: vulnerability_id
       in: path
       required: true
+      description: ID of the reviewed link from the asset's vulnerabilities array. A removed link returns 404.
       schema:
         type: string
     put:
@@ -7945,7 +8472,7 @@ paths:
       - UserAuth: []
       tags:
       - assets
-      description: update vulnerabilities
+      description: Set the solved state of a visible asset vulnerability.
       operationId: asset_vulnerability.put
       requestBody:
         required: true
@@ -7953,6 +8480,10 @@ paths:
           application/json:
             schema:
               type: object
+              required: [solved]
+              properties:
+                solved:
+                  type: boolean
       responses:
         '200':
           description: success
@@ -13573,6 +14104,277 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/osint_source_group.export'
+    SbomComparison:
+      properties:
+        asset_id:
+          type: string
+        asset_name:
+          type: string
+        expected_sha256:
+          anyOf:
+          - type: string
+          - type: 'null'
+        components_added:
+          type: integer
+        components_removed:
+          type: integer
+      required:
+      - asset_id
+      - asset_name
+      - expected_sha256
+      - components_added
+      - components_removed
+      type: object
+    SbomComponent:
+      properties:
+        id:
+          default: ''
+          type: string
+        name:
+          type: string
+        version:
+          default: ''
+          type: string
+        type:
+          type: string
+        group:
+          default: ''
+          type: string
+        purl:
+          default: ''
+          type: string
+        suppliers:
+          items:
+            type: string
+          type: array
+        cpes:
+          items:
+            type: string
+          type: array
+        invalid_cpes:
+          items:
+            type: string
+          type: array
+        occurrences:
+          items:
+            $ref: '#/components/schemas/SbomOccurrence'
+          type: array
+      required:
+      - name
+      - type
+      type: object
+    SbomComponentBatch:
+      properties:
+        offset:
+          minimum: 0
+          type: integer
+        items:
+          items:
+            $ref: '#/components/schemas/SbomComponent'
+          maxItems: 100
+          minItems: 1
+          type: array
+      required:
+      - offset
+      - items
+      type: object
+    SbomCreateAsset:
+      properties:
+        name:
+          maxLength: 255
+          minLength: 1
+          type: string
+        asset_group_id:
+          description: Choose an organization group. Use default to create the first group when none exists.
+          minLength: 1
+          type: string
+        description:
+          default: ''
+          maxLength: 10000
+          type: string
+        tags:
+          items:
+            type: string
+            maxLength: 200
+          type: array
+      required:
+      - name
+      - asset_group_id
+      type: object
+    SbomInventory:
+      properties:
+        id:
+          type: string
+        asset_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+        filename:
+          type: string
+        sha256:
+          type: string
+        imported_at:
+          type: string
+        summary:
+          $ref: '#/components/schemas/SbomSummary'
+        components:
+          items:
+            $ref: '#/components/schemas/SbomComponent'
+          type: array
+        page:
+          type: integer
+        pages:
+          type: integer
+        groups:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+            required: [id, name]
+        comparison:
+          anyOf:
+          - $ref: '#/components/schemas/SbomComparison'
+          - type: 'null'
+          default: null
+      required:
+      - id
+      - filename
+      - sha256
+      - imported_at
+      - summary
+      - components
+      - page
+      - pages
+      type: object
+    SbomOccurrence:
+      properties:
+        reference:
+          type: string
+        occurrence_reference:
+          default: ''
+          type: string
+        locations:
+          items:
+            type: string
+          type: array
+      required:
+      - reference
+      type: object
+    SbomReplaceAsset:
+      properties:
+        import_id:
+          minLength: 1
+          type: string
+        expected_sha256:
+          anyOf:
+          - type: string
+          - type: 'null'
+      required:
+      - import_id
+      - expected_sha256
+      type: object
+    SbomSummary:
+      properties:
+        spec_version:
+          type: string
+        serial_number:
+          default: ''
+          type: string
+        document_version:
+          type: integer
+        generated_at:
+          default: ''
+          type: string
+        suggested_name:
+          default: ''
+          type: string
+        source_name:
+          default: ''
+          type: string
+        software_records:
+          type: integer
+        excluded_files:
+          type: integer
+        component_count:
+          maximum: 100000
+          minimum: 1
+          type: integer
+        components_with_cpes:
+          minimum: 1
+          type: integer
+        invalid_cpe_count:
+          type: integer
+        description:
+          default: ''
+          type: string
+        tools:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - items: {}
+            type: array
+        external_references:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+      required:
+      - spec_version
+      - document_version
+      - software_records
+      - excluded_files
+      - component_count
+      - components_with_cpes
+      - invalid_cpe_count
+      type: object
+    SbomReservation:
+      type: object
+      required: [id, part_size]
+      properties:
+        id:
+          type: string
+        part_size:
+          type: integer
+          const: 8000000
+    SbomUploadStatus:
+      properties:
+        id:
+          type: string
+        filename:
+          type: string
+        status:
+          enum:
+          - QUEUED
+          - PROCESSING
+          - READY
+          - FAILED
+          type: string
+        error:
+          default: ''
+          type: string
+        import_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+        target_asset_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+        components_received:
+          default: 0
+          type: integer
+      required:
+      - id
+      - filename
+      - status
+      type: object
     asset:
       type: object
       properties:
@@ -13586,10 +14388,31 @@ components:
           type: string
         asset_group_id:
           type: string
+        edit_token:
+          type: string
+          description: Include this value from the asset read to reject stale edits.
+        tags:
+          type: array
+          description: Trimmed, lowercase classification tags. Omission preserves tags on update. An empty list clears them.
+          items: {type: string, maxLength: 200}
         asset_cpes:
           type: array
           items:
             type: string
+        vulnerabilities:
+          type: array
+          description: Visible asset vulnerability link IDs. A new match receives a new ID.
+          items:
+            type: string
+        vulnerability_reports:
+          type: object
+          readOnly: true
+          description: Maps each visible vulnerability link ID to its report ID.
+          additionalProperties:
+            type: string
+        vulnerabilities_count:
+          type: integer
+          description: Number of visible unsolved matches.
         asset_observables:
           type: array
           items:

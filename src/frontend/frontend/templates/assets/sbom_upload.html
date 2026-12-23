@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% from "assets/navigation.html" import asset_navigation with context %}
+{% block head %}
+  <script src="{{ url_for('static', filename='js/sbom-upload.js') }}" defer></script>
+{% endblock head %}
+{% block content %}
+  <div class="p-4 space-y-4">
+    {% if target_asset_id %}
+      {{ asset_navigation(target_asset_id, 'inventory' if read_only else 'update', asset_name) }}
+    {% elif "ASSETS_ACCESS" in current_user.permissions %}
+      <a href="{{ url_for('assets.assets') }}" class="link">Assets</a>
+    {% endif %}
+    <h1 class="text-2xl font-bold my-4">{{ 'Software inventory' if read_only else ('Update SBOM' if target_asset_id else 'Import SBOM') }}</h1>
+    {% if error %}<div role="alert" class="alert alert-error mb-4">{{ error }}</div>{% endif %}
+    {% if not read_only | default(false) %}
+      <p class="mb-4">Upload CycloneDX JSON 1.5, 1.6, or 1.7 containing at least one valid software CPE. Files can be up to {{ sbom_max_bytes // (1024 * 1024) }} MiB. Your server may set a lower limit.</p>
+      <p class="mb-4">{{ 'Replace the selected asset’s current inventory.' if target_asset_id else 'Create one asset for the scanned application or system.' }} Software packages are grouped with their installation locations. Individual files are excluded.</p>
+      <form method="post"
+            action="{{ config['TARANIS_BASE_PATH'] }}api/assets/sbom-imports{% if target_asset_id %}?{{ {'asset_id': target_asset_id} | urlencode }}{% endif %}"
+            data-uploads="{{ config['TARANIS_BASE_PATH'] }}api/assets/sbom-uploads"
+            data-progress-url="{{ url_for('assets.sbom_progress', upload_id='__id__', asset_id=target_asset_id) }}"
+            class="space-y-4 max-w-3xl"
+            x-data="sbomUpload"
+            x-on:submit.prevent="upload()">
+        <noscript>Enable JavaScript to upload an SBOM.</noscript>
+        <p x-cloak x-show="error" x-text="error" role="alert" class="alert alert-error"></p>
+        <button type="button"
+                class="btn btn-outline"
+                x-cloak
+                x-show="unfinished && !uploading"
+                x-on:click="discard()">Discard unfinished upload</button>
+        <label class="block" for="sbom-file">CycloneDX file</label>
+        <input id="sbom-file"
+               name="file"
+               x-ref="file"
+               x-bind:disabled="uploading"
+               type="file"
+               accept=".json,application/json"
+               required
+               class="file-input file-input-bordered w-full"
+               data-test-id="sbom-file">
+        <button class="btn btn-primary" type="submit" disabled x-bind:disabled="uploading" data-test-id="sbom-preview">Preview SBOM</button>
+        <p role="status" x-text="uploading ? 'Uploading SBOM… ' + progress + '%' : ''"></p>
+      </form>
+    {% endif %}
+  </div>
+{% endblock content %}

@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any, cast
 
 from core.log import logger
-from core.managers import asset_manager, queue_manager
+from core.managers import queue_manager
 from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.managers.realtime_publisher import realtime_publisher
 from core.model.product import Product
@@ -47,7 +47,6 @@ class ReportPublishWorkflowService:
             logger.exception("Failed to create report and product workflow")
             return {"error": "Failed to create report and product"}, 500
 
-        asset_manager.report_item_changed(report_item)
         ReportStorySyncService.refresh_auto_update_jobs(report_item.stories)
         if user and user.organization_id:
             realtime_publisher.report_item_changed(report_item.id, user.organization_id, "created")
@@ -105,6 +104,7 @@ class ReportPublishWorkflowService:
         if stories:
             ReportStorySyncService.sync_report_membership(report_item, stories, "attach", user=user)
         report_item.record_revision(user, note="created")
+        report_item.sync_asset_links(user)
 
         return report_item, 200
 
