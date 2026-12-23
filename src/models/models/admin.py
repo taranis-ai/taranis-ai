@@ -1,5 +1,3 @@
-import json
-from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -43,11 +41,6 @@ def _normalize_datetime(value: datetime | None) -> datetime | None:
     if value is None or value.tzinfo is None or value.utcoffset() is None:
         return value
     return value.astimezone(UTC).replace(tzinfo=None)
-
-
-def story_membership(story_id: str, news_item_ids: Iterable[str]) -> bytes:
-    """Compare grouping independently of the local news item display order."""
-    return json.dumps([story_id, sorted(news_item_ids)]).encode()
 
 
 class ExportStoriesQuery(TaranisBaseModel):

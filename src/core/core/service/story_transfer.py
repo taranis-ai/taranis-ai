@@ -9,7 +9,6 @@ from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
 from time import time
 
 import ijson
-from models.admin import ExportStoriesQuery
 from models.file_transfer import FileTransfer, TransferError, save_transfer_result, transfer_results
 from models.task import TaskResult, TaskSubmission, UserTask, UserTaskResult
 from redis.exceptions import RedisError
@@ -31,7 +30,6 @@ from core.service.task_events import notify_task_change
 
 
 IMPORT = "story_import"
-EXPORT = "story_export"
 PAGE_SIZE = 100
 
 
@@ -54,14 +52,7 @@ def begin(owner: str, purpose: str, expected: int | None = None, options=None) -
         Config.TRANSFER_TTL_SECONDS,
         expected,
         options,
-        enqueue=enqueue if purpose == EXPORT else None,
     )
-
-
-def task_name(file: FileTransfer) -> str:
-    if file.purpose == IMPORT:
-        return "Import stories"
-    return "Export stories with metadata" if file.options["metadata"] else "Export stories"
 
 
 def enqueue(file: FileTransfer, pipeline=None) -> None:
@@ -72,7 +63,7 @@ def enqueue(file: FileTransfer, pipeline=None) -> None:
         file.id,
         job_id=file.id,
         pipeline=pipeline,
-        meta={"task": file.purpose, "name": task_name(file), "user_id": file.owner, "transfer_ttl": Config.TRANSFER_TTL_SECONDS},
+        meta={"task": file.purpose, "name": "Import stories", "user_id": file.owner, "transfer_ttl": Config.TRANSFER_TTL_SECONDS},
         # A late upload can expire before a worker runs. Keep its job ID long enough to report that.
         ttl=Config.TRANSFER_TTL_SECONDS,
         job_timeout=remaining,
@@ -81,12 +72,6 @@ def enqueue(file: FileTransfer, pipeline=None) -> None:
     )
     if not job:
         raise TransferError("Could not queue file transfer.", 503)
-
-
-def start_export(owner: str, filters: ExportStoriesQuery) -> FileTransfer:
-    file = begin(owner, EXPORT, options=filters.model_dump(mode="json"))
-    notify_task_change([owner])
-    return file
 
 
 def finish_upload(file: FileTransfer) -> None:
@@ -99,20 +84,6 @@ def authorized_owner(file: FileTransfer, permission: str) -> User:
     if owner is None or permission not in owner.get_permissions():
         raise TransferError("Permission to transfer stories was revoked.", 403)
     return owner
-
-
-def export_page(file: FileTransfer, after: str | None) -> dict:
-    authorized_owner(file, "ADMIN_OPERATIONS")
-    if file.state != "writing":
-        raise TransferError("This export is already finished.")
-    filters = ExportStoriesQuery.model_validate(file.options)
-    items = StoryService.export_page(filters, after, PAGE_SIZE)
-    if len(items) == PAGE_SIZE:
-        return {"items": items, "after": items[-1]["id"]}
-    page = {"items": items, "after": None}
-    if after:
-        page["membership"] = StoryService.export_membership(filters, items[-1]["id"] if items else after)
-    return page
 
 
 def utf8_parts(parts: Iterator[bytes]) -> Iterator[bytes]:
@@ -240,7 +211,7 @@ def commit_import(redis, file: FileTransfer) -> tuple[FileTransfer, str]:
 def finish_result(redis, file: FileTransfer, status: str, message: str) -> bool:
     """Keep recovery metadata until the outcome has been saved."""
     submission = TaskSubmission(
-        id=file.id, user_id=file.owner, task=file.purpose, name=task_name(file), status=status, result=TaskResult(message=message)
+        id=file.id, user_id=file.owner, task=file.purpose, name="Import stories", status=status, result=TaskResult(message=message)
     )
     try:
         save_transfer_result(redis, submission, Config.TRANSFER_TTL_SECONDS, release=file)
@@ -282,7 +253,7 @@ def import_outcome(file: FileTransfer) -> str | None:
 def recover_transfers(redis, owner: str | None = None) -> None:
     """Check only the bounded set of active files. Never replay a job to recover its result."""
     for file in FileTransfer.active(redis, owner):
-        if file.purpose not in {IMPORT, EXPORT} or not (file.pending_work or file.state == "processing"):
+        if file.purpose != IMPORT or not (file.pending_work or file.state == "processing"):
             continue
         if queue_manager.active_job_status(redis, file.id):
             continue
@@ -302,25 +273,19 @@ def recover_transfers(redis, owner: str | None = None) -> None:
 def recent_results(redis, user: User) -> list[dict]:
     recover_transfers(redis, user.id)
     tasks = {task.id: task for task in transfer_results(redis, user.id)}
-    can_download = "ADMIN_OPERATIONS" in user.get_permissions()
     for file in FileTransfer.active(redis, user.id):
         if file.purpose == IMPORT and file.state == "processing" and file.id not in tasks:
             # The Core transaction can outlive its RQ job.
-            status, message, expires = "RUNNING", "Waiting for the import result.", None
-        elif can_download and file.purpose == EXPORT and file.state == "ready":
-            status = "SUCCESS"
-            message = f"{file.size / 1_000_000:,.1f} MB" if file.size >= 1_000_000 else f"{file.size:,} bytes"
-            expires = datetime.fromtimestamp(file.expires, UTC)
+            status, message = "RUNNING", "Waiting for the import result."
         else:
             continue
         tasks[file.id] = UserTask(
             id=file.id,
             job_id=file.id,
             task=file.purpose,
-            name=task_name(file),
+            name="Import stories",
             status=status,
             last_run=datetime.fromtimestamp(file.updated_at, UTC).replace(tzinfo=None),
             result=UserTaskResult(message=message),
-            download_expires=expires,
         )
     return [task.model_dump(mode="json") for task in tasks.values()]

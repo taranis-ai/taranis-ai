@@ -2870,22 +2870,6 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
-  /worker/story-exports/{file_id}:
-    get:
-      operationId: story_transfer.export_page.get
-      tags: [worker]
-      security: [{APIKey: [], TransferToken: []}]
-      description: Read a page of complete stories after verifying the export owner's permission.
-      parameters:
-      - $ref: '#/components/parameters/TransferId'
-      - {name: after, in: query, schema: {type: string}}
-      responses:
-        '200': {description: Story items and next cursor. The last page of a multi-page export includes a grouping checksum.}
-        '401': {$ref: '#/components/responses/401Unauthorized'}
-        '403': {description: Forbidden}
-        '404': {$ref: '#/components/responses/404NotFound'}
-        '409': {description: Finished export}
-        '503': {description: Transfers unavailable}
   /worker/story-imports/{file_id}:
     post:
       operationId: story_transfer.process_import.post
@@ -7466,6 +7450,8 @@ paths:
           description: One or more selected stories are missing or inaccessible.
         '500':
           description: Export failed.
+        '429': {description: Another story export is in progress}
+        '507': {description: Insufficient temporary storage}
   /assess/stories/{story_id}:
     parameters:
     - name: story_id
@@ -10386,52 +10372,8 @@ paths:
           description: forbidden
         '404':
           $ref: '#/components/responses/404NotFound'
-    post:
-      operationId: story_transfer.export.post
-      tags: [config]
-      security: [{UserAuth: []}]
-      description: Queue an instance-wide JSON export. Requires ADMIN_OPERATIONS. Check /tasks/user for download_expires before downloading.
-      parameters:
-      - {name: metadata, in: query, schema: {type: boolean, default: false}}
-      - {name: timefrom, in: query, schema: {type: string, format: date-time}}
-      - {name: timeto, in: query, schema: {type: string, format: date-time}}
-      responses:
-        '202': {$ref: '#/components/responses/QueuedTransfer'}
-        '400': {description: Invalid date bounds}
-        '401': {$ref: '#/components/responses/401Unauthorized'}
-        '403': {description: Forbidden}
-        '429': {description: All file slots are occupied}
-        '503': {description: Transfers unavailable}
-  /settings/export-stories/{file_id}:
-    parameters:
-    - $ref: '#/components/parameters/TransferId'
-    get:
-      operationId: story_transfer.download.get
-      tags: [config]
-      security: [{UserAuth: []}]
-      description: Download your completed temporary export.
-      parameters:
-      - {name: Range, in: header, schema: {type: string}, description: Single byte range}
-      responses:
-        '200': {description: Complete JSON file}
-        '206': {description: Requested byte range}
-        '401': {$ref: '#/components/responses/401Unauthorized'}
-        '403': {description: Forbidden}
-        '404': {$ref: '#/components/responses/404NotFound'}
-        '409': {description: Export still being generated}
-        '416': {description: Unsatisfiable range}
-        '503': {description: Transfers unavailable}
-    delete:
-      operationId: story_transfer.download.delete
-      tags: [config]
-      security: [{UserAuth: []}]
-      responses:
-        '204': {description: Export removed}
-        '401': {$ref: '#/components/responses/401Unauthorized'}
-        '403': {description: Forbidden}
-        '404': {$ref: '#/components/responses/404NotFound'}
-        '409': {description: Export still being generated}
-        '503': {description: Transfers unavailable}
+        '429': {description: Another story export is in progress}
+        '507': {description: Insufficient temporary storage}
   /settings/rebuild-story-search-vectors:
     post:
       security:
@@ -14226,10 +14168,6 @@ components:
           - 'null'
         result:
           $ref: '#/components/schemas/user_task_result'
-        download_expires:
-          type: [string, 'null']
-          format: date-time
-          description: For a ready story export, the expiry of GET /settings/export-stories/{id}.
         status:
           type: string
         last_run:

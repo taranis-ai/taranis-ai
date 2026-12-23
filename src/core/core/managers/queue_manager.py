@@ -100,7 +100,6 @@ TASK_MAP = {
     "gather_word_list": "worker.misc.misc_tasks.gather_word_list",
     "cleanup_token_blacklist": "worker.misc.misc_tasks.cleanup_token_blacklist",
     "cleanup_task_history": "worker.misc.misc_tasks.cleanup_task_history",
-    "story_export": "worker.misc.story_transfer.export_stories",
     "story_import": "worker.misc.story_transfer.import_stories",
     "fetch_single_news_item": "worker.collectors.collector_tasks.fetch_single_news_item",
 }

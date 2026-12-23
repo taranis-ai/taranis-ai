@@ -828,7 +828,6 @@ def test_staged_story_import(
     assert client.get(url, headers=auth_header_user_permissions).status_code == 404
     other = client.post(create, json=size, headers=auth_header_user_permissions)
     assert other.status_code == 201
-    assert client.post("/api/settings/export-stories", headers=auth_header).status_code == 429
     assert client.delete(f"{create}/{other.json['id']}", headers=auth_header_user_permissions).status_code == 204
     assert client.put(f"{url}/1", data=data[3:], headers=auth_header).status_code == 409
     for _ in range(2):
@@ -907,65 +906,3 @@ def test_staged_import_rolls_back_invalid_tail(client, isolated_commits, redis_c
     assert task["status"] == "FAILURE" and not Task.get(file_id)
     assert task["result"]["message"] == failure.json["error"]
     assert redis_client.ttl(f"taranis:transfer-results:{admin_user.id}") > 0
-
-
-def test_staged_export_download_and_expiry(client, isolated_commits, redis_client, admin_user, auth_header, api_header, monkeypatch):
-    from hashlib import sha256
-
-    from models.admin import story_membership
-    from models.file_transfer import FileTransfer, TransferError
-
-    from core.config import Config
-    from core.model.task import Task
-    from tests.application.support.builders import build_news_item_payload, create_story
-
-    monkeypatch.setattr(Config, "TRANSFER_MAX_BYTES", 100)
-    story = create_story(news_items=[build_news_item_payload()])
-    create = "/api/settings/export-stories"
-    assert client.post(f"{create}?timefrom=invalid", headers=auth_header).status_code == 400
-    response = client.post(f"{create}?metadata=true", headers=auth_header)
-    assert response.status_code == 202
-    file_id = response.json["id"]
-    file = FileTransfer.get(redis_client, file_id, "story_export", admin_user.id)
-    assert file.worker_token not in response.text
-    work = f"/api/worker/story-exports/{file_id}"
-    assert client.get(work, headers=api_header).status_code == 403
-    assigned = {**api_header, "X-Transfer-Token": file.worker_token}
-    page = client.get(work, headers=assigned).json
-    assert any(item["id"] == story.id and "attributes" in item for item in page["items"])
-    digest = sha256()
-    for item in page["items"]:
-        digest.update(story_membership(item["id"], (news["id"] for news in item["news_items"])))
-    tail = client.get(work, query_string={"after": page["items"][-1]["id"]}, headers=assigned).json
-    assert tail["membership"] == digest.hexdigest()
-    roles = list(admin_user.roles)
-    admin_user.roles = []
-    isolated_commits.commit()
-    assert client.get(work, headers=assigned).status_code == 403
-    admin_user.roles = roles
-    isolated_commits.commit()
-    url = f"{create}/{file_id}"
-    assert client.get(url, headers=auth_header).status_code == 409
-    assert redis_client.ttl(file.key) > 0
-    with pytest.raises(TransferError):
-        file.append(redis_client, 0, b"x" * 101)
-    ready = file.write(redis_client, [b"[", b'{"ok":true}', b"]"]).finish(redis_client)
-    task = client.get("/api/tasks/user", query_string={"search": file_id}, headers=auth_header).json["items"][0]
-    assert task["download_expires"] and not Task.get(file_id)
-    download = client.get(url, headers={**auth_header, "Range": "bytes=1-4"})
-    assert download.status_code == 206 and download.data == b'{"ok'
-    assert download.headers["Content-Range"] == "bytes 1-4/13"
-    assert client.get(url, headers={**auth_header, "Range": "bytes=99-"}).status_code == 416
-    assert client.get(url, headers=auth_header).json == [{"ok": True}]
-    admin_user.roles = []
-    isolated_commits.commit()
-    assert client.get(url, headers=auth_header).status_code == 403
-    tasks = client.get("/api/tasks/user", query_string={"search": file_id}, headers=auth_header).json["items"]
-    assert not any(task["download_expires"] for task in tasks)
-    admin_user.roles = roles
-    isolated_commits.commit()
-    redis_client.expire(ready.key, 0)
-    assert client.get(url, headers=auth_header).status_code == 404
-    with pytest.raises(TransferError):
-        file.append(redis_client, 0, b"stale")
-    assert not redis_client.exists(ready.key)

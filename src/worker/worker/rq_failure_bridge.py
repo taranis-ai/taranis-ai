@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from models.file_transfer import FileTransfer, TransferError, transfer_result
+from models.file_transfer import transfer_result
 from models.task_identity import get_meta_string, get_task_name_from_job
 from rq.job import Job
 from rq.timeouts import JobTimeoutException
@@ -60,12 +60,7 @@ def _has_terminal_task_result(job: Job) -> bool:
             owner = job.meta["user_id"]
             if result := transfer_result(job.connection, owner, job.id):
                 return result.status in TERMINAL_TASK_STATUSES and result.last_run.replace(tzinfo=UTC) >= started_at
-            if job.meta["task"] == "story_export":
-                try:
-                    file = FileTransfer.get(job.connection, job.id, "story_export", owner)
-                except TransferError:
-                    return False
-                return file.state == "ready" and file.updated_at >= started_at.timestamp()
+
             return False
         payload = CoreApi().api_get(f"/tasks/{job.id}")
         if not isinstance(payload, dict) or payload.get("status") not in TERMINAL_TASK_STATUSES or not payload.get("last_run"):

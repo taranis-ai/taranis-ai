@@ -22,8 +22,6 @@ class SettingsAction(MethodView):
     @admin_required()
     def post(self, action: str):
         action_url = f"/settings/{action.replace('_', '-')}"
-        if action_url == "/settings/export-stories":
-            return SettingsView.export_stories()
         return SettingsView.settings_action(action_url, method="post")
 
     @admin_required()
@@ -47,7 +45,6 @@ def init(app: Flask):
 
     settings_bp.add_url_rule("/", view_func=SettingsView.as_view("settings"))
     settings_bp.add_url_rule("/hrag", view_func=HragIndexing.as_view("hrag_indexing"))
-    settings_bp.add_url_rule("/export-stories/<file_id>", view_func=SettingsView.story_file, methods=["GET", "POST"])
     settings_bp.add_url_rule("/<path:action>", view_func=SettingsAction.as_view("settings_action"))
 
     app.register_blueprint(settings_bp)

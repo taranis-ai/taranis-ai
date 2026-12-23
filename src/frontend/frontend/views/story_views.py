@@ -35,7 +35,7 @@ from models.revision_diff import build_story_revision_diff_payload
 from models.user import ProfileSettings
 from models.worker_parameters import SimpleWebCollectorParameters, normalize_parameter_values
 from pydantic import ValidationError
-from requests import RequestException
+from requests import RequestException, Timeout
 from requests import Response as RequestsResponse
 from werkzeug.datastructures import FileStorage, ImmutableMultiDict
 from werkzeug.exceptions import Forbidden, HTTPException
@@ -1941,11 +1941,10 @@ class StoryView(BaseView):
             download = CoreApi.stream_proxy(response, "stories_export.json")
             download.headers["Cache-Control"] = "no-store"
             return download
-        except HTTPException:
-            raise
-        except Exception:
-            logger.exception("Failed to export stories.")
-            return cls.render_response_notification({"error": "Failed to export stories."}), 500
+        except Timeout:
+            return cls.render_response_notification({"error": "Export timed out. Select fewer stories and try again."}), 504
+        except RequestException:
+            return cls.render_response_notification({"error": "Failed to export stories."}), 502
 
     @classmethod
     @auth_required()

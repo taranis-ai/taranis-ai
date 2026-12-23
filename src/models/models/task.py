@@ -148,7 +148,6 @@ class UserTask(TaranisBaseModel):
     worker_id: str | None = None
     worker_type: str | None = None
     result: UserTaskResult
-    download_expires: datetime | None = None
     status: str
     last_run: datetime
 

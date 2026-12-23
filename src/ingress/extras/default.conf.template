@@ -29,6 +29,31 @@ server {
         proxy_pass http://frontendupstream;
     }
 
+    # Core finishes the JSON file before sending response headers.
+    location = ${TARANIS_BASE_PATH}admin/settings/export-stories {
+        proxy_pass http://frontendupstream;
+        proxy_read_timeout 660s;
+        proxy_buffering off;
+    }
+
+    location = ${TARANIS_BASE_PATH}story/export {
+        proxy_pass http://frontendupstream;
+        proxy_read_timeout 660s;
+        proxy_buffering off;
+    }
+
+    location = ${TARANIS_BASE_PATH}frontend/admin/settings/export-stories {
+        proxy_pass http://frontendupstream;
+        proxy_read_timeout 660s;
+        proxy_buffering off;
+    }
+
+    location = ${TARANIS_BASE_PATH}frontend/story/export {
+        proxy_pass http://frontendupstream;
+        proxy_read_timeout 660s;
+        proxy_buffering off;
+    }
+
     location ${TARANIS_BASE_PATH}chat/ {
         proxy_pass http://frontendupstream;
         # Allow the frontend's 600-second Chat timeout to return its response.

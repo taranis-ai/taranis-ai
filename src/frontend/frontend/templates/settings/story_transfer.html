@@ -6,8 +6,7 @@
       <div class="card-body p-6 h-full flex flex-col">
         <h2 class="font-semibold">Export Stories</h2>
         <p class="text-sm text-base-content/70">
-          Prepare a temporary JSON file in the background. Download it from <a class="link"
-                                                                               href="{{ url_for('user.tasks') }}">My Tasks</a> when ready. This is not a full database backup.
+          Transfer stories across the instance as JSON, optionally limited by date. This is not a full database backup.
         </p>
         <div class="mt-4 flex flex-1 items-end" hx-boost:inherited="false">
           <button class="btn btn-outline w-full"
@@ -22,12 +21,7 @@
               <button class="btn btn-sm btn-circle btn-ghost absolute right-2 top-2">✕</button>
             </form>
             <h3 class="font-bold text-lg mt-1 mb-4">Export Stories</h3>
-            <form method="post"
-                  action="{{ export_url }}"
-                  class="space-y-4"
-                  data-timezone="{{ export_timezone }}"
-                  @submit="$el.elements.csrf_token.value = getCSRFToken()">
-              <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
+            <form method="get" action="{{ export_url }}" class="space-y-4" data-timezone="{{ export_timezone }}">
               <p class="text-sm">Exports include stories across the instance. Assess source access restrictions do not limit this export.</p>
               <p class="text-sm">Dates use your profile timezone ({{ export_timezone }}) and filter the story's creation time.</p>
               <div class="grid grid-cols-2 gap-3">
@@ -37,7 +31,7 @@
                          type="datetime-local"
                          class="input-bordered input-xs -ml-3"
                          max="{{ export_max_datetime }}"
-                         value="{{ request.values.get('timefrom', '') }}"
+                         value="{{ request.args.get('timefrom', '') }}"
                          data-testid="story-export-time-from">
                 </label>
 
@@ -47,7 +41,7 @@
                          type="datetime-local"
                          class="input-bordered input-xs -ml-3"
                          max="{{ export_max_datetime }}"
-                         value="{{ request.values.get('timeto', '') }}"
+                         value="{{ request.args.get('timeto', '') }}"
                          data-testid="story-export-time-to">
                 </label>
               </div>

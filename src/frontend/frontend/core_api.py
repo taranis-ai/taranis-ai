@@ -128,12 +128,14 @@ class CoreApi:
             return None
         return payload if isinstance(payload, dict) else None
 
-    def api_download(self, endpoint: str, params: dict | None = None, headers: dict | None = None) -> requests.Response:
+    def api_download(self, endpoint: str, params: dict | None = None) -> requests.Response:
         url = f"{self.api_url}{endpoint}"
+        story_export = endpoint.partition("?")[0] in {"/assess/stories/export", "/settings/export-stories"}
+        timeout = (self.timeout[0], 600) if story_export else self.timeout
         # Downloads may outlive the request and therefore own a separate session.
         with ExitStack() as resources:
             session = resources.enter_context(self._new_session())
-            response = resources.enter_context(session.get(url=url, timeout=self.timeout, params=params, headers=headers, stream=True))
+            response = resources.enter_context(session.get(url=url, timeout=timeout, params=params, stream=True))
             request.environ.setdefault("taranis.core_downloads", {})[id(response)] = resources.pop_all()
             return response
 
@@ -310,6 +312,9 @@ class CoreApi:
             content_type=response.headers.get("Content-Type", "application/octet-stream"),
             headers={"Content-Disposition": disposition},
         )
+        # iter_content decodes compressed upstream bodies, changing their length.
+        if response.headers.get("Content-Encoding", "identity") == "identity" and (length := response.headers.get("Content-Length")):
+            proxied.headers["Content-Length"] = length
         proxied.call_on_close(resources.close)
         return proxied
 

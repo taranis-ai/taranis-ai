@@ -1789,18 +1789,12 @@ class TestEndToEndAdmin(BaseE2ETest):
             # export all stories
             self.highlight_element(export_btn).click()
             expect(export_dialog).to_be_visible()
-            self.highlight_element(export_all_btn).click()
-            expect_finished_transfer(page)
             with page.expect_download() as dl_info:
-                page.get_by_role("link", name="Download", exact=True).click()
+                self.highlight_element(export_all_btn).click()
             download = dl_info.value
             assert download is not None
             export_file = tmp_path / "settings_story_export.json"
             download.save_as(str(export_file))
-            resumed = page.request.get(download.url, headers={"Range": "bytes=10-"})
-            size = export_file.stat().st_size
-            assert resumed.status == 206 and resumed.headers["content-range"] == f"bytes 10-{size - 1}/{size}"
-            assert resumed.body() == export_file.read_bytes()[10:]
 
             with open(export_file, "r", encoding="utf-8") as f:
                 exported = json.load(f)
@@ -1830,9 +1824,9 @@ class TestEndToEndAdmin(BaseE2ETest):
 
             assert expected_stories == received_stories, "Exported stories do not match stories in DB"
 
-            page.get_by_role("button", name="Remove file").click()
-            expect(page.get_by_role("link", name="Download", exact=True)).not_to_be_visible()
-            page.goto(url_for("admin_settings.settings", _external=True))
+            if export_dialog.is_visible():
+                page.keyboard.press("Escape")
+            expect(export_dialog).not_to_be_visible()
             return export_file
 
         def test_export_stories_metadata_time_filter(story_list):
@@ -1850,21 +1844,25 @@ class TestEndToEndAdmin(BaseE2ETest):
             time_from_input.fill(time_from)
             time_to_input.fill(time_to)
 
-            timezone = ZoneInfo(export_dialog.locator("form[data-timezone]").get_attribute("data-timezone"))
-            self.highlight_element(export_meta_btn).click()
-            expect_finished_transfer(page)
+            # export stories with metdata between time_from and time_to
             with page.expect_download() as dl_info:
-                page.get_by_role("link", name="Download", exact=True).click()
+                self.highlight_element(export_meta_btn).click()
 
             download = dl_info.value
             assert download is not None
             download_path = download.path()
             assert download_path is not None
 
+            # check if query params in URL
+            assert "timefrom=" in download.url
+            assert "timeto=" in download.url
+            assert "metadata=true" in download.url
+
             with open(download_path, "r", encoding="utf-8") as f:
                 exported = json.load(f)
 
             assert all("attributes" in story for story in exported)
+            timezone = ZoneInfo(export_dialog.locator("form[data-timezone]").get_attribute("data-timezone"))
             tf = datetime.fromisoformat(time_from).replace(tzinfo=timezone).astimezone(UTC).replace(tzinfo=None)
             tt = datetime.fromisoformat(time_to).replace(tzinfo=timezone).astimezone(UTC).replace(tzinfo=None)
 
@@ -1900,9 +1898,9 @@ class TestEndToEndAdmin(BaseE2ETest):
 
             assert expected == got, "Exported stories with metadata do not match fixture stories within time filter"
 
-            page.get_by_role("button", name="Remove file").click()
-            expect(page.get_by_role("link", name="Download", exact=True)).not_to_be_visible()
-            page.goto(url_for("admin_settings.settings", _external=True))
+            if export_dialog.is_visible():
+                page.keyboard.press("Escape")
+            expect(export_dialog).not_to_be_visible()
 
         def import_stories_from_json(export_file):
             with open(export_file, "r", encoding="utf-8") as f:

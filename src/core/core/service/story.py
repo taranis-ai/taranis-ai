@@ -3,9 +3,7 @@ import os
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import ExitStack
 from datetime import timedelta
-from hashlib import sha256
-from itertools import batched, groupby
-from operator import itemgetter
+from itertools import batched
 from tempfile import TemporaryFile
 from threading import BoundedSemaphore
 from typing import TYPE_CHECKING, Any, BinaryIO
@@ -13,7 +11,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO
 from flask import Response, abort, jsonify
 from flask.typing import ResponseReturnValue
 from flask_jwt_extended import current_user
-from models.admin import ExportStoriesQuery, story_membership
+from models.admin import ExportStoriesQuery
 from models.assess import Story as StoryPayload
 from sqlalchemy import bindparam, func, select, text
 from sqlalchemy.orm import joinedload, load_only, selectinload
@@ -190,19 +188,9 @@ class StoryService:
         return query
 
     @classmethod
-    def export_membership(cls, filters: ExportStoriesQuery, through: str) -> str:
-        """Check all exported groups in one read, without reloading any content."""
-        query = cls._export_query(filters).join(Story.news_items).where(Story.id <= through).with_only_columns(Story.id, NewsItem.id)
-        rows = db.session.execute(query.execution_options(yield_per=1000))
-        digest = sha256()
-        for story_id, items in groupby(rows, itemgetter(0)):
-            digest.update(story_membership(story_id, (item_id for _, item_id in items)))
-        return digest.hexdigest()
-
-    @classmethod
-    def export_page(cls, filters: ExportStoriesQuery, after: str | None, limit: int) -> list[dict]:
+    def _export_page(cls, filters: ExportStoriesQuery, after: str | None) -> list[dict]:
         # Limit the parent query so a page boundary cannot split a story's news items.
-        query = cls._export_query(filters).where(Story.news_items.any()).limit(limit)
+        query = cls._export_query(filters).where(Story.news_items.any()).limit(EXPORT_PAGE_SIZE)
         if after:
             query = query.where(Story.id > after)
         if filters.metadata:
@@ -232,7 +220,7 @@ class StoryService:
     def _export_records(cls, source: ExportStoriesQuery | list[str], user: User, revisions: dict[str, int]) -> Iterator[dict]:
         if isinstance(source, ExportStoriesQuery):
             after = None
-            while page := cls.export_page(source, after, EXPORT_PAGE_SIZE):
+            while page := cls._export_page(source, after):
                 yield from page
                 if len(page) < EXPORT_PAGE_SIZE:
                     break
