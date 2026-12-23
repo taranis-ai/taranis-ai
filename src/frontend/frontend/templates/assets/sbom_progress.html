@@ -1,10 +1,14 @@
 {% extends "base.html" %}
 {% from "assets/navigation.html" import asset_navigation with context %}
 {% block content %}
+  {% set error_swap = "target:#sbom-progress select:#sbom-progress swap:outerHTML" %}
   <section id="sbom-progress"
            class="p-4 space-y-4"
            data-test-id="sbom-progress"
-           {% if progress and progress.status in ('QUEUED', 'PROCESSING') %} hx-get="{{ url_for('assets.sbom_progress', upload_id=upload_id, asset_id=target_asset_id) }}" hx-trigger="every 2s" hx-target="this" hx-select="#sbom-progress" hx-swap="outerHTML" hx-status:4xx="target:this" hx-status:5xx="target:this" {% endif %}>
+           hx-status:400="{{ error_swap }}"
+           hx-status:4xx="{{ error_swap }}"
+           hx-status:5xx="{{ error_swap }}"
+           {% if progress and progress.status in ('QUEUED', 'PROCESSING') %} hx-get="{{ url_for('assets.sbom_progress', upload_id=upload_id, asset_id=target_asset_id) }}" hx-trigger="every 2s" hx-target="this" hx-select="#sbom-progress" hx-swap="outerHTML" {% endif %}>
     {% if target_asset_id %}
       {{ asset_navigation(target_asset_id, 'update', asset_name) }}
     {% elif "ASSETS_ACCESS" in current_user.permissions %}
