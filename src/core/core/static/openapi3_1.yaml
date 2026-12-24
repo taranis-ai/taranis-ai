@@ -8381,17 +8381,23 @@ paths:
             schema:
               $ref: '#/components/schemas/ConnectorWrite'
               required: [name, type]
-              if: {$ref: '#/components/schemas/IsTaranisConnector'}
-              then:
-                required: [parameters]
-                properties:
-                  parameters:
-                    $ref: '#/components/schemas/TaranisConnectorSettings'
-                    if:
-                      properties: {MODE: {const: subscriber}}
-                    then:
-                      required: [TOKEN]
-                      properties: {TOKEN: {minLength: 1}}
+              allOf:
+              - if: {$ref: '#/components/schemas/IsTaranisConnector'}
+                then:
+                  required: [parameters]
+                  properties:
+                    parameters:
+                      $ref: '#/components/schemas/TaranisConnectorSettings'
+                      if:
+                        properties: {MODE: {const: subscriber}}
+                      then:
+                        required: [TOKEN]
+                        properties: {TOKEN: {minLength: 1}}
+              - if: {$ref: '#/components/schemas/IsMISPConnector'}
+                then:
+                  required: [parameters]
+                  properties:
+                    parameters: {$ref: '#/components/schemas/MISPConnectorParameters'}
       responses:
         '409':
           $ref: '#/components/responses/ConnectorConflict'
@@ -11723,7 +11729,7 @@ components:
         type: {type: string, enum: [misp_connector, taranis_connector]}
         parameters:
           type: object
-          description: Type-specific worker parameters. For taranis_connector use TaranisConnectorParameters.
+          description: Type-specific worker parameters. For misp_connector use MISPConnectorParameters, for taranis_connector use TaranisConnectorParameters.
     IsTaranisConnector:
       description: Edits may omit the connector type and supply only Taranis AI parameters.
       properties:
@@ -11736,6 +11742,11 @@ components:
             minProperties: 1
             propertyNames:
               enum: [MODE, GENERATION, SOURCE_GROUP_ID, PROVIDER_URL, TOKEN, LOOKBACK_DAYS, INTERVAL_MINUTES]
+    IsMISPConnector:
+      description: MISP connector creation, identified by the connector type.
+      required: [type]
+      properties:
+        type: {const: misp_connector}
     ConnectorEdit:
       $ref: '#/components/schemas/ConnectorWrite'
       if: {$ref: '#/components/schemas/IsTaranisConnector'}
@@ -11773,6 +11784,28 @@ components:
         TOKEN: {type: string, writeOnly: true, description: Required on first subscriber setup or a URL change.}
         LOOKBACK_DAYS: {type: [integer, "null"], minimum: 0, maximum: 365000}
         INTERVAL_MINUTES: {type: integer, minimum: 1, maximum: 525600, default: 5}
+    MISPConnectorParameters:
+      type: object
+      additionalProperties: false
+      description: Parameters required to create a MISP connector.
+      required: [URL, API_KEY, ORGANISATION_ID]
+      properties:
+        URL: {type: string, minLength: 1, description: MISP server URL.}
+        API_KEY: {type: string, minLength: 1, writeOnly: true, description: MISP API key.}
+        ORGANISATION_ID: {type: string, minLength: 1, description: MISP organisation identifier.}
+        SSL_CHECK: {type: boolean, default: false, description: Verify the MISP server TLS certificate.}
+        REQUEST_TIMEOUT: {type: [integer, "null"], minimum: 1, default: 5, description: Request timeout in seconds.}
+        USER_AGENT: {type: string, default: "", description: HTTP User-Agent header sent to MISP.}
+        PROXY_SERVER: {type: string, default: "", description: Optional proxy URL used for requests.}
+        USE_GLOBAL_PROXY: {type: boolean, default: false, description: Use the globally configured proxy.}
+        ADDITIONAL_HEADERS: {type: object, default: {}, description: Additional HTTP headers as a JSON object.}
+        REFRESH_INTERVAL:
+          type: string
+          pattern: '^(?:\s*$|\s*(\S+\s+){4}\S+\s*)$'
+          default: ""
+          description: Five-field cron schedule.
+        SHARING_GROUP_ID: {type: [integer, "null"], minimum: 1, default: null, description: Optional MISP sharing-group identifier.}
+        DISTRIBUTION: {enum: ["0", "1", "2", "3", "4", null], default: null, description: MISP distribution level.}
     ConnectorStatus:
       type: object
       required: [mode, source_groups, interval_minutes]

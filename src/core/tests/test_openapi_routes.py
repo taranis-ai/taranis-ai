@@ -17,9 +17,13 @@ def _canonical_path(path: str) -> str:
     return re.sub(r"\{[^}]+\}", "{}", path)
 
 
-def _load_openapi_paths() -> dict[str, set[str]]:
+def _load_openapi_spec() -> dict:
     with OPENAPI_PATH.open("r", encoding="utf-8") as handle:
-        spec = yaml.safe_load(handle)
+        return yaml.safe_load(handle)
+
+
+def _load_openapi_paths() -> dict[str, set[str]]:
+    spec = _load_openapi_spec()
 
     paths: dict[str, set[str]] = defaultdict(set)
     for path, operations in spec["paths"].items():
@@ -33,8 +37,7 @@ def _load_openapi_paths() -> dict[str, set[str]]:
 
 
 def _load_openapi_operations() -> tuple[dict[tuple[str, str], str], list[str], list[tuple[str, str]]]:
-    with OPENAPI_PATH.open("r", encoding="utf-8") as handle:
-        spec = yaml.safe_load(handle)
+    spec = _load_openapi_spec()
 
     operations: dict[tuple[str, str], str] = {}
     operation_ids: list[str] = []
@@ -140,6 +143,40 @@ def test_openapi_operation_ids_match_view_funcs():
         duplicates,
         missing_operation_ids,
     )
+
+
+def test_openapi_misp_connector_creation_requires_parameters():
+    spec = _load_openapi_spec()
+    schemas = spec["components"]["schemas"]
+    create_schema = spec["paths"]["/config/connectors"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    branches = create_schema["allOf"]
+
+    taranis_branch = next(branch for branch in branches if branch["if"] == {"$ref": "#/components/schemas/IsTaranisConnector"})
+    assert taranis_branch["then"]["properties"]["parameters"]["$ref"] == "#/components/schemas/TaranisConnectorSettings"
+
+    misp_branch = next(branch for branch in branches if branch["if"] == {"$ref": "#/components/schemas/IsMISPConnector"})
+    assert misp_branch["then"]["required"] == ["parameters"]
+    assert misp_branch["then"]["properties"]["parameters"] == {"$ref": "#/components/schemas/MISPConnectorParameters"}
+
+    assert schemas["IsMISPConnector"]["required"] == ["type"]
+    assert schemas["IsMISPConnector"]["properties"]["type"] == {"const": "misp_connector"}
+
+    misp_parameters = schemas["MISPConnectorParameters"]
+    assert misp_parameters["additionalProperties"] is False
+    assert misp_parameters["required"] == ["URL", "API_KEY", "ORGANISATION_ID"]
+    for field in misp_parameters["required"]:
+        assert misp_parameters["properties"][field]["type"] == "string"
+        assert misp_parameters["properties"][field]["minLength"] == 1
+    assert misp_parameters["properties"]["API_KEY"]["writeOnly"] is True
+    request_timeout = misp_parameters["properties"]["REQUEST_TIMEOUT"]
+    assert request_timeout["type"] == ["integer", "null"]
+    assert request_timeout["minimum"] == 1
+    assert request_timeout["default"] == 5
+    assert misp_parameters["properties"]["DISTRIBUTION"]["enum"] == ["0", "1", "2", "3", "4", None]
+
+    patch_schema = spec["paths"]["/config/connectors/{connector_id}"]["patch"]["requestBody"]["content"]["application/json"]["schema"]
+    assert patch_schema == {"$ref": "#/components/schemas/ConnectorEdit"}
+    assert "MISPConnectorParameters" not in str(schemas["ConnectorEdit"])
 
 
 def _format_failure(
