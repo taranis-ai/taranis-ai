@@ -97,6 +97,7 @@ class ProductType(BaseModel):
     @classmethod
     def get_choices_for_api(cls, user, report_ids: list[str] | None = None) -> tuple[dict[str, Any], int]:
         from core.model.report_item import ReportItem
+        from core.model.story import ReportItemStory, Story
 
         selected_report_type_ids: set[str] = set()
         if report_ids:
@@ -112,6 +113,12 @@ class ProductType(BaseModel):
             reports = db.session.execute(report_query).mappings().all()
             if {report["id"] for report in reports} != set(report_ids):
                 return {"error": "Selected reports not found or not accessible"}, 404
+            hidden_stories = db.select(ReportItemStory.story_id).where(
+                ReportItemStory.report_item_id.in_(report_ids),
+                ReportItemStory.story_id.not_in(Story.visible_query(user, db.select(Story.id))),
+            )
+            if db.session.scalar(db.select(hidden_stories.exists())):
+                return {"error": "Selected reports contain stories you are not allowed to read"}, 403
             selected_report_type_ids = {report["report_item_type_id"] for report in reports if report["report_item_type_id"]}
 
         query = (
@@ -128,7 +135,7 @@ class ProductType(BaseModel):
         return report_type_ids.issubset({report_type.id for report_type in self.report_types})
 
     @classmethod
-    def update(cls, product_type_id: str, data, user=None, *, patch: bool = False) -> tuple[dict, int]:
+    def update(cls, product_type_id: str, data, user=None, patch: bool = False) -> tuple[dict, int]:
         product_type = cls.get(product_type_id)
         logger.debug(f"Updating {cls.__name__} with id {product_type_id} and data {data}")
         if not product_type:
@@ -166,7 +173,6 @@ class ProductType(BaseModel):
     def _parse_parameters(
         worker_type: str,
         parameters,
-        *,
         current: dict[str, Any] | None = None,
         patch: bool = False,
     ) -> dict[str, Any]:

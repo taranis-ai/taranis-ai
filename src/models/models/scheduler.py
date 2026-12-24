@@ -47,7 +47,7 @@ class JobFilter(BaseModel):
         except ValidationError:
             raise PydanticUseDefault from None
 
-    def paginate(self, jobs: list[dict[str, Any]], *, default_order: str) -> dict[str, Any]:
+    def paginate(self, jobs: list[dict[str, Any]], default_order: str) -> dict[str, Any]:
         if search := (self.search or "").strip().lower():
             jobs = [
                 job
@@ -108,7 +108,7 @@ class ScheduledJob(BaseModel):
         if self.type == "cron":
             if self.last_run is None:
                 badge["label"] = "Pending first run"
-            elif self.previous_run_time is None or self.last_run >= self.previous_run_time:
+            elif self.previous_run_time is not None and self.last_run >= self.previous_run_time:
                 badge = {"variant": "success", "label": "On schedule"}
         data.update(status_badge=badge, is_overdue=False)
         return data

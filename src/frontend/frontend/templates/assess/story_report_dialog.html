@@ -8,31 +8,6 @@
       <button class="btn btn-sm btn-circle btn-ghost absolute right-2 top-2">✕</button>
     </form>
     <h3 class="font-bold text-lg mt-1 mb-2">Add stories to report</h3>
-    <form>
-      <label class="select w-full mb-5">
-        <span class="label">Report</span>
-        <select id="report" name="report" required class="w-full" data-testid="select-report-input">
-          <option selected disabled>Add Stories to report</option>
-          {% for report in reports %}<option value="{{ report.id }}">{{ report.title }}{% if report.report_item_type %} — {{ report.report_item_type }}{% endif %}</option>{% endfor %}
-        </select>
-      </label>
-      {% for story_id in story_ids %}<input type="hidden" name="story_ids" value="{{ story_id }}">{% endfor %}
-      {% if bookmark_id %}<input type="hidden" name="bookmark_id" value="{{ bookmark_id }}">{% endif %}
-      <div class="flex w-full gap-4">
-        <button type="button"
-                class="btn btn-outline flex-1"
-                hx-post="{{ url_for('assess.submit_report_story') }}"
-                hx-target="{{ target | default('#assess') }}"
-                hx-status:400="target:#notification-bar"
-                hx-status:4xx="target:#notification-bar"
-                hx-status:5xx="target:#notification-bar"
-                hx-on::after:request="if (ctx.response.status < 400) document.getElementById('share_story_to_report_dialog')?.close()"
-                data-testid="share-to-report-dialog-button">Add to report</button>
-        <a type="button"
-           class="btn btn-outline flex-1"
-           href="{{ url_for('analyze.report', report_id='0') }}?{% for story_id in story_ids %}story_ids={{ story_id }}&{% endfor %}"
-           data-testid="new-report-button-dialog">New Report</a>
-      </div>
-    </form>
+    {% include "assess/story_report_form.html" %}
   </div>
 </dialog>

@@ -12,7 +12,6 @@ def naive_utc_now_iso() -> str:
 
 def build_news_item_payload(
     source_id: str = "manual",
-    *,
     title: str | None = None,
     title_prefix: str = "News Item",
     content: str | None = None,
@@ -44,7 +43,6 @@ def build_news_item_payload(
 
 
 def build_story_payload(
-    *,
     news_items: list[dict[str, Any]] | None = None,
     title: str | None = None,
     title_prefix: str = "Story",
@@ -61,7 +59,6 @@ def build_story_payload(
 
 def create_story(
     payload: dict[str, Any] | None = None,
-    *,
     news_items: list[dict[str, Any]] | None = None,
     **extra_fields: Any,
 ):
@@ -77,7 +74,6 @@ def create_story(
 
 def build_report_payload(
     report_item_type_id: str,
-    *,
     title: str | None = None,
     title_prefix: str = "Report",
     stories: list[str] | None = None,
@@ -106,7 +102,6 @@ def create_report(payload: dict[str, Any]):
 
 
 def create_osint_source(
-    *,
     rank: int,
     source_id: str | None = None,
     name: str | None = None,
@@ -153,3 +148,15 @@ def delete_user_by_username(app, username: str) -> None:
 
         if user := User.find_by_name(username):
             User.delete(user.id)
+
+
+def reviewed_stories(client, headers, *story_ids, item_ids=()):
+    stories = []
+    for sid in story_ids:
+        response = client.get(f"/api/assess/stories/{sid}", headers=headers)
+        assert response.status_code == 200
+        stories.append({key: response.json[key] for key in ("id", "revision", "revision_id")})
+    payload = {"stories": stories}
+    if item_ids:
+        payload["expected_owners"] = dict.fromkeys(item_ids, story_ids[0])
+    return payload

@@ -8,10 +8,10 @@
     {{ heroicon_outline('magnifying-glass', class='h-4 w-4 text-base-content/70') }}
     <input type="search"
            id="omnisearch"
-           placeholder="Search all..."
+           placeholder="{{ _('Search all...') }}"
            class="min-w-0 grow"
            autocomplete="off"
-           aria-label="Omnisearch"
+           aria-label="{{ _('Omnisearch') }}"
            data-testid="omnisearch-input"
            x-ref="omniInput"
            @focus="open = true"

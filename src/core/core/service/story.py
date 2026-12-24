@@ -7,12 +7,11 @@ from flask import Response, abort, jsonify
 from flask_jwt_extended import current_user
 from models.assess import Story as StoryPayload
 from sqlalchemy import Row, bindparam, func
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 from sqlalchemy.sql import Select
 
 from core.log import logger
-from core.managers import queue_manager
-from core.managers.db_manager import db
+from core.managers.db_manager import TRANSACTION_ERRORS, db
 from core.model.news_item import NewsItem
 from core.model.news_item_attribute import NewsItemAttribute
 from core.model.revision import StoryRevision
@@ -28,20 +27,26 @@ if TYPE_CHECKING:
 
 class StoryService:
     @staticmethod
-    def order_news_items(story_id: str, news_item_ids: list[str], expected_news_item_ids: list[str], user: User) -> tuple[dict, int]:
-        story = db.session.execute(db.select(Story).where(Story.id == story_id).with_for_update()).scalar_one_or_none()
+    def order_news_items(
+        story_id: str, news_item_ids: list[str], expected_news_item_ids: list[str], user: User, revision: int
+    ) -> tuple[dict, int]:
+        story = Story.get(story_id)
         if story is None:
             return {"error": "Story not found"}, 404
         if not story.allowed_to_update(user):
             return {"error": "User is not allowed to update story"}, 403
         current_ids = [item.id for item in story.ordered_news_items]
-        if expected_news_item_ids != current_ids:
+        if expected_news_item_ids != current_ids or revision != story.revision:
+            db.session.rollback()
             return {"error": "News items changed. Reload the list before saving its order."}, 409
         if len(news_item_ids) != len(current_ids) or set(news_item_ids) != set(current_ids):
             return {"error": "Include every news item exactly once"}, 400
-        story.news_item_order = news_item_ids
+        if news_item_ids != current_ids:
+            story.news_item_order = news_item_ids
+            story.record_revision(user, note="order_news_items")
+        saved_revision = story.revision
         db.session.commit()
-        return {"message": "News item order saved"}, 200
+        return {"message": "News item order saved", "revision": saved_revision}, 200
 
     @staticmethod
     def _refresh_auto_update_jobs_on_success(result: tuple[dict, int], story_ids: Sequence[str]) -> tuple[dict, int]:
@@ -63,8 +68,7 @@ class StoryService:
     def update_many(story_ids: list[str], data: dict[str, Any], user: User) -> tuple[dict, int]:
         story_ids = list(dict.fromkeys(story_ids))
         try:
-            # Lock in a consistent order; each update and revision belongs to this one transaction.
-            stories = db.session.scalars(db.select(Story).where(Story.id.in_(story_ids)).order_by(Story.id).with_for_update()).all()
+            stories = Story.get_bulk(story_ids)
             by_id = {story.id: story for story in stories}
             successes = []
             for story_id in story_ids:
@@ -77,6 +81,8 @@ class StoryService:
                     return response, status
                 successes.append({"story_id": story_id, "response": response})
             db.session.commit()
+        except TRANSACTION_ERRORS:
+            raise
         except Exception:
             db.session.rollback()
             logger.exception("Failed to update selected stories")
@@ -110,8 +116,16 @@ class StoryService:
         return result
 
     @classmethod
-    def group_stories(cls, story_ids: list[str], user: User | None = None, actor: str | None = None) -> tuple[dict, int]:
-        return cls._refresh_auto_update_jobs_on_success(Story.group_stories(story_ids, user=user, actor=actor), story_ids)
+    def group_stories(
+        cls,
+        story_ids: list[str],
+        user: User | None = None,
+        actor: str | None = None,
+        expected_revisions: dict[str, tuple[int, str]] | None = None,
+    ) -> tuple[dict, int]:
+        return cls._refresh_auto_update_jobs_on_success(
+            Story.group_stories(story_ids, user=user, actor=actor, expected_revisions=expected_revisions), story_ids
+        )
 
     @classmethod
     def group_multiple_stories(
@@ -127,19 +141,21 @@ class StoryService:
         )
 
     @classmethod
-    def ungroup_stories(cls, story_ids: list[str], user: User | None = None) -> tuple[dict, int]:
-        return cls._refresh_auto_update_jobs_on_success(Story.ungroup_multiple_stories(story_ids, user), story_ids)
+    def ungroup_stories(cls, revisions: dict[str, int], user: User) -> tuple[dict, int]:
+        story_ids = list(revisions)
+        return cls._refresh_auto_update_jobs_on_success(Story.ungroup_multiple_stories(story_ids, user, revisions), story_ids)
 
     @classmethod
     def ungroup_news_items(
         cls,
-        news_item_ids: list[str],
+        selection: list[str] | dict[str, str],
         user: User | None = None,
         actor: str | None = None,
         confirm: bool = False,
+        revisions: dict[str, int] | None = None,
     ) -> tuple[dict, int]:
-        story_ids = [item.story_id for item_id in news_item_ids if (item := NewsItem.get(item_id))]
-        result = Story.ungroup_news_items_from_story(news_item_ids, user=user, actor=actor, confirm=confirm)
+        story_ids = list(revisions or {})
+        result = Story.ungroup_news_items_from_story(selection, user=user, actor=actor, confirm=confirm, expected_revisions=revisions)
         if result[1] == 200 and result[0].get("new_stories_ids"):
             refresh_misp_auto_update_jobs(story_ids)
         return result
@@ -185,7 +201,7 @@ class StoryService:
 
     @classmethod
     def export_with_metadata(cls, time_from: datetime | None, time_to: datetime | None) -> bytes:
-        query = db.select(Story).join(NewsItem, NewsItem.story_id == Story.id)
+        query = db.select(Story).where(Story.news_items.any())
 
         if time_from is not None:
             query = query.where(Story.created >= time_from)
@@ -196,13 +212,10 @@ class StoryService:
 
     @staticmethod
     def _load_export_stories(query: Select) -> list[Story]:
+        items = joinedload(Story.news_items)
         query = query.options(
-            selectinload(Story.attributes),
-            selectinload(Story.misp_auto_update),
-            selectinload(Story.news_items).selectinload(NewsItem.attributes),
-            selectinload(Story.news_items).selectinload(NewsItem.tags),
-            selectinload(Story.news_items).selectinload(NewsItem.osint_source),
-        )
+            selectinload(Story.attributes), selectinload(Story.misp_auto_update), items.joinedload(NewsItem.osint_source)
+        ).options(items.selectinload(NewsItem.attributes), items.selectinload(NewsItem.tags), items.selectinload(NewsItem.attachments))
         return list(db.session.scalars(query).unique().all())
 
     @classmethod
@@ -210,18 +223,10 @@ class StoryService:
         story_ids = list(dict.fromkeys(story_ids))
         if not story_ids or not all(story_ids):
             return {"error": "Select at least one story to export"}, 400
-        stories = cls._load_export_stories(db.select(Story).where(Story.id.in_(story_ids)))
-        accessible_tlps = user.get_highest_tlp().get_accessible_levels()
-        if len(stories) != len(story_ids) or any(
-            story.tlp_level.value not in accessible_tlps
-            or any(
-                item.tlp_level.value not in accessible_tlps or not item.allowed_with_acl(user, require_write_access=False)
-                for item in story.news_items
-            )
-            for story in stories
-        ):
+        query = Story.visible_query(user).where(Story.id.in_(story_ids)).execution_options(populate_existing=True)
+        stories_by_id = {story.id: story for story in cls._load_export_stories(query)}
+        if len(stories_by_id) != len(story_ids):
             return {"error": "One or more selected stories are unavailable"}, 404
-        stories_by_id = {story.id: story for story in stories}
         payload = [StoryPayload.model_validate(stories_by_id[story_id].to_export_dict()).to_core_dict() for story_id in story_ids]
         response = jsonify({"total_count": len(payload), "items": payload})
         timestamp = Story.utcnow().strftime("%Y%m%d_%H%M%S")
@@ -306,10 +311,12 @@ class StoryService:
 
     @staticmethod
     def delete_stories_with_no_items() -> int:
-        query = db.delete(Story).where(~db.exists().where(NewsItem.story_id == Story.id)).returning(Story.id)
+        # Local import: core.service.report_story_sync imports this module at module level.
+        from core.service.report_story_sync import ReportStorySyncService
 
-        result = db.session.execute(query)
-        deleted_ids = result.scalars().all()
+        stories = db.session.scalars(db.select(Story).where(~db.exists().where(NewsItem.story_id == Story.id))).all()
+        ReportStorySyncService.advance_story_revisions(stories)
+        deleted_ids = [story.id for story in stories if story.remove_empty_story()]
         db.session.commit()
         cancel_misp_auto_update_jobs(deleted_ids)
 
@@ -331,19 +338,6 @@ class StoryService:
         story.record_revision(note="update_story_attributes")
         db.session.commit()
         refresh_misp_auto_update_jobs([story.id])
-
-    @staticmethod
-    def fetch_and_create_story(parameters: dict[str, Any], user_id: str | None = None) -> tuple[dict[str, Any], int]:
-        result = queue_manager.queue_manager.fetch_single_news_item(parameters=parameters, user_id=user_id)
-        if isinstance(result, tuple):
-            return result
-        if isinstance(result, list):
-            return Story.add_news_items(result)
-        if isinstance(result, dict):
-            return result, 400 if "error" in result else 200
-        if isinstance(result, str):
-            return {"message": result}, 200
-        return {"error": "Couldn't create News Item"}, 400
 
     @staticmethod
     def _import_story_list(json_data: list[dict[str, Any]], user: User) -> Response:
@@ -459,9 +453,15 @@ class StoryService:
         if access_status != 200:
             return access_response, access_status
 
-        if revision := db.session.execute(
+        revision = db.session.execute(
             db.select(StoryRevision).filter(StoryRevision.story_id == story_id).filter(StoryRevision.revision == revision_number)
-        ).scalar_one_or_none():
-            return cls._serialize_revision(revision, include_data=True), 200
+        ).scalar_one_or_none()
+        if revision is None:
+            return {"error": "Revision not found"}, 404
 
-        return {"error": "Revision not found"}, 404
+        # A removed item can have a higher TLP than the surviving story.
+        allowed = current_user.get_highest_tlp().get_accessible_levels()
+        snapshot = revision.data
+        if snapshot.get("tlp_level") not in allowed or any(item.get("tlp_level") not in allowed for item in snapshot["news_items"]):
+            return {"error": "Revision not found"}, 404
+        return cls._serialize_revision(revision, include_data=True), 200

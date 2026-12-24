@@ -19,6 +19,21 @@ cd taranis-ai
 
 `start_dev.sh` creates missing component `.env` files from `dev/env.dev` but never overwrites existing ones. If you have `.env` files from an older setup, remove any `?protocol=2` query parameter from `REDIS_URL`; it is no longer needed.
 
+### HRAG development services
+
+For host-run services, start the databases in a separate Compose project. Put `POSTGRES_PASSWORD` and a random `HRAG_FALKORDB_PASSWORD` (`openssl rand -hex 32`) in `~/.config/taranis/hrag.env` with mode 0600. From the repository root run
+
+```bash
+export TARANIS_DATABASE_PORT=127.0.0.1:55432
+hrag_compose() {
+  podman-compose --env-file "$HOME/.config/taranis/hrag.env" -p taranis-hrag \
+    -f dev/compose.yml -f dev/compose.hrag.yml "$@"
+}
+hrag_compose up -d --no-deps database falkordb
+```
+
+Set `CHAT_ENABLED=true` and `HRAG_ENABLED=true` on Core and frontend. Configure Core with `DB_URL=127.0.0.1:55432`, `HRAG_FALKORDB_URL=redis://127.0.0.1:6380` and matching database passwords (`DB_PASSWORD`, `HRAG_FALKORDB_PASSWORD`). Restart both processes. For existing Alpine data, restore a logical dump into the new volume. Follow the [HRAG provider and indexing setup](../docker/README.md#hybrid-retrieval-hrag). To stop the databases, run `hrag_compose stop database falkordb`.
+
 ### Create sample data
 
 Sign in as an administrator (the default User role cannot manage OSINT sources) and go to **Settings** → **OSINT Sources** → **Curated sources**. Select your preferred lists and click **Add selected lists**, then go back to **OSINT Sources** and hit the button **Collect all**.
@@ -81,11 +96,15 @@ docker compose -f dev/compose.yml up -d
 ```
 
 This starts local Redis without authentication and a pinned Centrifugo instance. Its client and authenticated admin UI port is available at `http://localhost:8001` and binds to all host interfaces, while its API and health port `9000` remains loopback-only. The development admin password defaults to `admin`; override `CENTRIFUGO_ADMIN_PASSWORD` and `CENTRIFUGO_ADMIN_SECRET` as needed.
-Centrifugo uses host port `8001` to leave `8000` available for local LLM inference. If you override `TARANIS_CENTRIFUGO_PORT`, update the realtime upstream in your installed Nginx configuration too. Existing setups must recopy `dev/nginx.conf`, validate with `nginx -t`, and reload Nginx after updating the Compose service.
+If you override `TARANIS_CENTRIFUGO_PORT`, update the realtime upstream in your installed Nginx configuration too. Existing setups must recopy `dev/nginx.conf`, validate with `nginx -t`, and reload Nginx after updating the Compose service.
 Queue state is not persisted across local Redis restarts in this dev setup.
 Browsers connect through the local NGINX ingress at `http://local.taranis.ai/sse`.
 Centrifugo reaches Core through `host.containers.internal`, explicitly mapped to the host gateway for Docker and Podman; set `TARANIS_CORE_PORT` when Core does not use port `5001`.
 When `/sse` is unavailable, the browser retries eight times with exponential backoff and then requires a page reload; an internal connect-proxy error does not display a data-change notice.
+
+The development stack starts without a model server. To try LLM-backed features, follow [Run a local model with llama.cpp](../docs/user/getting-started/08_local-llm.md).
+
+If you previously ran the bundled dev model, use `docker ps --filter label=com.docker.compose.service=llm-inference` to identify its development container and stop it by name to free port `8000`. Disable its `internal` endpoint in **Admin Settings > LLM Endpoints** if you had enabled it. Core preserves its saved state across restarts.
 
 To start the optional Grafana LGTM telemetry stack as well:
 
@@ -219,6 +238,9 @@ source .venv/bin/activate
 uv sync --all-extras --frozen --python 3.14 --no-install-package taranis-models
 uv pip install -e ../models
 
+# Write the plotly.js asset for the charts (same step as in build_tailwindcss.sh; rerun after a plotly upgrade)
+uv run --frozen python -c 'from pathlib import Path; from plotly.offline import get_plotlyjs, get_plotlyjs_version; Path(f"frontend/static/vendor/plotly-{get_plotlyjs_version()}.min.js").write_text(get_plotlyjs(), encoding="utf-8")'
+
 # Run the frontend dev server
 flask run
 ```
@@ -243,6 +265,10 @@ Install `uv` and `ffmpeg` first and use the normal Playwright/Compose test setup
 See the [Playwright recording guide](../src/frontend/tests/playwright/README.md#record-the-landing-page-workflow) for output and pacing options.
 
 ## Optional local signoff
+
+Run `./dev/testpipeline.sh` for audits, lint, unit tests, and fast frontend E2E on SQLite. Choose `--full-e2e` or `FULL_E2E=1` for all headless tests on disposable PostgreSQL, or `--skip-e2e` or `SKIP_E2E=1` to omit E2E. Both signoff scripts always run at least fast E2E and accept `--full-e2e`. See the [Playwright guide](../src/frontend/tests/playwright/README.md#run-headless-tests) for standalone runs.
+
+PR CI uses fast E2E. After approval, the Compose smoke workflow checks the deployment and runs full E2E on a separate isolated stack. A manual source-build smoke run checks both as well. The published-images-only option starts one Core and the workers together using Compose from the revision recorded on the published Core image. Source builds also exercise replica startup.
 
 This repo accepts either a successful `test and lint` workflow run or a successful local `gh signoff` on the current PR head commit. See [basecamp/gh-signoff](https://github.com/basecamp/gh-signoff/blob/main/README.md) for upstream details.
 
@@ -270,6 +296,14 @@ If Pango is not installed, run `brew install pango` first (the automated setup i
 
 ## Development Tools
 
+### Python type checking
+
+Run `uv run --frozen --all-extras ty check` inside a component directory. Each component uses its own Python environment and checks its application package and entry points. Tests, migrations and generated stubs are outside this scope.
+
+ty infers return types for ordinary unannotated helpers and treats potentially unbound names as errors. Annotate async functions and generators explicitly.
+
+Pre-commit checks the affected component. Changes to shared Models also check Core, Frontend and Worker. The local pipeline and CI check all four components.
+
 ### Branch development database
 
 Run `./dev/db.sh EXISTING_LOCAL_BRANCH` outside the application's `taranis` tmux panes; close SQL clients first.
@@ -284,18 +318,18 @@ Copy `dev/db.sh` outside the checkout if you need to use it on branches without 
 
 ### Migration Test Harness
 
-Use the migration harness to reproduce production-like upgrades from the current master schema to the current branch:
+Run the harness with Podman or set `CONTAINER_CLI=docker`.
 
 ```bash
 ./dev/test_master_to_branch_migration.sh
-./dev/test_master_to_branch_migration.sh 1.4.0
+./dev/test_master_to_branch_migration.sh 1.5.3
 ```
 
-This harness requires Podman, or Docker with `CONTAINER_CLI=docker`.
+The [harness](test_master_to_branch_migration.sh) seeds a disposable PostgreSQL 18 database from the base ref (default `origin/master`). It restores the data into a renamed schema, sets `search_path`, and applies the current branch’s migrations there.
 
-The script creates a temporary git worktree from `origin/master`, or from the release ref passed as its first argument, starts a disposable PostgreSQL container, initializes and seeds a fresh base database, and copies it. It renames the copy's `public` schema to a unique test schema and sets the database's `search_path` before starting the current branch so pending yoyo migrations are applied. Hard-coded application schema references therefore fail during the upgrade. It finally runs a configurable pytest target against the migrated database, defaulting to `tests/unit`.
+The [sample checks](migration_samples.py) compare IDs, titles, product/report type eligibility, and shared links to stories and news items against the pre-upgrade snapshot. Only nonblank legacy comments should reach the original story’s discussion.
 
-The development Compose database and this migration harness default to PostgreSQL 18.
+Pytest then runs `tests/unit` by default. The single-source paging test uses the migrated database. Standard Core fixtures use isolated SQLite.
 
 Useful options:
 
@@ -303,12 +337,12 @@ Useful options:
 BASE_REF=master ./dev/test_master_to_branch_migration.sh
 KEEP_MIGRATION_TEST_DB=1 ./dev/test_master_to_branch_migration.sh
 PYTEST_TARGET=tests ./dev/test_master_to_branch_migration.sh
-CONTAINER_CLI=docker BASE_REF=1.4.1 ./dev/test_master_to_branch_migration.sh
+CONTAINER_CLI=docker BASE_REF=1.5.3 ./dev/test_master_to_branch_migration.sh
 ```
 
 `KEEP_MIGRATION_TEST_DB=1` leaves the temporary worktree and PostgreSQL container running for inspection. Do not point this harness at shared or production databases.
 
-After a schema-related PR is approved, CI uses this harness with the latest stable Git release tag as `BASE_REF` and the approved PR checkout as the migration target.
+CI tests approved schema changes against the latest stable release. For production, follow the [upgrade sequence](../docs/user/getting-started/10_maintainance.md#standard-image-upgrade).
 
 ### RQ Cron Scheduler
 
@@ -382,7 +416,7 @@ The frontend is served by the [Flask & HTMX REST frontend](../src/frontend/READM
 * Sentry: For error monitoring.
 * CI/CD: GitHub Actions
 
-## Local LLM inference
+## Bot execution and troubleshooting
 
 NER uploads each completed item's tags through the existing worker tag update API, preserving existing tags and earlier results if a later item fails. Task errors distinguish execution deadlines (`EXECUTION_TIMEOUT`), provider request timeouts (`REQUESTS_TIMEOUT`), invalid output, and failed uploads.
 
@@ -392,8 +426,4 @@ Open **Scheduler > Completed Runs** for individual terminal outcomes across manu
 
 For failed jobs, open **Scheduler > Queue Failures > View Error**. The dialog distinguishes execution deadlines from LLM request failures, shows the actual job budget and attempt count, and includes checkpointed bot/progress information when available. Older runs explicitly report missing checkpoints. Use the displayed job ID to find technical diagnostics in worker logs; raw exception messages and private provider/configuration data are not shown in the browser.
 
-`dev/compose.yml` runs CPU inference at `127.0.0.1:8000`. Add `127.0.0.1 llm-inference` to your hosts file so host-based Core and workers can reach the endpoint Core registers automatically. Allow several minutes for model loading and sufficient RAM; see [inference configuration](../docker/README.md#bundled-llm-inference).
-
-Set the same `LLM_INFERENCE_API_KEY` in Core's private environment and the environment used to launch Compose. Restart both after changing it. Configure providers and assignments in **Admin Settings > LLM Endpoints**.
-
-With `DEBUG=true`, newly created endpoints and saved endpoints without an explicit state default to **Disabled**, including the bundled internal endpoint. Enable an endpoint using **Endpoint state** when you want inference. Disabled endpoints skip health checks and pause Chat and bot scheduling (cron, collector chains, dependent pipelines, and manual runs). Saved states survive restarts. Production defaults to enabled. Jobs already running keep their starting configuration.
+With `DEBUG=true`, newly created endpoints and saved endpoints without an explicit state default to **Disabled**. Disabled endpoints skip health checks and pause Chat and bot scheduling (cron, collector chains, dependent pipelines, and manual runs). Saved states survive restarts. Production defaults to enabled. Jobs already running keep their starting configuration.

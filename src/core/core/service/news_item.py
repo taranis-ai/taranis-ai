@@ -1,9 +1,16 @@
+from itertools import batched
+
+from sqlalchemy.orm import load_only
+
 from core.log import logger
 from core.managers.db_manager import db
 from core.model.news_item import NewsItem
+from core.model.report_item import ReportItem
+from core.model.revision import advance_revision
 from core.model.story import Story
 from core.model.user import User
 from core.service.misp_auto_update import refresh_misp_auto_update_jobs
+from core.service.report_story_sync import ReportStorySyncService
 
 
 class NewsItemService:
@@ -91,13 +98,42 @@ class NewsItemService:
         tags: list | dict,
         user: User | None = None,
         actor: str | None = None,
-        *,
         replace: bool = True,
     ) -> tuple[dict, int]:
         response, status = news_item.set_tags(tags, user=user, actor=actor, replace=replace)
         if status == 200:
             refresh_misp_auto_update_jobs([news_item.story_id])
         return response, status
+
+    @staticmethod
+    def delete_for_sources(source_ids: list[str]) -> tuple[set[str], set[str]]:
+        """Delete source items in the caller's transaction and return surviving and emptied story IDs."""
+        source_items = NewsItem.osint_source_id.in_(source_ids)
+        affected = db.select(NewsItem.story_id).where(source_items)
+        stories = db.select(Story).options(load_only(Story.revision)).where(Story.id.in_(affected)).order_by(Story.id)
+        # Report edits also update stories before products. A product can span multiple batches.
+        story_ids: list[str] = []
+        for story in db.session.scalars(stories.execution_options(yield_per=500)):
+            advance_revision(story)
+            story_ids.append(story.id)
+
+        surviving: set[str] = set()
+        deleted: set[str] = set()
+        for ids in batched(story_ids, 500):
+            ReportStorySyncService.clear_product_renders(ReportItem.get_for_stories(list(ids)))
+            db.session.execute(db.delete(NewsItem).where(source_items, NewsItem.story_id.in_(ids)))
+            for story in db.session.scalars(db.select(Story).where(Story.id.in_(ids))):
+                db.session.expire(story, ["news_items"])
+                # Detaches an emptied story from its reports before deleting it.
+                if story.remove_empty_story():
+                    deleted.add(story.id)
+                    continue
+                story.update_status(change="internal")
+                story.record_revision(note="delete_osint_source", number=story.revision)
+                surviving.add(story.id)
+
+        db.session.execute(db.delete(NewsItem).where(source_items, NewsItem.story_id.is_(None)))
+        return surviving, deleted
 
     @classmethod
     def has_related_news_items(cls, osint_source_ids: list[str]) -> bool:

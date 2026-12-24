@@ -15,6 +15,7 @@ from frontend.log import logger
 from frontend.utils.router_helpers import is_htmx_request, parse_paging_data
 from frontend.utils.validation_helpers import format_pydantic_errors
 from frontend.views.base_view import BaseView
+from frontend.views.dashboard_library import assess_pins
 from frontend.views.story_views import StoryView
 
 
@@ -47,7 +48,7 @@ class StoryBookmarkView(BaseView):
             return
 
     @classmethod
-    def _load_bookmarks(cls, *, fetch_all: bool = False) -> tuple[CacheObject[StoryBookmark] | None, str | None]:
+    def _load_bookmarks(cls, fetch_all: bool = False) -> tuple[CacheObject[StoryBookmark] | None, str | None]:
         try:
             paging_data = PagingData().set_fetch_all() if fetch_all else parse_paging_data()
             return DataPersistenceLayer().get_objects(StoryBookmark, paging_data), None
@@ -71,7 +72,12 @@ class StoryBookmarkView(BaseView):
     @classmethod
     def _list_context(cls, error: str | None = None) -> dict[str, Any]:
         bookmarks, load_error = cls._load_bookmarks()
-        return {"bookmarks": bookmarks, "error": error or load_error, "routes": {"base_route": url_for("assess.bookmarks")}}
+        return {
+            "bookmarks": bookmarks,
+            "error": error or load_error,
+            "pins": assess_pins("bookmark"),
+            "routes": {"base_route": url_for("assess.bookmarks")},
+        }
 
     @classmethod
     def _render_list(cls, notification: str | None = None) -> ResponseReturnValue:

@@ -1,4 +1,5 @@
 # pyright: reportPrivateUsage=false, reportAttributeAccessIssue=false
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -7,7 +8,7 @@ from unittest.mock import Mock
 import fakeredis
 import pytest
 from models.scheduler import JobFilter, ScheduledJob, StoredTaskResult
-from models.types import COLLECTOR_TYPES, PRESENTER_TYPES, PUBLISHER_TYPES
+from models.types import PRESENTER_TYPES, PUBLISHER_TYPES
 from rq import Queue
 
 import core.service.dashboard as dashboard_module
@@ -160,72 +161,6 @@ def test_cancel_job_returns_false_when_not_found(monkeypatch):
     qm = _make_queue_manager()
 
     assert qm.cancel_job("job-123") is False
-
-
-def test_get_task_returns_live_rq_status(monkeypatch):
-    class FakeJob:
-        id = "source_preview_123"
-        is_finished = False
-        is_failed = False
-
-        @staticmethod
-        def get_status():
-            return "STARTED"
-
-    monkeypatch.setattr(qm_module, "Job", type("Job", (), {"fetch": staticmethod(lambda task_id, connection=None: FakeJob())}))
-
-    qm = _make_queue_manager()
-
-    response, status = qm.get_task("source_preview_123")
-
-    assert status == 202
-    assert response == {"id": "source_preview_123", "status": "STARTED"}
-
-
-def test_get_task_returns_success_payload(monkeypatch):
-    class FakeJob:
-        id = "source_preview_123"
-        is_finished = True
-        is_failed = False
-        result = [{"title": "Preview item"}]
-
-        @staticmethod
-        def get_status():
-            return "FINISHED"
-
-    monkeypatch.setattr(qm_module, "Job", type("Job", (), {"fetch": staticmethod(lambda task_id, connection=None: FakeJob())}))
-
-    qm = _make_queue_manager()
-
-    response, status = qm.get_task("source_preview_123")
-
-    assert status == 200
-    assert response == {"id": "source_preview_123", "status": "SUCCESS", "result": [{"title": "Preview item"}]}
-
-
-def test_preview_osint_source_purges_existing_preview_artifacts(monkeypatch):
-    purged_calls: list[tuple[set[str], list[str]]] = []
-
-    class FakeJob:
-        id = "source_preview_123"
-
-    qm = _make_queue_manager()
-    monkeypatch.setattr(
-        "core.model.osint_source.OSINTSource.get",
-        lambda source_id: type("Source", (), {"type": COLLECTOR_TYPES.MANUAL_COLLECTOR, "parameters": {}})(),
-    )
-    monkeypatch.setattr(
-        qm,
-        "purge_job_artifacts",
-        lambda *, exact_ids=None, prefixes=None: purged_calls.append((exact_ids or set(), prefixes or [])) or (1, 1),
-    )
-    monkeypatch.setattr(qm, "enqueue_task", lambda *args, **kwargs: FakeJob())
-
-    response, status = qm.preview_osint_source("123")
-
-    assert purged_calls == [({"source_preview_123"}, [])]
-    assert status == 201
-    assert response == {"message": "Preview for source scheduled", "id": "source_preview_123", "status": "STARTED"}
 
 
 @pytest.mark.parametrize("reason", [None, "job_timeout", "llm_request_timeout", "private-unknown-reason"])
@@ -389,18 +324,11 @@ def test_autopublish_product_schedules_presenter_then_publisher(monkeypatch):
     ids=["none", "empty", "existing"],
 )
 def test_enqueue_task_injects_trace_context(monkeypatch, meta):
-    queue_calls = []
-
-    class FakeQueue:
-        def enqueue(self, task_func, *args, job_id=None, **kwargs):
-            queue_calls.append({"task_func": task_func, "args": args, "job_id": job_id, "kwargs": kwargs})
-            return True
-
     qm = _make_queue_manager()
-    monkeypatch.setattr(qm, "get_queue", lambda _queue_name: FakeQueue())
+    queue = Queue("collectors", connection=qm._redis)
+    qm._queues["collectors"] = queue
+    qm.set_queue_state("collectors", qm_module.QueueState(stopped=False, resumed_at=0))
     monkeypatch.setattr(qm_module, "inject", lambda carrier: carrier.update({"traceparent": "test-trace"}))
-    expected_meta = dict(meta or {}) | {"traceparent": "test-trace"}
-
     result = qm.enqueue_task(
         "collectors",
         "collector_task",
@@ -410,18 +338,8 @@ def test_enqueue_task_injects_trace_context(monkeypatch, meta):
         meta=meta,
     )
 
-    assert result is True
-    assert queue_calls == [
-        {
-            "task_func": "worker.collectors.collector_tasks.collector_task",
-            "args": ("source-1", True),
-            "job_id": "collect_rss_collector_source-1",
-            "kwargs": {
-                "at_front": False,
-                "meta": expected_meta,
-            },
-        }
-    ]
+    assert result
+    assert queue.jobs[0].meta == {**(meta or {}), "traceparent": "test-trace", "collector_resumed_at": 0.0}
 
 
 def test_user_triggered_jobs_run_lifo_ahead_of_background_jobs():
@@ -810,7 +728,11 @@ def test_get_scheduled_jobs_uses_safe_paging_defaults(app, monkeypatch):
     }
 
 
-def test_reschedule_all_prunes_stale_managed_cron_jobs(monkeypatch):
+def test_reschedule_all_prunes_stale_managed_cron_jobs(db, monkeypatch):
+    from core.config import Config
+
+    # The managed set asserted below excludes the optional HRAG schedule, whatever the local environment enables.
+    monkeypatch.setattr(Config, "HRAG_ENABLED", False)
     publication = Mock(return_value=True)
     monkeypatch.setattr(realtime_publisher, "publish", publication)
 
@@ -840,12 +762,15 @@ def test_reschedule_all_prunes_stale_managed_cron_jobs(monkeypatch):
 
         def __init__(self, source_id: str):
             self.id = source_id
+            self.cron = "0 * * * *"
 
         def get_schedule_with_default(self):
             return "0 * * * *"
 
         def get_cron_spec(self):
-            return FakeSpec(f"osint_source_{self.id}", "collector_task", "collectors")
+            spec = FakeSpec(f"osint_source_{self.id}", "collector_task", "collectors")
+            spec.cron = self.cron
+            return spec
 
     class FakeBot:
         enabled = True
@@ -867,35 +792,70 @@ def test_reschedule_all_prunes_stale_managed_cron_jobs(monkeypatch):
 
     purged_calls: list[tuple[set[str], list[str]]] = []
 
-    monkeypatch.setattr(OSINTSource, "get_all_for_collector", classmethod(lambda cls: [FakeSource("live-source")]))
+    live_source = FakeSource("live-source")
+    assert qm.register_cron_job(live_source.get_cron_spec())
+    publication.reset_mock()
+    renewed_source = FakeSource("stale")
+
+    concurrent = FakeSource("concurrent")
+    deleted_source = FakeSource("deleted")
+    sources = [live_source, deleted_source]
+
+    def read_sources(cls):
+        if concurrent in sources:
+            if deleted_source in sources:
+                snapshot = sources.copy()
+                sources.remove(deleted_source)
+                # The definition was missing before deletion. Only the cron event changes.
+                assert qm.unregister_cron_job(deleted_source.get_cron_spec().job_id)
+                return snapshot
+            return sources
+        # Redis ends with the original definition after two edits. Our first SQL read saw the intermediate one.
+        stale = FakeSource(live_source.id)
+        stale.cron = "*/9 * * * *"
+        assert qm.register_cron_job(stale.get_cron_spec())
+        assert qm.register_cron_job(live_source.get_cron_spec())
+        assert qm.register_cron_job(concurrent.get_cron_spec())
+        assert qm.register_cron_job(renewed_source.get_cron_spec())
+        sources.extend([concurrent, renewed_source])
+        return [stale]
+
+    monkeypatch.setattr(OSINTSource, "get_all_for_collector", classmethod(read_sources))
     monkeypatch.setattr(Bot, "get_all_for_collector", classmethod(lambda cls: [FakeBot("live-bot")]))
     monkeypatch.setattr(
         qm,
         "purge_job_artifacts",
-        lambda *, exact_ids=None, prefixes=None: purged_calls.append((exact_ids or set(), prefixes or [])) or (3, 2),
+        lambda exact_ids=None, prefixes=None, commit=True: purged_calls.append((exact_ids or set(), prefixes or [])) or (3, 2),
     )
 
     assert qm.reschedule_all()
     publication.assert_called_once_with("global:events", "scheduler.changed", "invalidated")
 
     assert set(qm._redis.hkeys("rq:cron:def")) == {
+        b"osint_source_concurrent",
         b"osint_source_live-source",
+        b"osint_source_stale",
         b"bot_live-bot",
         b"cleanup_token_blacklist",
         b"cleanup_task_history",
     }
-    assert not set(qm._redis.zrange("rq:cron:next", 0, -1)) & {job_id.encode() for job_id in stale_job_ids}
+    assert json.loads(qm._redis.hget("rq:cron:def", "osint_source_live-source"))["cron"] == live_source.cron
+    assert not set(qm._redis.zrange("rq:cron:next", 0, -1)) & {job_id.encode() for job_id in stale_job_ids[1:]}
     assert len(purged_calls) == 1
     assert purged_calls[0][0] == set()
     assert set(purged_calls[0][1]) == {
-        "cron_osint_source_stale_",
         "cron_bot_stale_",
         "cron_reconcile_task_failures_",
         "cron_unconfigured_job_",
     }
 
-    # Committed registrations still need one refresh when later cleanup fails.
     qm._redis.hset("rq:cron:def", "bot_stale", "{}")
+    with monkeypatch.context() as failed_removal:
+        failed_removal.setattr(qm, "_delete_cron_job", lambda pipe, job_id: pipe.zrem("rq:cron:def", job_id))
+        assert not qm.reschedule_all()
+    assert qm._redis.hexists("rq:cron:def", "bot_stale")
+
+    # Committed registrations still need one refresh when later cleanup fails.
     monkeypatch.setattr(qm, "purge_job_artifacts", Mock(side_effect=RuntimeError("cleanup failed")))
     publication.reset_mock()
     assert not qm.reschedule_all()

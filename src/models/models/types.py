@@ -84,6 +84,7 @@ class BOT_TYPES(StrEnum):
     NLP_BOT = auto()
     IOC_BOT = auto()
     INTEL_OWL_BOT = auto()
+    IMAGE2TEXT_BOT = auto()
     TAGGING_BOT = auto()
     STORY_BOT = auto()
     SUMMARY_BOT = auto()
@@ -123,6 +124,7 @@ class PUBLISHER_TYPES(StrEnum):
     SFTP_PUBLISHER = auto()
     S3_PUBLISHER = auto()
     EMAIL_PUBLISHER = auto()
+    WEBHOOK_PUBLISHER = auto()
     WORDPRESS_PUBLISHER = auto()
     MISP_PUBLISHER = auto()
     TAXII_PUBLISHER = auto()
@@ -149,6 +151,7 @@ class WORKER_TYPES(StrEnum):
     NLP_BOT = auto()
     IOC_BOT = auto()
     INTEL_OWL_BOT = auto()
+    IMAGE2TEXT_BOT = auto()
     TAGGING_BOT = auto()
     STORY_BOT = auto()
     SUMMARY_BOT = auto()
@@ -167,10 +170,12 @@ class WORKER_TYPES(StrEnum):
     S3_PUBLISHER = auto()
     KAFKA_PUBLISHER = auto()
     EMAIL_PUBLISHER = auto()
+    WEBHOOK_PUBLISHER = auto()
     WORDPRESS_PUBLISHER = auto()
     MISP_PUBLISHER = auto()
     TAXII_PUBLISHER = auto()
     MISP_CONNECTOR = auto()
+    TARANIS_CONNECTOR = auto()
     PPN_COLLECTOR = auto()
 
     @classmethod
@@ -184,6 +189,7 @@ class WORKER_TYPES(StrEnum):
 
 class CONNECTOR_TYPES(StrEnum):
     MISP_CONNECTOR = auto()
+    TARANIS_CONNECTOR = auto()
 
     @classmethod
     def _missing_(cls, value):

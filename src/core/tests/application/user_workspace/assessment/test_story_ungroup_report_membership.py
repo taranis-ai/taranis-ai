@@ -1,7 +1,7 @@
 import pytest
 
 from core.managers.db_manager import db
-from core.model.report_item import ReportItem
+from core.model.report_item import AttributeType, ReportItem, ReportItemAttribute
 from core.model.revision import ReportRevision
 from core.model.story import Story
 from core.model.user import User
@@ -67,7 +67,11 @@ def test_ungroup_endpoint_requires_confirmation_then_detaches_report_story(
     item_ids = _news_item_ids(report_story.id)
     notes_before = _report_revision_notes(report.id)
 
-    response = client.put("/api/assess/news-items/ungroup", json=item_ids, headers=auth_header)
+    payload = {
+        "stories": [{"id": report_story.id, "revision": report_story.revision}],
+        "expected_owners": dict.fromkeys(item_ids, report_story.id),
+    }
+    response = client.put("/api/assess/news-items/ungroup", json=payload, headers=auth_header)
 
     assert response.status_code == 409, response.json
     assert response.json == {"error": CONFIRM_ERROR, "reports": [{"id": report.id, "title": report.title}]}
@@ -75,7 +79,7 @@ def test_ungroup_endpoint_requires_confirmation_then_detaches_report_story(
     assert _news_item_ids(report_story.id) == item_ids
     assert _report_revision_notes(report.id) == notes_before
 
-    response = client.put("/api/assess/news-items/ungroup?confirm=true", json=item_ids, headers=auth_header)
+    response = client.put("/api/assess/news-items/ungroup?confirm=true", json=payload, headers=auth_header)
 
     assert response.status_code == 200, response.json
     assert _report_story_ids(report.id) == []
@@ -115,7 +119,7 @@ def test_confirmed_ungroup_without_report_write_access_changes_nothing(
     story_relevance_story_payload_factory,
 ):
     report_story = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Report story")
-    _, _, report, _ = report_items  # TLP:RED, not writable for the TLP:CLEAR seed user
+    report, _, _, _ = report_items
     response, status = ReportItem.add_stories(report.id, [report_story.id], _admin())
     assert status == 200, response
     user = User.find_by_name("user")
@@ -123,6 +127,11 @@ def test_confirmed_ungroup_without_report_write_access_changes_nothing(
     item_ids = _news_item_ids(report_story.id)
     notes_before = _report_revision_notes(report.id)
 
+    # Exercise the same identity map as the ungroup operation.
+    report = db.session.get(ReportItem, report.id)
+    tlp = next(attr for attr in report.attributes if attr.attribute_type == AttributeType.TLP)
+    db.session.connection().execute(db.update(ReportItemAttribute).where(ReportItemAttribute.id == tlp.id).values(value="red"))
+    assert report.access_allowed(user, True)
     response, status = Story.ungroup_news_items_from_story(item_ids, user=user, confirm=True)
 
     assert status == 403, response
@@ -273,11 +282,15 @@ def test_confirmed_ungroup_clears_detached_story_from_report_story_attributes(
         item_ids = _news_item_ids(story_to_ungroup.id)
         notes_before = _report_revision_notes(report_id)
 
-        response = client.put("/api/assess/news-items/ungroup", json=item_ids, headers=auth_header)
+        payload = {
+            "stories": [{"id": story_to_ungroup.id, "revision": story_to_ungroup.revision}],
+            "expected_owners": dict.fromkeys(item_ids, story_to_ungroup.id),
+        }
+        response = client.put("/api/assess/news-items/ungroup", json=payload, headers=auth_header)
         assert response.status_code == 409
         assert response.json == {"error": CONFIRM_ERROR, "reports": [{"id": report.id, "title": report.title}]}
 
-        response = client.put("/api/assess/news-items/ungroup?confirm=true", json=item_ids, headers=auth_header)
+        response = client.put("/api/assess/news-items/ungroup?confirm=true", json=payload, headers=auth_header)
         assert response.status_code == 200
 
         assert _report_story_ids(report_id) == [story_to_keep.id]
@@ -289,9 +302,13 @@ def test_confirmed_ungroup_clears_detached_story_from_report_story_attributes(
         assert reloaded.to_detail_dict()["used_story_ids"] == [story_to_keep.id]
         assert _report_revision_notes(report_id) == [*notes_before, "ungroup_news_items"]
 
-        latest_revision = db.session.execute(
-            db.select(ReportRevision).where(ReportRevision.report_item_id == report_id).order_by(ReportRevision.revision.desc())
-        ).scalars().first()
+        latest_revision = (
+            db.session.execute(
+                db.select(ReportRevision).where(ReportRevision.report_item_id == report_id).order_by(ReportRevision.revision.desc())
+            )
+            .scalars()
+            .first()
+        )
         assert latest_revision is not None
         assert latest_revision.data["used_story_ids"] == [story_to_keep.id]
     finally:

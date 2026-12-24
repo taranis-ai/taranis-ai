@@ -7,5 +7,5 @@ weight: 1
 
 ## Developers
 
-See [docker/dev](https://github.com/taranis-ai/taranis-ai/tree/master/dev) for instructions on how to start at dev setup.
+Start with the [development setup guide](https://github.com/taranis-ai/taranis-ai/tree/master/dev). For LLM-backed features, you can also [run a local model with llama.cpp](08_local-llm.md).
 

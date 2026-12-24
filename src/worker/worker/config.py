@@ -4,7 +4,7 @@ from pydantic import Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
 
-WORKER_TYPE_PRIORITIES = ("Presenters", "Publishers", "Connectors", "Misc", "Bots", "Collectors")
+WORKER_TYPE_PRIORITIES = ("Presenters", "Publishers", "Connectors", "Misc", "Embeddings", "Bots", "Collectors", "HRAG")
 
 
 class Settings(BaseSettings):
@@ -14,7 +14,6 @@ class Settings(BaseSettings):
         extra = "ignore"
 
     API_KEY: str = "supersecret"
-    BOT_API_KEY: str | None = None
     TARANIS_CORE_URL: str = ""
     TARANIS_BASE_PATH: str = "/"
     TARANIS_CORE_HOST: str = "core:8080"

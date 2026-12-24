@@ -8,6 +8,7 @@ from llm_bot.client import LLMClient, UpstreamLLMError
 from llm_bot.decisions_client import DecisionsClient
 from llm_bot.tasks.decision_utils import DecisionsTask
 from llm_bot.tasks.llm_utils import InvalidLLMOutputError, LLMTask, MissingOutputTextError
+from models.hrag import ReasoningEffort
 from models.llm import LLMEndpoint
 from niquests.exceptions import RequestException, Timeout
 from pydantic import ValidationError
@@ -29,19 +30,19 @@ class LLMConfigurationError(RuntimeError):
 
 
 class LLMTaskError(RuntimeError):
-    def __init__(self, public_message: str, reason: str, *, retryable: bool = False):
+    def __init__(self, public_message: str, reason: str, retryable: bool = False):
         self.public_message = public_message
         self.reason = reason
         self.retryable = retryable
         super().__init__(public_message)
 
 
-def get_llm_client(parameters: dict) -> LLMClient:
+def get_llm_client(parameters: dict, reasoning_effort: ReasoningEffort | None = None) -> LLMClient:
     endpoint = parameters.get("llm_endpoint")
     if not endpoint:
         raise LLMConfigurationError
     config = LLMEndpoint.model_validate(endpoint)
-    if not config.enabled or config.is_decisions:
+    if not config.enabled or config.is_decisions or config.api_format == "embeddings":
         raise LLMConfigurationError
     client = LLMClient(
         base_url=config.base_url,
@@ -49,6 +50,7 @@ def get_llm_client(parameters: dict) -> LLMClient:
         model=config.model,
         api_mode=config.api_format,
         timeout=parameters.get("REQUESTS_TIMEOUT") or config.timeout,
+        reasoning_effort=reasoning_effort,
     )
     # The library treats an empty model as an environment fallback. Settings own it here.
     client.model = config.model
@@ -62,7 +64,7 @@ def get_decisions_client(parameters: dict) -> DecisionsClient:
     config = LLMEndpoint.model_validate(endpoint)
     if not config.enabled or not config.is_decisions:
         raise LLMTaskError(
-            "Select a realtime Decisions endpoint for topic classification in Admin Settings > LLM Endpoints.",
+            "Select a realtime Decisions endpoint in Admin Settings > LLM Endpoints.",
             "llm_not_configured",
         )
     return DecisionsClient(
@@ -85,10 +87,20 @@ def run_decisions_tasks[T](tasks: list[DecisionsTask[T]], client: DecisionsClien
             continue
         saved = {}
         recorded_task = replace(task, parse_response=partial(_record_response, parser=task.parse_response, saved=saved))
-        results.append(run_llm_task(recorded_task.run(client)))
+        results.append(run_llm_task(_raise_invalid_decisions_output(recorded_task.run(client))))
         responses.append(saved["response"])
         save_state()
     return results
+
+
+async def _raise_invalid_decisions_output[T](task: Coroutine[Any, Any, T]) -> T:
+    try:
+        return await task
+    except UpstreamLLMError as exc:
+        # llm-bot reports unusable Decisions output as an upstream error caused by a ValueError.
+        if isinstance(exc.__cause__, ValueError):
+            raise InvalidLLMOutputError("Invalid decisions response") from exc
+        raise
 
 
 def run_llm_task[T](task: Coroutine[Any, Any, T]) -> T:
@@ -113,14 +125,14 @@ def run_llm_task[T](task: Coroutine[Any, Any, T]) -> T:
         raise LLMTaskError("LLM processing failed. Check the worker logs for details.", "llm_processing_failed") from None
 
 
-def _record_response[T](response: dict, *, parser: Callable[[dict], T], saved: dict, recovered: bool = False) -> T:
+def _record_response[T](response: dict, parser: Callable[[dict], T], saved: dict, recovered: bool = False) -> T:
     result = parser(response)
     saved.update(response=response, recovered=recovered)
     return result
 
 
 def run_llm_tasks[T](
-    tasks: list[LLMTask[T]], client: LLMClient, parameters: dict, *, on_result: Callable[[int, T], None] | None = None
+    tasks: list[LLMTask[T]], client: LLMClient, parameters: dict, on_result: Callable[[int, T], None] | None = None
 ) -> list[T] | Retry:
     state = parameters.get("_llm_batch_state", {})
     save_state = parameters.get("_save_llm_batch_state") or (lambda: None)

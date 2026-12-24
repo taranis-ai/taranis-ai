@@ -1,6 +1,9 @@
 import asyncio
 import datetime
-from typing import Any, Literal
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
+from functools import cache
+from typing import Any, Literal, cast
 from urllib.parse import urldefrag, urljoin, urlparse
 
 import dateutil.parser as dateparser
@@ -8,13 +11,22 @@ import lxml.html
 import niquests as requests
 from bs4 import BeautifulSoup, Tag
 from models.assess import NewsItem
+from niquests.cookies import RequestsCookieJar
 from trafilatura import extract, extract_metadata
 
-from worker.collectors.base_collector import BaseCollector, NoChangeError
-from worker.collectors.playwright_manager import PlaywrightManager
+from worker.collectors.base_collector import (
+    DIGEST_ARTICLE_FETCH_FAILED,
+    BaseCollector,
+    CollectedArticle,
+    ImageSelection,
+    LinkedArticleFetchError,
+    NoChangeError,
+)
+from worker.collectors.news_images import markup_images, read_http_image
+from worker.collectors.playwright_manager import BrowserHTTPError, PlaywrightManager
 from worker.config import Config
 from worker.core_api import IconFile
-from worker.http_client import http_request
+from worker.http_client import http_request, http_session_scope
 from worker.log import logger
 
 
@@ -30,10 +42,28 @@ def parse_datetime(value: str) -> datetime.datetime | None:
 
 
 class HTTPNotModifiedError(NoChangeError):
-    def __init__(self, url: str, *, primary_resource: bool):
-        super().__init__(f"{url} was not modified")
+    status_code = 304
+
+    def __init__(self, url: str, primary_resource: bool):
+        super().__init__("Source was not modified")
         self.url = url
         self.primary_resource = primary_resource
+
+
+class CollectorRequestError(requests.exceptions.RequestException):
+    public_message = (
+        "The request to the source or proxy failed or timed out. "
+        "Check DNS resolution and network access from the worker container, "
+        "and verify the source's PROXY_SERVER setting if a proxy is required. See worker logs for technical details."
+    )
+
+    def __init__(self):
+        super().__init__(self.public_message)
+
+
+class CollectorRateLimitError(CollectorRequestError, requests.exceptions.HTTPError):
+    status_code = 429
+    public_message = "Got Response 429 Too Many Requests. Schedule collection less frequently."
 
 
 class BaseWebCollector(BaseCollector):
@@ -51,15 +81,39 @@ class BaseWebCollector(BaseCollector):
 
         self.digest_splitting_limit: int
         self.digest_splitting = False
-        self.split_digest_urls: list = []
+        self.failed_articles = 0
 
+        self.source_cookies: RequestsCookieJar | None = None
         self.playwright_manager: PlaywrightManager | None = None
+        self.collect_images = False
+        self.article_base_url = ""
         self.browser_mode = False
         self.web_url: str = ""
         self.http_validators: dict[str, str | None] | None = None
         self.use_conditional_requests = False
 
-    def configure_primary_http_resource(self, source: dict, url: str, *, manual: bool) -> None:
+    @contextmanager
+    def open_source(self, source: dict):
+        self.parse_source(source)
+        with http_session_scope(), ExitStack() as stack:
+            self.source_cookies = RequestsCookieJar() if self.collect_images else None
+            if self.browser_mode:
+                self.playwright_manager = PlaywrightManager(self.proxies, self._request_headers(""), self.collect_images)
+                stack.callback(self.playwright_manager.stop_playwright_if_needed)
+            try:
+                yield
+            finally:
+                self.source_cookies = self.playwright_manager = None
+
+    def fetch_image(self, url: str) -> bytes | None:
+        if self.playwright_manager and self.playwright_manager.page:
+            return self.playwright_manager.image_bytes(url)
+        return read_http_image(self._source_get, url, user_agent=self.headers.get("User-Agent"))
+
+    def _source_get(self, url: str, **kwargs) -> requests.Response:
+        return http_request("GET", url, external=True, proxies=self.proxies, source_cookies=self.source_cookies, **kwargs)
+
+    def configure_primary_http_resource(self, source: dict, url: str, manual: bool) -> None:
         self.http_validators = {"url": url, "etag": None, "last_modified": None}
         stored_validators = source.get("http_validators")
         if isinstance(stored_validators, dict) and stored_validators.get("url") == url:
@@ -82,40 +136,29 @@ class BaseWebCollector(BaseCollector):
         return request_headers
 
     def send_get_request(self, url: str, modified_since: datetime.datetime | None = None) -> requests.Response:
-        """Send a GET request to url with self.headers using self.proxies.
-        If modified_since is given, make request conditional with If-Modified-Since
-        Check for specific status codes and raise rest of errors
-        """
-
         http_validators = self.http_validators
         primary_request = http_validators is not None and http_validators["url"] == url
 
         try:
-            response = http_request(
-                "GET", url, external=True, headers=self._request_headers(url, modified_since), proxies=self.proxies, timeout=self.timeout
-            )
-        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
-            logger.error(f"Collector HTTP request failed: {exc}")
-            logger.exception("Collector HTTP request failed")
-            raise requests.exceptions.RequestException(
-                "The request to the source or proxy failed or timed out. "
-                "Check DNS resolution and network access from the worker container, "
-                "and verify the source's PROXY_SERVER setting if a proxy is required. See worker logs for technical details."
-            ) from None
+            response = self._source_get(url, headers=self._request_headers(url, modified_since), timeout=self.timeout)
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
+            logger.error(f"Collector HTTP request failed ({type(exc).__name__})")
+            raise CollectorRequestError() from None
         if http_validators is not None and primary_request and response.status_code == 200:
             http_validators["etag"] = response.headers.get("ETag")
             http_validators["last_modified"] = response.headers.get("Last-Modified")
         if response.status_code == 200 and not response.content:
-            logger.info(f"Request to {url} got Response 200 OK, but returned no content")
+            logger.info("Collector HTTP request returned 200 with no content")
         if response.status_code == 304:
             raise HTTPNotModifiedError(url, primary_resource=primary_request)
         if response.status_code == 429:
-            raise requests.exceptions.HTTPError("Got Response 429 Too Many Requests. Try decreasing REFRESH_INTERVAL.")
+            raise CollectorRateLimitError()
         response.raise_for_status()
 
         return response
 
     def parse_source(self, source: dict):
+        self.failed_articles = 0
         self.digest_splitting = source["parameters"].get("DIGEST_SPLITTING", False)
         self.digest_splitting_limit = source["parameters"].get("DIGEST_SPLITTING_LIMIT", 30)
         self.xpath = source["parameters"].get("XPATH", "")
@@ -124,9 +167,16 @@ class BaseWebCollector(BaseCollector):
             self.update_headers(additional_headers)
         if user_agent := source["parameters"].get("USER_AGENT", None):
             self.headers.update({"User-Agent": user_agent})
+        self.collect_images = source["parameters"].get("COLLECT_IMAGES", False)
         self.browser_mode = source["parameters"].get("BROWSER_MODE", False)
 
         self.osint_source_id = str(source["id"])
+
+    @property
+    def collection_outcome(self) -> tuple[Literal["WARNING", "FAILURE"], str, str] | None:
+        if self.failed_articles:
+            return "WARNING", DIGEST_ARTICLE_FETCH_FAILED, f"Some linked articles could not be fetched ({self.failed_articles} skipped)."
+        return None
 
     def set_proxies(self, proxy_server: str | None):
         self.proxies = {"http": proxy_server, "https": proxy_server, "ftp": proxy_server} if proxy_server else None
@@ -144,7 +194,7 @@ class BaseWebCollector(BaseCollector):
             return parse_datetime(last_attempted)
         return None
 
-    async def _fetch_icon(self, icon_url: str, *, source_url: str | None = None) -> requests.Response:
+    async def _fetch_icon(self, icon_url: str, source_url: str | None = None) -> requests.Response:
         source_origin = urlparse(source_url or icon_url)[:2]
 
         def strip_source_headers(request: requests.PreparedRequest | requests.Response) -> None:
@@ -159,7 +209,7 @@ class BaseWebCollector(BaseCollector):
                 icon_url, headers=self.headers, proxies=self.proxies, timeout=5, hooks={"pre_request": [strip_source_headers]}
             )
 
-    def update_favicon(self, web_url: str, osint_source_id: str, *, icon_urls: list[str] | None = None):
+    def update_favicon(self, web_url: str, osint_source_id: str, icon_urls: list[str] | None = None):
         for icon_content in asyncio.run(self._discover_icons(web_url, icon_urls or [])):
             if self.core_api.update_osint_source_icon(osint_source_id, icon_content) is not None:
                 return
@@ -242,13 +292,20 @@ class BaseWebCollector(BaseCollector):
 
     def fetch_article_content(self, web_url: str, xpath: str = "") -> tuple[str, datetime.datetime | None] | tuple[Literal[""], None]:
         if self.browser_mode and self.playwright_manager:
-            web_content, last_modified = self.playwright_manager.fetch_content_with_js(web_url, xpath)
+            try:
+                web_content, last_modified = self.playwright_manager.fetch_content_with_js(web_url, xpath)
+            except BrowserHTTPError as exc:
+                if exc.status_code == CollectorRateLimitError.status_code:
+                    raise CollectorRateLimitError() from None
+                raise
+            self.article_base_url = self.playwright_manager.page.url if self.playwright_manager.page else web_url
             published_date = parse_datetime(last_modified) if last_modified else None
             return web_content, published_date
 
         modified_since = None if self.http_validators is not None else self.last_attempted
         response = self.send_get_request(web_url, modified_since)
 
+        self.article_base_url = response.url or web_url
         if not response.text:
             return "", None
 
@@ -265,7 +322,7 @@ class BaseWebCollector(BaseCollector):
         if get_content:
             return first_element.text_content()
 
-        return lxml.html.tostring(first_element).decode()  # type: ignore   TODO: set encoding='unicode'
+        return cast(bytes, lxml.html.tostring(first_element)).decode()
 
     def clean_url(self, url: str) -> str:
         return url.split("?")[0].split("#")[0]
@@ -287,7 +344,7 @@ class BaseWebCollector(BaseCollector):
         published_fallback: datetime.datetime | None = None,
     ) -> NewsItem:
         web_content = self.extract_web_content(web_url, xpath)
-        return NewsItem(
+        return CollectedArticle(
             osint_source_id=self.osint_source_id,
             author=web_content["author"],
             title=web_content["title"],
@@ -297,38 +354,73 @@ class BaseWebCollector(BaseCollector):
             published=web_content["published_date"] or published_fallback,
             language=web_content["language"],
             review=web_content["review"],
+            select_images=web_content["select_images"],
         )
 
-    def extract_web_content(self, web_url: str, xpath: str = "") -> dict[str, Any]:
-        web_content, published_date = self.fetch_article_content(web_url)
+    def extract_web_content(
+        self, web_url: str, xpath: str = "", enclosures: Callable[[], dict[str, str | None]] | None = None
+    ) -> dict[str, Any]:
+        web_content, published_date = self.fetch_article_content(web_url, xpath)
         content = ""
         if xpath and web_content:
             content = self.xpath_extraction(web_content, xpath)
         elif web_content:
             content = extract(web_content, url=web_url)
 
-        if not content or not web_content:
-            return {"author": "", "title": "", "content": "", "published_date": None, "language": "", "review": ""}
+        article_base = self.article_base_url or web_url
 
-        author, title = self.extract_meta(web_content, web_url)
-        return {"author": author, "title": title, "content": content, "published_date": published_date, "language": "", "review": ""}
+        @cache
+        def article_images() -> ImageSelection:
+            markup, displayed = web_content, None
+            if self.playwright_manager and self.playwright_manager.page and self.playwright_manager.page.url == article_base:
+                markup, displayed = self.playwright_manager.image_markup()
+            return markup_images(markup, article_base, xpath, enclosures() if enclosures else None, displayed)
 
-    def get_urls(self, collector_url: str, html_content: str) -> list:
+        select_images = article_images if self.collect_images and (web_content or enclosures) else None
+        # Image-only pages need a candidate to qualify as articles in the first place.
+        has_text = bool(content and content.strip())
+        if not has_text and not (select_images and select_images()[0]):
+            return {"author": "", "title": "", "content": "", "published_date": None, "language": "", "review": "", "select_images": None}
+
+        author, title = self.extract_meta(web_content, web_url) if web_content else ("", "")
+        return {
+            "author": author,
+            "title": title or (web_url if not has_text and select_images else ""),
+            "select_images": select_images,
+            "content": content,
+            "published_date": published_date,
+            "language": "",
+            "review": "",
+        }
+
+    @staticmethod
+    def get_digest_links(html_content: str) -> list[str]:
         soup = BeautifulSoup(html_content, "html.parser")
-        urls = [a["href"] for a in soup.find_all("a", href=True) if isinstance(a, Tag) and a.has_attr("href")]
-        return [urljoin(collector_url, url) for url in urls if isinstance(url, str)]
+        links = []
+        for anchor in soup.find_all("a", href=True):
+            if isinstance(anchor, Tag) and isinstance(href := anchor.get("href"), str) and href.strip():
+                links.append(href.strip())
+        return links
 
-    def parse_digests(self, published_fallback: datetime.datetime | None = None) -> list[NewsItem]:
-        news_items = []
-        max_elements = min(len(self.split_digest_urls), self.digest_splitting_limit)
-        for split_digest_url in self.split_digest_urls[:max_elements]:
+    def parse_digests(
+        self,
+        base_url: str,
+        links: list[str],
+        published_fallback: datetime.datetime | None = None,
+        entry_limit_warning: str | None = None,
+    ) -> Iterator[NewsItem]:
+        has_articles = False
+        for href in links[: self.digest_splitting_limit]:
             try:
-                news_items.append(self.news_item_from_article(split_digest_url, published_fallback=published_fallback))
-            except ValueError as e:
-                logger.warning(f"Failed to parse the digest with error: {e!s}")
-                continue
-            except Exception as e:
-                logger.error(f"Failed digest splitting with error: {e!s}")
-                raise
+                item = self.news_item_from_article(urljoin(base_url, href), published_fallback=published_fallback)
+            except (requests.exceptions.RequestException, HTTPNotModifiedError, ValueError) as e:
+                self.failed_articles += 1
+                logger.warning(f"Failed to collect linked digest article ({type(e).__name__})")
+            else:
+                has_articles = True
+                yield item
 
-        return news_items
+        if not has_articles:
+            raise LinkedArticleFetchError(
+                DIGEST_ARTICLE_FETCH_FAILED, self.failed_articles, entry_limit_warning, message="No usable articles remained in the digest"
+            )

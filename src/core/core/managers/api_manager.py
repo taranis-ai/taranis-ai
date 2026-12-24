@@ -1,15 +1,20 @@
 from flask import jsonify, request
 from flask_cors import CORS
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm.exc import StaleDataError
 
 import core.api as core_api
 from core.audit import init_app as init_audit
 from core.log import logger
+from core.managers.db_manager import handle_database_error
 
 
 def initialize(app):
     CORS(app)
 
     app.url_map.strict_slashes = False
+    app.register_error_handler(OperationalError, handle_database_error)
+    app.register_error_handler(StaleDataError, handle_database_error)
     app.register_error_handler(400, handle_bad_request)
     app.register_error_handler(401, handle_unauthorized)
     app.register_error_handler(404, handle_not_found)
@@ -23,7 +28,9 @@ def initialize(app):
     core_api.chat.initialize(app)
     core_api.config.initialize(app)
     core_api.connectors.initialize(app)
+    core_api.taranis_connector.initialize(app)
     core_api.dashboard.initialize(app)
+    core_api.discussion.initialize(app)
     core_api.health.initialize(app)
     core_api.isalive.initialize(app)
     core_api.publish.initialize(app)

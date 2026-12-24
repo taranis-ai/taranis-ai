@@ -16,7 +16,7 @@ Next, set the filter to **"not read"** and **"important"**. Verify the importanc
 
 Use [Omnisearch](../../search/_index.md) for quick jumps, for example `story: tag:ransomware read:false`, `report: weekly`, or `product: stix`.
 
-To update a summary manually or with AI, first click the **"Edit Story"** button. Then, edit the summary yourself or use the AI actions when advanced story edit options are enabled. Send important or sector-specific items via a connector or add them to the relevant reports. Optionally, vote Stories up or down and bookmark Stories that need follow-up.
+To update a summary manually or with AI, first click the **"Edit Story"** button. Then, edit the summary yourself or use the AI actions in the editor. Send important or sector-specific items via a connector or add them to the relevant reports. Optionally, vote Stories up or down and bookmark Stories that need follow-up.
 
 Finally, remove the **"important"** tag and mark the item as read. For greater efficiency, consider using the time filter to focus on the most recent content.
 

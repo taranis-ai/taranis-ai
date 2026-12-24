@@ -1,11 +1,12 @@
+import re
 import uuid
 from typing import Any
 from urllib.parse import urlencode
 
 import requests
-from flask import abort, make_response, render_template, request, url_for
+from flask import abort, current_app, make_response, render_template, request, url_for
 from flask.typing import ResponseReturnValue
-from models.chat import ChatConversation, ChatConversationList, ChatConversationSummary, ChatTurnRequest, ChatTurnResponse
+from models.chat import ChatConversation, ChatConversationList, ChatTurnRequest, ChatTurnResponse
 from pydantic import ValidationError
 
 from frontend.auth import auth_required
@@ -16,16 +17,16 @@ from frontend.views.base_view import BaseView
 
 class ChatView(BaseView):
     @staticmethod
-    def _load_conversations() -> tuple[list[ChatConversationSummary], bool]:
+    def _load_conversations() -> tuple[ChatConversationList, bool]:
         api = CoreApi()
         try:
             with api.api_download("/chat/conversations") as response:
                 if response.status_code == 503:
-                    return [], response.json().get("error") == "Chat is not configured"
+                    return ChatConversationList(), response.json().get("error") == "Chat is not configured"
                 payload = api.check_response(response, "/chat/conversations")
         except requests.RequestException, ValueError:
-            return [], False
-        return (ChatConversationList.model_validate(payload).items if payload else []), False
+            return ChatConversationList(), False
+        return ChatConversationList.model_validate(payload or {}), False
 
     @staticmethod
     def _load_conversation(conversation_id: str) -> ChatConversation | None:
@@ -43,6 +44,24 @@ class ChatView(BaseView):
                 query_string = urlencode(result.filters, doseq=True)
                 assess_url = url_for("assess.assess")
                 data["assess_url"] = f"{assess_url}?{query_string}" if query_string else assess_url
+            if message.hrag_result:
+                evidence_items = data["hrag_result"]["evidence"]
+                citations = {item["citation"]: item for item in evidence_items}
+                numbers = {}
+                parts = []
+                start = 0
+                for match in re.finditer(r"\[([GV]\d+)\]", message.content):
+                    if evidence := citations.get(match.group(1)):
+                        numbers.setdefault(evidence["news_item_id"], len(numbers) + 1)
+                        parts.append({"text": message.content[start : match.start()]})
+                        parts.append({"citation": evidence})
+                        start = match.end()
+                parts.append({"text": message.content[start:]})
+                data["content_parts"] = parts
+                # Graph and passage citations share a number. Uncited sources follow in evidence order.
+                for evidence in evidence_items:
+                    evidence["citation_number"] = numbers.setdefault(evidence["news_item_id"], len(numbers) + 1)
+                    evidence["assess_url"] = url_for("assess.assess", story_ids=evidence["story_id"])
             messages.append(data)
         return messages
 
@@ -55,14 +74,20 @@ class ChatView(BaseView):
         turn_id: str | None = None,
     ) -> dict[str, Any]:
         conversations, chat_not_configured = cls._load_conversations()
+        hrag_enabled = current_app.config.get("HRAG_ENABLED", False)
+        hrag_available = hrag_enabled and conversations.hrag_available
+        mode = conversation.messages[-1].mode if hrag_available and conversation and conversation.messages else "chat"
         return {
             "_show_sidebar": False,
-            "conversations": conversations,
+            "conversations": conversations.items,
             "chat_not_configured": chat_not_configured,
             "conversation": conversation,
             "message_views": cls._message_views(conversation),
             "notification": notification,
             "draft": draft,
+            "hrag_enabled": hrag_enabled,
+            "hrag_available": hrag_available,
+            "mode": request.form.get("mode", "chat") if draft else mode,
             "turn_id": turn_id or str(uuid.uuid7()),
         }
 
@@ -101,21 +126,15 @@ class ChatView(BaseView):
                 timeout=(5.0, Config.CHAT_REQUEST_TIMEOUT),
             )
         except requests.RequestException:
-            conversation = cls._load_conversation(conversation_id) if conversation_id else None
-            return cls._render_workspace(
-                conversation=conversation,
-                notification=cls.render_response_notification({"error": "Chat request timed out or could not reach core."}),
-                draft=draft,
-                turn_id=str(payload.turn_id),
-            ), 200
+            response = None
 
-        if not response.ok:
-            conversation = cls._load_conversation(conversation_id) if conversation_id else None
+        if response is None or not response.ok:
+            error = cls._response_payload(response) or {"error": "Chat request timed out or could not reach core."}
             return cls._render_workspace(
-                conversation=conversation,
-                notification=cls.get_notification_from_response(response),
+                conversation=cls._load_conversation(conversation_id) if conversation_id else None,
+                notification=cls.render_response_notification(error),
                 draft=draft,
-                turn_id=str(payload.turn_id),
+                turn_id=None if error.get("code") == "turn_id_reused" else str(payload.turn_id),
             ), 200
 
         turn = ChatTurnResponse.model_validate(response.json())

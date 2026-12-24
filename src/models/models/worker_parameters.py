@@ -2,11 +2,13 @@
 
 import json
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlparse
+from uuid import UUID
 
 from pydantic import (
     AfterValidator,
+    AnyHttpUrl,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -76,6 +78,9 @@ class WorkerParameters(BaseModel):
 
 
 class WebCollectorParameters(WorkerParameters):
+    COLLECT_IMAGES: bool = Field(
+        False, title="Collect images (experimental)", description="Download and retain images attached to collected news items."
+    )
     USER_AGENT: str = Field("", title="User agent", description="HTTP User-Agent header sent by the collector.")
     PROXY_SERVER: str = Field("", title="Proxy server", description="Optional proxy URL used for requests.")
     USE_GLOBAL_PROXY: bool = Field(False, title="Use global proxy", description="Use the globally configured proxy.")
@@ -102,6 +107,9 @@ class RSSCollectorParameters(WebCollectorParameters):
 
 
 class MastodonCollectorParameters(WorkerParameters):
+    COLLECT_IMAGES: bool = Field(
+        False, title="Collect images (experimental)", description="Download and retain images attached to collected news items."
+    )
     INSTANCE_URL: str = Field(
         min_length=1,
         pattern=r"^https?://[^\s/@?#]+/?$",
@@ -247,6 +255,30 @@ class MISPConnectorParameters(MISPBaseParameters):
     )
 
 
+class TaranisConnectorParameters(WorkerParameters):
+    MODE: Literal["off", "provider", "subscriber"] = Field(title="Mode", description="Publish a group, subscribe to a provider, or pause.")
+    GENERATION: UUID | None = Field(None, title="Generation", description="Current settings revision, required for edits.")
+    SOURCE_GROUP_ID: Annotated[UUID | None, BeforeValidator(_empty_to_none)] = Field(
+        None, title="Publishing OSINT source group", description="Only stories from this group are shared."
+    )
+    PROVIDER_URL: str = Field("", title="Provider base URL", description="HTTP or HTTPS base URL including any deployment path.")
+    TOKEN: SecretStr | None = Field(None, title="Subscriber credential", description="Leave blank to keep the stored credential.")
+    LOOKBACK_DAYS: Annotated[int | None, BeforeValidator(_empty_to_none)] = Field(
+        None, ge=0, le=365000, title="Initial history in days", description="Leave blank for all eligible history."
+    )
+    INTERVAL_MINUTES: int = Field(5, ge=1, le=525600, title="Sync interval in minutes", description="Time between scheduled pulls.")
+
+    @model_validator(mode="after")
+    def validate_destination(self) -> Self:
+        if not self.PROVIDER_URL and self.MODE != "subscriber":
+            return self
+        url = AnyHttpUrl(self.PROVIDER_URL)
+        if url.username or url.password or url.query is not None or url.fragment is not None:
+            raise ValueError("Enter an HTTP or HTTPS base URL without credentials, query or fragment")
+        self.PROVIDER_URL = str(url).rstrip("/")
+        return self
+
+
 class BotParameters(WorkerParameters):
     ITEM_FILTER: str = Field("", title="Item filter", description="Filter selecting items processed by the bot.")
     EXECUTION_TIMEOUT: OptionalPositiveInt = Field(
@@ -297,22 +329,49 @@ class SharedLLMBotParameters(BotParameters):
         title="Requests timeout",
         description="Network timeout in seconds for each LLM request. Blank uses the endpoint timeout. Execution timeout controls the job budget separately.",
     )
-    # Accept stored service credentials without offering unused controls in the form.
-    BOT_API_KEY: SkipJsonSchema[SecretStr] = SecretStr("")
+
+
+def _media_miner_base_url(value: str) -> str:
+    if not value:
+        return ""
+    if not value.lower().startswith(("https://", "http://")) or "\\" in value:
+        raise ValueError("Enter an absolute HTTP or HTTPS Media Miner base URL")
+    url = AnyHttpUrl(value)
+    if url.username is not None or url.password is not None or url.query is not None or url.fragment is not None:
+        raise ValueError("Enter the Media Miner base URL without credentials, a query, or a fragment")
+    return str(url).rstrip("/")
+
+
+class Image2TextBotParameters(SharedLLMBotParameters):
+    MAX_TLP: TLPLevel = Field(
+        TLPLevel.GREEN, title="Maximum image TLP", description="Highest story classification this bot may send to its captioning provider."
+    )
+    CAPTIONING_API: Literal["llm_bot", "media_miner"] = Field(
+        "llm_bot", title="Captioning API", description="Service that receives stored images and generates their descriptions."
+    )
+    MEDIA_MINER_URL: Annotated[str, AfterValidator(_media_miner_base_url)] = Field(
+        "", title="Media Miner base URL", description="Base URL of the Media Miner service. Use HTTPS across untrusted networks."
+    )
+    USERNAME: str = Field("", title="Media Miner username", description="Media Miner account used to submit images.")
+    PASSWORD: SecretStr = Field(SecretStr(""), title="Media Miner password", description="Password for the Media Miner account.")
+
+    @model_validator(mode="after")
+    def validate_media_configuration(self):
+        if self.CAPTIONING_API == "media_miner" and not (self.MEDIA_MINER_URL and self.USERNAME.strip() and self.PASSWORD.get_secret_value()):
+            raise ValueError("Enter a Media Miner base URL, username, and password")
+        return self
 
 
 class NLPBotParameters(SharedLLMBotParameters):
-    BOT_ENDPOINT: SkipJsonSchema[str] = "http://llm-bot:8000/ner"
+    pass
 
 
 class StoryBotParameters(SharedLLMBotParameters):
     ITEM_FILTER: str = Field("range=week", title="Item filter", description="Filter selecting items processed by the bot.")
-    BOT_ENDPOINT: SkipJsonSchema[str] = "http://llm-bot:8000/cluster"
 
 
 class SummaryBotParameters(SharedLLMBotParameters):
-    SUMMARY_ENDPOINT: SkipJsonSchema[str] = "http://llm-bot:8000/summarize"
-    TITLE_ENDPOINT: SkipJsonSchema[str] = "http://llm-bot:8000/title"
+    pass
 
 
 class WordlistBotParameters(BotParameters):
@@ -331,12 +390,10 @@ class WordlistBotParameters(BotParameters):
 
 
 class SentimentAnalysisBotParameters(SharedLLMBotParameters):
-    BOT_ENDPOINT: SkipJsonSchema[str] = "http://llm-bot:8000/sentiment"
     RUN_AFTER_COLLECTOR: bool = Field(True, title="Run after collector", description="Run automatically after collection.")
 
 
 class CybersecClassifierBotParameters(SharedLLMBotParameters):
-    BOT_ENDPOINT: SkipJsonSchema[str] = "http://llm-bot:8000/cybersec-classification"
     # Accept saved binary-classifier settings; topic classification always selects the highest score.
     CLASSIFICATION_THRESHOLD: SkipJsonSchema[float] = Field(0.65, ge=0, le=1)
 
@@ -448,6 +505,39 @@ class EmailPublisherParameters(WorkerParameters):
     EMAIL_SUBJECT: str = Field("", title="Email subject", description="Optional subject of the published email.")
 
 
+class WebhookPublisherParameters(WorkerParameters):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    WEBHOOK_URL: SecretStr = Field(title="Webhook URL", description="Final destination URL. Its path and query may contain secrets.")
+    PAYLOAD_FORMAT: Literal["json", "raw"] = Field(
+        "json", title="Payload format", description="Send product metadata and Base64 data as JSON, or send the raw rendered file."
+    )
+    BEARER_TOKEN: SecretStr = Field(SecretStr(""), title="Bearer token", description="Optional token sent in the Authorization header.")
+    ALLOW_INSECURE_HTTP: bool = Field(
+        False, title="Allow plain HTTP", description="For trusted internal endpoints. HTTP sends the product and any token in cleartext."
+    )
+    NETWORK_TIMEOUT: PublisherNetworkTimeoutSeconds = Field(
+        30, gt=0, validate_default=True, title="Network timeout", description="Network inactivity timeout in seconds. Defaults to 30 seconds."
+    )
+
+    @model_validator(mode="after")
+    def validate_destination(self):
+        url = self.WEBHOOK_URL.get_secret_value()
+        if not url.lower().startswith(("https://", "http://")) or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
+            raise ValueError("Enter an absolute HTTP or HTTPS URL.")
+        try:
+            parsed = AnyHttpUrl(url)
+            authority = urlparse(url).netloc
+        except ValueError:
+            raise ValueError("Enter a valid webhook URL.") from None
+        if not authority or "@" in authority or "\\" in url or "#" in url:
+            raise ValueError("Enter a webhook URL with a host and without embedded credentials, backslashes, or a fragment.")
+        if parsed.scheme == "http" and not self.ALLOW_INSECURE_HTTP:
+            raise ValueError("Use HTTPS or enable plain HTTP for a trusted internal endpoint.")
+        self.WEBHOOK_URL = SecretStr(str(parsed))
+        return self
+
+
 class WordpressPublisherParameters(WorkerParameters):
     WP_URL: str = Field(min_length=1, title="WordPress URL", description="WordPress site URL.")
     WP_USER: str = Field(min_length=1, title="WordPress user", description="WordPress username.")
@@ -554,6 +644,12 @@ _DEFINITIONS = (
     _definition(WORKER_TYPES.GROUPING_BOT, "Grouping Bot", "Bot for grouping news items into stories", GroupingBotParameters),
     _definition(WORKER_TYPES.NLP_BOT, "NLP Bot", "Bot for natural-language processing", NLPBotParameters),
     _definition(WORKER_TYPES.IOC_BOT, "IOC Bot", "Bot for extracting indicators of compromise", IOCBotParameters),
+    _definition(
+        WORKER_TYPES.IMAGE2TEXT_BOT,
+        "Image2Text",
+        "Describe images attached to news items using Media Miner or an LLM endpoint",
+        Image2TextBotParameters,
+    ),
     _definition(WORKER_TYPES.INTEL_OWL_BOT, "IntelOwl Bot", "Bot for submitting observables to IntelOwl", IntelOwlBotParameters),
     _definition(WORKER_TYPES.TAGGING_BOT, "Tagging Bot", "Bot for tagging news items", TaggingBotParameters),
     _definition(WORKER_TYPES.STORY_BOT, "Story Clustering Bot", "Bot for story clustering", StoryBotParameters),
@@ -583,10 +679,16 @@ _DEFINITIONS = (
     _definition(WORKER_TYPES.SFTP_PUBLISHER, "SFTP Publisher", "Publisher for an SFTP server", SFTPPublisherParameters),
     _definition(WORKER_TYPES.S3_PUBLISHER, "S3 Publisher", "Publisher for S3-compatible storage", S3PublisherParameters),
     _definition(WORKER_TYPES.EMAIL_PUBLISHER, "EMAIL Publisher", "Publisher for email", EmailPublisherParameters),
+    _definition(
+        WORKER_TYPES.WEBHOOK_PUBLISHER, "Webhook Publisher", "Send a rendered product to a webhook endpoint", WebhookPublisherParameters
+    ),
     _definition(WORKER_TYPES.WORDPRESS_PUBLISHER, "WordPress Publisher", "Publisher for WordPress", WordpressPublisherParameters),
     _definition(WORKER_TYPES.MISP_PUBLISHER, "MISP Publisher", "Publisher for MISP", MISPPublisherParameters),
     _definition(WORKER_TYPES.TAXII_PUBLISHER, "TAXII Publisher", "Publisher for a TAXII 2.1 collection", TaxiiPublisherParameters),
     _definition(WORKER_TYPES.KAFKA_PUBLISHER, "KAFKA Publisher", "Publisher for a Kafka topic", KafkaPublisherParameters),
+    _definition(
+        WORKER_TYPES.TARANIS_CONNECTOR, "Taranis AI Connector", "Publish or subscribe to Taranis AI stories", TaranisConnectorParameters
+    ),
     _definition(WORKER_TYPES.MISP_CONNECTOR, "MISP Connector", "Connector for MISP", MISPConnectorParameters),
 )
 
@@ -617,7 +719,6 @@ def _plain_value(value: Any) -> Any:
 def normalize_parameter_values(
     worker_type: WORKER_TYPES | str,
     values: dict[str, Any],
-    *,
     complete: bool = True,
     context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -649,6 +750,7 @@ SECRET_MASK = "********"
 
 
 def configured_parameter_values(worker_type: WORKER_TYPES | str, values: dict[str, Any]) -> dict[str, Any]:
-    """Return configured values with secrets replaced by a stable marker."""
+    """Expose declared parameters only and mask their secrets."""
+    fields = get_worker_definition(worker_type).parameter_model.model_fields
     secrets = secret_parameter_names(worker_type)
-    return {name: SECRET_MASK if name in secrets and value else value for name, value in values.items()}
+    return {name: SECRET_MASK if name in secrets and value else value for name, value in values.items() if name in fields}

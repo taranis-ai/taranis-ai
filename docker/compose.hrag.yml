@@ -1,0 +1,33 @@
+# Opt-in overlay: docker compose -f docker/compose.yml -f docker/compose.hrag.yml --profile falkordb up -d
+services:
+  database:
+    image: pgvector/pgvector:0.8.7-pg18-trixie
+  core:
+    environment:
+      HRAG_ENABLED: "true"
+      HRAG_FALKORDB_URL: redis://falkordb:6379
+      HRAG_FALKORDB_PASSWORD: "${HRAG_FALKORDB_PASSWORD:?Set HRAG_FALKORDB_PASSWORD}"
+      HRAG_EXTRACTION_LIMIT: "${HRAG_EXTRACTION_LIMIT:-20000}"
+      HRAG_EMBEDDING_LIMIT: "${HRAG_EMBEDDING_LIMIT:-10000}"
+    depends_on:
+      falkordb:
+        condition: service_healthy
+  frontend:
+    environment:
+      HRAG_ENABLED: "true"
+  hrag-extraction-workers:
+    extends:
+      file: compose.yml
+      service: workers
+    environment:
+      WORKER_TYPES: '["HRAG"]'
+    deploy:
+      replicas: ${HRAG_EXTRACTION_WORKERS:-2}
+  hrag-embedding-worker:
+    extends:
+      file: compose.yml
+      service: workers
+    environment:
+      WORKER_TYPES: '["Embeddings"]'
+    deploy:
+      replicas: 1

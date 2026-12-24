@@ -116,7 +116,6 @@ def test_assess_upstream_failure_returns_safe_error_page(authenticated_client, r
         assert "Stories updated" not in tree.text_content()
         assert "private upstream details" not in tree.text_content()
 
-        responses_mock.get(f"{Config.TARANIS_CORE_URL}/assess/stories/story-1", body=RequestException("private upstream details"))
         for endpoint in ("assess.story_details", "assess.story_actions"):
             response = authenticated_client.get(url_for(endpoint, story_id="story-1"), headers=htmx_header)
             assert response.status_code == 502
@@ -139,7 +138,9 @@ def test_assess_upstream_failure_returns_safe_error_page(authenticated_client, r
     ],
 )
 def test_story_assess_return_navigation(authenticated_client, responses_mock, return_url, expected_return):
-    mock_story_for_edit(responses_mock, story_with_news_item_tags())
+    story = story_with_news_item_tags()
+    mock_story_for_edit(responses_mock, story)
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}/assess/stories", json={"items": [story]})
     responses_mock.get(f"{Config.TARANIS_CORE_URL}/assess/bookmarks", json={"items": [], "total_count": 0})
     responses_mock.patch(f"{Config.TARANIS_CORE_URL}/assess/stories/story-1", json={"message": "Story updated"})
 
@@ -157,14 +158,11 @@ def test_story_assess_return_navigation(authenticated_client, responses_mock, re
     tree = html.fromstring(response.text)
     assert tree.xpath('//*[@data-test-id="back-to-assess"]/@href') == [expected_return]
 
-    advanced_url = tree.xpath('//a[normalize-space()="Advanced"]/@href')[0]
-    response = authenticated_client.get(advanced_url)
-    tree = html.fromstring(response.text)
     form_action = tree.xpath('//form[@id="story-edit-form"]/@action')[0]
     response = authenticated_client.post(
         form_action,
         data={"title": "Updated title"},
-        headers={"HX-Request": "true", "HX-Current-URL": f"http://localhost{advanced_url}"},
+        headers={"HX-Request": "true", "HX-Current-URL": f"http://localhost{edit_url}"},
     )
     assert response.status_code == 200
     tree = html.fromstring(response.text)
@@ -255,6 +253,7 @@ def test_story_card_shows_distinct_top_source_icons(authenticated_client, respon
             "osint_source_id": source_id,
             "source": f"Original source {source_id}",
             "content": "News content",
+            "link": "data:text/plain,unexpected",
         }
         for index, source_id in enumerate(source_ids)
     ]
@@ -278,13 +277,16 @@ def test_story_card_shows_distinct_top_source_icons(authenticated_client, respon
 
     assert response.status_code == 200
     tree = html.fromstring(response.text)
+    assert not tree.xpath('//a[@href="https://[malformed" or @href="data:text/plain,unexpected"]')
     expected_item_sources = [
         f"Source · Source {source_id}" if source_id in "abcdef" else f"Source · Original source {source_id}" for source_id in source_ids
     ]
     assert [badge.text_content().strip() for badge in tree.xpath('//*[@data-test-id="news-item-source"]')] == expected_item_sources
 
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}/assess/stories", json={"items": [story_payload]})
     details = authenticated_client.get(url_for("assess.story_details", story_id=story_payload["id"]))
     assert details.status_code == 200
+    assert 'href="data:text/plain,unexpected"' not in details.text
     detail_sources = html.fromstring(details.text).xpath('//*[@data-test-id="news-item-source"]')
     assert [badge.text_content().strip() for badge in detail_sources] == expected_item_sources
 
@@ -320,6 +322,25 @@ def test_story_card_shows_distinct_top_source_icons(authenticated_client, respon
     )
     assert filtered_list.status_code == 200
     assert html.fromstring(filtered_list.text).xpath('//*[@data-test-id="story-source-icons"]/*/a/@href') == icons.xpath("./*/a/@href")
+
+
+def test_expanded_story_details_show_news_item_published_dates(authenticated_client, responses_mock):
+    story_payload = story_with_news_item_tags()
+    story_payload["news_items"] = [
+        {**story_payload["news_items"][0], "id": "news-1", "published": "2026-01-03T12:30:00"},
+        {**story_payload["news_items"][0], "id": "news-2", "title": "Second news item", "published": "2026-02-04T08:15:00"},
+    ]
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}/assess/stories", json={"items": [story_payload]})
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}/assess/filter-lists", json={"sources": [], "tags": [], "groups": []})
+
+    response = authenticated_client.get(url_for("assess.story_details", story_id=story_payload["id"]))
+
+    assert response.status_code == 200
+    badges = html.fromstring(response.text).xpath('//*[@data-test-id="news-item-published"]')
+    assert [badge.text_content().strip() for badge in badges] == [
+        "Published · 03. January 2026 12:30",
+        "Published · 04. February 2026 08:15",
+    ]
 
 
 def test_source_icons_are_user_scoped_and_revalidated(authenticated_client, responses_mock):
@@ -601,12 +622,22 @@ def test_story_edit_standard_post_updates_and_redirects(authenticated_client, au
 
     response = authenticated_client.post(
         url_for("assess.story_edit", story_id="story-1"),
-        data={"title": "Updated Story"},
+        data={"title": "Updated Story", "revision": "2"},
     )
 
     assert response.status_code == 302
     assert response.headers["Location"] == url_for("assess.story", story_id="story-1")
-    assert json.loads(responses_mock.calls[0].request.body) == {"title": "Updated Story"}
+    assert json.loads(responses_mock.calls[0].request.body) == {"title": "Updated Story", "revision": 2}
+
+    mock_story_for_edit(responses_mock, {**story_with_news_item_tags(), "revision": 3})
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}/assess/bookmarks", json={"items": [], "total_count": 0})
+    responses_mock.replace("PATCH", f"{Config.TARANIS_CORE_URL}/assess/stories/story-1", json={"error": "Story changed"}, status=409)
+    draft = authenticated_client.post(url_for("assess.story_edit", story_id="story-1"), data={"revision": "2", "title": "My draft"})
+    assert draft.status_code == 409
+    form = html.fromstring(draft.data)
+    assert form.xpath('//form[@id="story-edit-form"]//input[@name="revision"]/@value') == ["2"]
+    assert form.xpath('//input[@name="title"]/@value') == ["My draft"]
+    assert form.xpath('//*[@id="story-edit-conflict"]//a/@href') == [url_for("assess.story_edit", story_id="story-1")]
 
 
 def _render_news_item_card(story: Story) -> str:
@@ -736,7 +767,7 @@ def test_story_edit_renders_news_item_tag_editor(app, authenticated_client, resp
     assert edit_form.xpath('./input[@name="csrf_token"]/@value') == [csrf_token]
 
 
-def test_story_edit_advanced_view_renders_sentiment_status_chip(authenticated_client, responses_mock):
+def test_story_edit_renders_sentiment_status_chip(authenticated_client, responses_mock):
     story_payload = story_with_news_item_tags()
     story_payload["attributes"] = [
         {"key": "classification", "value": "vulnerability"},
@@ -744,7 +775,7 @@ def test_story_edit_advanced_view_renders_sentiment_status_chip(authenticated_cl
     ]
     mock_story_for_edit(responses_mock, story_payload)
 
-    response = authenticated_client.get(url_for("assess.story_edit", story_id=story_payload["id"], layout="advanced"))
+    response = authenticated_client.get(url_for("assess.story_edit", story_id=story_payload["id"]))
 
     assert response.status_code == 200
     assert "Story status" in response.text
@@ -752,7 +783,7 @@ def test_story_edit_advanced_view_renders_sentiment_status_chip(authenticated_cl
     assert "Sentiment · Negative" in response.text
 
     fragment = authenticated_client.get(
-        url_for("assess.story_edit", story_id=story_payload["id"], layout="advanced"),
+        url_for("assess.story_edit", story_id=story_payload["id"]),
         headers={"HX-Request": "true", "HX-Target": "story-ai-sentiment"},
     )
     assert fragment.status_code == 200
@@ -761,21 +792,20 @@ def test_story_edit_advanced_view_renders_sentiment_status_chip(authenticated_cl
     assert tree.xpath('//*[@id="story-ai-summary"]')
 
 
-def test_story_edit_misp_auto_update_is_advanced_only(authenticated_client, responses_mock):
+def test_story_edit_actions_show_misp_status_without_connector_access(authenticated_client, responses_mock):
     story_payload = story_with_news_item_tags()
     story_payload["misp_auto_update"] = {"connector_id": "connector-1", "enabled": True}
     story_payload["attributes"] = [{"key": "has_proposals", "value": "https://misp.example/event-1"}]
     assert Story(**story_payload).misp_auto_update.connector_id == "connector-1"
     mock_story_for_edit(responses_mock, story_payload)
 
-    simple_response = authenticated_client.get(url_for("assess.story_edit", story_id=story_payload["id"], layout="simple"))
-    advanced_response = authenticated_client.get(url_for("assess.story_edit", story_id=story_payload["id"], layout="advanced"))
-
-    assert "MISP auto-update" not in simple_response.text
-    assert "MISP auto-update" in advanced_response.text
-    assert "Blocked by MISP proposal" in advanced_response.text
-    assert "misp_auto_update[connector_id]" not in advanced_response.text
-    assert "You do not have permission to change MISP auto-update settings." in advanced_response.text
+    response = authenticated_client.get(url_for("assess.story_edit", story_id=story_payload["id"], layout="simple"))
+    tree = html.fromstring(response.text)
+    assert tree.xpath('//*[@data-testid="story-actions-menu"]/following-sibling::*//button[@aria-controls="story-misp-settings"]')
+    assert "Story status" in response.text
+    assert "Blocked by MISP proposal" in response.text
+    assert "misp_auto_update[connector_id]" not in response.text
+    assert "You do not have permission to change MISP auto-update settings." in response.text
     assert not any(urlparse(call.request.url).path.endswith("/assess/connectors") for call in responses_mock.calls)
 
 
@@ -818,17 +848,57 @@ def test_story_edit_misp_auto_update_controls_require_connector_access(authentic
     connector_user.permissions = ["ASSESS_UPDATE", "CONNECTOR_USER_ACCESS"]
     add_user_to_cache(connector_user.model_dump(mode="json"))
 
-    response = authenticated_client.get(url_for("assess.story_edit", story_id=story_payload["id"], layout="advanced"))
+    response = authenticated_client.get(url_for("assess.story_edit", story_id=story_payload["id"]))
 
     assert 'name="misp_auto_update[connector_id]"' in response.text
     assert 'form="story-edit-form"' in response.text
 
 
+@pytest.mark.parametrize("connector_status", [403, 503])
+def test_story_edit_saves_without_misp_connector_choices(authenticated_client, auth_user, responses_mock, htmx_header, connector_status):
+    story = story_with_news_item_tags()
+    story["misp_auto_update"] = {"connector_id": "connector-1", "enabled": True}
+    mock_story_for_edit(responses_mock, story)
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}/assess/bookmarks", json={"items": [], "total_count": 0})
+    connector_url = f"{Config.TARANIS_CORE_URL}/assess/connectors"
+    connector_lookup = responses_mock.get(connector_url, status=connector_status, json={"error": "Connector request failed"})
+    connector_user = auth_user.model_copy(update={"permissions": ["ASSESS_ACCESS", "ASSESS_UPDATE", "CONNECTOR_USER_ACCESS"]})
+    add_user_to_cache(connector_user.model_dump(mode="json"))
+
+    edit_url = url_for("assess.story_edit", story_id=story["id"])
+    editor = authenticated_client.get(edit_url)
+    assert editor.status_code == 200
+    tree = html.fromstring(editor.text)
+    assert not tree.xpath('//*[starts-with(@name, "misp_auto_update[")]')
+    assert tree.xpath('//*[@aria-controls="story-misp-settings"]//span[text()="On"]')
+
+    detail = authenticated_client.get(url_for("assess.story", story_id=story["id"]))
+    assert detail.status_code == 200
+    assert connector_lookup.call_count == 1
+
+    form = tree.xpath('//form[@id="story-edit-form"]')[0]
+    form.inputs["title"].value = "Edited during connector failure"
+
+    story_url = f"{Config.TARANIS_CORE_URL}/assess/stories/{story['id']}"
+    updated_story = {**story, "title": form.inputs["title"].value}
+    patch = responses_mock.patch(story_url, json={"story": updated_story})
+    responses_mock.replace("GET", story_url, json=updated_story)
+    response = authenticated_client.post(
+        form.get("action"), data=MultiDict(form.form_values()), headers={**htmx_header, "HX-Current-URL": f"http://localhost{edit_url}"}
+    )
+
+    assert response.status_code == 200
+    sent = json.loads(patch.calls[0].request.body)
+    assert sent["title"] == updated_story["title"]
+    assert "misp_auto_update" not in sent
+    assert html.fromstring(response.text).xpath('//input[@name="title"]/@value') == [updated_story["title"]]
+
+
 def test_update_news_item_tags_posts_to_news_item_endpoint_and_rerenders_card(authenticated_client, responses_mock):
-    story_payload = story_with_news_item_tags()
+    story_payload = story_with_news_item_tags() | {"revision": 9}
     responses_mock.put(
         f"{Config.TARANIS_CORE_URL}/assess/news-items/news-1/tags",
-        json={"message": "Tags updated"},
+        json={"message": "Tags updated", "revision": 8},
     )
     responses_mock.get(
         f"{Config.TARANIS_CORE_URL}/assess/stories/{story_payload['id']}",
@@ -840,6 +910,7 @@ def test_update_news_item_tags_posts_to_news_item_endpoint_and_rerenders_card(au
         data=MultiDict(
             [
                 ("story_id", story_payload["id"]),
+                ("revision", "7"),
                 ("tags[][name]", "incident"),
                 ("tags[][tag_type]", "actor"),
             ]
@@ -848,6 +919,8 @@ def test_update_news_item_tags_posts_to_news_item_endpoint_and_rerenders_card(au
 
     assert response.status_code == 200
     tag_call = next(call for call in responses_mock.calls if urlparse(call.request.url).path.endswith("/assess/news-items/news-1/tags"))
+    assert parse_qs(urlparse(tag_call.request.url).query) == {"story_id": ["story-1"], "revision": ["7"]}
+    assert json.loads(response.headers["HX-Trigger"]) == {"tags-saved": {"previous": 7, "revision": 8}}
     assert json.loads(tag_call.request.body) == [{"name": "incident", "tag_type": "actor"}]
     assert 'id="news-item-card-news-1"' in response.text
 
@@ -1213,6 +1286,10 @@ def test_assess_redirects_default_saved_filter_into_browser_url(authenticated_cl
     ]
     add_user_to_cache(saved_user.model_dump(mode="json"))
 
+    shared = url_for("base.library.item", item_id=UUID(int=1))
+    responses_mock.get(f"{Config.TARANIS_CORE_URL}{shared}", json={"kind": "search", "name": "Old search", "filters": {"sort": "invalid"}})
+    assert authenticated_client.get(shared).status_code == 404
+
     responses_mock.get(
         f"{Config.TARANIS_CORE_URL}/assess/filter-lists",
         json={
@@ -1531,10 +1608,12 @@ def test_create_news_item_from_file_validates_json_content(authenticated_client,
 
 
 def test_create_news_item_from_url_posts_simple_web_collector_payload(authenticated_client, responses_mock):
-    responses_mock.post(
-        f"{Config.TARANIS_CORE_URL}/assess/news-items/fetch",
-        json={"story_ids": ["story-1"], "news_item_ids": ["news-1"], "message": "1 News items added successfully"},
-    )
+    fetch_id = "0e1cdd45-33ee-4720-bd82-505ca74b68e1"
+    endpoint = f"{Config.TARANIS_CORE_URL}/assess/news-items/fetch"
+    responses_mock.post(endpoint, status=202, json={"id": fetch_id})
+    responses_mock.get(f"{endpoint}/{fetch_id}", status=503)
+    responses_mock.get(f"{endpoint}/{fetch_id}", status=503, json={"error": "Collection was skipped.", "skipped": True})
+    responses_mock.get(f"{endpoint}/{fetch_id}", json={"story_ids": ["story-1"], "warning": "Some articles were skipped."})
 
     response = authenticated_client.post(
         url_for("assess.create_news_item"),
@@ -1548,8 +1627,21 @@ def test_create_news_item_from_url_posts_simple_web_collector_payload(authentica
         },
     )
 
-    assert response.status_code == 200
-    assert response.headers["HX-Redirect"] == url_for("assess.story_edit", story_id="story-1")
+    assert response.status_code == 202
+    status_url = html.fromstring(response.text).xpath(".//@hx-get")[0]
+    assert status_url == url_for("assess.url_import_status", fetch_id=fetch_id)
+    unavailable = authenticated_client.get(status_url, headers={"HX-Request": "true"})
+    assert unavailable.status_code == 503
+    retry_button = html.fromstring(unavailable.text).xpath("//button[@hx-get]")[0]
+    assert retry_button.text == "Check status"
+    assert "load" not in retry_button.get("hx-trigger")
+    skipped = authenticated_client.get(status_url, headers={"HX-Request": "true"})
+    assert skipped.status_code == 503 and "Collection was skipped." in skipped.text
+    assert "Check status" not in skipped.text
+    result = authenticated_client.get(status_url, headers={"HX-Request": "true"})
+    assert result.headers["HX-Redirect"] == url_for("assess.story_edit", story_id="story-1")
+    with authenticated_client.session_transaction() as browser_session:
+        assert ("warning", "Some articles were skipped.") in browser_session["_flashes"]
     assert responses_mock.calls[0].request.url == f"{Config.TARANIS_CORE_URL}/assess/news-items/fetch"
     assert responses_mock.calls[0].request.body
     assert json.loads(responses_mock.calls[0].request.body) == {
@@ -1664,29 +1756,35 @@ def test_story_share_failure_redirects_to_story_without_htmx(authenticated_clien
         assert session["_flashes"] == [("error", "Failed to share stories with connector.")]
 
 
-def test_story_report_page_lists_reports_without_htmx(authenticated_client_basic, responses_mock):
-    story_id = "story-1"
-    report_id = "report-1"
-
+def test_story_report_page_searches_older_reports_without_htmx(authenticated_client_basic, responses_mock):
+    story_ids = ["story-1", "story-2"]
     responses_mock.get(
         f"{Config.TARANIS_CORE_URL}/analyze/report-items",
-        json={"total_count": 1, "items": [{"id": report_id, "title": "Weekly report", "report_item_type_id": "report-type-1"}]},
+        json={"total_count": 21, "items": [{"id": "report-1", "title": "Weekly & monthly report", "report_item_type_id": "report-type-1"}]},
     )
 
-    response = authenticated_client_basic.get(url_for("assess.report_story", story_ids=story_id))
+    response = authenticated_client_basic.get(
+        url_for("assess.report_story", story_ids=story_ids, bookmark_id="collection", search="Weekly & monthly", page=2)
+    )
 
     assert response.status_code == 200
+    assert parse_qs(urlparse(responses_mock.calls[-1].request.url).query) == {"page": ["2"], "limit": ["20"], "search": ["Weekly & monthly"]}
     tree = html.fromstring(response.text)
-    report_form = tree.xpath('//form[@action="/story/report"]')[0]
-    assert report_form.get("method") == "post"
-    assert report_form.xpath('./input[@name="story_ids"]/@value') == [story_id]
-    assert report_form.xpath('.//option[@value="report-1"]/text()') == ["Weekly report"]
+    search_form = tree.xpath('//form[@method="get" and @action="/story/report"]')[0]
+    assert search_form.xpath('.//input[@name="search"]/@value') == ["Weekly & monthly"]
+    assert tree.xpath('//button[@name="page" and not(@disabled)]/@value') == ["1"]
+    report_form = tree.xpath('//form[@method="post" and @action="/story/report"]')[0]
+    for form in (search_form, report_form):
+        assert form.xpath('./input[@name="story_ids"]/@value') == story_ids
+        assert form.xpath('./input[@name="bookmark_id"]/@value') == ["collection"]
+    assert report_form.xpath('.//option[@value="report-1"]/text()') == ["Weekly & monthly report"]
 
 
-def test_story_report_dialog_closes_only_after_success(authenticated_client_basic, responses_mock, htmx_header):
+def test_story_report_dialog_paging_and_submission(authenticated_client_basic, responses_mock, htmx_header):
+    reports_url = f"{Config.TARANIS_CORE_URL}/analyze/report-items"
     responses_mock.get(
-        f"{Config.TARANIS_CORE_URL}/analyze/report-items",
-        json={"total_count": 1, "items": [{"id": "report-1", "title": "Weekly report", "report_item_type_id": "report-type-1"}]},
+        reports_url,
+        json={"total_count": 21, "items": [{"id": "report-1", "title": "Weekly report", "report_item_type_id": "report-type-1"}]},
     )
 
     response = authenticated_client_basic.get(
@@ -1694,15 +1792,26 @@ def test_story_report_dialog_closes_only_after_success(authenticated_client_basi
         headers=htmx_header,
     )
 
-    button = html.fromstring(response.text).xpath('//*[@data-testid="share-to-report-dialog-button"]')[0]
-    assert button.get("hx-on::after:request") == (
+    form = html.fromstring(response.text).xpath('//form[@method="post"]')[0]
+    assert form.get("hx-on::after:request") == (
         "if (ctx.response.status < 400) document.getElementById('share_story_to_report_dialog')?.close()"
     )
-    assert [button.get(f"hx-status:{status}") for status in ("400", "4xx", "5xx")] == [
+    assert [form.get(f"hx-status:{status}") for status in ("400", "4xx", "5xx")] == [
         "target:#notification-bar",
         "target:#notification-bar",
         "target:#notification-bar",
     ]
+    assert form.xpath('.//button[@name="page" and not(@disabled)]/@value') == ["2"]
+
+    responses_mock.replace("GET", reports_url, json={"total_count": 20, "items": []})
+    response = authenticated_client_basic.get(
+        url_for("assess.report_story", story_ids="story-1", page=2),
+        headers={**htmx_header, "HX-Target": "story-report-results"},
+    )
+    results = html.fromstring(response.text).get_element_by_id("story-report-results")
+    assert results.xpath('.//button[@form="story-report-search" and @name="page" and not(@disabled)]/@value') == ["1"]
+    assert "No reports found." not in results.text_content()
+    assert results.xpath('.//button[@data-testid="share-to-report-dialog-button" and @disabled]')
 
 
 def test_story_dialog_actions_return_core_failure_status(authenticated_client_basic, responses_mock, htmx_header):
@@ -1725,7 +1834,16 @@ def test_story_dialog_actions_return_core_failure_status(authenticated_client_ba
     cluster_response = authenticated_client_basic.post(
         url_for("assess.submit_cluster_story"),
         headers=htmx_header,
-        data=MultiDict([("story_ids", "story-1"), ("story_ids", "story-2")]),
+        data=MultiDict(
+            [
+                ("story_ids", "story-1"),
+                ("story_ids", "story-2"),
+                ("revision-story-1", "3"),
+                ("revision-story-2", "7"),
+                ("revision-id-story-1", "first"),
+                ("revision-id-story-2", "second"),
+            ]
+        ),
     )
 
     assert report_response.status_code == 422
@@ -1874,7 +1992,7 @@ def test_ungroup_news_item_conflict_opens_confirmation_dialog(authenticated_clie
     )
 
     response = authenticated_client.post(
-        url_for("assess.ungroup", story_id="story-1"), headers=htmx_header, data={"news_item_ids[]": ["news-1"]}
+        url_for("assess.ungroup", story_id="story-1"), headers=htmx_header, data={"revision": 3, "news_item_ids[]": ["news-1"]}
     )
 
     assert response.status_code == 200
@@ -1884,7 +2002,7 @@ def test_ungroup_news_item_conflict_opens_confirmation_dialog(authenticated_clie
     dialog = html.fromstring(response.text).xpath('//dialog[@id="ungroup_confirm_dialog"]')[0]
     assert dialog.xpath('.//*[@data-test-id="affected-reports"]//li')[0].text_content().strip() == "Weekly <CERT> report"
     confirm_button = dialog.xpath('.//*[@data-test-id="ungroup-confirm"]')[0]
-    assert json.loads(confirm_button.get("hx-vals")) == {"news_item_ids[]": ["news-1"], "confirm": "true"}
+    assert json.loads(confirm_button.get("hx-vals")) == {"revision": 3, "news_item_ids[]": ["news-1"], "confirm": "true"}
 
 
 def test_confirmed_ungroup_news_item_error_only_returns_notification(authenticated_client, responses_mock, htmx_header):
@@ -1897,7 +2015,7 @@ def test_confirmed_ungroup_news_item_error_only_returns_notification(authenticat
     response = authenticated_client.post(
         url_for("assess.ungroup", story_id="story-1"),
         headers=htmx_header,
-        data={"news_item_ids[]": ["news-1"], "confirm": "true"},
+        data={"revision": 3, "news_item_ids[]": ["news-1"], "confirm": "true"},
     )
 
     assert response.status_code == 403
@@ -1917,7 +2035,7 @@ def test_confirmed_ungroup_news_item_connection_error_returns_server_error(authe
     response = authenticated_client.post(
         url_for("assess.ungroup", story_id="story-1"),
         headers=htmx_header,
-        data={"news_item_ids[]": ["news-1"], "confirm": "true"},
+        data={"revision": 3, "news_item_ids[]": ["news-1"], "confirm": "true"},
     )
 
     # A non-2xx status routes the error to the notification bar instead of being swapped as a success.

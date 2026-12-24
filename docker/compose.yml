@@ -1,5 +1,6 @@
 services:
   llm-inference:
+    profiles: ["llm-inference"]
     image: "${LLM_INFERENCE_IMAGE:-ghcr.io/taranis-ai/gemma4-e4b-gguf:cpu}"
     restart: unless-stopped
     shm_size: 4gb
@@ -15,6 +16,22 @@ services:
       retries: 5
       start_period: 5m
 
+  falkordb:
+    profiles: ["falkordb"]
+    image: docker.io/falkordb/falkordb:6.2.1
+    environment:
+      BROWSER: "0"
+      VALKEY_ARGS: "--requirepass ${HRAG_FALKORDB_PASSWORD:-} --appendonly yes --appendfsync everysec"
+      VALKEYCLI_AUTH: "${HRAG_FALKORDB_PASSWORD:-}"
+    volumes:
+      - falkordb_data:/var/lib/falkordb/data
+    healthcheck:
+      test: ["CMD-SHELL", 'test "$$(valkey-cli --raw PING)" = PONG']
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
   ingress:
     # This is the entrypoint for all requests
     ports:
@@ -29,7 +46,7 @@ services:
     environment:
       NGINX_WORKERS: "4"
       NGINX_CONNECTIONS: "16"
-      TARANIS_CORE_UPSTREAM: "${TARANIS_CORE_UPSTREAM:-core:8080}"
+      TARANIS_CORE_UPSTREAM: "${TARANIS_CORE_UPSTREAM:-core:${TARANIS_CORE_LISTEN_PORT:-8080}}"
       TARANIS_REALTIME_UPSTREAM: "${TARANIS_REALTIME_UPSTREAM:-centrifugo:8000}"
       TARANIS_FRONTEND_UPSTREAM: "${TARANIS_FRONTEND_UPSTREAM:-frontend:8080}"
       TARANIS_BASE_PATH: "${TARANIS_BASE_PATH:-/}"
@@ -61,6 +78,9 @@ services:
     #   - "${TARANIS_CORE_PORT:-8081}:${TARANIS_CORE_LISTEN_PORT:-8080}"
     environment:
       DB_URL: "${DB_URL:-database}"
+      SQLALCHEMY_POOL_SIZE: "${SQLALCHEMY_POOL_SIZE:-5}"
+      SQLALCHEMY_MAX_OVERFLOW: "${SQLALCHEMY_MAX_OVERFLOW:-5}"
+      SQLALCHEMY_POOL_TIMEOUT: "${SQLALCHEMY_POOL_TIMEOUT:-30}"
       DB_DATABASE: "${DB_DATABASE:-taranis}"
       DB_USER: "${DB_USER:-taranis}"
       DB_PASSWORD: "${POSTGRES_PASSWORD:-taranis}"
@@ -82,6 +102,7 @@ services:
 
       PRE_SEED_PASSWORD_ADMIN: "${PRE_SEED_PASSWORD_ADMIN:-admin}"
       PRE_SEED_PASSWORD_USER: "${PRE_SEED_PASSWORD_USER:-user}"
+      COMPOSE_PROFILES: "${COMPOSE_PROFILES:-}"
       LLM_INFERENCE_API_KEY: "${LLM_INFERENCE_API_KEY:-}"
       PRE_SEED_SETTINGS: "${PRE_SEED_SETTINGS:-{}}"
       TASK_HISTORY_RETENTION_DAYS: "${TASK_HISTORY_RETENTION_DAYS:-30}"
@@ -99,10 +120,10 @@ services:
       - "core_data:/app/data"
     healthcheck:
       test: ["CMD", "taranis-core-healthcheck"]
-      interval: 5m
+      interval: 15s
       timeout: 10s
       retries: 3
-      start_period: 15s
+      start_period: 15m
     logging:
       driver: "json-file"
       options:
@@ -121,7 +142,18 @@ services:
       POSTGRES_DB: "${DB_DATABASE:-taranis}"
       POSTGRES_USER: "${DB_USER:-taranis}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-taranis}"
-    command: ["postgres", "-c", "shared_buffers=${DB_SHARED_BUFFERS:-64MB}", "-c", "max_connections=${DB_MAX_CONNECTIONS:-1000}"]
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${DB_SHARED_BUFFERS:-128MB}
+      - -c
+      - max_connections=${DB_MAX_CONNECTIONS:-100}
+      - -c
+      - autovacuum_analyze_scale_factor=${DB_AUTOVACUUM_ANALYZE_SCALE_FACTOR:-0.05}
+      - -c
+      - wal_compression=${DB_WAL_COMPRESSION:-lz4}
+      - -c
+      - max_wal_size=${DB_MAX_WAL_SIZE:-2GB}
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-taranis} -d ${DB_DATABASE:-taranis}"]
       interval: 10s
@@ -144,7 +176,7 @@ services:
     #   - "8080:8080"
     image: "${DOCKER_IMAGE_NAMESPACE}/taranis-frontend:${TARANIS_TAG:-latest}"
     environment:
-      TARANIS_CORE_URL: "${TARANIS_CORE_URL:-http://core:8080/api}"
+      TARANIS_CORE_URL: "${TARANIS_CORE_URL:-http://core:${TARANIS_CORE_LISTEN_PORT:-8080}${TARANIS_BASE_PATH:-/}api}"
       APPLICATION_ROOT: "${TARANIS_BASE_PATH:-/}frontend"
       TARANIS_BASE_PATH: "${TARANIS_BASE_PATH:-/}"
       JWT_SECRET_KEY: "${JWT_SECRET_KEY}"
@@ -174,6 +206,8 @@ services:
 
   collector:
     depends_on:
+      core:
+        condition: service_healthy
       redis:
         condition: service_healthy
     deploy:
@@ -181,7 +215,7 @@ services:
         condition: always
     image: "${DOCKER_IMAGE_NAMESPACE}/taranis-worker:${TARANIS_TAG:-latest}"
     environment:
-      TARANIS_CORE_URL: "${TARANIS_CORE_URL:-http://core:8080/api}"
+      TARANIS_CORE_URL: "${TARANIS_CORE_URL:-http://core:${TARANIS_CORE_LISTEN_PORT:-8080}${TARANIS_BASE_PATH:-/}api}"
       API_KEY: "${API_KEY}"
       REDIS_URL: "redis://redis:6379/0"
       REDIS_PASSWORD: "${REDIS_PASSWORD:-}"
@@ -215,7 +249,7 @@ services:
     image: "${DOCKER_IMAGE_NAMESPACE}/taranis-worker:${TARANIS_TAG:-latest}"
     entrypoint: ["taranis-cron"]
     environment:
-      TARANIS_CORE_URL: "${TARANIS_CORE_URL:-http://core:8080/api}"
+      TARANIS_CORE_URL: "${TARANIS_CORE_URL:-http://core:${TARANIS_CORE_LISTEN_PORT:-8080}${TARANIS_BASE_PATH:-/}api}"
       API_KEY: "${API_KEY}"
       REDIS_URL: "redis://redis:6379/0"
       REDIS_PASSWORD: "${REDIS_PASSWORD:-}"
@@ -234,6 +268,8 @@ services:
 
   workers:
     depends_on:
+      core:
+        condition: service_healthy
       redis:
         condition: service_healthy
     deploy:
@@ -241,9 +277,8 @@ services:
         condition: always
     image: "${DOCKER_IMAGE_NAMESPACE}/taranis-worker:${TARANIS_TAG:-latest}"
     environment:
-      TARANIS_CORE_URL: "${TARANIS_CORE_URL:-http://core:8080/api}"
+      TARANIS_CORE_URL: "${TARANIS_CORE_URL:-http://core:${TARANIS_CORE_LISTEN_PORT:-8080}${TARANIS_BASE_PATH:-/}api}"
       API_KEY: "${API_KEY}"
-      BOT_API_KEY: "${BOT_API_KEY}"
       REDIS_URL: "redis://redis:6379/0"
       REDIS_PASSWORD: "${REDIS_PASSWORD:-}"
       OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-}"
@@ -318,7 +353,7 @@ services:
         max-file: "10"
 
   centrifugo:
-    image: "centrifugo/centrifugo:v6.9"
+    image: "centrifugo/centrifugo:v6.10"
     deploy:
       restart_policy:
         condition: always
@@ -336,7 +371,7 @@ services:
       CENTRIFUGO_ENGINE_REDIS_PREFIX: "taranis:realtime"
       CENTRIFUGO_CLIENT_ALLOWED_ORIGINS: "${CENTRIFUGO_ALLOWED_ORIGINS:-http://localhost:8080}"
       CENTRIFUGO_CLIENT_PROXY_CONNECT_ENABLED: "true"
-      CENTRIFUGO_CLIENT_PROXY_CONNECT_ENDPOINT: "http://core:8080${TARANIS_BASE_PATH:-/}api/realtime/connect"
+      CENTRIFUGO_CLIENT_PROXY_CONNECT_ENDPOINT: "http://core:${TARANIS_CORE_LISTEN_PORT:-8080}${TARANIS_BASE_PATH:-/}api/realtime/connect"
       CENTRIFUGO_CLIENT_PROXY_CONNECT_HTTP_HEADERS: "Cookie"
       CENTRIFUGO_CLIENT_PROXY_CONNECT_HTTP_STATIC_HEADERS: "{\"X-Realtime-Proxy-Key\":\"${CENTRIFUGO_CONNECT_PROXY_SECRET}\"}"
       CENTRIFUGO_CHANNEL_PUBLICATION_DATA_FORMAT: "json_object"
@@ -360,5 +395,6 @@ services:
 
 volumes:
   database_data:
+  falkordb_data:
   core_data:
   telemetry_data:

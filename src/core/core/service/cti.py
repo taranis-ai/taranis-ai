@@ -1,5 +1,6 @@
 from collections import defaultdict
 from collections.abc import Iterable
+from itertools import batched
 from typing import Any, Literal
 
 from models.cti import CanonicalIOCType, CTIItem, CTIResponse, normalize_ioc_type, normalize_ioc_value
@@ -40,7 +41,7 @@ class CTIService:
         report = ReportItem.get(report_id)
         if not report:
             return {"error": "Report Item not found"}, 404
-        news_items = [news_item for story in report.stories for news_item in story.news_items]
+        news_items = [news_item for story in report.get_visible_stories(user) for news_item in story.news_items]
         return cls._response("report", report_id, news_items), 200
 
     @classmethod
@@ -72,7 +73,8 @@ class CTIService:
 
     @classmethod
     def _asset_response(cls, item_id: str, assets: Iterable[Any], user: User) -> dict:
-        news_items_by_id: dict[str, NewsItem] = {}
+        seen_report_ids: set[str] = set()
+        story_ids: set[str] = set()
         extra_iocs: set[tuple[CanonicalIOCType, str]] = set()
         for asset in assets:
             for observable in asset.asset_observables:
@@ -80,9 +82,17 @@ class CTIService:
                     extra_iocs.add((ioc_type, normalize_ioc_value(observable.value, ioc_type)))
             for vulnerability in asset.vulnerabilities:
                 report = vulnerability.report_item
-                if not report or not report.access_allowed(user, False):
+                if not report or report.id in seen_report_ids:
                     continue
-                news_items_by_id.update({news_item.id: news_item for story in report.stories for news_item in story.news_items})
+                seen_report_ids.add(report.id)
+                if report.access_allowed(user, False):
+                    story_ids.update(story.id for story in report.stories)
+
+        news_items_by_id: dict[str, NewsItem] = {}
+        for batch in batched(story_ids, 500):
+            visible_stories, _ = Story.get_visible_bulk(list(batch), user)
+            for story in visible_stories:
+                news_items_by_id.update((item.id, item) for item in story.news_items)
         return cls._response("asset", item_id, news_items_by_id.values(), extra_iocs=extra_iocs)
 
     @classmethod

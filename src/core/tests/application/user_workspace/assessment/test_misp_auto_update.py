@@ -5,7 +5,8 @@ import pytest
 
 from core.managers.db_manager import db
 from core.model.connector import Connector
-from core.model.report_item import ReportItem
+from core.model.news_item import NewsItem
+from core.model.report_item import AttributeType, ReportItem, ReportItemAttribute
 from core.model.report_item_type import ReportItemType
 from core.model.story import Story, StoryMispAutoUpdate
 from core.service.misp_auto_update import DEBOUNCE_MINUTES, refresh_misp_auto_update_job
@@ -442,26 +443,66 @@ def test_connector_deletion_cancels_configured_story_jobs(admin_user, monkeypatc
 
 
 @pytest.mark.usefixtures("session")
-def test_administrative_story_deletion_cancels_jobs(monkeypatch):
-    story = _story()
+def test_administrative_story_deletion_unlinks_reports_and_cancels_jobs(monkeypatch):
+    story_id = _story().id
+    report = ReportItem("Delete all", None, stories=[story_id])
+    db.session.add(report)
+    db.session.commit()
     cancelled = []
     monkeypatch.setattr("core.service.story.cancel_misp_auto_update_jobs", cancelled.extend)
 
     assert StoryService.delete_all()[1] == 200
 
+    assert story_id in cancelled
+    db.session.expire_all()
+    assert ReportItem.get(report.id).stories == []
+
+
+@pytest.mark.usefixtures("session")
+def test_empty_story_cleanup_detaches_reports_and_cancels_jobs(monkeypatch):
+    story, kept = _story(), _story()
+    story_attribute = ReportItemAttribute(value=f"{story.id},{kept.id}", attribute_type=AttributeType.STORY)
+    report = ReportItem("Cleanup", None, stories=[story.id, kept.id], attributes=[story_attribute])
+    db.session.add(report)
+    db.session.commit()
+    report_revision = report.revision
+    db.session.execute(db.update(NewsItem).where(NewsItem.story_id == story.id).values(story_id=None))
+    cancelled = []
+    monkeypatch.setattr("core.service.story.cancel_misp_auto_update_jobs", cancelled.extend)
+
+    assert StoryService.delete_stories_with_no_items() >= 1
+
+    assert Story.get(story.id) is None
+    assert report.stories == [kept]
+    assert story_attribute.value == kept.id
+    assert report.revision == report_revision + 1
     assert story.id in cancelled
 
 
 @pytest.mark.usefixtures("session")
-def test_forced_source_deletion_refreshes_survivors_and_cancels_deleted_stories(monkeypatch):
+def test_forced_source_deletion_refreshes_survivors_and_cancels_deleted_stories(
+    client, auth_header, auth_header_user_permissions, monkeypatch
+):
     from core.model.osint_source import OSINTSource
+    from core.model.product import Product
+    from core.model.product_type import ProductType
+    from core.model.role import Role, TLPLevel
 
     source = create_osint_source(rank=0)
-    manual_source = OSINTSource.get_manual()
-    deleted_story = create_story(news_items=[build_news_item_payload(source.id)])
-    surviving_story = create_story(news_items=[build_news_item_payload(source.id), build_news_item_payload(manual_source.id)])
-    deleted_story_id = deleted_story.id
-    surviving_story_id = surviving_story.id
+    source.parameters = source.parameters | {"TLP_LEVEL": "red"}
+    Role.filter_by_name("User").tlp_level = TLPLevel.CLEAR
+    deleted_story_id = create_story(news_items=[build_news_item_payload(source.id)]).id
+    manual = build_news_item_payload()
+    story = create_story(news_items=[build_news_item_payload(source.id), manual])
+    assert story.tlp_level == TLPLevel.RED
+    story_attribute = ReportItemAttribute(value=f"{deleted_story_id},{story.id}", attribute_type=AttributeType.STORY)
+    report = ReportItem("Mixed sources", None, stories=[deleted_story_id, story.id], attributes=[story_attribute])
+    db.session.add(report)
+    product = Product("Restricted render", ProductType.filter_by_title("Default TEXT Presenter").id, report_items=[report.id])
+    product.render_result = "cmVk"
+    db.session.add(product)
+    db.session.commit()
+    revision, report_revision = story.revision, report.revision
     refreshed = []
     cancelled = []
     monkeypatch.setattr("core.service.misp_auto_update.refresh_misp_auto_update_jobs", refreshed.extend)
@@ -470,6 +511,16 @@ def test_forced_source_deletion_refreshes_survivors_and_cancels_deleted_stories(
     assert OSINTSource.delete(source.id, force=True)[1] == 200
 
     assert Story.get(deleted_story_id) is None
-    assert Story.get(surviving_story_id) is not None
-    assert refreshed == [surviving_story_id]
-    assert deleted_story_id in cancelled
+    assert report.stories == [story]
+    assert story_attribute.value == story.id
+    assert report.revision == report_revision + 1
+    assert story.revision == revision + 1
+    url = f"/api/assess/stories/{story.id}"
+    snapshot = client.get(f"{url}/revisions/{story.revision}", headers=auth_header_user_permissions).json
+    assert [item["id"] for item in snapshot["data"]["news_items"]] == [manual["id"]]
+    assert client.get(f"{url}/revisions/{revision}", headers=auth_header_user_permissions).status_code == 404
+    assert client.get(f"{url}/revisions/{revision}", headers=auth_header).status_code == 200
+    assert product.render_result is None
+    assert client.patch(url, json={"revision": revision, "title": "Stale edit"}, headers=auth_header).status_code == 409
+    assert refreshed == [story.id]
+    assert cancelled == [deleted_story_id]

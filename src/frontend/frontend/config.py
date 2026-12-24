@@ -14,7 +14,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    APPLICATION_ROOT: str = "/frontend"
     MODULE_ID: str = "Frontend"
     DEBUG: bool = False
 
@@ -35,10 +34,12 @@ class Settings(BaseSettings):
     TARANIS_CORE_URL: str = "http://local.taranis.ai/api"
     TARANIS_CORE_HOST: str = "http://local.taranis.ai"
     TARANIS_BASE_PATH: str = "/"
+    APPLICATION_ROOT: str = Field(default_factory=lambda data: f"{data['TARANIS_BASE_PATH']}frontend")
     REALTIME_ENABLED: bool = False
     SSL_VERIFICATION: bool = False
     REQUESTS_TIMEOUT: int = 60
     CHAT_ENABLED: bool = False
+    HRAG_ENABLED: bool = False
     CHAT_REQUEST_TIMEOUT: Annotated[int, Field(gt=0)] = 600
     REQUESTS_TRUST_ENV: bool = True
     CORE_API_KEY: SecretStr = SecretStr("supersecret")
@@ -94,7 +95,7 @@ class Settings(BaseSettings):
     def set_taranis_core(self):
         if self.TARANIS_CORE_URL:
             return self
-        self.TARANIS_CORE_URL = f"http://{self.TARANIS_CORE_HOST}{self.TARANIS_BASE_PATH}api"  # type: ignore
+        self.TARANIS_CORE_URL = f"http://{self.TARANIS_CORE_HOST}{self.TARANIS_BASE_PATH}api"
         return self
 
 

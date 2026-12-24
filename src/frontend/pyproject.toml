@@ -58,7 +58,7 @@ fallback_version = "0.0.0"
 root = "../.."
 
 [project.optional-dependencies]
-dev = ["ruff", "pytest", "pytest-flask", "pytest-docker", "build", "wheel", "setuptools_scm", "pytest-playwright", "playwright", "djlint", "pyright", "pytest-responses", "lxml", "rq>=2.5", "pyrefly>=1.1.1"]
+dev = ["ruff", "ty>=1.2.0", "pytest", "pytest-flask", "pytest-docker", "build", "wheel", "setuptools_scm", "pytest-playwright[base-url]", "playwright", "djlint", "pytest-responses", "lxml", "rq>=2.5"]
 
 [project.urls]
 "Source Code" = "https://github.com/taranis-ai/taranis-ai"
@@ -88,6 +88,7 @@ markers = [
     "e2e_ci: marks tests as to run only when calling with --e2e-ci option",
     "e2e_timeout: time in milliseconds to wait for the e2e tests to finish",
     "e2e_admin: run e2e tests of admin interface",
+    "e2e_fast: broad, low-cost headless coverage on the core-only stack",
     "e2e_full_stack: requires worker, cron, Redis, and testdata services",
     "e2e_user: run e2e tests of user interface",
     "e2e_user_workflow: run e2e user workflow"
@@ -101,14 +102,6 @@ disable = """
     missing-function-docstring
 """
 
-[tool.mypy]
-explicit_package_bases = true
-namespace-packages = true
-exclude = [
-    '__main__.py',
-    'tests/'
-]
-
 [tool.djlint]
 preserve_blank_lines=true
 max_line_length=142
@@ -117,28 +110,10 @@ ignore = "J018,T028"
 profile="jinja"
 indent=2
 
-[tool.pyright]
-typeCheckingMode = "standard"
-reportUnknownVariableType = "none"
-reportConstantRedefinition = "error"
-reportDuplicateImport = "error"
-reportMissingTypeStubs = "warning"
-reportMissingParameterType = "warning"
-reportMissingTypeArgument = "warning"
-
-reportDeprecated = "warning"
-reportMatchNotExhaustive = "warning"
-reportUnnecessaryCast = "warning"
-reportUnreachable = "warning"
-reportUnusedClass = "warning"
-reportUnusedFunction = "warning"
-reportUnusedImport = "warning"
-
 [tool.uv]
 config-settings = { editable_mode = "compat" }
 exclude-newer = "1 week"
-# Allow security updates to the certificate bundle without the release delay.
-exclude-newer-package = { swagger-ui-py-x = "2026-09-25T10:55:00Z", certifi = false }
+exclude-newer-package = { swagger-ui-py-x = "2026-09-25T10:55:00Z" }
 required-environments = [
   "sys_platform == 'linux' and platform_machine == 'x86_64'",
   "sys_platform == 'linux' and platform_machine == 'aarch64'",
@@ -149,8 +124,12 @@ required-environments = [
 [tool.uv.sources]
 taranis-models = { path = "../models", editable = true }
 
-[tool.pyrefly]
-project-excludes = [
-    "**/__main__.py",
-    "**/tests/",
-]
+[tool.ty.src]
+include = ["frontend", "app.py"]
+
+[tool.ty.analysis]
+return-type-inference = "always"
+
+[tool.ty.rules]
+possibly-unresolved-reference = "error"
+pydantic-discarded-extra-argument = "error"

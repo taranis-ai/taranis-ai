@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% from "dashboard/library_controls.html" import pin with context %}
+{% block content %}
+  <section class="p-6 space-y-4">
+    <h1 class="text-3xl font-bold">Browse shared</h1>
+    <form method="get" class="flex flex-wrap gap-2">
+      <input class="input"
+             type="search"
+             name="q"
+             value="{{ request.args.get('q', '') }}"
+             aria-label="Search by name or owner"
+             placeholder="Search by name or owner">
+      <select class="select" name="kind" aria-label="Item type">
+        {% for kind, label in [('', 'All items'), ('dashboard', 'Dashboards'), ('search', 'Saved searches'), ('bookmark', 'Bookmark collections')] %}
+          <option value="{{ kind }}" {% if request.args.get('kind') == kind %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+      <button class="btn btn-primary">Search</button>
+    </form>
+    <ul class="divide-y divide-base-300 bg-base-100">
+      {% for item in directory.items %}
+        <li class="p-4 flex items-center justify-between gap-4">
+          <div>
+            <a class="link font-semibold" href="{{ url_for('base.library.item', item_id=item.id) }}">{{ item.name }}</a>
+            <p class="text-sm">{{ {'dashboard':'Dashboard', 'bookmark':'Bookmark collection', 'search':'Saved search'}[item.kind] }} · {{ item.owner }}</p>
+          </div>
+          {% if not item.owned %}{{ pin(item) }}{% endif %}
+        </li>
+      {% else %}
+        <li class="p-4">No shared items match this search.</li>
+      {% endfor %}
+    </ul>
+    {% for label, page in [('Previous', directory.page-1), ('Next', directory.page+1)] %}
+      {% if (label == "Previous" and page > 0) or (label == "Next" and directory.more) %}
+        <a class="btn btn-sm"
+           href="{{ url_for('base.library.browse', page=page, q=request.args.get('q'), kind=request.args.get('kind')) }}">{{ label }}</a>
+      {% endif %}
+    {% endfor %}
+  </section>
+{% endblock content %}

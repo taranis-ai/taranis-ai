@@ -188,6 +188,84 @@ class TestSourcesConfigApi(BaseTest):
         finally:
             client.delete(self.concat_url(f"osint-sources/{source_id}"), headers=auth_header)
 
+    @staticmethod
+    def _stored_use_feed_content(app, source_ids: list[str]) -> dict[str, bool | None]:
+        from core.managers.db_manager import db
+        from core.model.osint_source import OSINTSource
+
+        with app.app_context():
+            sources = [db.session.get(OSINTSource, source_id) for source_id in source_ids]
+            return {source.name: source.parameters.get("USE_FEED_CONTENT") for source in sources}
+
+    def test_import_osint_sources_v4_keeps_use_feed_content(self, client, auth_header, app):
+        cases = [
+            ({"USE_FEED_CONTENT": True}, True),
+            ({"USE_FEED_CONTENT": False, "CONTENT_LOCATION": "content"}, False),
+            ({"USE_FEED_CONTENT": "true"}, True),
+            ({"USE_FEED_CONTENT": "false", "CONTENT_LOCATION": "content"}, False),
+            ({"CONTENT_LOCATION": "content"}, True),
+            ({"CONTENT_LOCATION": " "}, False),
+            ({}, None),
+        ]
+        payload = {
+            "version": 4,
+            "sources": [
+                {
+                    "name": f"V4 Feed Content {idx}",
+                    "description": "",
+                    "type": "rss_collector",
+                    "parameters": {"FEED_URL": f"https://example.com/v4-{idx}.xml", **parameters},
+                }
+                for idx, (parameters, _) in enumerate(cases)
+            ],
+        }
+        expected = {f"V4 Feed Content {idx}": value for idx, (_, value) in enumerate(cases)}
+
+        source_ids = self.assert_post_ok(client, uri="import-osint-sources", json_data=payload, auth_header=auth_header).json["sources"]
+        reimported_ids: list[str] = []
+        try:
+            assert self._stored_use_feed_content(app, source_ids) == expected
+
+            exported = client.get(self.concat_url("export-osint-sources"), query_string={"ids": source_ids}, headers=auth_header).json
+            for source_id in source_ids:
+                client.delete(self.concat_url(f"osint-sources/{source_id}"), headers=auth_header)
+            source_ids = []
+            reimported_ids = self.assert_post_ok(client, uri="import-osint-sources", json_data=exported, auth_header=auth_header).json[
+                "sources"
+            ]
+            assert self._stored_use_feed_content(app, reimported_ids) == expected
+        finally:
+            for source_id in source_ids + reimported_ids:
+                client.delete(self.concat_url(f"osint-sources/{source_id}"), headers=auth_header)
+
+    def test_import_osint_sources_v3_keeps_use_feed_content(self, client, auth_header, app):
+        cases = [
+            ([{"USE_FEED_CONTENT": "true"}], True),
+            ([{"USE_FEED_CONTENT": "false"}, {"CONTENT_LOCATION": "content"}], False),
+            ([{"CONTENT_LOCATION": "content"}], True),
+            ([{"CONTENT_LOCATION": ""}], False),
+            ([], None),
+        ]
+        payload = {
+            "version": 3,
+            "sources": [
+                {
+                    "name": f"V3 Feed Content {idx}",
+                    "description": "",
+                    "type": "rss_collector",
+                    "parameters": [{"FEED_URL": f"https://example.com/v3-{idx}.xml"}, *parameters],
+                }
+                for idx, (parameters, _) in enumerate(cases)
+            ],
+        }
+
+        source_ids = self.assert_post_ok(client, uri="import-osint-sources", json_data=payload, auth_header=auth_header).json["sources"]
+        try:
+            assert self._stored_use_feed_content(app, source_ids) == {f"V3 Feed Content {idx}": value for idx, (_, value) in enumerate(cases)}
+        finally:
+            for source_id in source_ids:
+                client.delete(self.concat_url(f"osint-sources/{source_id}"), headers=auth_header)
+
     def test_export_osint_sources(self, client, auth_header, cleanup_sources):
         response = self.assert_get_ok(client, uri="export-osint-sources", auth_header=auth_header)
         dir_path = os.path.dirname(os.path.realpath(__file__))
@@ -547,9 +625,13 @@ class TestSourcesConfigApi(BaseTest):
         assert response.json["message"] == "OSINT Source deleted"
         assert response.json["id"] == source_id
 
+    @pytest.mark.usefixtures("session")
     def test_bulk_delete_sources_is_atomic_and_requires_explicit_force(self, app, client, auth_header, monkeypatch):
         from core.managers.realtime_publisher import realtime_publisher
+        from core.model.news_item_conflict import NewsItemConflict
         from core.model.osint_source import OSINTSource
+        from core.model.story_conflict import StoryConflict
+        from core.service.story_import import import_story
 
         source_ids = [str(uuid.uuid7()), str(uuid.uuid7())]
 
@@ -565,7 +647,15 @@ class TestSourcesConfigApi(BaseTest):
                         "type": "rss_collector",
                     }
                 )
-            create_story(news_items=[build_news_item_payload(source_id=source_ids[1])])
+            shared = build_news_item_payload(source_id=source_ids[1])
+            create_story(news_items=[shared])
+            manual = build_news_item_payload()
+            destination = create_story(news_items=[manual]).id
+            incoming = build_news_item_payload(source_id=source_ids[0].replace("-", ""))
+            assert import_story({"id": destination, "conflict": True, "news_items": [manual, incoming]})[1] == 409
+            affected, unrelated = str(uuid.uuid7()), str(uuid.uuid7())
+            assert import_story({"id": affected, "news_items": [shared]})[1] == 409
+            assert import_story({"id": unrelated, "news_items": [manual]})[1] == 409
 
         try:
             invalid_force_response = client.delete(
@@ -591,12 +681,17 @@ class TestSourcesConfigApi(BaseTest):
             )
             with app.app_context():
                 assert all(OSINTSource.get(source_id) for source_id in source_ids)
+                assert StoryConflict.get(destination) and NewsItemConflict.get(affected)
 
             publication = Mock(return_value=False)
             monkeypatch.setattr(realtime_publisher, "publish", publication)
             response = client.delete(self.concat_url("osint-sources"), query_string={"ids": source_ids, "force": "true"}, headers=auth_header)
             assert response.status_code == 200
             publication.assert_called_once_with("global:events", "scheduler.changed", "invalidated")
+            with app.app_context():
+                assert StoryConflict.get(destination) is None
+                assert NewsItemConflict.get(affected) is None
+                assert NewsItemConflict.get(unrelated)
         finally:
             with app.app_context():
                 for source_id in source_ids:
@@ -1532,6 +1627,9 @@ class TestConnectorConfigApi(BaseTest):
 
     def test_patch_connector_state_and_pull(self, client, auth_header, cleanup_connector):
         connector_id = cleanup_connector["id"]
+        invalid = client.patch(self.concat_url(f"connectors/{connector_id}"), json={"parameters": {"DISTRIBUTION": "9"}}, headers=auth_header)
+        assert invalid.status_code == 400
+        assert "DISTRIBUTION" in invalid.json["error"]
 
         response = self.assert_patch_ok(client, uri=f"connectors/{connector_id}", json_data={"state": 1}, auth_header=auth_header)
         assert response.json["id"] == connector_id
@@ -1635,6 +1733,100 @@ class TestProductTypes(BaseTest):
         finally:
             client.delete(self.concat_url(f"product-types/{product_type_id}"), headers=auth_header)
 
+    def test_product_type_saves_report_template_compatibility_warnings(self, app, client, auth_header):
+        from core.model.report_item_type import ReportItemType
+
+        with app.app_context():
+            osint_report_type = ReportItemType.get_by_title("OSINT Report")
+            cert_report_type = ReportItemType.get_by_title("CERT Report")
+            assert osint_report_type is not None
+            assert cert_report_type is not None
+            osint_report_type_id, cert_report_type_id = osint_report_type.id, cert_report_type.id
+
+        incompatible_warning = "The template uses a value that is not available for report type 'OSINT Report'."
+        payload = {
+            "title": f"template-compatibility-{uuid.uuid4().hex[:8]}",
+            "type": "html_presenter",
+            "parameters": {"TEMPLATE_PATH": "cert_at_daily_report.html"},
+            "report_types": [osint_report_type_id],
+        }
+        response = client.post(self.concat_url("product-types"), json=payload, headers=auth_header)
+        assert response.status_code == 201
+        assert response.json["warnings"] == [incompatible_warning]
+
+        product_type_id = response.json["id"]
+        try:
+            response = client.patch(
+                self.concat_url(f"product-types/{product_type_id}"), json={"title": f"{payload['title']}-renamed"}, headers=auth_header
+            )
+            assert response.status_code == 200
+            assert response.json["warnings"] == [incompatible_warning]
+
+            response = client.put(
+                self.concat_url(f"product-types/{product_type_id}"),
+                json=payload | {"report_types": [cert_report_type_id]},
+                headers=auth_header,
+            )
+            assert response.status_code == 200
+            assert response.json["warnings"] == []
+
+            response = client.put(self.concat_url(f"product-types/{product_type_id}"), json=payload, headers=auth_header)
+            assert response.status_code == 200
+            assert response.json["warnings"] == [incompatible_warning]
+        finally:
+            client.delete(self.concat_url(f"product-types/{product_type_id}"), headers=auth_header)
+
+    def test_product_type_warnings_hide_report_type_titles_without_report_type_access(self, app, client, auth_header, monkeypatch):
+        from core.model.report_item_type import ReportItemType
+        from core.model.user import User
+
+        report_type_titles = ["OSINT Report", "CERT Report"]
+        with app.app_context():
+            report_types = [ReportItemType.get_by_title(title) for title in report_type_titles]
+            report_type_ids = [report_type.id for report_type in report_types if report_type is not None]
+        assert len(report_type_ids) == len(report_type_titles)
+
+        payload = {
+            "title": f"template-compatibility-{uuid.uuid4().hex[:8]}",
+            "type": "html_presenter",
+            "parameters": {"TEMPLATE_PATH": "cert_at_daily_report.html"},
+            "report_types": report_type_ids,
+        }
+        get_permissions = User.get_permissions
+        monkeypatch.setattr(User, "get_permissions", lambda user: [p for p in get_permissions(user) if p != "CONFIG_REPORT_TYPE_ACCESS"])
+
+        response = client.post(self.concat_url("product-types"), json=payload, headers=auth_header)
+        try:
+            assert response.status_code == 201
+            assert response.json["warnings"] == ["The template may not work with one or more of the selected report types."]
+            assert not any(title in warning for warning in response.json["warnings"] for title in report_type_titles)
+        finally:
+            client.delete(self.concat_url(f"product-types/{response.json['id']}"), headers=auth_header)
+
+    def test_product_type_save_succeeds_when_warning_lookup_fails(self, app, client, auth_header, monkeypatch):
+        from core.model.product_type import ProductType
+
+        def failing_get(cls, item_id):
+            raise RuntimeError("lookup failed")
+
+        title = f"template-compatibility-{uuid.uuid4().hex[:8]}"
+        payload = {"title": title, "type": "html_presenter", "parameters": {"TEMPLATE_PATH": "cert_at_daily_report.html"}}
+        monkeypatch.setattr(ProductType, "get", classmethod(failing_get))
+
+        response = client.post(self.concat_url("product-types"), json=payload, headers=auth_header)
+        monkeypatch.undo()
+        try:
+            assert response.status_code == 201
+            assert response.json["warnings"] == ["Template compatibility could not be checked."]
+            with app.app_context():
+                assert ProductType.filter_by_title(title) is not None
+        finally:
+            with app.app_context():
+                saved = ProductType.filter_by_title(title)
+                saved_id = saved.id if saved else None
+            if saved_id:
+                client.delete(self.concat_url(f"product-types/{saved_id}"), headers=auth_header)
+
     def test_get_product_types(self, client, auth_header, cleanup_product_types):
         product_type_type = cleanup_product_types["type"]
         response = self.assert_get_ok(client, uri=f"product-types?search={product_type_type}", auth_header=auth_header)
@@ -1687,6 +1879,35 @@ class TestAcls(BaseTest):
 
 class TestPublisherPreset(BaseTest):
     base_uri = "/api/config"
+
+    def test_webhook_preset_transport_and_secrets(self, client, auth_header, api_header):
+        url = self.concat_url("publisher-presets")
+        parameters = {"WEBHOOK_URL": "HTTP://RECEIVER.TEST:80/hooks/private-path%2Freport?key=a%2Bb", "BEARER_TOKEN": "private-token"}
+        preset = {"name": "Webhook delivery", "type": "webhook_publisher", "parameters": parameters}
+        rejected = client.post(url, json=preset, headers=auth_header)
+        assert rejected.status_code == 400
+        assert "Use HTTPS" in rejected.json["error"]
+        assert "private-" not in rejected.get_data(as_text=True)
+
+        parameters["ALLOW_INSECURE_HTTP"] = True
+        created = client.post(url, json=preset, headers=auth_header)
+        assert created.status_code == 200
+        preset_id = created.json["id"]
+        detail_url = f"{url}/{preset_id}"
+        try:
+            saved = client.get(detail_url, headers=auth_header).json["parameters"]
+            assert saved == {"WEBHOOK_URL": "********", "BEARER_TOKEN": "********", "ALLOW_INSECURE_HTTP": True}
+            saved.pop("BEARER_TOKEN")
+            saved["PAYLOAD_FORMAT"] = "raw"
+            assert client.put(detail_url, json={"parameters": saved}, headers=auth_header).status_code == 200
+            effective = client.get(f"/api/worker/publishers/{preset_id}", headers=api_header).json["parameters"]
+            assert effective == parameters | {
+                "WEBHOOK_URL": "http://receiver.test/hooks/private-path%2Freport?key=a%2Bb",
+                "PAYLOAD_FORMAT": "raw",
+                "NETWORK_TIMEOUT": 30,
+            }
+        finally:
+            client.delete(detail_url, headers=auth_header)
 
     def test_create_publisher_preset(self, client, auth_header, cleanup_publisher_preset, monkeypatch):
         monkeypatch.setattr(Config, "RQ_DEFAULT_JOB_TIMEOUT", 180)
@@ -1768,3 +1989,89 @@ class TestAttributes(BaseTest):
                 Attribute.add(cleanup_attribute.copy())
         response = self.assert_delete_ok(client, uri=f"attributes/{attribute_id}", auth_header=auth_header)
         assert response.json["message"] == "Attribute deleted"
+
+
+class TestTokenUsageConfigApi(BaseTest):
+    base_uri = "/api/config"
+
+    def test_token_usage_sums_daily_buckets(self, app, client, auth_header, auth_header_user_permissions):
+        from datetime import datetime
+        from decimal import Decimal
+
+        from core.managers.db_manager import db
+        from core.model.token_usage import TokenUsage
+
+        common = {"llm_endpoint_id": "endpoint-1", "endpoint_name": "Provider", "model": "model-a"}
+        with app.app_context():
+            db.session.add_all(
+                [
+                    TokenUsage(
+                        created=datetime(2020, 1, 1, 8),
+                        feature="chat",
+                        input_tokens=100,
+                        cached_input_tokens=40,
+                        output_tokens=20,
+                        provider_cost=Decimal("0.0000058"),
+                        **common,
+                    ),
+                    TokenUsage(created=datetime(2020, 1, 1, 23, 59), feature="chat", input_tokens=50, output_tokens=5, **common),
+                    TokenUsage(created=datetime(2020, 1, 1, 12), feature="chat", **common),
+                    TokenUsage(created=datetime(2020, 1, 2, 9), feature="clustering", input_tokens=7, output_tokens=1, **common),
+                    TokenUsage(created=datetime(2020, 1, 3), feature="chat", input_tokens=1, output_tokens=1, **common),
+                    TokenUsage(
+                        created=datetime(2020, 1, 3, 12),
+                        feature="chat",
+                        input_tokens=1,
+                        output_tokens=1,
+                        **{**common, "endpoint_name": "Provider renamed"},
+                    ),
+                ]
+            )
+            db.session.commit()
+        try:
+            response = self.assert_get_ok(client, uri="token-usage?from=2020-01-01&to=2020-01-02", auth_header=auth_header)
+            assert response.json["buckets"] == [
+                {
+                    "day": "2020-01-01",
+                    "key": "chat",
+                    "llm_endpoint_id": None,
+                    "input_tokens": 150,
+                    "cached_input_tokens": 40,
+                    "output_tokens": 25,
+                    "reasoning_tokens": None,
+                    "provider_cost": 0.0000058,
+                    "calls": 3,
+                    "calls_without_usage": 1,
+                },
+                {
+                    "day": "2020-01-02",
+                    "key": "clustering",
+                    "llm_endpoint_id": None,
+                    "input_tokens": 7,
+                    "cached_input_tokens": None,
+                    "output_tokens": 1,
+                    "reasoning_tokens": None,
+                    "provider_cost": None,
+                    "calls": 1,
+                    "calls_without_usage": 0,
+                },
+            ]
+            by_endpoint = self.assert_get_ok(
+                client, uri="token-usage?from=2020-01-01&to=2020-01-03&group_by=endpoint", auth_header=auth_header
+            )
+            assert [(bucket["key"], bucket["llm_endpoint_id"], bucket["calls"]) for bucket in by_endpoint.json["buckets"]] == [
+                ("Provider", "endpoint-1", 3),
+                ("Provider", "endpoint-1", 1),
+                # A rename on the same day stays in one bucket.
+                ("Provider renamed", "endpoint-1", 2),
+            ]
+            assert client.get(self.concat_url("token-usage?group_by=user"), headers=auth_header).status_code == 400
+            earliest = self.assert_get_ok(client, uri="token-usage?to=2000-01-01", auth_header=auth_header)
+            assert (earliest.json["start"], earliest.json["buckets"]) == ("2000-01-01", [])
+            for edge_day in ("9999-12-31", "0001-01-01"):
+                assert client.get(self.concat_url(f"token-usage?to={edge_day}"), headers=auth_header).status_code == 400
+            assert client.get(self.concat_url("token-usage"), headers=auth_header_user_permissions).status_code == 403
+        finally:
+            with app.app_context():
+                db.session.execute(db.delete(TokenUsage))
+                db.session.commit()

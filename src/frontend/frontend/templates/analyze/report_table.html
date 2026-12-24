@@ -14,10 +14,7 @@
     <div class="mb-4 flex flex-wrap gap-4">
       {% if routes.edit_route %}
         <div class="grow-0">
-          <a href="{{ routes.edit_route }}"
-             hx-boost="target:#report swap:innerHTML"
-             class="btn btn-primary"
-             data-testid="new-{{ model_name }}-button">New {{ name }}</a>
+          <a href="{{ routes.edit_route }}" class="btn btn-primary" data-testid="new-{{ model_name }}-button">New {{ name }}</a>
         </div>
       {% endif %}
       <form method="get"
@@ -82,6 +79,7 @@
         </label>
         <button type="submit" class="sr-only">Apply filters</button>
       </form>
+      <a class="btn btn-outline" href="{{ url_for('discussion.overview', scope='report') }}">Discussion</a>
       <div class="grow-0">
         <a class="btn btn-outline"
            data-testid="reset-report-filters"

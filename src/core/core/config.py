@@ -1,5 +1,7 @@
 import json
+import socket
 from datetime import UTC, datetime, timedelta
+from functools import cached_property
 from typing import Annotated, Any, Literal
 from urllib.parse import urlparse, urlunparse
 
@@ -8,7 +10,8 @@ from models.cache_contract import (
     CACHE_ENABLED_DEFAULT,
     CACHE_KEY_PREFIX_DEFAULT,
 )
-from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
+from models.hrag import EMBEDDING_CONTENT_LIMIT
+from pydantic import Field, PrivateAttr, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -39,6 +42,14 @@ class Settings(BaseSettings):
     DEBUG: bool = False
     AUDIT_LOG_ENABLED: bool = True
     CHAT_ENABLED: bool = False
+    HRAG_ENABLED: bool = False
+    HRAG_FALKORDB_URL: str = Field(default="redis://falkordb:6379", repr=False)
+    HRAG_FALKORDB_PASSWORD: str = Field(default="", repr=False)
+    HRAG_FALKORDB_GRAPH: str = "taranis_hrag"
+    HRAG_EXTRACTION_LIMIT: int = Field(default=20_000, ge=1, le=200_000)
+    HRAG_EMBEDDING_LIMIT: int = Field(default=EMBEDDING_CONTENT_LIMIT, ge=1, le=200_000)
+    HRAG_GRAPH_LIMIT: int = Field(default=50, ge=1, le=50)
+    HRAG_VECTOR_LIMIT: int = Field(default=12, ge=1, le=100)
 
     JWT_SECRET_KEY: str = "supersecret"
     JWT_IDENTITY_CLAIM: str = "sub"
@@ -97,8 +108,10 @@ class Settings(BaseSettings):
     OSINT_SOURCE_ICON_MAX_BYTES: int = 5 * 1024 * 1024
     OSINT_SOURCE_ICON_PIXELS: int = 64
     OSINT_SOURCE_ICON_FORMAT: str = "PNG"
+    TEMPLATE_CHECK_TIMEOUT: Annotated[float, Field(gt=0)] = 3.0
+    TEMPLATE_CHECK_MEMORY_LIMIT_MB: Annotated[int, Field(gt=0)] = 256
 
-    @model_validator(mode="after")  # type: ignore
+    @model_validator(mode="after")
     def set_sqlalchemy_uri(self) -> "Settings":
         if not self.SQLALCHEMY_DATABASE_URI or len(self.SQLALCHEMY_DATABASE_URI) < 1:
             object.__setattr__(
@@ -123,6 +136,17 @@ class Settings(BaseSettings):
             update_payload["pool_recycle"] = self.SQLALCHEMY_POOL_RECYCLE
         self.SQLALCHEMY_ENGINE_OPTIONS.update(update_payload)
         object.__setattr__(self, "SQLALCHEMY_DATABASE_URI_MASK", mask_db_uri(self.SQLALCHEMY_DATABASE_URI))
+        return self
+
+    # Set when HRAG_ENABLED was ignored because Chat is disabled; Core warns at startup.
+    _hrag_requires_chat: bool = PrivateAttr(default=False)
+
+    @model_validator(mode="after")
+    def require_chat_for_hrag(self) -> "Settings":
+        # HRAG answers only through Chat. Without it, indexing would pay for results nothing can use.
+        if self.HRAG_ENABLED and not self.CHAT_ENABLED:
+            self.HRAG_ENABLED = False
+            self._hrag_requires_chat = True
         return self
 
     @model_validator(mode="after")
@@ -151,8 +175,20 @@ class Settings(BaseSettings):
     OPENID_METADATA_URL: str = "http://keycloak/realms/master/.well-known/openid-configuration"
     PRE_SEED_PASSWORD_ADMIN: str = "admin"
     PRE_SEED_PASSWORD_USER: str = "user"
+    COMPOSE_PROFILES: str | None = None
     LLM_INFERENCE_API_KEY: SecretStr = Field(default=SecretStr(""), repr=False)
     PRE_SEED_SETTINGS: Annotated[dict[str, Any], NoDecode] = Field(default_factory=dict, repr=False)
+
+    @cached_property
+    def internal_llm_available(self) -> bool:
+        if self.COMPOSE_PROFILES is None or {"llm-inference", "*"}.intersection(self.COMPOSE_PROFILES.split(",")):
+            return True
+        # Compose doesn't export --profile. Resolve the service once without waiting for model loading.
+        try:
+            socket.getaddrinfo("llm-inference", None)
+        except socket.gaierror:
+            return False
+        return True
 
     @field_validator("PRE_SEED_SETTINGS", mode="before")
     @classmethod

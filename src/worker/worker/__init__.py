@@ -18,12 +18,13 @@ from redis.maint_notifications import MaintNotificationsConfig
 from rq import Queue, Worker
 
 from worker.config import WORKER_TYPE_PRIORITIES, Config
+from worker.core_api import CoreApi
 from worker.log import logger
 from worker.rq_failure_bridge import rq_failure_exception_handler, rq_work_horse_killed_handler
 from worker.task_events import TaskEventForkWorker, TaskEventSpawnWorker
 
 
-def get_redis_connection(redis_url: str, redis_password: str | None, *, decode_responses: bool = False):
+def get_redis_connection(redis_url: str, redis_password: str | None, decode_responses: bool = False):
     """Get Redis connection from config."""
     return redis.from_url(
         redis_url,
@@ -73,6 +74,7 @@ def start_worker():
         logger.error("No worker types configured. Set WORKER_TYPES in config.")
         sys.exit(1)
 
+    CoreApi().wait_until_ready()
     worker_class = resolve_worker_class()
 
     redis_conn = get_redis_connection(Config.REDIS_URL, Config.REDIS_PASSWORD)

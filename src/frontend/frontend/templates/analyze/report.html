@@ -1,212 +1,223 @@
-{% from "macros/forms.html" import form_input %}
 {% from "analyze/attribute_macros.html" import attribute_field with context %}
-{% from "assess/simple_story_card.html" import analyze_story_card %}
+{% from "analyze/story_actions.html" import membership with context %}
 
-{% set form_error = form_error | default({}) %}
-{% set report = report | default({}) %}
-{% set report_types = report_types | default([]) %}
-{% set grouped_attributes = report.grouped_attributes | default([]) %}
-{% set stories = report.stories | default([]) %}
-{% set layout = layout | default('split') %}
-{% set analyst_review_run = analyst_review_run | default('') %}
-{% set is_edit = report.id is not none and report.id != '0' %}
-{% set column_class = 'lg:col-span-6' if layout == 'split' else 'lg:col-span-12' %}
+{% set report = report or {} %}
+{% set grouped_attributes = report.grouped_attributes or [] %}
+{% set story_ids = report.stories or [] %}
+{% set is_edit = report.id and report.id != '0' %}
+{% set dirty = error or form_error or request.method in ['POST', 'PUT'] %}
+{% set can_preview = is_edit and "PUBLISH_ACCESS" in current_user.permissions and not analyst_review_run %}
 
-<div class="p-4 card bg-base-100 shadow" id="report">
-  <div class="card-body gap-4">
-    <div class="flex flex-wrap items-center gap-3">
-      <h2 class="card-title">
-        {{ submit_text }}
-        {% if is_edit and report.title %}- {{ report.title }}{% endif %}
-      </h2>
-      <div class="col-span-12 md:col-span-6 flex items-end text-sm text-base-content/60">
-        <span data-testid="report-id">ID: {{ report.id }}</span>
-      </div>
-      <div class="flex-1"></div>
-      {% if is_edit %}
-        {% if report.revision_count and report.revision_count > 0 %}
-          <a class="btn btn-outline btn-sm"
-             href="{{ url_for('analyze.report_versions', report_id=report.id) }}"
-             data-testid="report-versions">
-            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path>
-            </svg>
-            Version History ({{ report.revision_count }})
-          </a>
-        {% endif %}
-        <a class="btn btn-outline btn-sm"
-           href="{{ url_for('analyze.report_cti', report_id=report.id) }}"
-           data-testid="report-cti-button">CTI information</a>
-        {% if not analyst_review_run and "PUBLISH_ACCESS" in current_user.permissions %}
-          <div data-testid="report-new-product" class="inline-flex">
-            <button type="button"
-                    class="btn btn-outline btn-sm"
-                    onclick="document.getElementById('report_publish_dialog').showModal()"
-                    data-testid="report-publish-button">Choose product…</button>
-          </div>
-        {% endif %}
-        <div class="join">
-          <button type="submit"
-                  form="report_form"
-                  name="completed"
-                  value="true"
-                  formnovalidate
-                  class="btn btn-sm btn-outline join-item {% if report.completed %}btn-active btn-success{% endif %}">Completed</button>
-          <button type="submit"
-                  form="report_form"
-                  name="completed"
-                  value="false"
-                  formnovalidate
-                  class="btn btn-sm btn-outline join-item {% if not report.completed %}btn-active btn-warning{% endif %}">Incomplete</button>
-        </div>
+<div id="report"
+     class="flex flex-col bg-base-200"
+     data-has-stories="{{ 'true' if story_ids else 'false' }}"
+     data-user-id="{{ current_user.id }}"
+     data-report-id="{{ report.id }}"
+     data-dirty="{{ 'true' if dirty else 'false' }}"
+     x-data="reportEditor()"
+     @beforeunload.window="warnOnLeave($event)"
+     @pageshow.window="saving = false"
+     @resize.window="resize()"
+     @htmx:after:swap="if ($event.detail.ctx.target.id === 'story-pool') { dirty = true; storyError = false; if (drawer && storiesVisible) togglePanel('stories') }"
+     @htmx:error="if ($event.detail.ctx?.target.id === 'story-pool') storyError = true"
+     @htmx:response:error="if ($event.detail.ctx.target.id === 'story-pool') storyError = true"
+     @keydown.escape="closeOverlay($event)">
+  {# Disable implicit Enter submission while keeping Save available without scripts. #}
+  <button type="submit" form="report_form" hidden disabled></button>
+  <header class="relative z-20 flex flex-wrap items-center gap-2 border-b border-base-300 bg-base-100 px-3 py-2">
+    <a class="btn btn-ghost btn-sm" aria-label="{{ _('Back to Analyze') }}" href="{{ url_for('analyze.analyze') }}">
+      {{ heroicon_outline("chevron-left", class="size-4") }} <span class="hidden sm:inline">{{ _("Analyze") }}</span>
+    </a>
+    {% if is_edit %}
+      <span class="hidden md:block max-w-64 truncate px-3 border-l border-base-300 text-sm text-base-content/70">{{ report.report_item_type or (report_types | selectattr('id', 'equalto', report.report_item_type_id) | map(attribute='title') | first) }}</span>
+      <select class="select select-sm w-auto border-base-300 has-[option[value=true]:checked]:bg-success/15 has-[option[value=false]:checked]:bg-warning/15"
+              form="report_form"
+              name="completed"
+              aria-label="{{ _('Report status') }}"
+              @change="dirty = true">
+        <option value="false" {% if not report.completed %}selected{% endif %}>{{ _("Incomplete") }}</option>
+        <option value="true" {% if report.completed %}selected{% endif %}>{{ _("Completed") }}</option>
+      </select>
+    {% else %}
+      <h1 class="font-semibold">{{ _("Create Report") }}</h1>
+    {% endif %}
+    <span {% if not dirty %}x-cloak{% endif %}
+          x-show="dirty"
+          role="status"
+          class="text-xs font-medium badge badge-warning badge-soft">{{ _("Unsaved changes") }}</span>
+    <div class="ml-auto flex items-center gap-1 sm:gap-2">
+      {% if story_ids or is_edit %}
+        <button type="button"
+                class="btn btn-sm btn-ghost max-sm:btn-square"
+                x-cloak
+                aria-controls="stories-panel"
+                :aria-expanded="storiesVisible && !expanded"
+                :class="storiesVisible && !expanded && 'btn-active'"
+                @click="togglePanel('stories')">{{ heroicon_outline("newspaper", class="size-4") }} <span class="max-sm:sr-only">{{ _("Stories") }}</span></button>
       {% endif %}
-      <div class="join">
-        <button type="submit"
-                form="report_form"
-                formnovalidate
-                name="layout_switch"
-                value="split"
-                formaction="{{ url_for('analyze.report', report_id=report.id, layout='split', review_run=analyst_review_run or none) }}"
-                class="btn btn-sm join-item btn-outline {% if layout == 'split' %}btn-info btn-active{% endif %}">Split view</button>
-        <button type="submit"
-                form="report_form"
-                formnovalidate
-                name="layout_switch"
-                value="stacked"
-                formaction="{{ url_for('analyze.report', report_id=report.id, layout='stacked', review_run=analyst_review_run or none) }}"
-                class="btn btn-sm join-item btn-outline {% if layout == 'stacked' %}btn-info btn-active{% endif %}">Stacked view</button>
+      {% if can_preview %}
+        <noscript>
+          <button type="button" class="btn btn-sm" popovertarget="saved-products">{{ _("Product & Preview") }}</button>
+          <div id="saved-products" popover class="report-actions" role="dialog" aria-label="{{ _('Product preview') }}">
+            <h2 class="font-semibold">{{ _("Product preview") }}</h2>
+            <p class="text-sm">{{ _("Unsaved edits are not included. Save the Report, then render the Product to see your changes.") }}</p>
+            {% for option in existing_products %}
+              <a class="block link"
+                 target="_blank"
+                 rel="noopener"
+                 href="{{ url_for('publish.product', product_id=option.id, report_preview=report.id) }}">{{ option.name }}</a>
+            {% else %}
+              <p>{{ _("No existing products available.") }}</p>
+            {% endfor %}
+            <a class="btn btn-sm"
+               href="{{ url_for('publish.product', product_id='0', report_id=report.id) }}"
+               target="_blank"
+               rel="noopener">{{ _("New Product") }}</a>
+          </div>
+        </noscript>
+        <button type="button"
+                class="btn btn-sm btn-ghost max-sm:btn-square"
+                x-cloak
+                data-testid="report-publish-button"
+                aria-controls="preview-panel"
+                :aria-expanded="previewVisible"
+                :class="previewVisible && 'btn-active'"
+                @click="togglePanel('preview')">{{ heroicon_outline("eye", class="size-4") }} <span class="max-sm:sr-only">{{ _("Product & Preview") }}</span></button>
+      {% endif %}
+      {% if is_edit %}
+        <details class="dropdown dropdown-end" @click.outside="$el.open = false" @keydown.escape="$el.open = false">
+          <summary class="btn btn-square btn-ghost btn-sm"
+                   aria-label="{{ _('Report actions') }}">{{ heroicon_outline("ellipsis-horizontal") }}</summary>
+          <div class="dropdown-content shadow-lg rounded-box border border-base-300 bg-base-100 p-2 w-72 max-sm:w-56">
+            {% if report.revision_count %}
+              <a class="btn btn-ghost btn-sm w-full justify-start"
+                 href="{{ url_for('analyze.report_versions', report_id=report.id) }}"
+                 data-testid="report-versions">{{ heroicon_outline("clock", class="size-4") }} {{ _("Version History") }} ({{ report.revision_count }})</a>
+            {% endif %}
+            <a class="btn btn-ghost btn-sm w-full justify-start"
+               href="{{ url_for('analyze.report_cti', report_id=report.id) }}"
+               data-testid="report-cti-button">{{ heroicon_outline("information-circle", class="size-4") }} {{ _("CTI information") }}</a>
+            <div class="flex items-center gap-1 border-t border-base-300 p-2 mt-1 text-xs">
+              <code class="min-w-0 break-all"
+                    data-testid="report-id">ID: <span x-ref="reportId"
+                                                      class="select-all">{{ report.id }}</span></code>
+              <button type="button" class="btn btn-ghost btn-square btn-xs" x-cloak aria-label="{{ _('Copy report ID') }}" @click="copyId()">
+                <span x-show="!copied">{{ heroicon_outline("clipboard", class="size-4") }}</span>
+                <span x-show="copied">{{ heroicon_outline("check", class="size-4") }}</span>
+              </button>
+            </div>
+          </div>
+        </details>
+      {% endif %}
+      <button type="submit"
+              form="report_form"
+              class="btn btn-primary btn-sm"
+              id="save-report"
+              data-testid="save-report"
+              {% if analyst_review_run %}name="continue_to_publish" value="true"{% endif %}>
+        {{ heroicon_outline("check", class="size-4") }} {{ _("Save and continue to Publish") if analyst_review_run else _("Save") }}
+      </button>
+    </div>
+  </header>
+
+  <div class="relative flex max-lg:flex-col min-h-0 flex-1">
+    <div class="absolute inset-0 z-10 bg-black/25 lg:hidden" x-cloak x-show="storiesVisible || previewVisible" @click="closeOverlay()"></div>
+    <aside id="stories-panel"
+           aria-labelledby="stories-title"
+           x-show="storiesVisible && !expanded"
+           :class="drawer && 'absolute inset-y-0 left-0 z-20'"
+           {% if not story_ids %}x-cloak{% endif %}
+           x-data="{search: '', showAll: {{ 'true' if story_ids and placements and not (placements.values() | reject | list) else 'false' }}}"
+           class="w-full max-w-96 lg:w-[28%] 2xl:w-[22%] shrink-0 flex flex-col gap-3 bg-base-100 border-r border-base-300 p-4">
+      <div id="story-pool" class="contents">{% include "analyze/story_panel.html" %}</div>
+    </aside>
+    <div class="flex-1 min-w-0 overflow-y-auto" :inert="expanded || (drawer && (storiesVisible || previewVisible))">
+      <div class="mx-auto min-h-full max-w-4xl bg-base-100 px-5 py-6 sm:px-8 sm:py-8 space-y-5">
+        <form id="report_form"
+              method="post"
+              action="{{ form_action }}"
+              @input="if (!$event.target.closest('[popover]')) dirty = true"
+              @invalid.capture="revealInvalidField($event)"
+              @submit.capture="confirmDiscardCommentDraft($event); if (!$event.defaultPrevented) saving = true"
+              class="space-y-6 @container">
+          <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
+          {% if is_edit and report.revision is not none %}
+            <input type="hidden" name="revision" value="{{ request.form.get('revision', report.revision) }}">
+          {% endif %}
+          {% include "partials/admin_form_error.html" %}
+          <p x-cloak
+             x-show="storyError"
+             role="alert"
+             class="alert alert-warning">{{ _("Story changes could not be applied. Please try again.") }}</p>
+          <button type="button"
+                  hidden
+                  x-ref="drop"
+                  hx-post="{{ url_for('analyze.report_stories', report_id=report.id or '0', story_action='move') }}"
+                  hx-target="#story-pool"
+                  hx-sync="#report_form:drop"
+                  hx-disable="#report [formaction], #save-report"
+                  hx-status:400="swap:none"></button>
+          {% if conflict %}<a class="link"
+                              href="{{ form_action }}"
+                              target="_blank"
+                              rel="noopener">{{ _("Open latest Report in a new tab") }}</a>{% endif %}
+          {% if analyst_review_run %}
+            <div class="alert alert-info" data-testid="analyst-review-report-step">
+              {{ _("Review the Report, organize its Stories, and complete any required fields before continuing to Publish.") }}
+            </div>
+          {% endif %}
+          <input type="text"
+                 name="title"
+                 id="report-title"
+                 required
+                 value="{{ report.title or '' }}"
+                 aria-label="{{ _('Title') }}"
+                 placeholder="{{ _('Report title') }}"
+                 class="w-full font-semibold text-2xl tracking-tight text-ellipsis border-b border-base-300 pb-3 focus:border-base-content focus:outline-none">
+          {% if is_edit %}
+            {% if report.report_item_type_id %}
+              <input type="hidden" name="report_item_type_id" value="{{ report.report_item_type_id }}">
+            {% endif %}
+            {% for group in grouped_attributes %}
+              <section class="space-y-4">
+                {% if group.title %}<h2 class="text-base-content/65 text-sm font-medium">{{ group.title }}</h2>{% endif %}
+                <div class="grid grid-cols-1 @lg:grid-cols-2 gap-x-4 gap-y-5">
+                  {% for attribute in group.attributes %}{{ attribute_field(attribute) }}{% endfor %}
+                </div>
+              </section>
+            {% else %}
+              {% if report.attributes is mapping and report.attributes %}
+                <div class="alert alert-warning">{{ _("Report attribute fields could not be loaded. Your submitted values are kept for retry.") }}</div>
+                {% for attribute_id, value in report.attributes.items() %}
+                  <input type="hidden" name="attributes[{{ attribute_id }}]" value="{{ value }}">
+                {% endfor %}
+              {% else %}
+                <div class="alert alert-warning">{{ _("No attributes found for this report.") }}</div>
+              {% endif %}
+            {% endfor %}
+          {% else %}
+            <label class="select w-full">
+              <span class="label">{{ _("Report Type") }} <span class="text-error" aria-hidden="true">*</span></span>
+              <select id="report_item_selector" name="report_item_type_id" data-testid="report-type-select" required>
+                <option value="" disabled {% if not report.report_item_type_id %}selected{% endif %}>{{ _("Select a report type") }}</option>
+                {% for report_type in report_types %}
+                  <option value="{{ report_type.id }}"
+                          {% if report_type.id == report.report_item_type_id %}selected{% endif %}>{{ report_type.title }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <p class="text-sm text-base-content/70">{{ _("Attributes will be generated after the report item has been created.") }}</p>
+          {% endif %}
+
+          {{ membership() }}
+        </form>
+        {% if comment_preview %}
+          {% include "discussion/preview.html" %}
+        {% endif %}
       </div>
     </div>
-
-    <form id="report_form" class="w-full" method="post" action="{{ form_action }}">
-      <input type="hidden" name="layout" value="{{ layout }}">
-      <input type="hidden" name="csrf_token" value="{{ request.cookies.get(config['JWT_ACCESS_CSRF_COOKIE_NAME'], '') }}">
-
-      {% include "partials/admin_form_error.html" %}
-
-      {% if analyst_review_run %}
-        <div class="alert alert-info mb-4" data-testid="analyst-review-report-step">
-          Review the Report, organize its Stories, and complete any required fields before continuing to Publish.
-        </div>
-      {% endif %}
-
-      <div class="grid grid-cols-12 gap-4">
-        <div class="col-span-12 {{ column_class }}">
-          <div class="grid grid-cols-12 gap-4">
-            <div class="col-span-12 md:col-span-6">
-              {{ form_input('Title', 'title', report.title, form_error.title, input_id='report-title', preserve=False) }}
-            </div>
-            <div class="col-span-12 md:col-span-6">
-              <label class="select w-full mb-5">
-                <span class="label">Report Type <span class="text-error" aria-hidden="true">*</span></span>
-                <select id="report_item_selector"
-                        name="report_item_type_id"
-                        data-testid="report-type-select"
-                        required
-                        class="select select-bordered w-full"
-                        {% if is_edit %}disabled{% endif %}>
-                  {% if not report.report_item_type_id %}<option value="" disabled selected>Select a report type</option>{% endif %}
-                  {% for report_type in report_types %}
-                    <option value="{{ report_type.id }}"
-                            {% if report_type.id | string == report.report_item_type_id | string %}selected{% endif %}>
-                      {{ report_type.title }}
-                    </option>
-                  {% endfor %}
-                </select>
-              </label>
-              {% if is_edit %}<input type="hidden" name="report_item_type_id" value="{{ report.report_item_type_id }}">{% endif %}
-            </div>
-          </div>
-
-          {% if not is_edit %}
-            <div class="alert alert-info/50 mt-4">Attributes will be generated after the report item has been created.</div>
-          {% endif %}
-
-          {% if is_edit %}
-            {% if grouped_attributes %}
-              {% for group in grouped_attributes %}
-                <div class="bg-base-200 rounded-box p-4 mb-4">
-                  {% if group.title %}
-                    <h3 class="text-lg font-semibold mb-3">{{ group.title }}</h3>
-                  {% endif %}
-                  {% for attribute in group.attributes %}{{ attribute_field(attribute, stories=stories) }}{% endfor %}
-                </div>
-              {% endfor %}
-            {% else %}
-              <div class="alert alert-warning mt-4">No attributes found for this report.</div>
-            {% endif %}
-          {% endif %}
-        </div>
-
-        <div class="col-span-12 {{ column_class }}">
-          <section class="space-y-4">
-            <header class="flex items-center justify-between">
-              <h3 class="text-lg font-semibold">Stories</h3>
-              <div>
-                <button type="submit"
-                        class="btn btn-sm btn-outline"
-                        data-testid="remove-all-stories"
-                        name="remove_all_stories"
-                        value="1"
-                        formnovalidate>Remove all</button>
-              </div>
-            </header>
-
-            {% if stories %}
-              <div class="space-y-3" data-testid="report-stories">
-                {% for story in stories %}
-                  <input type="hidden" name="stories[]" value="{{ story.id }}">
-                  {{ analyze_story_card(story, report.used_story_ids | default([])) }}
-                {% endfor %}
-              </div>
-            {% else %}
-              <div class="alert alert-info">No stories assigned to this report.</div>
-            {% endif %}
-          </section>
-        </div>
-      </div>
-
-      <div class="mt-8">
-        {% if analyst_review_run %}
-          <button type="submit"
-                  name="continue_to_publish"
-                  value="true"
-                  class="btn btn-primary w-full"
-                  data-testid="save-report">Save and continue to Publish</button>
-        {% else %}
-          <input type="submit" class="btn btn-primary w-full" value="{{ submit_text }}" data-testid="save-report">
-        {% endif %}
-      </div>
-    </form>
-
-    {% if not analyst_review_run and "PUBLISH_ACCESS" in current_user.permissions %}
-      {% include "analyze/report_publish_dialog.html" %}
+    {% if can_preview %}
+      {% include "analyze/preview_panel.html" %}
     {% endif %}
   </div>
 </div>
-<script>
-  function initMarkedChoices(root = document) {
-    root.querySelectorAll("select[data-choice-type]").forEach((select) => {
-      if (!select.id || select.dataset.choicesInitialized === "true") {
-        return;
-      }
-
-      const placeholder = select.dataset.choicePlaceholder || "";
-      const itemSelectText = select.dataset.choiceItemText || "";
-      initChoices(select.id, { itemSelectText, placeholderValue: placeholder });
-      select.dataset.choicesInitialized = "true";
-    });
-  }
-
-  if (typeof htmx !== "undefined" && htmx.onLoad) {
-    htmx.onLoad(function (elt) {
-      initMarkedChoices(elt);
-    });
-  } else if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => {
-      initMarkedChoices(document);
-    }, { once: true });
-  } else {
-    initMarkedChoices(document);
-  }
-</script>

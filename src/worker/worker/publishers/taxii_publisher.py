@@ -2,18 +2,9 @@ import json
 from typing import Any
 
 from models.product import WorkerProduct as Product
-from niquests.auth import AuthBase
+from niquests.auth import BearerTokenAuth
 
 from .base_publisher import BasePublisher
-
-
-class BearerAuth(AuthBase):
-    def __init__(self, token: str):
-        self.token = token
-
-    def __call__(self, request):
-        request.headers["Authorization"] = f"Bearer {self.token}"
-        return request
 
 
 class TAXIIPublisher(BasePublisher):
@@ -77,7 +68,7 @@ class TAXIIPublisher(BasePublisher):
             kwargs["user"] = str(parameters["USERNAME"])
             kwargs["password"] = str(parameters["PASSWORD"])
         elif auth_type == "bearer":
-            kwargs["auth"] = BearerAuth(str(parameters["API_TOKEN"]))
+            kwargs["auth"] = BearerTokenAuth(f"Bearer {parameters['API_TOKEN']}")
         else:
             raise ValueError("AUTH_TYPE must be either 'basic' or 'bearer'")
 

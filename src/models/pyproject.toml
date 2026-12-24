@@ -42,7 +42,8 @@ fallback_version = "0.0.0"
 root = "../.."
 
 [project.optional-dependencies]
-dev = ["ruff", "pytest", "wheel", "pyrefly>=1.1.1"]
+images = ["Pillow"]
+dev = ["ruff", "ty>=1.2.0", "pytest", "wheel"]
 
 [project.urls]
 "Source Code" = "https://github.com/taranis-ai/taranis-ai"
@@ -80,11 +81,16 @@ required-environments = [
   "sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
 
-[tool.pyright]
-reportUnknownVariableType = "none"
+[tool.uv.audit]
+# Taranis does not use Pillow's ImageMath operations. Remove with the first patched release.
+ignore-until-fixed = ["GHSA-rr9w-vmjp-9cg9"]
 
-[tool.pyrefly]
-infer-with-first-use = false
-project-excludes = [
-  "typings/**",
-]
+[tool.ty.src]
+include = ["models"]
+
+[tool.ty.analysis]
+return-type-inference = "always"
+
+[tool.ty.rules]
+possibly-unresolved-reference = "error"
+pydantic-discarded-extra-argument = "error"

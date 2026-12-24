@@ -22,7 +22,6 @@ class CoreRequestClient:
 
     def build_headers(
         self,
-        *,
         authenticated: bool | None = None,
         headers: Mapping[str, str] | None = None,
     ) -> dict[str, str]:
@@ -40,7 +39,6 @@ class CoreRequestClient:
         self,
         method: str,
         path: str,
-        *,
         json_data: Any = None,
         params: dict[str, Any] | None = None,
         headers: Mapping[str, str] | None = None,

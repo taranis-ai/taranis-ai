@@ -5,7 +5,7 @@ from core.model.report_item import ReportItem
 from core.model.revision import ReportRevision
 from core.model.story import Story
 from core.model.user import User
-from tests.application.support.builders import create_report, create_story
+from tests.application.support.builders import create_report, create_story, reviewed_stories
 
 
 # Issue #1177: clustering or moving news items must not silently drop a story from a report.
@@ -43,6 +43,20 @@ def _report_story_ids(report_id: str) -> list[str]:
 def _report_revision_notes(report_id: str) -> list[str | None]:
     query = db.select(ReportRevision.note).filter_by(report_item_id=report_id).order_by(ReportRevision.revision.asc())
     return list(db.session.execute(query).scalars())
+
+
+def test_failed_bot_batch_restores_earlier_groups(stories, client, api_header):
+    target_id, source_id = stories[:2]
+    source_items = [item.id for item in Story.get(source_id).ordered_news_items]
+    target_revision = Story.get(target_id).revision
+
+    # The first group absorbs the story named as the second group's destination.
+    response = client.put("/api/bots/stories/group-multiple", headers=api_header, json=[[target_id, source_id], [source_id, target_id]])
+
+    assert response.status_code == 404
+    db.session.remove()
+    assert [item.id for item in Story.get(source_id).ordered_news_items] == source_items
+    assert Story.get(target_id).revision == target_revision
 
 
 @pytest.mark.usefixtures("app")
@@ -99,11 +113,11 @@ def test_grouping_endpoints_invalidate_report_views(
     monkeypatch.setattr(f"{api_module}.invalidate_frontend_cache_on_success", capture_invalidation)
     story_ids = [other_story.id, report_story.id]
 
-    response = getattr(client, method)(
-        path,
-        json=[story_ids] if multiple else story_ids,
-        headers=request.getfixturevalue(header_fixture),
-    )
+    headers = request.getfixturevalue(header_fixture)
+    payload = [story_ids] if multiple else story_ids
+    if header_fixture == "auth_header":
+        payload = reviewed_stories(client, headers, *story_ids)
+    response = getattr(client, method)(path, json=payload, headers=headers)
 
     assert response.status_code == 200, response.get_json()
     assert _report_story_ids(report.id) == [other_story.id]
@@ -220,8 +234,20 @@ def test_partial_move_keeps_report_story_and_records_revision(
     target_story = _story(story_relevance_news_item_payload_factory, story_relevance_story_payload_factory, "Target story")
     report = _report_with_stories(story_relevance_report_payload_factory, [report_story])
     moved_item_id = report_story.news_items[0].id
+    revisions = {target_story.id: target_story.revision, report_story.id: report_story.revision}
+    assert (
+        Story.move_items_to_story(
+            target_story.id, {moved_item_id: report_story.id}, {**revisions, target_story.id: target_story.revision + 1}, user=_admin()
+        )[1]
+        == 409
+    )
 
-    response, status = Story.move_items_to_story(target_story.id, [moved_item_id], user=_admin())
+    response, status = Story.move_items_to_story(
+        target_story.id,
+        {moved_item_id: report_story.id},
+        revisions,
+        user=_admin(),
+    )
     assert status == 200, response
 
     reloaded = _reload_report(report.id)
@@ -277,7 +303,7 @@ def test_grouping_recomputes_report_story_tlp_and_records_revision(
     assert latest is not None
     assert latest.note == "group_stories"
     # Report payloads embed only id, title and links of stories (#1290), so the snapshot carries no TLP.
-    assert any(story["id"] == clear_story.id for story in latest.data["stories"])
+    assert clear_story.id in latest.data["stories"]
 
 
 @pytest.mark.parametrize("target_already_selected", [False, True], ids=["target-not-selected", "target-already-selected"])

@@ -106,6 +106,10 @@
                  x-transition>Outside the recommended range. You can still save this value.</p>
             </div>
             <div class="rounded-box bg-base-200/50 border border-base-300 p-4">
+              {{ form_input('Images per news item', 'settings[news_item_image_limit]', current_settings.news_item_image_limit, type='number', preserve=False, data_testid='settings-news-item-image-limit', min_value=1, max_value=8) }}
+              <p class="text-xs text-base-content/60 -mt-2">Keep the first 1–8 distinct images. Lowering the limit preserves existing images.</p>
+            </div>
+            <div class="rounded-box bg-base-200/50 border border-base-300 p-4">
               {{ form_input('Bot lookback (days)', 'settings[default_bot_lookback_days]', current_settings.default_bot_lookback_days, type='number', preserve=False, data_testid='settings-default-bot-lookback-days', min_value=0) }}
               <p class="text-xs text-base-content/60 -mt-2">How far back bots process by default. Use 0 for all stories.</p>
             </div>

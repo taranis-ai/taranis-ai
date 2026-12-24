@@ -8,10 +8,16 @@
 {% set supported_reports = supported_report_items | tojson %}
 {% set selected_report_items = selected_report_items | default(product.report_items | default([])) %}
 {% set rendered_product = product.render_result %}
-{% set rendered_mime_type = product.mime_type %}
 {% set report_access_warning = report_access_warning | default(product.report_access_warning | default(none)) %}
+{% set render_access_warning = product.render_access_warning | default(none) %}
 
-{% set columns = [{'title': 'id', 'field': 'id', 'sortable': True, 'searchable': True}, {'title': 'title', 'field': 'title', 'sortable': True, 'searchable': True}, {'title': 'created', 'field': 'created', 'sortable': True, 'searchable': False}, {'title': 'stories', 'field': 'story_count', 'sortable': True, 'searchable': False}, {'title': 'completed', 'field': 'completed', 'sortable': True, 'searchable': False}] %}
+{% set columns = [
+  {'title': 'id', 'label': _('ID'), 'field': 'id', 'sortable': True, 'searchable': True},
+  {'title': 'title', 'label': _('Title'), 'field': 'title', 'sortable': True, 'searchable': True},
+  {'title': 'created', 'label': _('Created'), 'field': 'created', 'sortable': True, 'searchable': False},
+  {'title': 'stories', 'label': _('Stories'), 'field': 'story_count', 'sortable': True, 'searchable': False},
+  {'title': 'completed', 'label': _('Completed'), 'field': 'completed', 'sortable': True, 'searchable': False}
+] %}
 
 {# djlint:off #}
 <div class="p-4"
@@ -43,14 +49,17 @@
       <div class="flex-1"></div>
       {% if is_edit %}
         {% if report_access_warning %}
-          <button type="button" class="btn btn-outline" disabled aria-describedby="product-report-access-warning">Create copy</button>
+          <button type="button"
+                  class="btn btn-outline"
+                  disabled
+                  aria-describedby="product-report-access-warning">{{ _("Create copy") }}</button>
         {% else %}
           <a class="btn btn-outline"
              href="{{ url_for('publish.product', product_id='0', copy_from=product.id) }}"
              @click="if (dirty && !confirm('Discard unsaved changes and create a copy of the saved product?')) $event.preventDefault()"
-             data-testid="copy-product">Create copy</a>
+             data-testid="copy-product">{{ _("Create copy") }}</a>
         {% endif %}
-        {% if rendered_product %}
+        {% if rendered_product and not render_access_warning %}
           <a id="download-button"
              class="btn btn-outline"
              href="{{ url_for('publish.product_download', product_id=product.id) }}"
@@ -67,33 +76,38 @@
                 @click="triggerAction('render')"
                 hx-trigger="product:render"
                 hx-target="#notification-bar"
-                hx-post="{{ url_for('publish.product_render', product_id=product.id) }}">Render</button>
+                hx-post="{{ url_for('publish.product_render', product_id=product.id) }}">{{ _("Render") }}</button>
       {% endif %}
       <button type="submit" form="product_form" class="mr-2 btn" :class="dirty ? 'btn-warning' : 'btn-success'" data-testid="save-product">
         <span x-show="dirty" class="mr-1">!</span>
-        Save
+        {{ _("Save") }}
       </button>
     </div>
 
     {% if report_access_warning %}
       <div class="alert alert-warning flex gap-2" role="note" id="product-report-access-warning" data-test-id="product-report-access-warning">
-        <p>{{ report_access_warning }}</p>
+        <p>{{ report_access_warning | translate_product_message }}</p>
         <div class="tooltip tooltip-left">
           <div class="tooltip-content w-80 whitespace-normal text-left" role="tooltip" id="product-report-access-help">
-            Report Type permissions or TLP clearance block report links, type changes, publishing settings, copying, rendering,
-            and publishing; saves preserve report links and existing output, and an administrator can review your access.
+            {{ _("Report Type permissions, TLP clearance, or access to linked stories block report links, type changes, publishing settings, copying, rendering, "
+              "and publishing; saves preserve report links and existing output, and an administrator can review your access.") }}
           </div>
           <button type="button"
                   class="btn btn-ghost btn-xs btn-circle"
-                  aria-label="Why editing is limited"
+                  aria-label="{{ _('Why editing is limited') }}"
                   aria-describedby="product-report-access-help">{{ heroicon_outline("information-circle", class="size-4") }}</button>
         </div>
       </div>
     {% endif %}
 
+    {% if comment_preview %}
+      {% include "discussion/preview.html" %}
+    {% endif %}
+
     <div class="grid grid-cols-12 gap-4">
       <div class="col-span-12 {% if is_edit %}lg:col-span-6{% else %}lg:col-span-12{% endif %} px-2">
         <form id="product_form"
+              @submit.capture="confirmDiscardCommentDraft($event)"
               method="post"
               action="{{ form_action }}"
               {% if is_edit %}hx-put="{{ form_action }}"{% else %}hx-post="{{ form_action }}"{% endif %}
@@ -109,23 +123,40 @@
           <div class="grid grid-cols-12 gap-4">
             <div class="col-span-12 md:col-span-6">
               <fieldset {% if report_access_warning %}disabled aria-describedby="product-report-access-warning"{% endif %}>
-                {{ form_select('Product Type', 'product_type_id', product.product_type_id, product_types, required=true, width='w-full', data_testid='product-type-select') }}
+                {{ form_select(_('Product Type'), 'product_type_id', product.product_type_id, product_types, required=true, width='w-full', data_testid='product-type-select') }}
               </fieldset>
               {% if report_access_warning %}<input type="hidden" name="product_type_id" value="{{ product.product_type_id }}">{% endif %}
             </div>
-            <div class="col-span-12 md:col-span-6">{{ form_input('Title', 'title', product.title, form_error.title) }}</div>
-            <div class="col-span-12">{{ form_textarea('Description', 'description', product.description, form_error.description, required=false) }}</div>
+            <div class="col-span-12 md:col-span-6">{{ form_input(_('Title'), 'title', product.title, form_error.title) }}</div>
+            <div class="col-span-12">{{ form_textarea(_('Description'), 'description', product.description, form_error.description, required=false) }}</div>
           </div>
 
           {% if report_access_warning %}
-            <section class="mt-2" aria-describedby="product-report-access-warning">
-              <h4 class="font-semibold">Report Items (locked)</h4>
-              <p>Restricted reports are hidden. All existing report links will be kept when you save.</p>
-              <ul class="list-disc ml-5">
-                {% for item in supported_report_items %}
-                  {% if item.id | string in selected_report_items %}<li>{{ item.title }}</li>{% endif %}
-                {% endfor %}
-              </ul>
+            <section class="mt-2" aria-describedby="product-report-access-warning" data-testid="locked-report-items">
+              <h4 class="font-semibold">{{ _("Report Items (locked)") }}</h4>
+              <p>{{ _("Restricted reports show only their ID. All existing report links will be kept when you save.") }}</p>
+              <table class="table table-sm">
+                <thead>
+                  <tr>
+                    {% for col in columns %}<th scope="col">{{ col.label }}</th>{% endfor %}
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for row in locked_report_rows | default([]) %}
+                    <tr data-testid="locked-report-item">
+                      {% for col in columns %}
+                        <td>
+                          {% if col.field == "story_count" and row.restricted %}
+                            {% include "partials/restricted_story_count.html" %}
+                          {% else %}
+                            {{ row[col.field] | default("") }}
+                          {% endif %}
+                        </td>
+                      {% endfor %}
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
               {% for report_id in selected_report_items %}<input type="hidden" name="report_items[]" value="{{ report_id }}">{% endfor %}
             </section>
           {% elif product.product_type_id or selected_report_items %}
@@ -140,7 +171,7 @@
                     <thead>
                       <tr>
                         <th>Select</th>
-                        {% for col in columns %}<th>{{ col.title | capitalize }}</th>{% endfor %}
+                        {% for col in columns %}<th>{{ col.label }}</th>{% endfor %}
                       </tr>
                     </thead>
                     <tbody>
@@ -174,7 +205,7 @@
 
           {% if is_edit %}
             <section class="mt-4 rounded-md border p-4" data-testid="last-published-product">
-              <h3 class="font-semibold">Last published product</h3>
+              <h3 class="font-semibold">{{ _("Last published product") }}</h3>
               {% if product.last_published_url %}
                 <a class="link link-primary break-all"
                    href="{{ product.last_published_url }}"
@@ -183,7 +214,7 @@
                    data-testid="last-published-product-link">{{ product.last_published_url }}</a>
               {% else %}
                 <p class="text-sm text-base-content/70"
-                   data-testid="last-published-product-empty">This product has not been published yet.</p>
+                   data-testid="last-published-product-empty">{{ _("This product has not been published yet.") }}</p>
               {% endif %}
             </section>
           {% endif %}
@@ -192,11 +223,11 @@
             <fieldset {% if report_access_warning %}disabled aria-describedby="product-report-access-warning"{% endif %}>
               {% if rendered_product or report_access_warning %}
                 <div class="mt-4 flex flex-wrap items-center gap-4">
-                  <button type="button" class="btn btn-accent flex-1" @click="triggerAction('publish')">Publish (manually)</button>
+                  <button type="button" class="btn btn-accent flex-1" @click="triggerAction('publish')">{{ _("Publish (manually)") }}</button>
 
                   <label class="form-control flex-1 min-w-[12rem]">
                     <div class="label pb-1">
-                      <span class="label-text text-sm font-semibold">Default Publisher</span>
+                      <span class="label-text text-sm font-semibold">{{ _("Default Publisher") }}</span>
                     </div>
                     <select id="default_publisher" name="default_publisher" class="select select-bordered appearance-none w-full">
                       <option value="">—</option>
@@ -204,21 +235,21 @@
                         <option value="{{ p.id }}" {% if p.id == product.default_publisher %}selected{% endif %}>{{ p.name }}</option>
                       {% endfor %}
                     </select>
-                    <div class="label pt-1">
-                      <span class="label-text-alt text-xs text-base-content/70">Required only when Autopublish is enabled.</span>
+                    <div class="label whitespace-normal pt-1">
+                      <span class="label-text-alt text-xs text-base-content/70">{{ _("Required only when Autopublish is enabled.") }}</span>
                     </div>
                   </label>
 
                   <div class="flex items-center gap-2">
+                    {% set autopublish_label = _("Autopublish") %}
                     {{ form_switch(label='',
                       name='auto_publish',
                       value=product.auto_publish and 'Yes' or 'No',
-                      yes_val='Yes',
-                      no_val='No',
+                      aria_label=autopublish_label,
                       required=False,
                       width='',
                       input_id='autopublish-switch') }}
-                    <span class="text-sm">Autopublish</span>
+                    <span class="text-sm">{{ autopublish_label }}</span>
                   </div>
                 </div>
 
@@ -236,80 +267,28 @@
           <input type="submit"
                  class="btn w-full mt-8"
                  :class="dirty ? 'btn-warning' : 'btn-primary'"
-                 :value="dirty ? '! {{ submit_text }}' : '{{ submit_text }}'" />
+                 value="{{ submit_text }}"
+                 :value="(dirty ? '! ' : '') + {{ submit_text | tojson | forceescape }}" />
         </form>
       </div>
 
       {% if is_edit %}
-        <div class="col-span-12 lg:col-span-6 p-3">
-          <div class="border rounded-md p-3 bg-base-50 min-h-40" id="preview" data-testid="product-render">
-            {% if rendered_product %}
-              {% if rendered_mime_type in ["text/html", "application/json", "text/plain"] %}
-                <div x-data="{ previewOpen: false }">
-                  <button type="button"
-                          class="btn btn-outline"
-                          x-cloak
-                          x-show="!previewOpen"
-                          @click="previewOpen = true"
-                          data-testid="load-product-preview">{{ _("Load preview") }}</button>
-                  <template x-if="previewOpen">
-                    <iframe class="w-full h-[80vh]"
-                            title="{{ _('Product preview') }}"
-                            data-testid="html-render"
-                            sandbox
-                            src="data:{{ rendered_mime_type }};charset=utf-8;base64,{{ rendered_product }}"></iframe>
-                  </template>
-                  <noscript>
-                    <a class="btn btn-outline"
-                       href="{{ url_for('publish.product_download', product_id=product.id) }}">{{ _("Download rendered product") }}</a>
-                  </noscript>
-                </div>
-              {% elif rendered_mime_type == "application/pdf" %}
-                <iframe class="w-full h-[80vh]"
-                        title="{{ _('PDF preview') }}"
-                        src="data:application/pdf;base64,{{ rendered_product }}"
-                        data-testid="pdf-render"></iframe>
-              {% else %}
-                <div class="alert">Preview for {{ rendered_mime_type }} is not supported. Please download the file instead.</div>
-              {% endif %}
-            {% elif render_error %}
-              <div class="text-center">
-                <h2 class="text-xl mb-2">Failed to render Product</h2>
-                <pre class="bg-base-200 p-2 rounded">{{ render_error }}</pre>
-                <button class="btn btn-outline mt-4"
-                        {% if report_access_warning %}disabled aria-describedby="product-report-access-warning"{% endif %}
-                        @click="triggerAction('render')">Render</button>
-              </div>
-            {% else %}
-              <div class="text-center">
-                {% if selected_report_items %}
-                  <h2 class="text-xl mb-2">No rendered Product Found</h2>
-                  <button class="btn btn-outline mt-2"
-                          {% if report_access_warning %}disabled aria-describedby="product-report-access-warning"{% endif %}
-                          @click="triggerAction('render')">Render</button>
-                {% else %}
-                  <h2 class="text-xl mb-2">No Report selected</h2>
-                  <p class="mb-2">Please select at least one Report Item to render the Product.</p>
-                {% endif %}
-              </div>
-            {% endif %}
-          </div>
-        </div>
+        <div class="col-span-12 lg:col-span-6 p-3">{% include "publish/product_preview.html" %}</div>
 
         <!-- Dirty Dialog -->
         <dialog id="dirty_dialog" class="modal" x-ref="dirtyDialog" @close="pendingAction = ''">
           <div class="modal-box">
-            <h3 class="font-bold text-lg">Unsaved Changes</h3>
-            <p class="py-4">You have unsaved changes. Do you want to save before continuing?</p>
+            <h3 class="font-bold text-lg">{{ _("Unsaved Changes") }}</h3>
+            <p class="py-4">{{ _("You have unsaved changes. Do you want to save before continuing?") }}</p>
             <div class="modal-action">
               <form method="dialog">
-                <button class="btn">Close</button>
+                <button type="submit" class="btn">{{ _("Close") }}</button>
               </form>
               <button type="submit"
                       form="product_form"
                       name="_continue_action"
                       :value="pendingAction"
-                      class="btn btn-primary">Save and Continue</button>
+                      class="btn btn-primary">{{ _("Save and Continue") }}</button>
             </div>
           </div>
         </dialog>
@@ -330,7 +309,8 @@
                 </select>
               </label>
               <div class="mt-4 flex justify-start gap-2">
-                <button class="btn btn-primary"
+                <button type="button"
+                        class="btn btn-primary"
                         hx-post="{{ url_for('publish.product_publish', product_id=product.id) }}"
                         hx-target="#notification-bar"
                         hx-status:4xx="target:#notification-bar"
@@ -338,7 +318,7 @@
                         hx-include="#publisher_select"
                         hx-swap="outerHTML">Publish</button>
                 <form method="dialog">
-                  <button class="btn">Close</button>
+                  <button type="submit" class="btn">Close</button>
                 </form>
               </div>
             </div>

@@ -35,17 +35,14 @@ class NewsItemAttribute(BaseModel):
                 self.binary_data = base64.b64decode(binary_value)
 
     def to_dict(self) -> dict[str, Any]:
-        data = super().to_dict()
-        data.pop("binary_mime_type", None)
-        data.pop("binary_data", None)
-        return data
+        return self._serialize_columns(exclude={"binary_mime_type", "binary_data"})
 
     def to_small_dict(self) -> dict[str, Any]:
         return {"key": self.key, "value": self.value}
 
     @classmethod
     def get_by_key(cls, attributes: list["NewsItemAttribute"], key: str) -> "NewsItemAttribute | None":
-        return next((attribute for attribute in attributes if attribute.key == key), None)  # type: ignore
+        return next((attribute for attribute in attributes if attribute.key == key), None)
 
     @property
     def tlp_level(self) -> TLPLevel:

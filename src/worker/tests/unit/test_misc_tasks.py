@@ -9,7 +9,9 @@ def test_cleanup_token_blacklist_reports_task(monkeypatch):
     recorded = {}
 
     class DummyApi:
-        def save_task_result(self, job_id, task_name, status, *, worker_id=None, worker_type=None, result=None, **task_kwargs):
+        def save_task_result(
+            self, job_id, task_name, status, user_id=None, name=None, worker_id=None, worker_type=None, result=None, **task_kwargs
+        ):
             recorded["url"] = "/tasks"
             recorded["payload"] = {
                 "id": job_id,
@@ -47,7 +49,9 @@ def test_cleanup_token_blacklist_reschedules_when_requested(monkeypatch):
     ran = {"rescheduled": False}
 
     class DummyApi:
-        def save_task_result(self, job_id, task_name, status, *, worker_id=None, worker_type=None, result=None, **task_kwargs):
+        def save_task_result(
+            self, job_id, task_name, status, user_id=None, name=None, worker_id=None, worker_type=None, result=None, **task_kwargs
+        ):
             return True
 
     def mark_rescheduled():
@@ -66,7 +70,9 @@ def test_gather_word_list_persists_canonical_success_payload(monkeypatch):
     recorded = {}
 
     class DummyApi:
-        def save_task_result(self, job_id, task_name, status, *, worker_id=None, worker_type=None, result=None, **task_kwargs):
+        def save_task_result(
+            self, job_id, task_name, status, user_id=None, name=None, worker_id=None, worker_type=None, result=None, **task_kwargs
+        ):
             recorded["payload"] = {
                 "id": job_id,
                 "task": task_name,

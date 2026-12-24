@@ -158,7 +158,7 @@ def test_user_tasks_page_live_jobs_together_with_history(app, client, session, r
             assert seen == [f"mixed-task-{index}" for index in expected]
 
 
-def _task_payload(job_id: str, *, user_id: str | None, status: str = "SUCCESS", worker_type: str = "presenter_task"):
+def _task_payload(job_id: str, user_id: str | None, status: str = "SUCCESS", worker_type: str = "presenter_task"):
     return {
         "id": job_id,
         "task": "user_task",
@@ -319,19 +319,21 @@ def test_user_tasks_requires_authentication(client):
 
 
 def test_completed_runs_includes_background_jobs_and_filters_without_exposing_payloads(app, client, api_header, auth_header_user_permissions):
+    reason = "digest_article_fetch_failed"
     prefix = f"completed-{uuid.uuid4().hex}"
     job_ids = [f"{prefix}-{suffix}" for suffix in ("success", "failure", "active")]
     try:
         for job_id, status in zip(job_ids, ("SUCCESS", "FAILURE", "STARTED"), strict=True):
             payload = _task_payload(job_id, user_id=None, status=status)
             if status == "FAILURE":
-                payload["result"].update(message="private traceback and provider secret", reason="job_timeout")
+                payload["result"].update(message="private traceback and provider secret", reason=reason)
             assert client.post("/api/tasks", json=payload, headers=api_header).status_code == 200
         response = client.get("/api/tasks/runs", query_string={"search": prefix, "limit": 1}, headers=api_header)
         assert response.status_code == 200
         assert response.json["total_count"] == 2
         assert response.json["items"][0]["job_id"] == job_ids[1]
-        assert response.json["items"][0]["result"]["message"] == "The job exceeded its execution timeout."
+        assert response.json["items"][0]["result"]["reason"] == reason
+        assert response.json["items"][0]["result"]["message"] == "The digest yielded no usable articles. Check the worker logs for details."
         assert "private traceback" not in response.text
         assert "secret" not in response.text
         assert "data" not in response.json["items"][0]["result"]

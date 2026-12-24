@@ -1,5 +1,6 @@
 import base64
 import json
+import secrets
 from datetime import datetime
 from io import BytesIO
 from typing import Any, cast
@@ -21,6 +22,7 @@ from frontend.cache import add_user_to_cache, cache
 from frontend.cache_models import CacheObject
 from frontend.config import Config
 from frontend.views.admin_views.dashboard_views import AdminDashboardView
+from frontend.views.admin_views.publisher_views import ProductTypeView
 from frontend.views.admin_views.report_type_views import ReportItemTypeView
 from frontend.views.admin_views.source_views import SourceView
 from frontend.views.admin_views.word_list_views import WordListView
@@ -65,6 +67,20 @@ def _json_request_body(call: Any) -> dict[str, Any]:
     if isinstance(body, bytes):
         body = body.decode("utf-8")
     return json.loads(body or "{}")
+
+
+def test_story_resolution_continues_to_article_review(authenticated_client, responses_mock, htmx_header):
+    responses_mock.put(
+        f"{Config.TARANIS_CORE_URL}/connectors/conflicts/stories/story-1",
+        json={"incoming_story_id": "story-1"},
+        status=202,
+    )
+    response = authenticated_client.post(
+        url_for("base.story_conflict_resolve", story_id="story-1"),
+        data={"resolved_story": "{}", "version": "reviewed"},
+        headers=htmx_header,
+    )
+    assert response.headers["HX-Redirect"] == url_for("base.news_item_conflicts")
 
 
 def test_dashboard_limits_recent_tags_and_shows_saved_filters(authenticated_client, auth_user, responses_mock, mock_core_get_endpoints):
@@ -459,6 +475,24 @@ class TestSourceView:
         assert tree.xpath('//*[@data-testid="detail-collection-period-day"][@aria-current="true"]')
         assert parse_qs(urlparse(responses_mock.calls[0].request.url).query)["period"] == ["day"]
 
+    def test_connector_managed_source_is_read_only(self, authenticated_client, responses_mock):
+        source = OSINTSource(
+            id="imported", name="Provider News <Sunday>", type=COLLECTOR_TYPES.RSS_COLLECTOR, enabled=False, connector_managed=True
+        )
+        url = f"{Config.TARANIS_CORE_URL}/config/osint-sources"
+        responses_mock.get(url, json={"items": [source.model_dump(mode="json")], "total_count": 1})
+        responses_mock.get(f"{url}/imported", json=source.model_dump(mode="json"))
+
+        listing = html.fromstring(authenticated_client.get(SourceView.get_base_route()).text)
+        row = listing.xpath('//tr[.//a[contains(., "Provider News")]]')[0]
+        assert source.name in row.text_content()
+        assert "Connector managed" in row.text_content()
+        assert row.xpath('.//input[@type="checkbox"][@disabled]')
+        assert row.xpath('.//*[@aria-label="View"]') and not row.xpath(".//button")
+        detail = html.fromstring(authenticated_client.get(SourceView.get_edit_route(osint_source_id="imported")).text)
+        assert "This source is read-only" in detail.text_content()
+        assert not detail.xpath('//form[@id="osint_source-form"]')
+
     def test_bulk_create_view_uses_url_based_collectors(self, authenticated_client):
         create_form_response = authenticated_client.get(SourceView.get_edit_route(osint_source_id="0"))
         response = authenticated_client.get(url_for("admin.bulk_create_osint_sources"))
@@ -826,6 +860,131 @@ def test_report_item_type_submitted_form_model_uses_shared_normalization(app):
     assert attribute_groups[0].title == "Indicators"
     assert len(attribute_groups[0].attribute_group_items) == 1
     assert attribute_groups[0].attribute_group_items[0].title == "Domain"
+
+
+def test_product_type_save_redirects_to_edit_page_with_template_compatibility_warnings(
+    authenticated_client, responses_mock, mock_core_get_endpoints
+):
+    product_type_id = "product-type-1"
+    core_base_url = f"{Config.TARANIS_CORE_URL}/config/product-types"
+    core_url = f"{core_base_url}/{product_type_id}"
+    warning = "The template uses a value that is not available for report type 'OSINT Report'."
+    responses_mock.post(core_base_url, json={"message": "Product type created", "id": product_type_id, "warnings": [warning]}, status=201)
+    saved = {"message": "Product type updated", "id": product_type_id}
+    responses_mock.patch(core_url, json=saved | {"warnings": [warning]})
+    responses_mock.patch(core_url, json=saved | {"warnings": []})
+    responses_mock.get(
+        core_url,
+        json={
+            "id": product_type_id,
+            "title": "CERT Daily",
+            "type": "html_presenter",
+            "parameters": {"TEMPLATE_PATH": "cert_at_daily_report.html"},
+            "report_types": ["report-type-1"],
+        },
+    )
+    edit_route = ProductTypeView.get_edit_route(product_type_id=product_type_id)
+    form = {
+        "title": "CERT Daily",
+        "type": "html_presenter",
+        "report_types[]": "report-type-1",
+        "parameters[TEMPLATE_PATH]": "cert_at_daily_report.html",
+    }
+
+    def warnings_on(page) -> list[str]:
+        tree = html.fromstring(page.text)
+        return [item.text_content().strip() for item in tree.xpath('//*[@data-test-id="product-type-template-warnings"]//li')]
+
+    created = authenticated_client.post(ProductTypeView.get_base_route(), data=form, headers={"HX-Request": "true"})
+    assert created.status_code == 204
+    assert created.headers["HX-Redirect"] == edit_route
+    assert warnings_on(authenticated_client.get(edit_route)) == [warning]
+
+    incompatible = authenticated_client.post(edit_route, data=form)
+    assert incompatible.status_code == 302
+    assert incompatible.location == edit_route
+    edit_page = authenticated_client.get(edit_route)
+    assert edit_page.status_code == 200
+    assert warnings_on(edit_page) == [warning]
+    tree = html.fromstring(edit_page.text)
+    assert tree.xpath('//form[@id="product_type-form"]/@action') == [edit_route]
+    assert "Product type updated" in tree.xpath('//*[@id="notification-message"]/text()')
+    assert tree.text_content().count(warning) == 1
+    assert warning not in tree.xpath('//*[@id="notification-bar"]//@data-message')
+    assert warnings_on(authenticated_client.get(edit_route)) == []
+
+    compatible = authenticated_client.post(edit_route, data=form)
+    assert compatible.status_code == 302
+    assert compatible.location == ProductTypeView.get_base_route()
+
+
+def test_product_type_save_caps_template_warnings(authenticated_client, responses_mock, mock_core_get_endpoints):
+    product_type_id = "product-type-1"
+    core_url = f"{Config.TARANIS_CORE_URL}/config/product-types/{product_type_id}"
+    # Random titles: Flask compresses the session cookie, so repeated characters would not grow it.
+    warnings = [f"The template uses a value that is not available for report type '{secrets.token_urlsafe(750)}'." for _ in range(8)]
+    responses_mock.patch(core_url, json={"message": "Product type updated", "id": product_type_id, "warnings": warnings})
+    responses_mock.get(
+        core_url,
+        json={"id": product_type_id, "title": "CERT Daily", "type": "html_presenter", "parameters": {}, "report_types": []},
+    )
+    edit_route = ProductTypeView.get_edit_route(product_type_id=product_type_id)
+    form = {"title": "CERT Daily", "type": "html_presenter", "parameters[TEMPLATE_PATH]": "cert_at_daily_report.html"}
+
+    saved = authenticated_client.post(edit_route, data=form)
+
+    assert saved.status_code == 302
+    session_cookies = [header for header in saved.headers.getlist("Set-Cookie") if header.startswith("session=")]
+    assert session_cookies
+    assert all(len(header) < 4000 for header in session_cookies)
+    tree = html.fromstring(authenticated_client.get(edit_route).text)
+    shown = [item.text_content().strip() for item in tree.xpath('//*[@data-test-id="product-type-template-warnings"]//li')]
+    assert len(shown) == 6
+    assert all(len(warning) <= 200 for warning in shown[:5])
+    assert shown[-1] == "... and 3 more warnings."
+
+
+def test_product_type_template_warnings_stay_with_their_product_type(authenticated_client, responses_mock, mock_core_get_endpoints):
+    core_base_url = f"{Config.TARANIS_CORE_URL}/config/product-types"
+    form = {"title": "CERT Daily", "type": "html_presenter", "parameters[TEMPLATE_PATH]": "cert_at_daily_report.html"}
+    # Saves of A answer in this order; the last one repeats.
+    for warnings in (["Warning for A."], ["Warning for A."], [], ["Warning for A."]):
+        responses_mock.patch(
+            f"{core_base_url}/product-type-a", json={"message": "Product type updated", "id": "product-type-a", "warnings": warnings}
+        )
+    responses_mock.patch(
+        f"{core_base_url}/product-type-b", json={"message": "Product type updated", "id": "product-type-b", "warnings": ["Warning for B."]}
+    )
+    for product_type_id in ("product-type-a", "product-type-b"):
+        responses_mock.get(
+            f"{core_base_url}/{product_type_id}",
+            json={"id": product_type_id, "title": "CERT Daily", "type": "html_presenter", "parameters": {}, "report_types": []},
+        )
+
+    def save(product_type_id: str) -> None:
+        assert authenticated_client.post(ProductTypeView.get_edit_route(product_type_id=product_type_id), data=form).status_code == 302
+
+    def warnings_on(product_type_id: str) -> list[str]:
+        page = authenticated_client.get(ProductTypeView.get_edit_route(product_type_id=product_type_id))
+        tree = html.fromstring(page.text)
+        return [item.text_content().strip() for item in tree.xpath('//*[@data-test-id="product-type-template-warnings"]//li')]
+
+    # Another tab opening B neither consumes nor shows A's warnings.
+    save("product-type-a")
+    assert warnings_on("product-type-b") == []
+    assert warnings_on("product-type-a") == ["Warning for A."]
+    assert warnings_on("product-type-a") == []
+
+    # A compatible save drops A's unread warnings.
+    save("product-type-a")
+    save("product-type-a")
+    assert warnings_on("product-type-a") == []
+
+    # The session keeps only the last save's warnings, so unread entries cannot pile up.
+    save("product-type-a")
+    save("product-type-b")
+    assert warnings_on("product-type-a") == []
+    assert warnings_on("product-type-b") == ["Warning for B."]
 
 
 def test_osint_source_form_shows_current_icon_and_delete_option(app):

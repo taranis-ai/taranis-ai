@@ -4,6 +4,7 @@
   const SUPPORTED_TYPES = new Set([
     "assess.changed",
     "scheduler.changed",
+    "collectors.changed",
     "task.changed",
     "report.item.changed",
     "product.rendered",
@@ -274,6 +275,8 @@
     const refresh = event.target instanceof Element &&
       event.target.closest("[data-realtime-refresh]");
     const notice = document.getElementById("realtime-data-notification");
+    // A native navigation lets an open Report editor guard its unsaved draft.
+    if (refresh && document.getElementById("report_form")) return;
     if (refresh && notice?.dataset.refreshTarget && self.htmx?.ajax) {
       event.preventDefault();
       Promise.resolve(

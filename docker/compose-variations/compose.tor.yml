@@ -27,7 +27,7 @@ services:
     environment:
       NGINX_WORKERS: "4"
       NGINX_CONNECTIONS: "16"
-      TARANIS_CORE_UPSTREAM: "${TARANIS_CORE_UPSTREAM:-core:8080}"
+      TARANIS_CORE_UPSTREAM: "${TARANIS_CORE_UPSTREAM:-core:${TARANIS_CORE_LISTEN_PORT:-8080}}"
       TARANIS_REALTIME_UPSTREAM: "${TARANIS_REALTIME_UPSTREAM:-centrifugo:8000}"
       TARANIS_FRONTEND_UPSTREAM: "${TARANIS_FRONTEND_UPSTREAM:-frontend:8080}"
       TARANIS_BASE_PATH: "${TARANIS_BASE_PATH:-/}"
@@ -51,6 +51,9 @@ services:
     #   - "${TARANIS_CORE_PORT:-8081}:${TARANIS_CORE_LISTEN_PORT:-8080}"
     environment:
       DB_URL: "${DB_URL:-database}"
+      SQLALCHEMY_POOL_SIZE: "${SQLALCHEMY_POOL_SIZE:-5}"
+      SQLALCHEMY_MAX_OVERFLOW: "${SQLALCHEMY_MAX_OVERFLOW:-5}"
+      SQLALCHEMY_POOL_TIMEOUT: "${SQLALCHEMY_POOL_TIMEOUT:-30}"
       DB_DATABASE: "${DB_DATABASE:-taranis}"
       DB_USER: "${DB_USER:-taranis}"
       DB_PASSWORD: "${POSTGRES_PASSWORD:-taranis}"
@@ -84,10 +87,10 @@ services:
       - "core_data:/app/data"
     healthcheck:
       test: ["CMD", "taranis-core-healthcheck"]
-      interval: 5m
+      interval: 15s
       timeout: 10s
       retries: 3
-      start_period: 3s
+      start_period: 15m
     logging:
       driver: "json-file"
       options:
@@ -96,6 +99,7 @@ services:
 
   database:
     image: "docker.io/library/postgres:${POSTGRES_TAG:-18-alpine}"
+    shm_size: 256mb
     # ports:
     # - 6543:5432
     deploy:
@@ -105,7 +109,18 @@ services:
       POSTGRES_DB: "${DB_DATABASE:-taranis}"
       POSTGRES_USER: "${DB_USER:-taranis}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-taranis}"
-    command: ["postgres", "-c", "shared_buffers=${DB_SHARED_BUFFERS:-64MB}", "-c", "max_connections=${DB_MAX_CONNECTIONS:-1000}"]
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${DB_SHARED_BUFFERS:-128MB}
+      - -c
+      - max_connections=${DB_MAX_CONNECTIONS:-100}
+      - -c
+      - autovacuum_analyze_scale_factor=${DB_AUTOVACUUM_ANALYZE_SCALE_FACTOR:-0.05}
+      - -c
+      - wal_compression=${DB_WAL_COMPRESSION:-lz4}
+      - -c
+      - max_wal_size=${DB_MAX_WAL_SIZE:-2GB}
     healthcheck:
       test: ["CMD", "pg_isready"]
       interval: 10s
@@ -129,7 +144,7 @@ services:
     image: "${DOCKER_IMAGE_NAMESPACE}/taranis-scheduler:${TARANIS_SCHEDULER_TAG:-latest}"
     environment:
       FLASK_APP: "${SCHEDULER_APP:-scheduler}"
-      TARANIS_CORE_URL: "${TARANIS_CORE_URL:-http://core:8080/api}"
+      TARANIS_CORE_URL: "${TARANIS_CORE_URL:-http://core:${TARANIS_CORE_LISTEN_PORT:-8080}${TARANIS_BASE_PATH:-/}api}"
       APPLICATION_ROOT: "${TARANIS_BASE_PATH:-/}scheduler"
       DEBUG: "${DEBUG:-False}"
     logging:
@@ -140,6 +155,8 @@ services:
 
   collector:
     depends_on:
+      core:
+        condition: service_healthy
       redis:
         condition: service_healthy
     deploy:
@@ -147,7 +164,7 @@ services:
         condition: always
     image: "${DOCKER_IMAGE_NAMESPACE}/taranis-worker:${TARANIS_TAG:-latest}"
     environment:
-      TARANIS_CORE_URL: "${TARANIS_CORE_URL:-http://core:8080/api}"
+      TARANIS_CORE_URL: "${TARANIS_CORE_URL:-http://core:${TARANIS_CORE_LISTEN_PORT:-8080}${TARANIS_BASE_PATH:-/}api}"
       API_KEY: "${API_KEY}"
       REDIS_URL: "redis://redis:6379/0"
       REDIS_PASSWORD: "${REDIS_PASSWORD:-}"
@@ -170,6 +187,8 @@ services:
 
   workers:
     depends_on:
+      core:
+        condition: service_healthy
       redis:
         condition: service_healthy
     deploy:
@@ -177,7 +196,7 @@ services:
         condition: always
     image: "${DOCKER_IMAGE_NAMESPACE}/taranis-worker:${TARANIS_TAG:-latest}"
     environment:
-      TARANIS_CORE_URL: "${TARANIS_CORE_URL:-http://core:8080/api}"
+      TARANIS_CORE_URL: "${TARANIS_CORE_URL:-http://core:${TARANIS_CORE_LISTEN_PORT:-8080}${TARANIS_BASE_PATH:-/}api}"
       API_KEY: "${API_KEY}"
       REDIS_URL: "redis://redis:6379/0"
       REDIS_PASSWORD: "${REDIS_PASSWORD:-}"
@@ -244,7 +263,7 @@ services:
         max-file: "10"
 
   centrifugo:
-    image: "centrifugo/centrifugo:v6.9"
+    image: "centrifugo/centrifugo:v6.10"
     deploy:
       restart_policy:
         condition: always
@@ -262,7 +281,7 @@ services:
       CENTRIFUGO_ENGINE_REDIS_PREFIX: "taranis:realtime"
       CENTRIFUGO_CLIENT_ALLOWED_ORIGINS: "${CENTRIFUGO_ALLOWED_ORIGINS:-http://localhost:8080}"
       CENTRIFUGO_CLIENT_PROXY_CONNECT_ENABLED: "true"
-      CENTRIFUGO_CLIENT_PROXY_CONNECT_ENDPOINT: "http://core:8080${TARANIS_BASE_PATH:-/}api/realtime/connect"
+      CENTRIFUGO_CLIENT_PROXY_CONNECT_ENDPOINT: "http://core:${TARANIS_CORE_LISTEN_PORT:-8080}${TARANIS_BASE_PATH:-/}api/realtime/connect"
       CENTRIFUGO_CLIENT_PROXY_CONNECT_HTTP_HEADERS: "Cookie"
       CENTRIFUGO_CLIENT_PROXY_CONNECT_HTTP_STATIC_HEADERS: "{\"X-Realtime-Proxy-Key\":\"${CENTRIFUGO_CONNECT_PROXY_SECRET}\"}"
       CENTRIFUGO_CHANNEL_PUBLICATION_DATA_FORMAT: "json_object"
