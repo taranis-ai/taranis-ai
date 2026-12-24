@@ -150,7 +150,8 @@ class TestNoJavaScriptLayout:
             expect(vulns.get_by_role("listbox")).to_have_values([])
             expect(page.get_by_label("Report status")).to_have_value("false")
             news.get_by_role("listbox").select_option(value=story["story_id"])
-            page.get_by_test_id("save-report").click()
+            with page.expect_navigation(url=saved_url):
+                page.get_by_test_id("save-report").click()
             page.reload()
             expect(news.get_by_role("listbox")).to_have_values([story["story_id"]])
 
@@ -168,8 +169,8 @@ class TestNoJavaScriptLayout:
             report_checkbox = page.get_by_label(report_title, exact=True)
             expect(report_checkbox).to_be_visible()
             report_checkbox.check()
-            page.get_by_test_id("save-product").click()
-            page.wait_for_load_state("domcontentloaded")
+            with page.expect_navigation(url=page.url):
+                page.get_by_test_id("save-product").click()
             expect(page.get_by_label(report_title, exact=True)).to_be_checked()
 
             page.goto(saved_url)

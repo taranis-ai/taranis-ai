@@ -1666,7 +1666,8 @@ class TestEndToEndUser(BaseE2ETest):
             page.get_by_test_id("report-type-select").select_option(label=self.CERT_REPORT_TYPE_LABEL)
             page.get_by_role("button", name="Close stories").click()
             assert selected_stories.evaluate_all("inputs => inputs.map(input => input.value)") == story_ids
-            page.get_by_test_id("save-report").click()
+            with page.expect_navigation(url=re.compile(r"/report/(?!0(?:[/?]|$))[^/?]+")):
+                page.get_by_test_id("save-report").click()
             expect(page.get_by_label("Report status")).to_be_visible()
             page.reload()
             assert set(selected_stories.evaluate_all("inputs => inputs.map(input => input.value)")) == set(story_ids)
@@ -1830,7 +1831,8 @@ class TestEndToEndUser(BaseE2ETest):
                 expect(news.locator("[data-title]")).to_have_text([second, first])
                 expect(news.get_by_role("button", name="Add")).to_be_disabled()
                 expect(page.locator('#report_form [name="revision"]')).to_have_value(revision)
-                page.get_by_test_id("save-report").click()
+                with page.expect_navigation(url=page.url):
+                    page.get_by_test_id("save-report").click()
                 page.reload()
                 expect(news.locator("[data-title]")).to_have_text([second, first])
                 expect(vulns.locator("[data-title]")).to_have_text([first])
@@ -1842,7 +1844,8 @@ class TestEndToEndUser(BaseE2ETest):
                 actions.get_by_role("button", name="Remove from report").click()
                 expect(page.locator("[data-drop] article")).to_have_count(0)
                 expect(page.get_by_text("Unsaved changes", exact=True)).to_be_visible()
-                page.get_by_test_id("save-report").click()
+                with page.expect_navigation(url=page.url):
+                    page.get_by_test_id("save-report").click()
                 expect(page.locator("[data-drop] article")).to_have_count(0)
 
             def test_story_in_report_assess_view():
@@ -1984,15 +1987,18 @@ class TestEndToEndUser(BaseE2ETest):
                 # page.get_by_label("TLP Level").select_option("red")
                 page.get_by_placeholder("CVE field").fill("CVE-2026-24888")
                 page.get_by_placeholder("CVSS field").fill("1")
-                page.get_by_test_id("save-report").click()
+                with page.expect_navigation(url=page.url):
+                    page.get_by_test_id("save-report").click()
                 expect(related.get_by_role("article")).to_have_count(2)
                 dismiss_notifications(page)
 
             def empty_report_fields():
                 boolean_attribute = page.get_by_test_id("report-boolean-attribute-checkbox")
+                related = page.get_by_role("region", name="Related Story")
                 for story in pre_seed_report_stories:
-                    page.get_by_role("region", name="Related Story").get_by_role("button", name=f"Actions for {story['title']}").click()
+                    related.get_by_role("button", name=f"Actions for {story['title']}").click()
                     page.get_by_role("button", name="Remove from field").click()
+                    expect(related.get_by_role("link", name=story["title"], exact=True)).to_have_count(0)
                 page.get_by_placeholder("STRING field").fill("")
                 page.get_by_placeholder("NUMBER field").fill("")
                 expect(boolean_attribute).to_be_visible()
@@ -2007,7 +2013,8 @@ class TestEndToEndUser(BaseE2ETest):
                 page.get_by_label("TLP Level").select_option("clear")
                 page.get_by_placeholder("CVE field").fill("")
                 page.get_by_placeholder("CVSS field").fill("")
-                page.get_by_test_id("save-report").click()
+                with page.expect_navigation(url=page.url):
+                    page.get_by_test_id("save-report").click()
                 expect(page.get_by_test_id("save-report")).to_be_visible()
                 dismiss_notifications(page)
 
@@ -2107,6 +2114,7 @@ class TestEndToEndUser(BaseE2ETest):
                 related.get_by_role("button", name="Add").click()
                 page.get_by_role("dialog").get_by_role("combobox").select_option(value=report_story_one["id"])
                 page.get_by_role("dialog").get_by_role("button", name="Add", exact=True).click()
+                expect(related.get_by_role("link", name=report_story_one["title"], exact=True)).to_be_visible()
 
                 page.get_by_placeholder("STRING field*").click()
                 page.get_by_placeholder("STRING field*").fill("string")
@@ -2125,7 +2133,8 @@ class TestEndToEndUser(BaseE2ETest):
                 page.get_by_placeholder("CVE field*").fill("CVE-2026-24888")
                 page.get_by_placeholder("CVSS field*").fill("1")
                 dismiss_notifications(page)
-                page.get_by_test_id("save-report").click()
+                with page.expect_navigation(url=page.url):
+                    page.get_by_test_id("save-report").click()
                 expect(page.get_by_test_id("save-report")).to_be_visible()
                 dismiss_notifications(page)
 
