@@ -95,6 +95,11 @@ def handle_validation_error(error: ValidationError):
     return TaranisBaseModel.validation_error_response(error, prefix="Validation failed"), 400
 
 
+def handle_attribute_enum_conflict(error: attribute.AttributeEnumConflictError):
+    db.session.rollback()
+    return {"error": error.public_message}, 400
+
+
 def _invalidate_admin_cache(status_code: int) -> int:
     return invalidate_frontend_cache_on_success(status_code, full=True)
 
@@ -1272,6 +1277,7 @@ def build_config_blueprint(name: str) -> Blueprint:
     config_bp = Blueprint(name, __name__, url_prefix=f"{Config.APPLICATION_ROOT}api/{name}")
     config_bp.register_error_handler(IntegrityError, handle_integrity_error)
     config_bp.register_error_handler(ValidationError, handle_validation_error)
+    config_bp.register_error_handler(attribute.AttributeEnumConflictError, handle_attribute_enum_conflict)
     crud_methods = ["GET", "PUT", "DELETE"]
     crud_patch_methods = ["GET", "PUT", "DELETE", "PATCH"]
 
