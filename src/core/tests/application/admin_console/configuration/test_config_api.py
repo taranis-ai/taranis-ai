@@ -1990,6 +1990,36 @@ class TestAttributes(BaseTest):
         response = self.assert_delete_ok(client, uri=f"attributes/{attribute_id}", auth_header=auth_header)
         assert response.json["message"] == "Attribute deleted"
 
+    @pytest.mark.parametrize("method", ["put", "post"])
+    def test_rejects_option_of_other_attribute(self, client, auth_header, isolated_commits, method):
+        option = {"value": "high", "description": "", "index": 0}
+        data = {"description": "", "type": "ENUM", "attribute_enums": [option]}
+
+        a = self.assert_post_ok(client, "attributes", {**data, "name": "A"}, auth_header).json["id"]
+        b = self.assert_post_ok(client, "attributes", {**data, "name": "B"}, auth_header).json["id"]
+
+        a_before = self.assert_get_ok(client, f"attributes/{a}", auth_header).json
+        b_before = self.assert_get_ok(client, f"attributes/{b}", auth_header).json
+
+        stolen = {**a_before["attribute_enums"][0], "attribute_id": b}
+        payload = {**data, "name": "refused", "attribute_enums": [option, stolen]}
+
+        if method == "put":
+            response = client.put(self.concat_url(f"attributes/{b}"), json=payload, headers=auth_header)
+        else:
+            response = client.post(self.concat_url("attributes"), json=payload, headers=auth_header)
+
+        assert response.status_code == 400
+        assert response.json == {"error": "An option with this ID already belongs to another attribute."}
+        assert self.assert_get_ok(client, f"attributes/{a}", auth_header).json == a_before
+        assert self.assert_get_ok(client, f"attributes/{b}", auth_header).json == b_before
+        assert self.assert_get_ok(client, "attributes?search=refused", auth_header).json["items"] == []
+
+        # B can still edit its own option, and a foreign attribute_id in the request is ignored
+        own = {**b_before["attribute_enums"][0], "value": "low"}
+        self.assert_put_ok(client, f"attributes/{b}", {"attribute_enums": [{**own, "attribute_id": a}]}, auth_header)
+        assert self.assert_get_ok(client, f"attributes/{b}", auth_header).json["attribute_enums"] == [own]
+
 
 class TestTokenUsageConfigApi(BaseTest):
     base_uri = "/api/config"

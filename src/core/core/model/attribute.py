@@ -32,6 +32,10 @@ class AttributeType(Enum):
     STORY = auto()
 
 
+class AttributeEnumConflictError(ValueError):
+    public_message = "An option with this ID already belongs to another attribute."
+
+
 class AttributeEnum(BaseModel):
     __tablename__ = "attribute_enum"
 
@@ -95,6 +99,8 @@ class AttributeEnum(BaseModel):
     @classmethod
     def stage_for_attribute(cls, attribute_id, data):
         if data.get("id") and (entry := cls.get(data["id"])):
+            if entry.attribute_id != attribute_id:
+                raise AttributeEnumConflictError
             for key, value in data.items():
                 if key != "id" and hasattr(entry, key):
                     setattr(entry, key, value)
