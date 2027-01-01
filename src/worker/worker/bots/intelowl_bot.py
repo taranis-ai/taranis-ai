@@ -4,6 +4,7 @@ from typing import Any, ClassVar, Literal, cast
 
 import ioc_fanger
 from models.cti import CanonicalIOCType, normalize_ioc_type, normalize_ioc_value
+from models.types import TLPLevel
 from pyintelowl import IntelOwl
 from rq.timeouts import JobTimeoutException
 
@@ -41,6 +42,7 @@ class IntelOwlBot(BaseBot):
     def __init__(self):
         super().__init__()
         self.type = "INTEL_OWL_BOT"
+        self.grouped_sources: list[StoryPayload] = []
         self.name = "IntelOwl Bot"
         self.description = "Bot for submitting observables to IntelOwl"
 
@@ -55,7 +57,9 @@ class IntelOwlBot(BaseBot):
         if not selected_stories:
             return self._empty_result("No stories found")
 
-        observables = self._extract_observables(selected_stories)
+        max_tlp = TLPLevel(parameters.get("MAX_TLP", TLPLevel.CLEAR))
+        floor = TLPLevel((parameters.get("INTEL_OWL_TLP") or "CLEAR").lower())
+        observables = self._extract_observables(selected_stories + self.grouped_sources, max_tlp, floor)
         if not observables:
             return self._empty_result("No IntelOwl observables found")
 
@@ -67,7 +71,6 @@ class IntelOwlBot(BaseBot):
             observables,
             existing,
             api_key,
-            cast(IntelOwlTLP, parameters.get("INTEL_OWL_TLP") or "CLEAR"),
             parameters.get("INTEL_OWL_POLL_TIMEOUT_SECONDS") or self.poll_timeout_seconds,
         )
 
@@ -87,29 +90,43 @@ class IntelOwlBot(BaseBot):
     def _extract_observables(
         self,
         selected_stories: list[StoryPayload],
+        max_tlp: TLPLevel,
+        floor: TLPLevel,
     ) -> dict[str, ObservablePayload]:
         observables: dict[str, ObservablePayload] = {}
+        allowed = max_tlp.get_accessible_levels()
+        blocked: set[str] = set()
+        levels: dict[str, TLPLevel] = {}
 
         for story in selected_stories:
+            attributes = story.get("attributes", {})
+            override = attributes.get("tlp_override", {"value": ""}) if isinstance(attributes, dict) else None
+            override_value = override.get("value") if isinstance(override, dict) else None
+            story_tlp = None
+            if isinstance(override_value, str):
+                story_tlp = TLPLevel.get_tlp_level(override_value or TLPLevel.CLEAR)
             for news_item in story.get("news_items", []):
                 if not isinstance(news_item, dict) or not news_item.get("id"):
                     continue
+                item_tlp = TLPLevel.get_tlp_level(news_item.get("tlp_level", ""))
                 for tag in self._tags(news_item):
-                    self._add_observable(tag.get("name", ""), tag.get("tag_type", ""), observables)
+                    observable = self._normalize_observable(tag.get("name", ""), tag.get("tag_type", ""))
+                    if observable is None:
+                        continue
+                    key, observable_type, value = observable
+                    if item_tlp is None or story_tlp is None or item_tlp not in allowed or story_tlp not in allowed:
+                        blocked.add(value)
+                        continue
+                    levels[value] = TLPLevel.get_most_restrictive_tlp([levels.get(value, floor), item_tlp, story_tlp])
+                    observables.setdefault(key, {"ioc_type": observable_type, "value": value})
 
-        return observables
-
-    def _add_observable(
-        self,
-        raw_value: str,
-        raw_type: str,
-        observables: dict[str, ObservablePayload],
-    ) -> None:
-        observable = self._normalize_observable(raw_value, raw_type)
-        if observable is None:
-            return
-        key, observable_type, value = observable
-        observables.setdefault(key, {"ioc_type": observable_type, "value": value})
+        if blocked:
+            logger.info(f"Skipped {len(blocked)} IntelOwl indicators due to TLP restrictions")
+        return {
+            key: {**observable, "tlp": levels[observable["value"]]}
+            for key, observable in observables.items()
+            if observable["value"] not in blocked
+        }
 
     def _normalize_observable(self, raw_value: str, raw_type: str) -> tuple[str, CanonicalIOCType, str] | None:
         if not (observable_type := normalize_ioc_type(raw_type)):
@@ -147,7 +164,6 @@ class IntelOwlBot(BaseBot):
         observables: dict[str, ObservablePayload],
         existing: dict[str, dict[str, Any]],
         api_key: str,
-        tlp: IntelOwlTLP,
         poll_timeout_seconds: int,
     ) -> tuple[list[ObservablePayload], list[dict[str, str]]]:
         results: dict[str, ObservablePayload] = {}
@@ -164,7 +180,7 @@ class IntelOwlBot(BaseBot):
             if current and self._is_final_status(str(current.get("status") or "")):
                 continue
 
-            submitted, job_id = self._submit_observable(client, observable, api_key, tlp)
+            submitted, job_id = self._submit_observable(client, observable, api_key)
             if job_id:
                 pending[key] = (submitted, job_id)
             else:
@@ -202,14 +218,13 @@ class IntelOwlBot(BaseBot):
         client: IntelOwl,
         observable: ObservablePayload,
         api_key: str,
-        tlp: IntelOwlTLP,
     ) -> tuple[ObservablePayload, str]:
         observable_type = observable["ioc_type"]
         submitted_at = self._now()
         try:
             response = client.send_observable_analysis_request(
                 observable["value"],
-                tlp=tlp,
+                tlp=cast(IntelOwlTLP, "RED" if observable["tlp"] == TLPLevel.AMBER_STRICT else observable["tlp"].upper()),
                 analyzers_requested=self.analyzer_map[observable_type],
                 observable_classification=self.intelowl_classification[observable_type],
                 tags_labels=["taranis-ai"],

@@ -20,8 +20,13 @@ Configure the IntelOwl Bot with:
 | `INTEL_OWL_URL` | IntelOwl URL reachable from the worker container or pod. |
 | `INTEL_OWL_API_KEY` | Dedicated IntelOwl API token. |
 | `INTEL_OWL_TLS_VERIFY` | Keep enabled except for a local self-signed test instance. |
-| `INTEL_OWL_TLP` | TLP shared with IntelOwl; normally `CLEAR`. |
+| `MAX_TLP` | Highest source classification allowed for submission. Defaults to `CLEAR`. |
+| `INTEL_OWL_TLP` | Minimum outgoing classification. Defaults to `CLEAR` and cannot lower the source TLP. |
 | `INTEL_OWL_POLL_TIMEOUT_SECONDS` | Maximum wait for IntelOwl processing; defaults to 1800 seconds. |
+
+Automatic and manual runs use the most restrictive News Item TLP and manual Story override across all occurrences of an indicator in the run. Missing item levels and unreadable overrides block submission. Allowed `AMBER+STRICT` indicators go to IntelOwl as `RED`.
+
+External analyzers may share indicators with third parties. Verify that every enabled provider may receive the data before raising `MAX_TLP`.
 
 ## Supported analyzers
 

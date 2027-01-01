@@ -308,8 +308,11 @@ class IntelOwlBotParameters(BotParameters):
     INTEL_OWL_URL: str = Field(min_length=1, title="IntelOwl URL", description="IntelOwl service URL.")
     INTEL_OWL_API_KEY: SecretStr = Field(min_length=1, title="IntelOwl API key", description="IntelOwl API key.")
     INTEL_OWL_TLS_VERIFY: bool = Field(True, title="Verify TLS", description="Verify the IntelOwl TLS certificate.")
+    MAX_TLP: TLPLevel = Field(
+        TLPLevel.CLEAR, title="Maximum indicator TLP", description="Highest source classification this bot may send to IntelOwl."
+    )
     INTEL_OWL_TLP: Literal["CLEAR", "GREEN", "AMBER", "RED"] = Field(
-        "CLEAR", title="IntelOwl TLP", description="TLP level submitted to IntelOwl."
+        "CLEAR", title="IntelOwl TLP", description="Minimum TLP level submitted to IntelOwl."
     )
     INTEL_OWL_POLL_TIMEOUT_SECONDS: int = Field(1800, gt=0, title="Poll timeout", description="Maximum IntelOwl polling duration in seconds.")
 

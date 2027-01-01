@@ -27,6 +27,7 @@ This file records notable changes to Taranis AI. Published release entries link 
 
 ### Fixed
 
+- Prevented IntelOwl submissions above the configured TLP limit and preserved restrictions from News Items, Story overrides and duplicate indicators ([#1476](https://github.com/taranis-ai/taranis-ai/issues/1476)).
 - Aligned MISP connector parameters with the registered `SSL_CHECK`, `PROXY_SERVER`, and `ADDITIONAL_HEADERS` names and added safe parsing for stored request timeouts ([#996](https://github.com/taranis-ai/taranis-ai/issues/996)).
 - Removed undeclared HTML presenter conversion and render-option parameters.
 - Preserved legacy incomplete on-demand worker configurations during the worker-parameter migration and migrated tagging keywords without blocking startup.

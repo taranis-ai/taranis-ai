@@ -352,6 +352,9 @@ def bot_pipeline_task(bot_ids: list[str], filter: dict | None = None):
             selected_ids = list(dict.fromkeys(aliases.get(story_id, story_id) for story_id in selected))
             bot.pipeline_stories = [stories[story_id] for story_id in selected_ids if story_id in stories]
             batch_state = state["llm_batch"]
+            if isinstance(bot, worker.bots.IntelOwlBot) and aliases:
+                # Moved items still inherit their original story's manual TLP override.
+                bot.grouped_sources = [story for story in snapshot["stories"] if aliases.get(story["id"]) in selected_ids]
             if isinstance(bot, worker.bots.Image2TextBot) and aliases:
                 # Grouping is still uncommitted in Core. Each original member limits the surviving story.
                 allowed = TLPLevel(config.get("parameters", {}).get("MAX_TLP", TLPLevel.GREEN)).get_accessible_levels()
