@@ -42,7 +42,6 @@ class IntelOwlBot(BaseBot):
     def __init__(self):
         super().__init__()
         self.type = "INTEL_OWL_BOT"
-        self.grouped_sources: list[StoryPayload] = []
         self.name = "IntelOwl Bot"
         self.description = "Bot for submitting observables to IntelOwl"
 
@@ -59,7 +58,7 @@ class IntelOwlBot(BaseBot):
 
         max_tlp = TLPLevel(parameters.get("MAX_TLP", TLPLevel.CLEAR))
         floor = TLPLevel((parameters.get("INTEL_OWL_TLP") or "CLEAR").lower())
-        observables = self._extract_observables(selected_stories + self.grouped_sources, max_tlp, floor)
+        observables = self._extract_observables(selected_stories, max_tlp, floor)
         if not observables:
             return self._empty_result("No IntelOwl observables found")
 
