@@ -114,8 +114,7 @@ def test_intelowl_indicator_tlp(
     monkeypatch: Any, levels: list[str | None], override: str | None, settings: dict[str, str], expected: str | None
 ) -> None:
     items = [
-        {"id": str(index), "tlp_level": level, "tags": [{"name": "example.org", "tag_type": "domain"}]}
-        for index, level in enumerate(levels)
+        {"id": str(index), "tlp_level": level, "tags": [{"name": "example.org", "tag_type": "domain"}]} for index, level in enumerate(levels)
     ]
     attributes = {"tlp_override": {"value": override}} if override is not None else {}
     story_level = TLPLevel.get_most_restrictive_tlp(
