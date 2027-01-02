@@ -1504,6 +1504,64 @@ class TestEndToEndUser(BaseE2ETest):
             for news_item_id in news_item_ids:
                 core_request_client.delete(f"/assess/news-items/{news_item_id}", raise_for_status=False)
 
+    def test_story_detail_truncates_long_news_item_content(
+        self, non_admin_logged_in_page, forward_console_and_page_errors_non_admin, core_request_client
+    ):
+        page = non_admin_logged_in_page
+        allow_requests_passthru()
+        marker = uuid.uuid4().hex
+        prefix = "word " * 1000
+        assert len(prefix) == 5000
+        suffix = f"distinctive suffix {marker}"
+        titles = [f"Preview cap item {index} {marker}" for index in range(2)]
+        story_ids = []
+        try:
+            for index, (title, content) in enumerate(zip(titles, (prefix, prefix + suffix), strict=True)):
+                result = core_request_client.json_request(
+                    "POST",
+                    "/assess/news-items",
+                    json_data={
+                        "title": title,
+                        "content": content,
+                        "source": "manual",
+                        "osint_source_id": "manual",
+                        "link": f"https://example.invalid/{marker}/{index}",
+                    },
+                )
+                story_ids.append(result["story_id"])
+            core_request_client.post("/assess/stories/group", json_data={"stories": reviewed_stories(core_request_client, story_ids)})
+            story_id = story_ids[0]
+            story = core_request_client.json_request("GET", f"/assess/stories/{story_id}")
+            item_ids = {item["title"]: item["id"] for item in story["news_items"]}
+
+            page.goto(url_for("assess.story", story_id=story_id, _external=True))
+            cap_card = page.locator(f"#news-item-card-{item_ids[titles[0]]}")
+            long_card = page.locator(f"#news-item-card-{item_ids[titles[1]]}")
+            cap_paragraph = cap_card.locator("p.highlight")
+            long_paragraph = long_card.locator("p.highlight")
+            toggle = long_card.get_by_test_id("news-item-content-toggle")
+
+            expect(cap_paragraph).to_have_text(prefix)
+            expect(cap_card.get_by_role("button", name=re.compile(r"Show (?:more|less)"))).to_have_count(0)
+            expect(long_paragraph).to_have_text(prefix + "…", use_inner_text=True)
+            assert long_paragraph.inner_text() == prefix + "…"
+            expect(toggle).to_have_attribute("aria-expanded", "false")
+
+            toggle.click()
+            expect(toggle).to_have_text("Show less")
+            expect(toggle).to_have_attribute("aria-expanded", "true")
+            expect(long_paragraph).to_have_text(prefix + suffix, use_inner_text=True)
+            assert long_paragraph.inner_text() == prefix + suffix
+
+            toggle.click()
+            expect(toggle).to_have_text("Show more")
+            expect(toggle).to_have_attribute("aria-expanded", "false")
+            expect(long_paragraph).to_have_text(prefix + "…", use_inner_text=True)
+            assert long_paragraph.inner_text() == prefix + "…"
+        finally:
+            for story_id in story_ids:
+                core_request_client.delete(f"/assess/stories/{story_id}", raise_for_status=False)
+
     @pytest.mark.e2e_fast
     def test_story_export(
         self,
