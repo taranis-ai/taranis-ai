@@ -95,7 +95,8 @@ taranis-intelowl-setup --url https://127.0.0.1:18443 --no-tls-verify
    - `INTEL_OWL_URL`: the URL reachable from the Taranis worker container or pod.
    - `INTEL_OWL_API_KEY`: the IntelOwl token.
    - `INTEL_OWL_TLS_VERIFY`: keep `true` unless this is a local self-signed test instance.
-   - `INTEL_OWL_TLP`: usually `CLEAR`.
+   - `MAX_TLP`: highest permitted source TLP (default `CLEAR`). Check [external analyzer sharing](user/admin/intelowl.md) before raising it.
+   - `INTEL_OWL_TLP`: minimum outgoing TLP (default `CLEAR`).
    - `INTEL_OWL_POLL_TIMEOUT_SECONDS`: defaults to `1800`; stuck IntelOwl jobs are stored as failed after this.
 
 `IOC Bot` must run before `IntelOwl Bot`; the seeded Taranis bot order already sets `IOC_BOT -> INTEL_OWL_BOT`.

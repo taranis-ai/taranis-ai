@@ -5,6 +5,7 @@ Load for: IntelOwl, IOC/CTI enrichment, `INTEL_OWL_BOT`, observable analysis, or
 ## Contracts
 
 - IntelOwl is opt-in and consumes stored IOC news-item tags (CVE, email, IP, domain, URL, hash), not re-extracted text. The seeded `IOC_BOT -> INTEL_OWL_BOT` dependency uses the ordinary [bot DAG](bot-run-order-dag.md).
+- Apply `MAX_TLP` (default CLEAR) across normalized values before submission. Combine item levels and manual `tlp_override` values, including grouped sources. Unknown levels block the value. `INTEL_OWL_TLP` is a floor and AMBER+STRICT sends as RED.
 - Store only compact final summaries, errors, status, and timestamps in `ioc`; never raw analyzer responses, job references, or secrets. Upsert by normalized IOC `value`; canonical `ioc_type` is metadata, not identity. Core retries once on concurrent unique-value insertion races.
 - Story/report manual runs remain generic bot actions with item-level write checks. Deduplicate observables, reuse final rows, submit all missing jobs, then poll in shared rounds. `INTEL_OWL_POLL_TIMEOUT_SECONDS` (default 1800) bounds the batch, not each observable serially.
 - RQ job deadlines propagate through submission and polling into the bot task's continuation handler; they must not be converted into individual observable failures. Completed pipeline stages are checkpointed, but interrupted IntelOwl stages can resubmit unfinished remote analyses.

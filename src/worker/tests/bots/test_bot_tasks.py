@@ -829,3 +829,75 @@ class TestSaveTaskResult:
             "retryable": False,
             "data": {"bot_id": "bot-1"},
         }
+
+
+@pytest.mark.parametrize(
+    ("source_item_tlp", "source_override", "expected"),
+    [
+        ("clear", None, ["alpha.example", "bravo.example"]),
+        ("red", None, ["alpha.example"]),
+        ("clear", "red", []),
+    ],
+    ids=["all-clear", "red-item-only", "red-story-override"],
+)
+def test_intelowl_grouping_preserves_committed_story_tlp(current_job, requests_mock, source_item_tlp, source_override, expected):
+    """The pipeline and a later manual run must honor the same merged Story override."""
+    stories = [
+        {
+            "id": story_id,
+            "revision": 0,
+            "tlp_level": "red" if story_id == "B" and (source_item_tlp == "red" or source_override == "red") else "clear",
+            "attributes": {"tlp_override": {"value": source_override}} if story_id == "B" and source_override else {},
+            "news_items": [
+                {
+                    "id": f"item-{story_id}",
+                    "tlp_level": source_item_tlp if story_id == "B" else "clear",
+                    "title": "",
+                    "content": "CVE-2026-1111",
+                    "tags": [{"name": indicator, "tag_type": "domain"}],
+                }
+            ],
+        }
+        for story_id, indicator in [("A", "alpha.example"), ("B", "bravo.example")]
+    ]
+    requests_mock.get(
+        f"{Config.TARANIS_CORE_URL}/worker/bots/group",
+        json={"id": "group", "type": "grouping_bot", "parameters": {"REGULAR_EXPRESSION": r"CVE-\d{4}-\d{4,7}"}},
+    )
+    requests_mock.get(
+        f"{Config.TARANIS_CORE_URL}/worker/bots/intelowl",
+        json={
+            "id": "intelowl",
+            "type": "intel_owl_bot",
+            "parameters": {"INTEL_OWL_URL": "https://intelowl.example", "INTEL_OWL_API_KEY": "synthetic-token", "MAX_TLP": "clear"},
+        },
+    )
+    requests_mock.post(
+        f"{Config.TARANIS_CORE_URL}/worker/bot-pipeline/stories",
+        json={"stories": stories, "selected": {"group": ["A", "B"], "intelowl": ["A", "B"]}, "revisions": {"A": 0, "B": 0}},
+    )
+    requests_mock.post(f"{Config.TARANIS_CORE_URL}/worker/iocs", json={"items": []})
+    submission = requests_mock.post(f"{Config.TARANIS_CORE_URL}/tasks", json={"status": "SUCCESS"})
+    with patch.object(worker.bots.IntelOwlBot, "_create_client") as create_client:
+        client = create_client.return_value
+        client.send_observable_analysis_request.return_value = {"status": "reported_without_fails"}
+        bot_pipeline_task(["group", "intelowl"])
+        grouped_calls = [call.args[0] for call in client.send_observable_analysis_request.call_args_list]
+        client.reset_mock()
+        # Core's StoryOperations transfers the most restrictive manual override to
+        # the surviving Story, while a RED individual item alone is not an override.
+        merged_story = {
+            **stories[0],
+            "attributes": stories[1]["attributes"],
+            "tlp_level": stories[1]["tlp_level"],
+            "news_items": stories[0]["news_items"] + stories[1]["news_items"],
+        }
+        manual = worker.bots.IntelOwlBot()
+        manual.pipeline_stories = [merged_story]
+        manual.execute({"INTEL_OWL_URL": "https://intelowl.example", "INTEL_OWL_API_KEY": "synthetic-token", "MAX_TLP": "clear"})
+        manual_calls = [call.args[0] for call in client.send_observable_analysis_request.call_args_list]
+    stages = submission.last_request.json()["result"]["data"]["bot_stages"]
+    assert stages[0]["result"]["changes"]["groups"] == [["A", "B"]]
+    assert stages[1]["story_ids"] == ["A"]
+    assert manual_calls == expected
+    assert grouped_calls == manual_calls

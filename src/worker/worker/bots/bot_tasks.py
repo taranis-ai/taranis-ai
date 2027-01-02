@@ -230,6 +230,17 @@ def _stage(bot_id: str, bot_type: str, result: dict, story_ids: list[str]) -> di
     return {"bot_id": bot_id, "bot_type": bot_type, "story_ids": story_ids, "result": result}
 
 
+def _inherit_tlp_override(target: dict[str, Any], source: dict[str, Any]) -> None:
+    """Keep the strictest manual override, as Core does when it commits the group."""
+    overrides = [story["attributes"]["tlp_override"] for story in (target, source) if "tlp_override" in (story.get("attributes") or {})]
+    levels = [TLPLevel.get_tlp_level(override.get("value")) for override in overrides if override.get("value") != ""]
+    if levels:
+        # An unreadable override stays unreadable so that restricted bots keep blocking the story.
+        known = [level for level in levels if level is not None]
+        value = TLPLevel.get_most_restrictive_tlp(known).value if len(known) == len(levels) else None
+        target["attributes"] = {**(target.get("attributes") or {}), "tlp_override": {"key": "tlp_override", "value": value}}
+
+
 def _apply_context(stories: dict[str, dict], aliases: dict[str, str], bot_type: str, result: dict) -> None:
     changes = result.get("changes") or {}
     items = {item["id"]: item for story in stories.values() for item in story.get("news_items", [])}
@@ -283,6 +294,7 @@ def _apply_context(stories: dict[str, dict], aliases: dict[str, str], bot_type: 
         for source_id in resolved[1:]:
             if source := stories.pop(source_id, None):
                 target["news_items"].extend(source.get("news_items", []))
+                _inherit_tlp_override(target, source)
                 aliases[source_id] = resolved[0]
         for old_id, current_id in list(aliases.items()):
             if current_id in resolved[1:]:
